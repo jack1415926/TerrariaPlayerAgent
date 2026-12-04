@@ -52,6 +52,14 @@
 
 两端加载同一构建。进入 Host & Play 后生成 AI，运行 `./scripts/run-agent.ps1 -Probe`，检查 `netMode=2`、世界会话与 AI 槽位。启动 `./scripts/run-agent.ps1 -HostMode` 后，先用一条木材目标验证心跳与服务器本地控制，并在动作中停止。模型可用时，再跑上方替换／停止脚本，验证模型动作确实经管道下发。
 
+### 客户端姿势定向复验
+
+用同一构建打开 `-MultiplayerAgent -MultiplayerTestControls` 测试房间。用面板生成 AI、开启诊断并验证三个动作：
+
+1. 让 AI 砍一棵树，核对任务结束后挥斧姿势是否消失。
+2. 用面板设为 10 HP，观察面板、角色血量和服务端状态是否一致。出现跳动时，以同一 tick 附近的 `TPA-Display` 和 `TPA-Combat` 记录对照。
+3. 点击「测试死亡」并观察死亡姿势，然后点「立即重生」。确认重生后旧姿势清除。若要核对墓碑落地，单独观察一次死亡后的射弹和世界瓦片；服务端生成射弹已有记录。
+
 ## V1.0 资源成长验收计划
 
 本轮仅准备方案。完整验收使用独立的新 Host & Play 世界、一名真人和一个 AI，保持原生伤害、刷怪和物品规则，关闭测试物资发放。启动显式多人 Agent 模式和常驻宿主。
@@ -96,7 +104,7 @@ python -B -m unittest discover -s agent -p test_run.py -v
 C# 自检同样可脱离游戏和 API 运行。
 
 ```powershell
-dotnet run --project tools/InventorySync.SelfCheck -c Release   # 34 项断言：持有物协议、起始发放与失败处理
+dotnet run --project tools/InventorySync.SelfCheck -c Release   # 37 项断言：持有物及姿势协议、起始发放与失败处理
 dotnet run --project tools/DisplaySync.SelfCheck -c Release    # 102 项断言：显示同步回归
 dotnet run --project tools/Combat.SelfCheck -c Release         # 79 项断言：攻击、身份、生命周期、木材和宿主租约
 ```

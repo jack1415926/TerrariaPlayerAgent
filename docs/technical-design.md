@@ -38,7 +38,7 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | Common/WindowsAgentPipe.cs | 多人 Python 宿主通过同用户 Windows 命名管道收发请求；服务端在游戏线程处理命令。单人手动命令由 `DemoCommand` 处理 |
 | Common/MultiplayerProbe.cs、DisplaySync.cs | 真人 Player／Socket 控制归属，服务器命令／反馈包、客户端镜像、有界平滑和持有物显示；不复制怪物选敌逻辑 |
 | Common/NativeCombat.cs、MultiplayerAttackPolicy.cs、CombatHitProbe.cs | 服务器权威 AI 的铜短剑原生刺击 projectile 与 Iron Broadsword 直接近战适配；手动 `/tpamp attack` 的身份／物品／时长校验；服务端记录原生 projectile／item 命中，不伪造伤害 |
-| Common/StartingInventory.cs、StartingKit.cs、HeldItemWire.cs | 服务器按经典三件初始化一次，失败不发布 AI；客户端镜像选中物与原生物品动画状态 |
+| Common/StartingInventory.cs、StartingKit.cs、HeldItemWire.cs、AvatarPoseWire.cs | 服务器按经典三件初始化一次，失败不发布 AI；客户端镜像选中物、挥砍姿势与死亡姿势，面板读取服务端生命和死亡状态 |
 | Common/NativePlayerInteractions.cs | 只对服务器权威 AI 放行原生 Buff 倒计时、到期清理和掉落入包；使用原生物品包同步地面变化 |
 | Common/MultiplayerAgentBridge.cs | 多人目标身份、固定靶绑定、动作校验、原生命中停手和结果优先回送 |
 | Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 有界开发验收：真实接单后替换、移动开始后停止、观察60tick；不参与普通决策 |

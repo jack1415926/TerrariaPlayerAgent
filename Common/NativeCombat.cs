@@ -107,7 +107,7 @@ public sealed class NativeCombat : ModSystem
         !player.HeldItem.noMelee && player.HeldItem.shoot <= ProjectileID.None;
 
     // The last chop can finish before the same swing reaches the native melee code.
-    private static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
+    internal static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
         (item.type == ItemID.IronBroadsword && IsServerSwing(player) || NativeMining.SupportedAxe(item));
 
     private static bool IsServerShortsword(Player player) => Main.netMode == NetmodeID.Server &&

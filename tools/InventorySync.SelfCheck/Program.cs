@@ -30,6 +30,7 @@ internal static class Program
         Check("truncated payload is rejected", ThrowsEndOfStream(() => HeldItemWire.Read(reader)));
 
         CheckWireCompatibility();
+        CheckAvatarPose();
         CheckStartingInventoryApply();
         CheckStartingInventoryFailure();
         CheckStartingInventoryExtension();
@@ -39,6 +40,32 @@ internal static class Program
             ? $"SELF-CHECK OK ({checks} checks)"
             : $"SELF-CHECK FAILED ({failures}/{checks})");
         return failures == 0 ? 0 : 1;
+    }
+
+    private static void CheckAvatarPose()
+    {
+        var head = new CorpsePartWire(1, 2, -3, -4, 0.5f);
+        var body = new CorpsePartWire(6, 7, 8, 9, -0.5f);
+        var legs = new CorpsePartWire(10, -11, 12, -13, 1.5f);
+        var poses = new (string Label, AvatarPoseWire Pose, int Bytes)[]
+        {
+            ("idle", default, 1),
+            ("swing", new(null, new SwingPoseWire(12, -4, 0.75f)), 13),
+            ("corpse", new(new CorpsePoseWire(head, body, legs), null), 61)
+        };
+        foreach (var (label, pose, bytes) in poses)
+        {
+            using var buffer = new MemoryStream();
+            using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                pose.Write(writer);
+                writer.Write((byte)0xAA);
+            }
+            buffer.Position = 0;
+            using var reader = new BinaryReader(buffer);
+            Check($"{label} avatar pose round-trips and leaves later fields intact",
+                AvatarPoseWire.Read(reader) == pose && buffer.Position == bytes && reader.ReadByte() == 0xAA);
+        }
     }
 
     private static void CheckWireCompatibility()

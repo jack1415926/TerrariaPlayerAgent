@@ -103,11 +103,11 @@ public sealed class MultiplayerControlPanel : ModSystem
             Button("10 HP", 166, 225, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
             Button("满血", 228, 225, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
             Button("测试死亡", 12, 263, 165, () => Probe.Request("test_death"), TestAlive);
-            Button("立即重生", 185, 263, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelLife <= 0);
+            Button("立即重生", 185, 263, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
         }
 
         private static bool Owner() => Probe.CanControlActor;
-        private static bool Alive() => Owner() && Probe.PanelLife > 0;
+        private static bool Alive() => Owner() && !Probe.PanelDead;
         private static bool TestAlive() => Probe.PanelTestControls && Alive();
         private void Adjust(int delta) => health = Math.Clamp(health + delta, 1, Math.Max(1, Probe.PanelMaxLife));
         internal void Toggle()
@@ -122,7 +122,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             if (launcher.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             if (box.Parent == null) return;
             if (box.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
-            actorStatus.SetText(!Probe.HasActor ? "尚未生成 AI" : Probe.PanelLife <= 0
+            actorStatus.SetText(!Probe.HasActor ? "尚未生成 AI" : Probe.PanelDead
                 ? $"已死亡 · 重生倒计时 {Math.Max(0, (Probe.PanelRespawnTicks + 59) / 60)} 秒"
                 : $"生命 {Probe.PanelLife}/{Probe.PanelMaxLife}" + (Owner() ? "" : " · 仅观察"));
             teamStatus.SetText($"队伍  {(Probe.HasActor ? Teams[Math.Clamp(Probe.PanelTeam, 0, 5)] : "—")}");

@@ -16,7 +16,7 @@ namespace TerrariaPlayerAgent.Common;
 // Disposable test-world probe. This is not a network-connected vanilla client.
 public sealed class MultiplayerProbe : ModSystem
 {
-    private const byte RequestKind = 1, StateKind = 2, ReplyKind = 3, GoalKind = 4;
+    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5;
     private int controller = -1, mirrorSlot = -1;
     private Player? controllerPlayer;
     private object? controllerSocket;
@@ -30,22 +30,25 @@ public sealed class MultiplayerProbe : ModSystem
     private int mirrorItemSlot = -1;
     private HeldItemWire mirrorHeld;
     private bool hasMirrorHeld;
-    private int mirrorController = -1, mirrorMaxLife, mirrorRespawnTicks;
+    private int mirrorController = -1, mirrorLife, mirrorMaxLife, mirrorRespawnTicks;
     private bool mirrorTestControls;
     private readonly DisplaySync display = new();
     private uint stateSequence;
     private Vector2 lastSentPosition;
     private bool hasSentPosition;
     private int combatDiagnosticTicks;
-    private int displayDiagnosticTicks, mirrorServerAnimation;
+    private int displayDiagnosticTicks, mirrorServerAnimation, mirrorServerAnimationMax;
     private long mirrorServerTick;
+    private ulong mirrorAnimationReceivedAt;
+    private AvatarPoseWire mirrorPose;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static double Now => Environment.TickCount64 / 1000.0;
     private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
     internal bool HasActor => mirror != null;
     internal bool CanControlActor => mirror != null && mirrorController == Main.myPlayer;
     internal bool PanelTestControls => CanControlActor && mirrorTestControls;
-    internal int PanelLife => mirror?.statLife ?? 0;
+    internal int PanelLife => mirrorLife;
+    internal bool PanelDead => mirrorPose.Corpse.HasValue;
     internal int PanelMaxLife => mirrorMaxLife;
     internal int PanelRespawnTicks => mirrorRespawnTicks;
     internal int PanelTeam => mirror?.team ?? 0;
@@ -279,6 +282,7 @@ public sealed class MultiplayerProbe : ModSystem
             int controllerSlot = reader.ReadInt16();
             int maxLife = reader.ReadInt32(), respawnTicks = reader.ReadInt32();
             bool testControls = reader.ReadBoolean();
+            AvatarPoseWire pose = AvatarPoseWire.Read(reader);
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
             if (mirrorSlot != slot) ClearMirror();
             if (mirror == null)
@@ -300,18 +304,34 @@ public sealed class MultiplayerProbe : ModSystem
             });
             if (result != SnapshotResult.Accepted) return;
             mirror.direction = direction; mirror.team = team;
-            mirror.statLife = life; mirror.dead = life <= 0;
+            bool wasDead = PanelDead;
+            mirrorLife = life;
             mirrorController = controllerSlot;
             mirrorMaxLife = maxLife;
             mirrorRespawnTicks = respawnTicks;
             mirrorTestControls = testControls;
             mirrorServerAnimation = itemAnimation;
+            mirrorServerAnimationMax = itemAnimationMax;
+            mirrorAnimationReceivedAt = Main.GameUpdateCount;
             mirrorServerTick = serverTick;
+            if (mirrorPose.Swing.HasValue && !pose.Swing.HasValue)
+            {
+                mirror.itemRotation = 0;
+                mirror.itemLocation = mirror.Center;
+            }
+            mirrorPose = pose;
+            ApplyMirrorLife();
+            if (pose.Corpse is { } corpse)
+                ApplyCorpse(mirror, corpse);
+            else if (wasDead)
+            {
+                ApplyCorpse(mirror, default);
+                mirror.immuneAlpha = 0;
+            }
             ApplyHeldItem(held);
             // Feed the native remote-player animation without setting use input or running another update.
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
-            mirror.itemAnimationMax = itemAnimationMax;
-            mirror.itemAnimation = mirror.dead ? 0 : itemAnimation;
+            ApplyMirrorAnimation();
         }
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
             Main.NewText(reader.ReadString(), Color.LightBlue);
@@ -368,7 +388,12 @@ public sealed class MultiplayerProbe : ModSystem
     {
         if (mirror == null || mirrorSlot < 0) return;
         if (!ReferenceEquals(Main.player[mirrorSlot], mirror)) { ClearMirror(); return; }
-        if (!display.TrySample(Now, out DisplaySample sample)) return;
+        ApplyMirrorLife();
+        if (!display.TrySample(Now, out DisplaySample sample))
+        {
+            ApplyMirrorAnimation();
+            return;
+        }
         float correction = Vector2.Distance(mirror.position, new Vector2(sample.X, sample.Y));
         if (correction > 0.01f) display.RecordCorrection(correction, Now);
         mirror.position.X = sample.X;
@@ -379,6 +404,65 @@ public sealed class MultiplayerProbe : ModSystem
             mirror.velocity.X = latest.VelocityX;
             mirror.velocity.Y = latest.VelocityY;
         }
+        ApplyMirrorAnimation();
+    }
+
+    private void ApplyMirrorLife()
+    {
+        if (mirror == null) return;
+        mirror.dead = PanelDead;
+        mirror.statLife = mirrorLife;
+        mirror.statLifeMax2 = mirrorMaxLife;
+    }
+
+    private void ApplyMirrorAnimation()
+    {
+        if (mirror == null) return;
+        ulong elapsed = Main.GameUpdateCount - mirrorAnimationReceivedAt;
+        int animation = mirror.dead || elapsed >= (ulong)Math.Max(0, mirrorServerAnimation)
+            ? 0 : mirrorServerAnimation - (int)elapsed;
+        mirror.itemAnimation = animation;
+        mirror.itemAnimationMax = animation > 0 ? mirrorServerAnimationMax : 0;
+        if (animation == 0)
+        {
+            // Native client updates must not leave an old use animation visible after a server stop.
+            mirror.itemTime = mirror.itemTimeMax = 0;
+            if (mirrorPose.Swing.HasValue) mirror.itemRotation = 0;
+        }
+        else if (mirrorPose.Swing is { } swing)
+        {
+            mirror.itemLocation = mirror.position + new Vector2(swing.OffsetX, swing.OffsetY);
+            mirror.itemRotation = swing.Rotation;
+        }
+    }
+
+    private static void ApplyCorpse(Player player, CorpsePoseWire pose)
+    {
+        ApplyPart(pose.Head, out player.headPosition, out player.headVelocity, out player.headRotation);
+        ApplyPart(pose.Body, out player.bodyPosition, out player.bodyVelocity, out player.bodyRotation);
+        ApplyPart(pose.Legs, out player.legPosition, out player.legVelocity, out player.legRotation);
+    }
+
+    private static void ApplyPart(CorpsePartWire part, out Vector2 position, out Vector2 velocity, out float rotation)
+    {
+        position = new Vector2(part.X, part.Y);
+        velocity = new Vector2(part.VelocityX, part.VelocityY);
+        rotation = part.Rotation;
+    }
+
+    private static CorpsePartWire CapturePart(Vector2 position, Vector2 velocity, float rotation) =>
+        new(position.X, position.Y, velocity.X, velocity.Y, rotation);
+
+    private static AvatarPoseWire CapturePose(Player actor, Item held)
+    {
+        if (actor.dead)
+            return new AvatarPoseWire(new CorpsePoseWire(
+                CapturePart(actor.headPosition, actor.headVelocity, actor.headRotation),
+                CapturePart(actor.bodyPosition, actor.bodyVelocity, actor.bodyRotation),
+                CapturePart(actor.legPosition, actor.legVelocity, actor.legRotation)), null);
+        if (actor.itemAnimation <= 0 || !NativeCombat.HasServerSwingPose(actor, held)) return default;
+        Vector2 offset = actor.itemLocation - actor.position;
+        return new AvatarPoseWire(null, new SwingPoseWire(offset.X, offset.Y, actor.itemRotation));
     }
 
     internal void PrintDiagnostics(CommandCaller caller)
@@ -421,6 +505,7 @@ public sealed class MultiplayerProbe : ModSystem
             packet.Write(actor.statLifeMax2);
             packet.Write(actor.dead ? actor.respawnTimer : 0);
             packet.Write(TestControlsEnabled);
+            CapturePose(actor, held).Write(packet);
         }
         else hasSentPosition = false;
         packet.Send();
@@ -464,9 +549,11 @@ public sealed class MultiplayerProbe : ModSystem
         mirrorItemSlot = -1;
         hasMirrorHeld = false;
         mirrorController = -1;
-        mirrorMaxLife = mirrorRespawnTicks = 0;
+        mirrorLife = mirrorMaxLife = mirrorRespawnTicks = 0;
         mirrorTestControls = false;
-        displayDiagnosticTicks = mirrorServerAnimation = 0;
+        displayDiagnosticTicks = mirrorServerAnimation = mirrorServerAnimationMax = 0;
+        mirrorAnimationReceivedAt = 0;
+        mirrorPose = default;
         mirrorServerTick = 0;
     }
 
