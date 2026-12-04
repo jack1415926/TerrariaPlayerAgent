@@ -7,7 +7,7 @@
 ## 多人 Demo 快速定位
 
 - 游戏提示 `Start run-agent.ps1…` 时先看宿主是否在线、是否在 `-MaxGoals 1` 接完一单后退出。常驻启动方式见 [Agent 运行说明](agent-setup.md)。
-- 用 `play.ps1 -MultiplayerBridge` 启动只读会话，进入世界生成 AI 后运行 `run-agent.ps1 -Probe -AgentMode multiplayer_server`。核对两端邮箱绝对路径、`netMode=2` 与当前 AI generation。
+- 用 `play.ps1 -MultiplayerBridge` 启动只读会话，进入世界生成 AI 后运行 `run-agent.ps1 -Probe -AgentMode multiplayer_server`。核对两端命名管道名称、`netMode=2` 与当前 AI generation。
 - 目标失败先查 `.local/test-results/goal-<ID>.json`，再用同一目标 ID 对照服务器日志。固定靶命中看 `projectile-hit`；客户端显示单独观察。出现「没有发现已激活的固定傀儡」时，确认真人靠近且 AI 在 480 像素内。
 
 ## 1. 从哪里开始
@@ -100,15 +100,7 @@ left/right不填时长默认2秒，允许大于0、最多10秒，小数用英文
 
 自动重生默认开启，不依赖 -tpatest，也没有需要手动打开的开关。脚本末尾的 remove 只是移除测试角色；如果没有角色，先 spawn 一次即可，之后死亡无需手动重建。
 
-单独检查本批闭环运行 `.\scripts\smoke-test.ps1 -Respawn`。它会让 AI 自然受伤死亡、等自动重生、检查武器保留和恢复行动，再检查死亡等待中移除不会自行重生；结束时清理角色和测试敌人。无需重跑整套战斗检查。AI 当前没有设置床的操作入口，所以未验收床重生。
-
-批量执行移动与战斗测试：
-
-```powershell
-.\scripts\smoke-test.ps1 -Combat
-```
-
-脚本仍预留 3 秒切回游戏，结束会移除 AI 和测试生成的敌人。报告在 `.local/test-results/smoke-日期时间.json`；不要同时手动发动作命令。
+单人手动复验时，用 `/tpa status` 记录死亡、重生倒计时和重生后的装备。多人测试房间可以用局内面板触发死亡及重生，操作见 [Agent 运行说明](agent-setup.md#多人启动与固定傀儡-demo)。AI 当前没有设置床的操作入口。
 
 本机日志目录：`F:\SteamLibrary\steamapps\common\tModLoader\tModLoader-Logs`。运行参数隔离了存档配置，但日志仍在这个安装目录；独立配置中的 Logs.lnk 也可用于定位。
 
@@ -153,6 +145,8 @@ client.log：复现后的相关片段，保留完整错误栈
 
 先掌握上述操作即可。阅读 technical-design.md 的代码职责后，可以在 Spawn、PreUpdatePlayers、Remove 设置断点，用支持 C# 的 IDE 附加到测试用 dotnet 游戏进程。当前没有交付经过实测的 IDE 调试配置，不把它写成已验证操作。更新函数断点会频繁暂停游戏，定位后及时取消。
 
-## 0.1.1：批量测试入口
+## 0.1.1：批量测试入口（历史）
 
-现在可以使用 scripts/smoke-test.ps1 自动检查角色控制；具体操作与原生 Enter 对照见 testing.md。脚本预留 3 秒切回游戏。测试游戏须保持前台；单人失焦会原生暂停，不能把后台超时当作角色失败。普通角色测试不再依赖聊天框或 Computer Use 按键。
+旧单人批量测试、邮箱和相应脚本已于 2026-12-04 退役。单人回归使用上文的手动命令，多人使用命名管道。
+
+旧版曾使用 scripts/smoke-test.ps1 自动检查角色控制；具体操作与原生 Enter 对照见 testing.md。脚本预留 3 秒切回游戏。测试游戏须保持前台；单人失焦会原生暂停，不能把后台超时当作角色失败。普通角色测试不再依赖聊天框或 Computer Use 按键。

@@ -414,413 +414,6 @@ class InterruptionTests(unittest.TestCase):
         self.assertIn('stop_error', report)
 
 
-class BridgeProtocolTests(unittest.TestCase):
-    """The file mailbox must say whether an unanswered request may have run."""
-
-    def setUp(self):
-        # Some sandboxes only allow writes in directories created outside this process.
-        base = Path(os.environ.get('TPA_TEST_MAILBOX') or tempfile.mkdtemp())
-        self.directory = base / f"case-{uuid.uuid4().hex[:8]}"
-        try:
-            self.directory.mkdir()
-            (self.directory / 'probe').write_text('', encoding='utf-8')
-            (self.directory / 'probe').unlink()
-        except OSError:
-            self.skipTest('mailbox is not writable here; set TPA_TEST_MAILBOX to a writable directory')
-        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
-        self.mailbox_patch = patch.object(agent, 'MAILBOX', self.directory)
-        self.mailbox_patch.start()
-        self.addCleanup(self.mailbox_patch.stop)
-        self.timeout_patch = patch.object(agent, 'REQUEST_TIMEOUT', 0.2)
-        self.timeout_patch.start()
-        self.addCleanup(self.timeout_patch.stop)
-
-    def test_unanswered_request_is_removed_and_reported_as_not_executed(self):
-        with self.assertRaises(agent.Unreachable) as caught:
-            agent.game_request('/tpa right 1', 7)
-        self.assertFalse(caught.exception.executed)
-        self.assertEqual(list(self.directory.iterdir()), [])
-
-    def test_consumed_request_without_reply_stays_unknown(self):
-        seen = {}
-
-        def consume():
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline:
-                if pending := next(self.directory.glob('request-single-*.json'), None):
-                    claimed = pending.rename(pending.with_suffix('.claimed'))
-                    seen.update(json.loads(claimed.read_text(encoding='utf-8')))
-                    claimed.unlink()
-                    return
-                time.sleep(0.01)
-
-        threading.Thread(target=consume, daemon=True).start()
-        with self.assertRaises(agent.OutcomeUnknown):
-            agent.game_request('/tpa mine 10 20', 3)
-        self.assertEqual(seen['command'], '/tpa mine 10 20')
-        self.assertEqual(seen['expectedStopRevision'], 3)
-        self.assertEqual(list(self.directory.iterdir()), [])
-
-    def test_timeout_only_withdraws_its_own_request(self):
-        other = self.directory / 'request-mp-other.json'
-        other.write_text('other request', encoding='utf-8')
-        with self.assertRaises(agent.Unreachable):
-            agent.game_request('status', context={'agentMode': 'multiplayer_server'})
-        self.assertEqual(list(self.directory.iterdir()), [other])
-        self.assertEqual(other.read_text(encoding='utf-8'), 'other request')
-
-
-class HostTests(unittest.TestCase):
-    """The host serves one goal at a time and must stay honest about each one."""
-
-    def setUp(self):
-        base = Path(os.environ.get('TPA_TEST_MAILBOX') or tempfile.mkdtemp())
-        self.mailbox = base / f"host-{uuid.uuid4().hex[:8]}"
-        try:
-            self.mailbox.mkdir()
-            (self.mailbox / 'probe').write_text('', encoding='utf-8')
-            (self.mailbox / 'probe').unlink()
-        except OSError:
-            self.skipTest('mailbox is not writable here; set TPA_TEST_MAILBOX to a writable directory')
-        self.addCleanup(shutil.rmtree, self.mailbox, ignore_errors=True)
-        self.mailbox_patch = patch.object(agent, 'MAILBOX', self.mailbox)
-        self.mailbox_patch.start()
-        self.addCleanup(self.mailbox_patch.stop)
-        reports = patch.object(agent, 'REPORT_DIR', self.mailbox / 'reports')
-        reports.start()
-        self.addCleanup(reports.stop)
-        self.game = FakeGame()
-        self.requests = patch.object(agent, 'game_request', self.game.request)
-        self.requests.start()
-        self.addCleanup(self.requests.stop)
-        self.idle_patch = patch.object(agent, 'IDLE_POLL_SECONDS', 0.01)
-        self.idle_patch.start()
-        self.addCleanup(self.idle_patch.stop)
-        self.args = SimpleNamespace(stop=False, check_api=False, goal=None, goal_file='', max_turns=2)
-
-    def post(self, goal_id, text='Walk right', preempt=False, stamp=None, session=None):
-        if preempt:
-            # QueueGoal() calls RequestStop() before stamping and publishing the goal.
-            self.game.state['stopRevision'] += 1
-        payload = {'id': goal_id, 'text': text}
-        revision = stamp if stamp is not None else (
-            self.game.state['stopRevision'] if preempt else None)
-        if revision is not None:
-            payload['stopRevision'] = revision
-        world = session if session is not None else (
-            self.game.state['worldSession'] if preempt else None)
-        if world:
-            payload['worldSession'] = world
-        path = self.mailbox / 'goal.json'
-        temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(payload), encoding='utf-8')
-        temporary.replace(path)
-
-    def wait_for(self, name, timeout=5):
-        path = self.mailbox / name
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if path.exists():
-                return json.loads(path.read_text(encoding='utf-8-sig'))
-            time.sleep(0.01)
-        self.fail(f'{name} was not written')
-
-    def test_idle_host_makes_no_model_requests(self):
-        report = {}
-        with patch.object(agent, 'chat', side_effect=AssertionError('model called while idle')):
-            agent.host(self.args, report, idle_polls=3)
-        self.assertEqual(report['goals'], [])
-        self.assertEqual(report['outcome'], 'host_stopped')
-
-    def test_replacement_published_while_reading_claimed_goal_is_retained(self):
-        self.post('old')
-        read = agent._read_json
-
-        def publish_during_read(claimed):
-            old = read(claimed)
-            self.post('new')
-            return old
-
-        with patch.object(agent, '_read_json', side_effect=publish_during_read):
-            self.assertEqual(agent.poll_goal()['id'], 'old')
-        self.assertEqual(agent.poll_goal()['id'], 'new')
-        self.assertIsNone(agent.poll_goal())
-
-    def test_leftover_goal_is_marked_stale_and_not_run(self):
-        self.post('old')
-        report = {}
-        with patch.object(agent, 'chat', side_effect=AssertionError('stale goal ran')):
-            agent.host(self.args, report, idle_polls=1)
-        self.assertEqual(self.wait_for('goal-ack-old-stale.json')['status'], 'stale')
-        self.assertEqual(report['goals'], [])
-
-    def test_goal_is_accepted_executed_and_reported(self):
-        report = {}
-        reply = {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-        with patch.object(agent, 'chat', side_effect=lambda *a, **k: reply):
-            self.post('g1')
-            self.assertTrue(agent.host_tick(self.args, report, set()))
-        self.assertEqual(self.wait_for('goal-ack-g1-accepted.json')['status'], 'accepted')
-        self.assertEqual(self.wait_for('goal-result-g1.json')['status'], 'finished')
-        self.assertEqual(report['goals'][0]['status'], 'finished')
-
-    def test_duplicate_goal_id_is_not_restarted(self):
-        report = {}
-        seen = set()
-        calls = []
-
-        def chat(messages, tools=None):
-            calls.append(1)
-            return {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-
-        with patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1')
-            agent.host_tick(self.args, report, seen)
-            self.post('g1')
-            agent.host_tick(self.args, report, seen)
-        self.assertEqual(self.wait_for('goal-ack-g1-duplicate.json')['status'], 'duplicate')
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(len(report['goals']), 1)
-        self.assertEqual(report['goals'][0]['status'], 'finished')
-
-    def test_new_goal_stops_the_running_task_and_takes_over(self):
-        report = {}
-        seen = set()
-        first = []
-
-        def chat(messages, tools=None):
-            if not first:
-                first.append(1)
-                # The player posts a new goal while the first task is running.
-                self.post('g2', 'Mine stone', preempt=True)
-                return {'choices': [{'message': {'role': 'assistant', 'content': 'old goal aborted'}}]}
-            return {'choices': [{'message': {'role': 'assistant', 'content': 'new goal done'}}]}
-
-        with patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1', 'Walk right')
-            agent.host_tick(self.args, report, seen)
-            agent.host_tick(self.args, report, seen)
-        self.assertEqual([g['id'] for g in report['goals']], ['g1', 'g2'])
-        self.assertEqual(report['goals'][0]['status'], 'interrupted')
-        self.assertEqual(report['goals'][1]['status'], 'finished')
-        self.assertEqual(self.wait_for('goal-result-g1.json')['status'], 'interrupted')
-        self.assertEqual(self.wait_for('goal-result-g2.json')['status'], 'finished')
-
-    def test_turn_budget_is_per_goal(self):
-        report = {}
-        seen = set()
-
-        def chat(messages, tools=None):
-            return {'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [
-                {'id': 'c', 'function': {'name': 'game_actions',
-                                         'arguments': json.dumps({'commands': ['status']})}}]}}]}
-
-        with patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1')
-            agent.host_tick(self.args, report, seen)
-            self.post('g2')
-            agent.host_tick(self.args, report, seen)
-        self.assertEqual([g['turns'] for g in report['goals']], [2, 2])
-        self.assertEqual([g['status'] for g in report['goals']], ['budget_exhausted', 'budget_exhausted'])
-
-
-    def test_mailbox_keeps_only_the_newest_unread_goal(self):
-        self.post('g1', 'Walk right')
-        self.post('g2', 'Mine stone')
-        goal = agent.poll_goal()
-        self.assertEqual(goal['id'], 'g2')
-        self.assertIsNone(agent.poll_goal())
-
-    def test_empty_goal_is_rejected_and_not_run(self):
-        report = {}
-        with patch.object(agent, 'chat', side_effect=AssertionError('rejected goal ran')):
-            self.post('bad', '   ')
-            self.assertTrue(agent.host_tick(self.args, report, set()))
-        self.assertEqual(self.wait_for('goal-ack-bad-rejected.json')['status'], 'rejected')
-        self.assertEqual(report['goals'], [])
-
-    def test_host_loop_serves_goal_then_returns_to_idle(self):
-        report = {}
-        pending = [None, {'id': 'g1', 'text': 'Walk right'}]  # posted only after host readiness
-        reply = {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-        with patch.object(agent, 'poll_goal', side_effect=lambda: pending.pop(0) if pending else None), \
-                patch.object(agent, 'chat', side_effect=lambda *a, **k: reply):
-            agent.host(self.args, report, idle_polls=2, max_goals=1)
-        self.assertEqual(len(report['goals']), 1)
-        self.assertEqual(report['goals'][0]['status'], 'finished')
-
-    def test_stop_after_posting_makes_the_goal_stale(self):
-        report = {}
-        self.post('g1', stamp=self.game.state['stopRevision'])
-        self.game.state['stopRevision'] += 1  # /tpa stop lands before the host reads the goal
-        with patch.object(agent, 'chat', side_effect=AssertionError('stale goal ran')):
-            self.assertTrue(agent.host_tick(self.args, report, set()))
-        self.assertEqual(self.wait_for('goal-ack-g1-stale.json')['status'], 'stale')
-        self.assertEqual(report['goals'], [])
-
-    def test_goal_from_another_world_session_is_stale(self):
-        report = {}
-        self.post('g1', session='world-old')
-        with patch.object(agent, 'chat', side_effect=AssertionError('other world goal ran')):
-            self.assertTrue(agent.host_tick(self.args, report, set()))
-        self.assertEqual(self.wait_for('goal-ack-g1-stale.json')['status'], 'stale')
-        self.assertEqual(report['goals'], [])
-
-    def test_paused_game_rejects_a_new_goal_without_running_it(self):
-        report = {}
-        self.game.state['paused'] = True
-        self.post('g1')
-        with patch.object(agent, 'chat', side_effect=AssertionError('paused goal ran')):
-            self.assertTrue(agent.host_tick(self.args, report, set()))
-        self.assertEqual(self.wait_for('goal-ack-g1-rejected.json')['status'], 'rejected')
-        self.assertEqual(report['goals'], [])
-
-    def test_three_quick_goals_keep_only_the_latest(self):
-        report = {}
-        calls = []
-
-        def chat(messages, tools=None):
-            calls.append(1)
-            return {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-
-        with patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1', 'first', preempt=True)
-            self.post('g2', 'second', preempt=True)
-            self.post('g3', 'third', preempt=True)
-            agent.host_tick(self.args, report, set())
-        self.assertEqual(calls, [1])
-        self.assertEqual([g['id'] for g in report['goals']], ['g3'])
-        self.assertEqual(self.wait_for('goal-result-g3.json')['status'], 'finished')
-
-    def test_remove_during_task_interrupts_instead_of_finishing(self):
-        report = {}
-        original = self.game.request
-
-        def remove_after_dispatch(command, expected_revision=None):
-            reply = original(command, expected_revision)
-            if command.startswith('/tpa right'):
-                self.game.state['actor'] = None
-            return reply
-
-        def chat(messages, tools=None):
-            return {'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [
-                {'id': 'c', 'function': {'name': 'game_actions',
-                                         'arguments': json.dumps({'commands': ['/tpa right 1']})}}]}}]}
-
-        with patch.object(agent, 'game_request', remove_after_dispatch), patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1')
-            agent.host_tick(self.args, report, set())
-        self.assertEqual(report['goals'][0]['status'], 'interrupted')
-
-    def test_world_exit_during_task_interrupts_instead_of_finishing(self):
-        report = {}
-        original = self.game.request
-
-        def exit_after_dispatch(command, expected_revision=None):
-            reply = original(command, expected_revision)
-            if command.startswith('/tpa right'):
-                self.game.state['gameMenu'] = True
-            return reply
-
-        def chat(messages, tools=None):
-            return {'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [
-                {'id': 'c', 'function': {'name': 'game_actions',
-                                         'arguments': json.dumps({'commands': ['/tpa right 1']})}}]}}]}
-
-        with patch.object(agent, 'game_request', exit_after_dispatch), patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1')
-            agent.host_tick(self.args, report, set())
-        self.assertEqual(report['goals'][0]['status'], 'interrupted')
-
-    def read_ready(self):
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            try:
-                return json.loads((self.mailbox / 'host-ready.json').read_text(encoding='utf-8-sig'))
-            except (OSError, ValueError):
-                time.sleep(0.01)  # the heartbeat replaces the file while we read it
-        self.fail('host-ready.json was never readable')
-
-    def test_heartbeat_stays_fresh_while_a_goal_runs(self):
-        report = {}
-        beats = []
-        reply = {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-
-        def chat(messages, tools=None):
-            beats.append(self.read_ready()['beat'])
-            time.sleep(0.12)  # the task outlives several heartbeat intervals
-            beats.append(self.read_ready()['beat'])
-            return reply
-
-        pending = [None, {'id': 'g1', 'text': 'Walk right'}]  # posted only after host readiness
-        with patch.object(agent, 'poll_goal', side_effect=lambda: pending.pop(0) if pending else None), \
-                patch.object(agent, 'HEARTBEAT_SECONDS', 0.02), \
-                patch.object(agent, 'chat', side_effect=chat):
-            agent.host(self.args, report, idle_polls=1, max_goals=1)
-        self.assertGreater(beats[1], beats[0])
-
-    def test_host_removes_its_heartbeat_on_exit(self):
-        report = {}
-        with patch.object(agent, 'chat', side_effect=AssertionError('idle host called the model')):
-            agent.host(self.args, report, idle_polls=1)
-        self.assertFalse((self.mailbox / 'host-ready.json').exists())
-
-    def test_stop_between_accept_and_start_interrupts_the_goal(self):
-        report = {}
-        original = self.game.request
-        calls = [0]
-
-        def stop_after_validation(command, expected_revision=None):
-            if command == 'status':
-                calls[0] += 1
-                if calls[0] == 2:  # the status read inside run(), after the accept validation
-                    self.game.state['stopRevision'] += 1
-            return original(command, expected_revision)
-
-        with patch.object(agent, 'game_request', stop_after_validation), \
-                patch.object(agent, 'chat', side_effect=AssertionError('expired goal was dispatched')):
-            self.post('g1')
-            agent.host_tick(self.args, report, set())
-        self.assertEqual(report['goals'][0]['status'], 'interrupted')
-        self.assertEqual(self.wait_for('goal-result-g1.json')['status'], 'interrupted')
-
-    def test_world_change_between_accept_and_start_interrupts_the_goal(self):
-        report = {}
-        original = self.game.request
-        calls = [0]
-
-        def world_change_after_validation(command, expected_revision=None):
-            if command == 'status':
-                calls[0] += 1
-                if calls[0] == 2:
-                    self.game.state['worldSession'] = 'world-2'
-            return original(command, expected_revision)
-
-        with patch.object(agent, 'game_request', world_change_after_validation), \
-                patch.object(agent, 'chat', side_effect=AssertionError('expired goal was dispatched')):
-            self.post('g1')
-            agent.host_tick(self.args, report, set())
-        self.assertEqual(report['goals'][0]['status'], 'interrupted')
-
-    def test_failed_goal_does_not_stop_the_host(self):
-        report = {}
-        seen = set()
-        calls = []
-
-        def chat(messages, tools=None):
-            calls.append(1)
-            if len(calls) == 1:
-                raise RuntimeError('API exploded')
-            return {'choices': [{'message': {'role': 'assistant', 'content': 'done'}}]}
-
-        with patch.object(agent, 'chat', side_effect=chat):
-            self.post('g1')
-            agent.host_tick(self.args, report, seen)
-            self.post('g2')
-            agent.host_tick(self.args, report, seen)
-        self.assertEqual([g['status'] for g in report['goals']], ['failed', 'finished'])
-
-
 def server_state(**overrides):
     state = dict(agentMode="multiplayer_server", netMode=2, gameMenu=False, paused=False,
                  focused=None, worldSession="world-1", tick=500, stopRevision=3, player=None,
@@ -871,7 +464,6 @@ class AgentModeTests(unittest.TestCase):
 
         report = {}
         with patch.object(agent, "game_request", side_effect=request), \
-                patch.object(agent, "poll_goal", side_effect=AssertionError("probe read goals")), \
                 patch.object(agent, "chat", side_effect=AssertionError("probe called the model")):
             agent.probe(SimpleNamespace(agent_mode="multiplayer_server"), report)
         self.assertEqual(calls, ["status"])
@@ -896,25 +488,62 @@ class AgentModeTests(unittest.TestCase):
         args.probe = True
         self.assertIsNone(agent.mode_usage_error(args))
 
-    def test_mailbox_path_is_absolute(self):
-        self.assertTrue(agent.MAILBOX.is_absolute())
+    def test_bridge_directory_is_absolute(self):
+        self.assertTrue(agent.BRIDGE_DIR.is_absolute())
+
+    def test_retired_single_player_transport_rejects_before_io(self):
+        with patch.object(agent, 'pipe_exchange') as exchange:
+            with self.assertRaisesRegex(RuntimeError, 'single-player Agent bridge has been retired'):
+                agent.game_request('status')
+        exchange.assert_not_called()
 
 
 class MultiplayerHostTests(unittest.TestCase):
-    wait_for = HostTests.wait_for
-
     def setUp(self):
-        HostTests.setUp(self)
-        self.requests.stop()
+        directory = tempfile.TemporaryDirectory(dir=os.environ.get('TPA_TEST_MAILBOX'))
+        self.addCleanup(directory.cleanup)
+        reports = patch.object(agent, 'REPORT_DIR', Path(directory.name) / 'reports')
+        reports.start()
+        self.addCleanup(reports.stop)
+        self.game = FakeGame()
         self.game.state.update(agentMode='multiplayer_server', netMode=2, player=None,
                                controllerToken='connection-1', hostSession='host-1', goalId='g1')
         self.game.state['actor'].update(generation=1, active=True)
-        self.args.agent_mode = 'multiplayer_server'
-        self.args.host_session = 'host-1'
-        self.requests = patch.object(agent, 'game_request', self.request)
-        self.requests.start()
-        self.addCleanup(self.requests.stop)
+        self.args = SimpleNamespace(agent_mode='multiplayer_server', host_session='host-1', max_turns=2)
+        self.pending = None
+        self.replies = {}
         self.sent = []
+        for name, callback in (('game_request', self.request), ('pipe_exchange', self.pipe_request)):
+            patched = patch.object(agent, name, callback)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def pipe_request(self, command, expected_revision=None, context=None):
+        if command in ('host-heartbeat', 'host-disconnect'):
+            return {'accepted': True}
+        if command == 'host-poll':
+            return {'accepted': True, 'goal': self.pending}
+        if command in ('goal-ack', 'goal-result'):
+            envelope = {'id': context['goalId'], 'agentMode': 'multiplayer_server', **context}
+            kind = 'ack' if command == 'goal-ack' else 'result'
+            suffix = f"-{context['status']}" if kind == 'ack' else ''
+            self.replies[f"goal-{kind}-{envelope['id']}{suffix}.json"] = envelope
+            if self.pending and self.pending['id'] == context['goalId']:
+                self.pending = None
+            return {'accepted': True}
+        return self.request(command, expected_revision, context)
+
+    def wait_for(self, key):
+        return self.replies[key]
+
+    def test_idle_pipe_host_registers_and_disconnects_without_a_model_request(self):
+        report = {}
+        with patch.object(agent, 'pipe_exchange', wraps=self.pipe_request) as exchange, \
+                patch.object(agent, 'chat', side_effect=AssertionError('idle host called the model')):
+            agent.host(self.args, report, idle_polls=1)
+        self.assertEqual([call.args[0] for call in exchange.call_args_list],
+                         ['host-heartbeat', 'host-poll', 'host-disconnect'])
+        self.assertEqual(report['goals'], [])
 
     def request(self, command, expected_revision=None, context=None):
         self.assertEqual(context['agentMode'], 'multiplayer_server')
@@ -933,7 +562,7 @@ class MultiplayerHostTests(unittest.TestCase):
         goal = dict(id='g1', text='向右走一秒然后停止', agentMode='multiplayer_server', stopRevision=0,
                     worldSession='world-1', actorGeneration=1, controllerToken='connection-1', hostSession='host-1')
         goal.update(overrides)
-        agent._write_json(self.mailbox / 'goal.json', goal)
+        self.pending = goal
 
     def test_multiplayer_goal_executes_with_bound_identity(self):
         replies = [
@@ -950,6 +579,16 @@ class MultiplayerHostTests(unittest.TestCase):
         self.assertEqual(report['goals'][0]['actions'][0]['status'], 'completed')
         self.assertGreater(report['goals'][0]['actions'][0]['deltaX'], 0)
         self.assertEqual(self.wait_for('goal-result-g1.json')['agentMode'], 'multiplayer_server')
+
+    def test_failed_combat_goal_reports_the_failure_instead_of_default_summary(self):
+        self.prepare_dummy()
+        with patch.object(agent, 'chat', side_effect=RuntimeError("模型连接失败")):
+            agent.host_tick(self.args, {}, set())
+        result = self.wait_for('goal-result-g1.json')
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['summary'], '模型连接失败')
+        self.assertEqual([command for command, _ in self.sent if command != 'status'], ['/tpa stop'])
+        self.assertTrue(all(context.get('goalId') == 'g1' for command, context in self.sent if command == 'status'))
 
     def test_stale_controller_generation_host_and_world_do_not_call_model(self):
         for change in ({'controllerToken': 'old'}, {'actorGeneration': 0}, {'hostSession': 'old'},
@@ -1177,53 +816,6 @@ class MultiplayerHostTests(unittest.TestCase):
         self.assertIsNone(agent.mode_usage_error(args))
         args.goal = 'bypass controller'
         self.assertIsNotNone(agent.mode_usage_error(args))
-
-
-class HostOwnershipTests(unittest.TestCase):
-    wait_for = HostTests.wait_for
-    setUp = HostTests.setUp
-    post = HostTests.post
-
-    def test_leftover_with_a_future_timestamp_is_still_discarded_before_ready(self):
-        self.post('old')
-        future = time.time() + 30
-        os.utime(self.mailbox / 'goal.json', (future, future))
-        with patch.object(agent, 'chat', side_effect=AssertionError('leftover replayed')):
-            agent.host(self.args, {}, idle_polls=1)
-        self.assertEqual(self.wait_for('goal-ack-old-stale.json')['status'], 'stale')
-
-    def test_second_host_cannot_overwrite_the_heartbeat(self):
-        def tick(*args):
-            heartbeat = (self.mailbox / 'host-ready.json').read_bytes()
-            with self.assertRaisesRegex(RuntimeError, 'already owns'):
-                agent.host(self.args, {}, idle_polls=1)
-            self.assertEqual((self.mailbox / 'host-ready.json').read_bytes(), heartbeat)
-            return False
-        with patch.object(agent, 'host_tick', side_effect=tick):
-            agent.host(self.args, {}, idle_polls=1)
-
-    def test_late_model_request_keeps_the_single_slot_until_it_finishes(self):
-        entered, release, done = threading.Event(), threading.Event(), threading.Event()
-        slot = threading.BoundedSemaphore(1)
-        class Control:
-            agent_mode = 'multiplayer_server'
-            def observe(self):
-                if entered.is_set():
-                    raise agent.TaskInterrupted('new goal')
-        def chat(*args):
-            entered.set()
-            release.wait(2)
-            done.set()
-            return {}
-        try:
-            with patch.object(agent, 'MODEL_REQUEST_SLOT', slot), patch.object(agent, 'chat', side_effect=chat):
-                with self.assertRaises(agent.TaskInterrupted):
-                    agent.chat_interruptibly([], Control())
-                self.assertFalse(slot.acquire(blocking=False))
-                release.set()
-                self.assertTrue(done.wait(1))
-        finally:
-            release.set()
 
 
 if __name__ == '__main__':

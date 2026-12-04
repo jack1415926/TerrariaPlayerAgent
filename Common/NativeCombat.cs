@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Microsoft.Xna.Framework;
 using Mono.Cecil.Cil;
@@ -6,6 +7,7 @@ using MonoMod.Cil;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
@@ -31,6 +33,7 @@ public sealed class NativeCombat : ModSystem
         On_Player.ItemCheck_PlayInstruments += PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool += LethalHurt;
         On_Player.UpdateDead += UpdateDead;
+        On_Player.DropTombstone += DropTombstone;
     }
 
     public override void Unload()
@@ -46,6 +49,7 @@ public sealed class NativeCombat : ModSystem
         On_Player.ItemCheck_PlayInstruments -= PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool -= LethalHurt;
         On_Player.UpdateDead -= UpdateDead;
+        On_Player.DropTombstone -= DropTombstone;
     }
 
     // A client mirror and a slot claimed by a real connection must never simulate damage.
@@ -71,6 +75,24 @@ public sealed class NativeCombat : ModSystem
         player.Spawn(PlayerSpawnContext.ReviveFromDeath);
         if (system.ActorGeneration == generation) system.RecordActorRespawn();
     }
+
+    private void DropTombstone(On_Player.orig_DropTombstone orig, Player player,
+        long coins, NetworkText deathText, int hitDirection)
+    {
+        if (Main.netMode != NetmodeID.Server || !IsAuthoritativeActor(player))
+        {
+            orig(player, coins, deathText, hitDirection);
+            return;
+        }
+        int before = Main.projectile.Count(IsActiveGrave);
+        orig(player, coins, deathText, hitDirection);
+        int after = Main.projectile.Count(IsActiveGrave);
+        Mod.Logger.Info($"[TPA-Death] tick={Main.GameUpdateCount}, slot={player.whoAmI}, " +
+            $"position={player.position}, newTombstoneProjectiles={after - before}");
+    }
+
+    private static bool IsActiveGrave(Projectile projectile) =>
+        projectile.active && ProjectileID.Sets.IsAGravestone[projectile.type];
 
     private enum OwnerRule { Supported, Melee, ServerSwing, Ranged, Any }
 

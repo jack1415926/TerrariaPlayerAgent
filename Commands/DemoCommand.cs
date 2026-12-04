@@ -10,21 +10,13 @@ namespace TerrariaPlayerAgent.Commands;
 
 public sealed class DemoCommand : ModCommand
 {
-    internal int ExecutionCount { get; private set; }
-    internal string LastAction { get; private set; } = "";
-    internal string LastCaller { get; private set; } = "";
-    internal bool LastAccepted { get; private set; }
     public override string Command => "tpa";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/tpa spawn | left/right [seconds] | goto pixelX [seconds] | home [seconds] | range tiles/off | jump [left/right [seconds]] | down [seconds] | attack left/right [seconds] | select slot | mine tileX tileY [seconds] | goal text | stop | status | remove | equip wood/iron/pick | enemy slime/zombie/eye | clear-enemies";
+    public override string Usage => "/tpa spawn | left/right [seconds] | goto pixelX [seconds] | home [seconds] | range tiles/off | jump [left/right [seconds]] | down [seconds] | attack left/right [seconds] | select slot | mine tileX tileY [seconds] | stop | status | remove | equip wood/iron/pick | enemy slime/zombie/eye | clear-enemies";
     public override string Description => "Control the independent player demo (single-player only).";
 
     public override void Action(CommandCaller caller, string input, string[] args)
     {
-        ExecutionCount++;
-        LastAccepted = true;
-        LastAction = args.Length > 0 ? args[0] : "";
-        LastCaller = caller.GetType().Name;
         if (Main.netMode != NetmodeID.SinglePlayer)
         {
             Reject(caller, "TPA demo currently supports single-player only.");
@@ -32,7 +24,6 @@ public sealed class DemoCommand : ModCommand
         }
         if (args.Length == 0)
         {
-            LastAccepted = false;
             caller.Reply(Usage);
             return;
         }
@@ -40,17 +31,7 @@ public sealed class DemoCommand : ModCommand
         string action = args[0].ToLowerInvariant();
         if (action == "goal")
         {
-            // Goal text keeps its spaces, so it comes from the raw input instead of args.
-            string text = input.Trim();
-            if (text.StartsWith('/')) text = text[1..];
-            int firstSpace = text.IndexOf(' ');
-            int secondSpace = firstSpace < 0 ? -1 : text.IndexOf(' ', firstSpace + 1);
-            text = secondSpace < 0 ? "" : text[(secondSpace + 1)..].Trim();
-            if (text.Length == 0 || text.Length > 500)
-                Reject(caller, "Use /tpa goal <text>, 1-500 characters.");
-            else if (!ModContent.GetInstance<LocalTestBridge>().QueueGoal(text, out string queued))
-                Reject(caller, queued);
-            else caller.Reply(queued);
+            Reject(caller, "Agent goals are available in Host & Play through /tpamp goal.");
             return;
         }
         bool movement = action is "left" or "right";
@@ -65,7 +46,7 @@ public sealed class DemoCommand : ModCommand
         var system = ModContent.GetInstance<DemoPlayerSystem>();
         if (fixture)
         {
-            if (!ModContent.GetInstance<LocalTestBridge>().Enabled)
+            if (!Program.LaunchParameters.ContainsKey("-tpatest"))
             {
                 Reject(caller, "Test equipment and enemies require -tpatest (scripts/play.ps1).");
                 return;
@@ -82,7 +63,6 @@ public sealed class DemoCommand : ModCommand
         else if (action == "spawn")
         {
             caller.Reply(system.Spawn(caller.Player));
-            LastAccepted = system.Actor != null;
         }
         else if (action == "status")
             caller.Reply(system.Status(caller.Player));
@@ -129,13 +109,11 @@ public sealed class DemoCommand : ModCommand
         }
         else if (action == "remove")
         {
-            ModContent.GetInstance<LocalTestBridge>().CancelPendingGoal();
             system.Remove();
             caller.Reply("Demo removed.");
         }
         else if (action == "stop")
         {
-            ModContent.GetInstance<LocalTestBridge>().CancelPendingGoal();
             system.RequestStop();
             caller.Reply("Demo input stopped (gravity and inertia still apply).");
         }
@@ -185,9 +163,5 @@ public sealed class DemoCommand : ModCommand
             Reject(caller, Usage);
     }
 
-    private void Reject(CommandCaller caller, string message)
-    {
-        LastAccepted = false;
-        caller.Reply(message, Color.Orange);
-    }
+    private static void Reject(CommandCaller caller, string message) => caller.Reply(message, Color.Orange);
 }

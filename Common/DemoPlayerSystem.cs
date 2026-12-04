@@ -141,6 +141,14 @@ public sealed class DemoPlayerSystem : ModSystem
     internal bool NavigationActive => navigation.Active;
     internal bool NavigationFailed => navigation.Failed;
 
+    internal bool ExtendMoveTo(float x, int ticks)
+    {
+        if (Actor == null || !navigation.Active || navigation.Validate(Actor, x) != null) return false;
+        navigation.Extend(x);
+        moveTicks = Math.Max(moveTicks, ticks);
+        return true;
+    }
+
     internal bool MoveTo(float? x, int ticks, out string message)
     {
         message = "No living AI, or home requires an activity range first.";

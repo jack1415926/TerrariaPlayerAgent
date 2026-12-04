@@ -8,37 +8,29 @@ namespace TerrariaPlayerAgent.Common;
 // Server-side movement and short defensive reactions while following the controller.
 internal sealed class MultiplayerCompanion
 {
-    internal enum Command { Follow, Wait, Return }
-
     private const float FollowDistance = 48f;
     private const float MaxDistance = 480f;
     private const float MaxHeightDifference = 112f;
-    private Command command;
+    private MultiplayerLocalGoal command;
     private string? controllerToken;
     private long stopRevision;
     private int generation;
     private float? waypoint;
     private ulong nextDefenseTick;
+    internal string DefenseDecision { get; private set; } = "inactive";
 
     internal bool Active => controllerToken != null;
-    internal string Status => !Active ? "待命" : command == Command.Return ? "正在返回" : "跟随中";
+    internal string Status => !Active ? "待命" : command == MultiplayerLocalGoal.Return ? "正在返回" : "跟随中";
 
-    internal static Command? Parse(string text) => text.TrimEnd('。', '！', '!').TrimEnd() switch
-    {
-        "跟随" or "跟随我" or "跟我走" or "继续跟随" => Command.Follow,
-        "等候" or "等一下" or "原地等候" or "原地等我" => Command.Wait,
-        "回来" or "回来我身边" or "回到我身边" => Command.Return,
-        _ => null
-    };
-
-    internal string Start(Command requested, DemoPlayerSystem demo, string token)
+    internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token)
     {
         command = requested;
-        if (requested == Command.Wait) return "[TPA] 已停止行动，原地等候。";
+        if (requested == MultiplayerLocalGoal.Wait)
+            return "[TPA] 已停止行动，原地等候。";
         controllerToken = token;
         generation = demo.ActorGeneration;
         stopRevision = demo.StopRevision;
-        return requested == Command.Return ? "[TPA] 正在回到你身边。" : "[TPA] 开始跟随你。";
+        return requested == MultiplayerLocalGoal.Return ? "[TPA] 正在回到你身边。" : "[TPA] 开始跟随你。";
     }
 
     internal void Clear()
@@ -46,6 +38,7 @@ internal sealed class MultiplayerCompanion
         controllerToken = null;
         waypoint = null;
         nextDefenseTick = 0;
+        DefenseDecision = "inactive";
     }
 
     internal void Update(DemoPlayerSystem demo, MultiplayerProbe probe)
@@ -61,7 +54,7 @@ internal sealed class MultiplayerCompanion
 
         Player owner = Main.player[probe.ControllerSlot];
         Vector2 offset = owner.Bottom - actor.Bottom;
-        bool returning = command == Command.Return;
+        bool returning = command == MultiplayerLocalGoal.Return;
         if (owner.dead || offset.LengthSquared() > MaxDistance * MaxDistance ||
             Math.Abs(offset.Y) > MaxHeightDifference)
         {
@@ -69,10 +62,20 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
-        if (!returning && actor.itemAnimation == 0 && Main.GameUpdateCount >= nextDefenseTick &&
-            offset.LengthSquared() <= 144f * 144f &&
-            DefenseSlot(actor) is int slot && FindThreat(actor, actor.inventory[slot].type) is { } threat &&
-            (slot == actor.selectedItem || demo.SelectItem(slot)))
+        NPC? threat = null;
+        int slot = -1;
+        if (returning) DefenseDecision = "returning";
+        else if (actor.itemAnimation > 0) DefenseDecision = "item_animation";
+        else if (Main.GameUpdateCount < nextDefenseTick) DefenseDecision = "cooldown";
+        else if (offset.LengthSquared() > 144f * 144f) DefenseDecision = "controller_too_far";
+        else if (DefenseSlot(actor) is not int supportedSlot) DefenseDecision = "no_weapon";
+        else
+        {
+            slot = supportedSlot;
+            threat = FindThreat(actor, actor.inventory[slot].type);
+            DefenseDecision = threat != null ? "target_found" : "no_eligible_threat";
+        }
+        if (threat != null && (slot == actor.selectedItem || demo.SelectItem(slot)))
         {
             // One native use press. Re-evaluate the threat before each subsequent press.
             int attackDirection = threat.Center.X < actor.Center.X ? -1 : 1;
@@ -108,7 +111,12 @@ internal sealed class MultiplayerCompanion
             // Keep a useful step until it ends. Replace it if the player has turned back
             // or the old endpoint would carry the AI past the new stopping point.
             float oldStep = (currentTarget - actor.position.X) * direction;
-            if (oldStep >= -GroundNavigation.Tolerance && oldStep <= step + 16f) return;
+            if (oldStep >= -GroundNavigation.Tolerance && oldStep <= step + 16f)
+            {
+                // A moving controller should not make the AI stop at an endpoint that has fallen behind.
+                if (step - oldStep >= 24f && demo.ExtendMoveTo(targetX, 90)) waypoint = targetX;
+                return;
+            }
         }
         if (waypoint.HasValue && demo.NavigationFailed)
         {

@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.Chat;
@@ -29,13 +30,25 @@ public sealed class MultiplayerProbe : ModSystem
     private int mirrorItemSlot = -1;
     private HeldItemWire mirrorHeld;
     private bool hasMirrorHeld;
+    private int mirrorController = -1, mirrorMaxLife, mirrorRespawnTicks;
+    private bool mirrorTestControls;
     private readonly DisplaySync display = new();
     private uint stateSequence;
     private Vector2 lastSentPosition;
     private bool hasSentPosition;
     private int combatDiagnosticTicks;
+    private int displayDiagnosticTicks, mirrorServerAnimation;
+    private long mirrorServerTick;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static double Now => Environment.TickCount64 / 1000.0;
+    private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
+    internal bool HasActor => mirror != null;
+    internal bool CanControlActor => mirror != null && mirrorController == Main.myPlayer;
+    internal bool PanelTestControls => CanControlActor && mirrorTestControls;
+    internal int PanelLife => mirror?.statLife ?? 0;
+    internal int PanelMaxLife => mirrorMaxLife;
+    internal int PanelRespawnTicks => mirrorRespawnTicks;
+    internal int PanelTeam => mirror?.team ?? 0;
 
     public override void Load()
     {
@@ -150,6 +163,40 @@ public sealed class MultiplayerProbe : ModSystem
                 Demo.Remove(); controller = -1; reply = "Probe removed.";
             }
             else if (Demo.Actor == null) reply = "Use /tpamp spawn first.";
+            else if (action is "test_health" or "test_death" or "test_respawn")
+            {
+                Player actor = Demo.Actor;
+                if (!TestControlsEnabled)
+                    reply = "[TPA] 测试操作未启用。";
+                else if (!ControllerValid || controller != sender || !NativeCombat.IsAuthoritativeActor(actor))
+                    reply = "[TPA] 只有当前 AI 的生成者可以执行测试操作。";
+                else if (action == "test_respawn" && actor.dead)
+                {
+                    ModContent.GetInstance<MultiplayerAgentBridge>().StopGoal();
+                    actor.respawnTimer = 0;
+                    reply = "[TPA] 已请求 AI 立即重生。";
+                }
+                else if (action == "test_death" && !actor.dead)
+                {
+                    int damage = Math.Max(1, actor.statLife);
+                    actor.Hurt(new Player.HurtInfo
+                    {
+                        DamageSource = PlayerDeathReason.ByCustomReason(NetworkText.FromLiteral($"{actor.name} 在死亡测试中倒下了。")),
+                        SourceDamage = damage,
+                        Damage = damage,
+                        HitDirection = -actor.direction,
+                        CooldownCounter = -1
+                    });
+                    reply = actor.dead ? "[TPA] 已触发 AI 测试死亡。" : "[TPA] 游戏规则阻止了这次测试死亡。";
+                }
+                else if (action == "test_health" && !actor.dead && value >= 1 && value <= actor.statLifeMax2)
+                {
+                    actor.statLife = value;
+                    actor.lifeRegenTime = actor.lifeRegenCount = 0;
+                    reply = $"[TPA] AI 血量已设为 {value}/{actor.statLifeMax2}。";
+                }
+                else reply = "[TPA] 当前 AI 状态或设定血量无效。";
+            }
             else if (action == "combat")
             {
                 combatDiagnosticTicks = 1200;
@@ -229,6 +276,9 @@ public sealed class MultiplayerProbe : ModSystem
             byte flags = reader.ReadByte();
             HeldItemWire held = HeldItemWire.Read(reader);
             int itemAnimation = reader.ReadInt32(), itemAnimationMax = reader.ReadInt32();
+            int controllerSlot = reader.ReadInt16();
+            int maxLife = reader.ReadInt32(), respawnTicks = reader.ReadInt32();
+            bool testControls = reader.ReadBoolean();
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
             if (mirrorSlot != slot) ClearMirror();
             if (mirror == null)
@@ -251,6 +301,12 @@ public sealed class MultiplayerProbe : ModSystem
             if (result != SnapshotResult.Accepted) return;
             mirror.direction = direction; mirror.team = team;
             mirror.statLife = life; mirror.dead = life <= 0;
+            mirrorController = controllerSlot;
+            mirrorMaxLife = maxLife;
+            mirrorRespawnTicks = respawnTicks;
+            mirrorTestControls = testControls;
+            mirrorServerAnimation = itemAnimation;
+            mirrorServerTick = serverTick;
             ApplyHeldItem(held);
             // Feed the native remote-player animation without setting use input or running another update.
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
@@ -281,6 +337,12 @@ public sealed class MultiplayerProbe : ModSystem
             return;
         }
         ApplyDisplay();
+        if (Main.netMode == NetmodeID.MultiplayerClient && displayDiagnosticTicks > 0 &&
+            --displayDiagnosticTicks % 30 == 0 && mirror is { } player)
+            Mod.Logger.Info($"[TPA-Display] serverTick={mirrorServerTick}, serverAnimation={mirrorServerAnimation}, " +
+                $"clientAnimation={player.itemAnimation}/{player.itemAnimationMax}, item={player.HeldItem.type}, " +
+                $"rotation={player.itemRotation:F2}, itemPosition={player.itemLocation}, bodyFrameY={player.bodyFrame.Y}, " +
+                $"life={player.statLife}, dead={player.dead}, position={player.position}, velocity={player.velocity}");
     }
 
     public override void PostUpdateNPCs()
@@ -293,9 +355,12 @@ public sealed class MultiplayerProbe : ModSystem
                 Vector2.DistanceSquared(n.Center, actor.Center) < 800 * 800).Take(8)
             .Select(n => $"npc={n.whoAmI}/type={n.type},target={n.target},distance={Vector2.Distance(n.Center, actor.Center):F0}," +
                 $"touching={n.Hitbox.Intersects(actor.Hitbox)},noAggro={actor.npcTypeNoAggro[n.type]}"));
-        Mod.Logger.Info($"[TPA-Combat] slot={actor.whoAmI},active={actor.active},dead={actor.dead},ghost={actor.ghost}," +
+        var bridge = ModContent.GetInstance<MultiplayerAgentBridge>();
+        Vector2 offset = ControllerValid ? Main.player[controller].Bottom - actor.Bottom : Vector2.Zero;
+        Mod.Logger.Info($"[TPA-Combat] tick={Main.GameUpdateCount},slot={actor.whoAmI},active={actor.active},dead={actor.dead},ghost={actor.ghost}," +
             $"life={actor.statLife},immune={actor.immune}/{actor.immuneTime},god={actor.creativeGodMode},aggro={actor.aggro}," +
-            $"position={actor.position}; {enemies}");
+            $"position={actor.position},velocity={actor.velocity},controllerOffset={offset},animation={actor.itemAnimation}," +
+            $"companion={bridge.CompanionStatus},defense={bridge.CompanionDefense}; {enemies}");
     }
 
     // Called after native player updates, before drawing: the mirror is positioned for this frame.
@@ -318,6 +383,7 @@ public sealed class MultiplayerProbe : ModSystem
 
     internal void PrintDiagnostics(CommandCaller caller)
     {
+        StartDisplayDiagnostics();
         caller.Reply($"[MP] snapshots={display.ReceivedCount} dup={display.DuplicateCount} " +
             $"late={display.OutOfOrderCount} extrap={display.ExtrapolatedFrames} stale={display.StaleFrames} " +
             $"teleport={display.TeleportCount} correction_last={display.LastCorrection:F1} max={display.MaxCorrection:F1}");
@@ -326,6 +392,8 @@ public sealed class MultiplayerProbe : ModSystem
             caller.Reply($"[MP] seq={recent[i].Sequence} tick={recent[i].ServerTick} " +
                 $"offset={recent[i].Offset:F1} t={recent[i].Time:F2}");
     }
+
+    internal void StartDisplayDiagnostics() => displayDiagnosticTicks = 1200;
 
     private void SendState()
     {
@@ -349,6 +417,10 @@ public sealed class MultiplayerProbe : ModSystem
             new HeldItemWire(actor.selectedItem, held.type, held.prefix, held.stack).Write(packet);
             packet.Write(actor.itemAnimation);
             packet.Write(actor.itemAnimationMax);
+            packet.Write((short)ControllerSlot);
+            packet.Write(actor.statLifeMax2);
+            packet.Write(actor.dead ? actor.respawnTimer : 0);
+            packet.Write(TestControlsEnabled);
         }
         else hasSentPosition = false;
         packet.Send();
@@ -391,6 +463,11 @@ public sealed class MultiplayerProbe : ModSystem
         mirror = previous = null; mirrorSlot = -1;
         mirrorItemSlot = -1;
         hasMirrorHeld = false;
+        mirrorController = -1;
+        mirrorMaxLife = mirrorRespawnTicks = 0;
+        mirrorTestControls = false;
+        displayDiagnosticTicks = mirrorServerAnimation = 0;
+        mirrorServerTick = 0;
     }
 
     public override void OnWorldUnload()

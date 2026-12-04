@@ -1,13 +1,13 @@
 # 当前技术设计与实现
 
-更新于 2026-11-27。本文描述当前职责，验收见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-04。本文描述当前职责，验收见 [集中清单](acceptance-checklist.md)。
 
 C# 服务器持有 AI 与游戏事实。Python 读取结构化观察，调用 DeepSeek 选择短动作，C# 按目标身份校验后执行。战斗任务绑定目标 NPC 和武器，固定傀儡命中后停手，蓝史莱姆任务另需退避到位。客户端处理显示与反馈。
 
 ```mermaid
 flowchart LR
     U[真人客户端] -->|目标命令| B[C# 服务器桥]
-    B <-->|JSON 邮箱| P[Python 手写任务循环]
+    B <-->|Windows 命名管道| P[Python 手写任务循环]
     P <-->|HTTPS| L[模型 API]
     B -->|校验后施加输入| A[服务器 AI Player]
     A <--> G[原生物理与伤害]
@@ -15,13 +15,13 @@ flowchart LR
     B -->|接单与结果反馈| U
 ```
 
-`MultiplayerAgentBridge` 负责多人目标邮箱、身份校验、动作白名单及结果过滤；`MultiplayerProbe` 负责真人控制归属、连接对象校验和网络回显；`MultiplayerGoalAcceptance` 仅在显式开发模式下自动驱动替换／停止验收，不参与普通游戏决策。Python 仍复用同一个手写 loop，以模式选择观察、提示词和工具白名单；OS 文件锁保证单邮箱单宿主，单个在途模型请求避免快速替换时积累线程。详见 [多人探针](multiplayer-probe.md)。
+`MultiplayerAgentBridge` 负责多人目标和宿主租约、身份校验、动作白名单及结果过滤；`MultiplayerProbe` 负责真人控制归属、连接对象校验和网络回显；`MultiplayerGoalAcceptance` 仅在显式开发模式下自动驱动替换／停止验收，不参与普通游戏决策。Python 仍复用同一个手写 loop，以模式选择观察、提示词和工具白名单；服务器租约保证单一当前宿主，单个在途模型请求避免快速替换时积累线程。详见 [多人探针](multiplayer-probe.md)。
 
 ## 多人角色与显示
 
 `Commands/MultiplayerProbeCommand.cs` 提供独立 `/tpamp` 命令，经 Mod.HandlePacket 转交 `Common/MultiplayerProbe.cs`。服务器执行生成、限时移动、队伍和清理，每 6 tick 向客户端发送位置／速度／方向／队伍／生命、当前持有物和物品动画；客户端创建显示镜像。服务器对虚拟槽位跳过无连接清理分支，不暂时切换 active；发往该空连接槽位的原生聊天消息被过滤。IL 分支按运行时 ILLabel 处理，模式变化则拒绝加载，需检查新 tML 版本。
 
-当前一名真人场景已通过基础角色、平滑、清理、接触受伤／死亡／重生及中文短目标；AI不是实际网络客户端。第二真人、存活服务器断线和占槽冲突仍待验证。`/tpa` 命令入口仍限单人；JSON 邮箱按模式分工，并非全部只支持单人。命令与证据见 [多人探针](multiplayer-probe.md)。
+当前一名真人场景已通过基础角色、平滑、清理、接触受伤／死亡／重生及中文短目标；AI不是实际网络客户端。第二真人、存活服务器断线和占槽冲突仍待验证。`/tpa` 是单人手动入口，外部宿主通过 Windows 命名管道控制多人服务器。命令与证据见 [多人探针](multiplayer-probe.md)。
 
 ## 基座与职责
 
@@ -34,8 +34,8 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | Common/LocalTerrain.cs | 局部碰撞探测和17×11格观察 |
 | Common/NativeMining.cs | 单人原生镐与多人受控斧头，原生范围／保护条件、固定工具目标、结果及取消 |
 | Common/WoodCollection.cs、WoodCollectionPolicy.cs | 多人局部木材任务、有限重试、原生掉落归因和实际拾取增量 |
-| Commands/DemoCommand.cs | /tpa参数、单人限制、明确接受或拒绝；操作真人与受控AI分离；`/tpa goal`把目标文本交给宿主邮箱；stop／remove清掉待发目标 |
-| Common/LocalTestBridge.cs | -tpatest下的文件请求、停止优先通道、版本检查与状态；`/tpa goal`先RequestStop抢占、按入队时的stopRevision／worldSession发布goal（新目标覆盖待发目标），按id过滤过期结果，并用host-ready心跳判断宿主是否在线；复用命令层，不开网络端口 |
+| Commands/DemoCommand.cs | /tpa参数、单人限制、明确接受或拒绝；操作真人与受控AI分离；stop／remove清除主动输入 |
+| Common/WindowsAgentPipe.cs | 多人 Python 宿主通过同用户 Windows 命名管道收发请求；服务端在游戏线程处理命令。单人手动命令由 `DemoCommand` 处理 |
 | Common/MultiplayerProbe.cs、DisplaySync.cs | 真人 Player／Socket 控制归属，服务器命令／反馈包、客户端镜像、有界平滑和持有物显示；不复制怪物选敌逻辑 |
 | Common/NativeCombat.cs、MultiplayerAttackPolicy.cs、CombatHitProbe.cs | 服务器权威 AI 的铜短剑原生刺击 projectile 与 Iron Broadsword 直接近战适配；手动 `/tpamp attack` 的身份／物品／时长校验；服务端记录原生 projectile／item 命中，不伪造伤害 |
 | Common/StartingInventory.cs、StartingKit.cs、HeldItemWire.cs | 服务器按经典三件初始化一次，失败不发布 AI；客户端镜像选中物与原生物品动画状态 |
@@ -43,7 +43,7 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | Common/MultiplayerAgentBridge.cs | 多人目标身份、固定靶绑定、动作校验、原生命中停手和结果优先回送 |
 | Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 有界开发验收：真实接单后替换、移动开始后停止、观察60tick；不参与普通决策 |
 | Common/WorldSession.cs | 世界会话标识；进世界生成、退出清空，恢复对账据此拒绝跨世界恢复 |
-| Common/NativeChatInput.cs、EnterDiagnostics.cs | 开发输入诊断及固定聊天探针，不是任意文本输入工具 |
+| Common/MultiplayerControlPanel.cs | 局内控制面板，沿用游戏联机包。设血、测试死亡和立即重生受服务端测试开关与生成者身份限制 |
 | agent/run.py、agent/prompts/ | 模型工具白名单、顺序等待、实际结果判定、取消、有限预算、报告与能力／目标提示；常驻宿主的心跳线程与目标身份绑定 |
 | scripts/ | 构建、独立启动、请求入口和相关检查；不负责给已加载程序集热更新 |
 

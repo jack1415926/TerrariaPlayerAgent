@@ -1,6 +1,6 @@
 # 测试与回归入口
 
-包版本 0.1.1，文档更新于 2026-11-27。当前多人测试与历史单人入口分列，结果见 [集中清单](acceptance-checklist.md)。
+包版本 0.1.1，文档更新于 2026-12-04。当前多人测试与历史单人入口分列，结果见 [集中清单](acceptance-checklist.md)。
 
 ## 真实 DeepSeek Demo 回归
 
@@ -48,6 +48,10 @@
 
 以 [Agent 运行说明](agent-setup.md) 启动宿主。自动脚本需要两个目标额度，运行时保持场景输入空闲。
 
+### 命名管道首轮联机验证
+
+两端加载同一构建。进入 Host & Play 后生成 AI，运行 `./scripts/run-agent.ps1 -Probe`，检查 `netMode=2`、世界会话与 AI 槽位。启动 `./scripts/run-agent.ps1 -HostMode` 后，先用一条木材目标验证心跳与服务器本地控制，并在动作中停止。模型可用时，再跑上方替换／停止脚本，验证模型动作确实经管道下发。
+
 ## V1.0 资源成长验收计划
 
 本轮仅准备方案。完整验收使用独立的新 Host & Play 世界、一名真人和一个 AI，保持原生伤害、刷怪和物品规则，关闭测试物资发放。启动显式多人 Agent 模式和常驻宿主。
@@ -65,14 +69,21 @@ $env:TPA_TEST_MAILBOX = "$PWD\.local\test-mailbox"
 python -B -m unittest discover -s agent -p test_run.py -v
 ```
 
-本批仓库内 78 项 Python 检查通过，新增换装、指定武器命中、目标被击倒后仍可退避的受控流程。本机历史额外验证留在被忽略的 `.local/research`，涉及实际程序集和本机环境。
+单人文件桥退役后，主套件包含 55 项 Python 检查，覆盖多人目标、换装、指定命中和退避。Windows 命名管道另跑跨进程测试。本机历史额外验证留在被忽略的 `.local/research`，涉及实际程序集和本机环境。
 
 C# 自检同样可脱离游戏和 API 运行。
 
 ```powershell
 dotnet run --project tools/InventorySync.SelfCheck -c Release   # 37项：HeldItemWire布局、三件清单与失败处理
 dotnet run --project tools/DisplaySync.SelfCheck -c Release    # 110项：显示同步回归
-dotnet run --project tools/Combat.SelfCheck -c Release         # 78项：攻击、身份、生命周期、木材和邮箱领取
+dotnet run --project tools/Combat.SelfCheck -c Release         # 攻击、身份、生命周期、木材和宿主租约
+```
+
+Windows 跨进程回归直接使用同一套管道收发代码。先构建 Combat 自检，再运行：
+
+```powershell
+$env:TPA_PIPE_SMOKE_DLL = "$PWD\tools\Combat.SelfCheck\bin\Release\net8.0\Combat.SelfCheck.dll"
+python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ```
 
 InventorySync使用`tools/InventorySync.SelfCheck/TerrariaShim.cs`的本地最小`Item`／`Player`／`PlayerLoader`替身，因此只验证清单、槽位放置和调用点，不验证真实发放、客户端绘制或重生保留；其中单一调用点检查会从构建目录向上找到仓库根并读取`Common/DemoPlayerSystem.cs`，需在仓库内运行。
@@ -82,6 +93,8 @@ CombatSelfCheck验证`MultiplayerAttackPolicy`的命令解析／身份与物品�
 本机实际程序集回放另覆盖两种武器左右命中、铁阔剑同靶重击、Buff 到期、物品预约与部分堆叠，以及傀儡目标绑定、误用武器拒绝和终态反馈顺序。仓库内自检主要覆盖协议、策略与源码契约。
 
 ## 单人历史 smoke 入口
+
+> 以下单人邮箱、PowerShell 脚本和桌面输入诊断是历史记录。相应入口已于 2026-12-04 退役；当前单人可在游戏聊天内手动使用 `/tpa`。
 
 继续使用现有独立测试角色和普通小世界。只有C#程序集修改才需要构建并加载新版；tmod占用时按debugging.md处理重载或关闭旧实例。文档、提示词和外部Agent修改复用运行中的游戏。需要构建／启动时使用：
 

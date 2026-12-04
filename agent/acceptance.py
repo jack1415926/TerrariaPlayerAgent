@@ -13,8 +13,10 @@ def main():
         raise RuntimeError('Finish or stop the current goal before starting acceptance.')
     context = agent.multiplayer_identity(state)
     result = agent.mode_request('multiplayer_server', 'test-goals', state['stopRevision'], context)
+    if not result.get('accepted'):
+        raise RuntimeError(result.get('reply', 'Server rejected the acceptance request.'))
     identity = uuid.UUID(result['testId']).hex
-    report = agent.MAILBOX / f'acceptance-{identity}.json'
+    report = agent.BRIDGE_DIR / f'acceptance-{identity}.json'
     print('Acceptance started: ' + identity, flush=True)
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:

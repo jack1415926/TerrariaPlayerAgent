@@ -44,6 +44,8 @@ internal sealed class GroundNavigation
         reason = "";
     }
 
+    internal void Extend(float x) => targetX = x;
+
     internal void Finish(string outcome, string detail = "")
     {
         Active = false;

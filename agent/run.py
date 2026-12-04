@@ -1,5 +1,6 @@
-"""Small external Agent using the existing development JSON bridge."""
+"""Small external Agent using the multiplayer Windows pipe."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -13,7 +14,7 @@ from urllib import error, request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-MAILBOX = ROOT / ".local/tModLoader/TPA"
+BRIDGE_DIR = ROOT / ".local/tModLoader/TPA"
 REPORT_DIR = ROOT / ".local/test-results"
 COMMAND = re.compile(
     r"(?:status|/tpa (?:spawn|status|stop|jump|clear-enemies)|"
@@ -180,37 +181,53 @@ def _active(actor):
 
 
 def game_request(command, expected_revision=None, context=None):
-    directory = MAILBOX
-    if not directory.is_dir():
-        raise RuntimeError("Start scripts/play.ps1 and enter the test world first.")
-    multiplayer = (context or {}).get("agentMode") == "multiplayer_server"
-    channel = "request-mp" if multiplayer else "stop" if command == "/tpa stop" else "request-single"
+    if (context or {}).get("agentMode") != "multiplayer_server":
+        raise RuntimeError("The single-player Agent bridge has been retired; use Host & Play.")
+    return pipe_exchange(command, expected_revision, context)
+
+
+def checked_reply(result, identity):
+    if result.get("id") != identity:
+        raise RuntimeError("Invalid bridge response id.")
+    if result.get("notExecuted"):
+        raise Unreachable(result["error"], executed=False)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error", "Invalid bridge response."))
+    if result.get("interrupted"):
+        raise TaskInterrupted(result["reply"], observation(result))
+    return result
+
+
+def multiplayer_pipe():
+    name = hashlib.sha256(str(BRIDGE_DIR.resolve()).upper().encode("utf-8")).hexdigest()[:24]
+    return rf"\\.\pipe\tpa-mp-v1-{name}"
+
+
+def pipe_exchange(command, expected_revision=None, context=None):
+    if os.name != "nt":
+        raise RuntimeError("Multiplayer Agent transport requires Windows.")
+    from multiprocessing.connection import Client
+
     identity = str(uuid.uuid4())
-    pending = directory / f"{channel}-{identity}.json"
-    temporary = directory / f"{identity}.tmp"
-    response = directory / f"response-{identity}.json"
-    temporary.write_text(json.dumps({**(context or {}), "id": identity, "command": command,
-                                    "expectedStopRevision": expected_revision}), encoding="utf-8")
-    try:
-        temporary.rename(pending)
-    finally:
-        temporary.unlink(missing_ok=True)
     deadline = time.monotonic() + REQUEST_TIMEOUT
-    while time.monotonic() < deadline:
-        if response.exists():
-            result = json.loads(response.read_text(encoding="utf-8-sig"))
-            response.unlink()
-            if result.get("id") != identity or not result.get("ok"):
-                raise RuntimeError(result.get("error", "Invalid bridge response."))
-            if result.get("interrupted"):
-                raise TaskInterrupted(result["reply"], observation(result))
-            return result
-        time.sleep(0.05)
+    order = {**(context or {}), "id": identity, "command": command,
+             "agentMode": "multiplayer_server", "expectedStopRevision": expected_revision,
+             "deadlineMs": int((time.time() + REQUEST_TIMEOUT) * 1000)}
     try:
-        pending.unlink()
+        connection = Client(multiplayer_pipe(), family="AF_PIPE")
     except OSError as exc:
-        raise OutcomeUnknown("The request could not be withdrawn; its outcome is unknown.") from exc
-    raise Unreachable("The game did not answer; the request was not executed.", executed=False)
+        raise Unreachable(f"Could not connect to the multiplayer game pipe: {exc}", executed=False) from exc
+    with connection:
+        if time.monotonic() >= deadline:
+            raise Unreachable("The multiplayer request expired before sending.", executed=False)
+        try:
+            connection.send_bytes(json.dumps(order, ensure_ascii=False).encode("utf-8"))
+            if not connection.poll(max(0, deadline - time.monotonic())):
+                raise OutcomeUnknown("The multiplayer pipe timed out after sending; execution is unknown.")
+            result = json.loads(connection.recv_bytes(1024 * 1024).decode("utf-8"))
+        except (OSError, EOFError, ValueError) as exc:
+            raise OutcomeUnknown("The multiplayer pipe disconnected or returned an invalid reply; execution is unknown.") from exc
+    return checked_reply(result, identity)
 
 
 def mode_request(mode, command="status", expected_revision=None, context=None):
@@ -584,28 +601,8 @@ def chat(messages, tools=None, max_tokens=None):
     except error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").replace(key, "[REDACTED]")[:400]
         raise RuntimeError(f"API HTTP {exc.code}: {detail}") from None
-
-
-def verify_weapon_task(report):
-    evidence = {"wood": [], "iron": []}
-    seen = set()
-    for turn in report.get("turns", []):
-        for tool in turn["tools"]:
-            actor = (tool["result"].get("state") or {}).get("actor") or {}
-            events = list(actor.get("combatEvents", []))
-            for action in tool["result"].get("actions", []):
-                events.extend(action.get("item_hits", []))
-            for event in events:
-                identity = (event.get("tick"), event.get("npc"), event.get("item"))
-                if (event.get("kind") != "item-hit" or event.get("npcType") != 1 or
-                    event.get("attacker") != actor.get("slot") or
-                    event.get("tick", 0) <= report["initial_state"]["tick"] or identity in seen):
-                    continue
-                weapon = {24: "wood", 4: "iron"}.get(event.get("item"))
-                if weapon and event.get("damage", 0) > 0:
-                    seen.add(identity)
-                    evidence[weapon].append(event)
-    return {"passed": all(evidence.values()), "item_hits": evidence}
+    except error.URLError as exc:
+        raise RuntimeError(f"模型连接失败：{exc.reason}") from None
 
 
 def run(args, report, expected=None):
@@ -620,7 +617,7 @@ def run(args, report, expected=None):
         print(f"API connected: model={reply.get('model')}, reply={reply['choices'][0]['message'].get('content')}", flush=True)
         return
     mode = getattr(args, "agent_mode", "singleplayer")
-    initial = observation(mode_request(mode))
+    initial = observation(mode_request(mode, context=expected))
     if initial["gameMenu"] or initial["netMode"] != AGENT_MODES[mode] or initial["paused"]:
         raise RuntimeError("Enter a running world matching the Agent mode.")
     if mode == "multiplayer_server":
@@ -822,19 +819,17 @@ def probe_conflicts(args):
 
 
 def mode_usage_error(args):
-    if args.agent_mode == "multiplayer_server" and not (args.probe or getattr(args, "host", False)):
-        return "multiplayer_server requires --probe or --host; goals must come from the controller in-game."
-    if args.agent_mode == "multiplayer_server" and getattr(args, "host", False) and any(
-            getattr(args, key, False) for key in ("goal", "stop", "check_api")):
-        return "Multiplayer HostMode does not accept --goal, --stop or --check-api."
+    if args.agent_mode != "multiplayer_server":
+        return "The single-player Agent bridge has been retired; use Host & Play."
+    if (getattr(args, "goal", None) or getattr(args, "stop", False) or
+            (getattr(args, "goal_file", None) and Path(args.goal_file).resolve() !=
+             (ROOT / "agent/prompts/weapon-test.md").resolve())):
+        return "Submit and stop goals in-game through /tpamp goal or /tpamp stop."
+    if getattr(args, "check_api", False):
+        return "Use --check-api by itself." if getattr(args, "host", False) else None
+    if not (args.probe or getattr(args, "host", False)):
+        return "Use --probe, --host or --check-api."
     return None
-
-
-def _read_json(path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
 
 
 def _write_json(path, payload):
@@ -843,32 +838,14 @@ def _write_json(path, payload):
     temporary.replace(path)
 
 
-def poll_goal():
-    """Claim the mailbox entry before reading it, so a newer goal can occupy the original path."""
-    path = MAILBOX / "goal.json"
-    claimed = MAILBOX / f"goal-claimed-{uuid.uuid4().hex}.json"
-    try:
-        path.rename(claimed)
-    except (FileNotFoundError, PermissionError):
-        return None
-    try:
-        goal = _read_json(claimed)
-    finally:
-        claimed.unlink(missing_ok=True)
-    if not isinstance(goal, dict) or not goal.get("id") or not isinstance(goal.get("text"), str):
-        return None
-    return goal
-
-
 def goal_ack(goal, status, reason=""):
-    # One file per status: replacing a file another process has open fails on Windows.
-    _write_json(MAILBOX / f"goal-ack-{goal['id']}-{status}.json",
-                {"id": goal["id"], "status": status, "reason": reason, "agentMode": goal.get("agentMode")})
+    return pipe_exchange("goal-ack", context={"goalId": goal["id"], "hostSession": goal["hostSession"],
+                                             "status": status, "reason": reason})
 
 
 def goal_result(goal, status, summary="", turns=0):
-    _write_json(MAILBOX / f"goal-result-{goal['id']}.json",
-                {"id": goal["id"], "status": status, "summary": summary, "turns": turns, "agentMode": goal.get("agentMode")})
+    return pipe_exchange("goal-result", context={"goalId": goal["id"], "hostSession": goal["hostSession"],
+                                                "status": status, "summary": summary, "turns": turns})
 
 
 RESULT_STATUS = {"model_finished": "finished", "goal_succeeded": "succeeded", "task_unconfirmed": "unconfirmed",
@@ -877,9 +854,10 @@ RESULT_STATUS = {"model_finished": "finished", "goal_succeeded": "succeeded", "t
 
 
 def host_tick(args, report, seen):
-    """Serve at most one posted goal; returns False when the mailbox was empty."""
+    """Serve at most one posted goal; returns False when there is no pending server goal."""
     report.setdefault("goals", [])
-    goal = poll_goal()
+    mode = "multiplayer_server"
+    goal = pipe_exchange("host-poll", context={"hostSession": args.host_session}).get("goal")
     if goal is None:
         return False
     if goal["id"] in seen:
@@ -890,12 +868,11 @@ def host_tick(args, report, seen):
     if not text or len(text) > GOAL_TEXT_LIMIT:
         goal_ack(goal, "rejected", f"Goal text must be 1-{GOAL_TEXT_LIMIT} characters.")
         return True
-    mode = getattr(args, "agent_mode", "singleplayer")
     if mode == "multiplayer_server" and goal.get("agentMode") != mode:
         goal_ack(goal, "rejected", "Goal does not belong to this Agent mode.")
         return True
     try:
-        current = observation(mode_request(mode))
+        current = observation(mode_request(mode, context={"goalId": goal["id"], "hostSession": goal.get("hostSession")}))
     except INTERRUPTIONS as exc:
         goal_ack(goal, "rejected", f"The game did not answer: {exc}")
         return True
@@ -957,75 +934,60 @@ def host_tick(args, report, seen):
     except OSError as exc:
         entry["reportError"] = str(exc)
         print(f"Could not save goal report: {exc}", file=sys.stderr)
-    goal_result(goal, status, goal_report.get("summary") or goal_report.get("error", ""), entry["turns"])
+    detail = goal_report.get("summary") or goal_report.get("error", "")
+    if status == "failed" and goal_report.get("error"):
+        detail = goal_report["error"]
+    goal_result(goal, status, detail, entry["turns"])
     return True
 
 
 def host(args, report, idle_polls=None, max_goals=0):
-    # The OS releases the lock on crash; no stale lock-file removal or PID guessing is needed.
-    with (MAILBOX / "host.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-            lock.seek(0, 2)
-            if lock.tell() == 0:
-                lock.write(b"0")
-                lock.flush()
-            lock.seek(0)
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as exc:
-                raise RuntimeError("Another Agent host already owns this mailbox.") from exc
-        else:
-            import fcntl
-            try:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                raise RuntimeError("Another Agent host already owns this mailbox.") from exc
-        return _host(args, report, idle_polls, max_goals)
-
-
-def _host(args, report, idle_polls=None, max_goals=0):
-    """Serve goals from the mailbox until max_goals is reached or the host idles out."""
     report.update(mode="host", goals=[], outcome="host_stopped")
-    started = time.time()
     args.host_session = uuid.uuid4().hex
-    beat = {"pid": os.getpid(), "started": started, "beat": started,
-            "agentMode": getattr(args, "agent_mode", "singleplayer"), "hostSession": args.host_session}
-    ready = MAILBOX / "host-ready.json"
-    stale = poll_goal()
-    if stale:
-        goal_ack(stale, "stale", "Host restarted; a leftover goal is never replayed.")
-    _write_json(ready, beat)
+    context = {"hostSession": args.host_session}
     stopping = threading.Event()
 
+    def heartbeat():
+        return pipe_exchange("host-heartbeat", context=context).get("accepted", False)
+
+    try:
+        if not heartbeat():
+            raise RuntimeError("Another multiplayer Agent host is online.")
+    except INTERRUPTIONS:
+        pass  # The host can start from the menu and reconnect when the server starts.
+
     def keep_alive():
-        # Heartbeat lives outside the loop: one goal can run for minutes and must not look offline.
         while not stopping.wait(HEARTBEAT_SECONDS):
-            beat["beat"] = time.time()
             try:
-                _write_json(ready, beat)
-            except OSError:
+                heartbeat()
+            except INTERRUPTIONS:
                 pass
 
     beat_thread = threading.Thread(target=keep_alive, daemon=True)
     beat_thread.start()
+    seen = set()
+    idle = 0
     try:
-        seen = set()
-        idle = 0
         while True:
-            if host_tick(args, report, seen):
-                idle = 0
-                if max_goals and len(report["goals"]) >= max_goals:
-                    break
-                continue
+            try:
+                if host_tick(args, report, seen):
+                    idle = 0
+                    if max_goals and len(report["goals"]) >= max_goals:
+                        break
+                    continue
+            except INTERRUPTIONS:
+                pass
             idle += 1
             if idle_polls is not None and idle >= idle_polls:
                 break
-            time.sleep(IDLE_POLL_SECONDS)
+            stopping.wait(IDLE_POLL_SECONDS)
     finally:
         stopping.set()
-        beat_thread.join(timeout=1)
-        ready.unlink(missing_ok=True)
+        beat_thread.join(timeout=REQUEST_TIMEOUT)
+        try:
+            pipe_exchange("host-disconnect", context=context)
+        except INTERRUPTIONS:
+            pass
     return report
 
 
@@ -1038,7 +1000,7 @@ def main():
     parser.add_argument("--max-turns", type=int, default=int(os.environ.get("TPA_AGENT_MAX_TURNS", "8")))
     parser.add_argument("--host", action="store_true")
     parser.add_argument("--max-goals", type=int, default=0)
-    parser.add_argument("--agent-mode", choices=sorted(AGENT_MODES), default="singleplayer")
+    parser.add_argument("--agent-mode", choices=["multiplayer_server"], default="multiplayer_server")
     parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.max_turns <= 30:
@@ -1050,7 +1012,8 @@ def main():
     usage_error = mode_usage_error(args)
     if usage_error:
         parser.error(usage_error)
-    print(f"Mailbox: {MAILBOX.resolve()}", flush=True)
+    if not args.check_api:
+        print(f"Agent pipe: {multiplayer_pipe()}", flush=True)
     report = {"outcome": "failed"}
     exit_code = 0
     try:
@@ -1062,14 +1025,6 @@ def main():
             run(args, report)
         if report["outcome"] in ("budget_exhausted", "unknown"):
             exit_code = 1
-        if (not args.probe and not args.host and not args.stop and not args.check_api and
-                not args.goal and Path(args.goal_file).resolve() == ROOT / "agent/prompts/weapon-test.md"):
-            report["task_verification"] = verify_weapon_task(report)
-            if not report["task_verification"]["passed"]:
-                if report["outcome"] == "model_finished":
-                    report["outcome"] = "task_incomplete"
-                print("Task incomplete: required weapon item-hit evidence is missing.", flush=True)
-                exit_code = 1
     except (Exception, KeyboardInterrupt) as exc:
         report.update(outcome="failed", error=str(exc))
         print(f"Agent stopped: {exc}", file=sys.stderr)

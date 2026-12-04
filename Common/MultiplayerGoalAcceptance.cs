@@ -108,7 +108,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         if (Bridge.CurrentGoalId != null && (Bridge.CurrentGoalId == first || Bridge.CurrentGoalId == second)) Bridge.StopGoal();
         string id = testId;
         testId = null;
-        string path = Path.Combine(Bridge.MailboxDirectory, $"acceptance-{id}.json");
+        string path = Path.Combine(Bridge.AcceptanceDirectory, $"acceptance-{id}.json");
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(new {
             id, outcome = passed ? "passed" : "failed", reason, worldSession, generation,

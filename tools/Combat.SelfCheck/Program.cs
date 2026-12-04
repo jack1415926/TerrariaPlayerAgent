@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.Versioning;
+using System.Threading;
 using System.Threading.Tasks;
 using TerrariaPlayerAgent.Common;
 
@@ -11,20 +13,95 @@ internal static class Program
 {
     private static int failures, checks;
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args is ["--pipe-smoke", var directory] && OperatingSystem.IsWindows()) return RunPipeSmoke(directory);
         CheckCommandParsing();
         CheckDirectionsAndValidation();
         CheckTestEquipGate();
         CheckDemoLifecycleContracts();
         CheckProbeAndNativeContracts();
         CheckCollectionPolicy();
-        CheckRequestClaim();
+        CheckHostLease();
+        CheckDeferredModelTakeover();
+        Check("common local phrases stay local despite trailing punctuation",
+            MultiplayerLocalGoals.Parse("跟随我，") == MultiplayerLocalGoal.Follow &&
+            MultiplayerLocalGoals.Parse("停下！") == MultiplayerLocalGoal.Stop &&
+            MultiplayerLocalGoals.Parse("STOP.") == MultiplayerLocalGoal.Stop);
+        Check("composite local commands and unimplemented actions have explicit feedback",
+            MultiplayerLocalGoals.Unsupported("回来，跟随我") != null &&
+            MultiplayerLocalGoals.Unsupported("砍这颗树") != null &&
+            MultiplayerLocalGoals.Unsupported("向挖掘10个土块") != null &&
+            MultiplayerLocalGoals.Unsupported("靠近傀儡，用铜短剑打中一次，然后停下告诉我结果") == null);
 
         Console.WriteLine(failures == 0
             ? $"SELF-CHECK OK ({checks} checks)"
             : $"SELF-CHECK FAILED ({failures}/{checks})");
         return failures == 0 ? 0 : 1;
+    }
+
+    private static void CheckHostLease()
+    {
+        var lease = new AgentHostLease();
+        string first = Guid.NewGuid().ToString("N"), second = Guid.NewGuid().ToString("N");
+        Check("host lease rejects other sessions and ignores their disconnects",
+            lease.Renew(first, 100) && !lease.Renew(second, 101));
+        lease.Disconnect(second);
+        Check("heartbeat extends only the active host lease",
+            lease.Current(5000) == first && lease.Renew(first, 6000) && lease.Current(20999) == first);
+        Check("expired host can be replaced without replaying its ownership",
+            lease.Current(21000) == null && lease.Renew(second, 21001) && !lease.Renew(first, 21002));
+    }
+
+    private static void CheckDeferredModelTakeover()
+    {
+        string? root = FindRepoRoot();
+        if (root == null) return;
+        string bridge = File.ReadAllText(Path.Combine(root, "Common", "MultiplayerAgentBridge.cs"));
+        int queue = bridge.IndexOf("if (companion.Active || woodCollection != null)", StringComparison.Ordinal);
+        int pending = bridge.IndexOf("if (pendingModel is { } next", StringComparison.Ordinal);
+        int cleanup = pending < 0 ? -1 :
+            bridge.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);
+        int activate = bridge.IndexOf("ActivateModelGoal(next.goal", StringComparison.Ordinal);
+        Check("model submission preserves active local behavior until the model issues an action",
+            queue >= 0 && bridge[queue..].Contains("pendingModel = new PendingModel(goal", StringComparison.Ordinal));
+        Check("pre-takeover model cleanup cannot stop local input",
+            cleanup >= 0 && activate > cleanup && bridge[cleanup..activate].Contains("return new", StringComparison.Ordinal) &&
+            !bridge[cleanup..activate].Contains("Demo.Stop", StringComparison.Ordinal));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int RunPipeSmoke(string directory)
+    {
+        using var pipe = new WindowsAgentPipe(WindowsAgentPipe.NameFor(directory));
+        var lease = new AgentHostLease();
+        long until = Environment.TickCount64 + 15000, pauseUntil = 0;
+        int actions = 0;
+        while (Environment.TickCount64 < until)
+        {
+            if (Environment.TickCount64 >= pauseUntil)
+                pipe.Dispatch(order =>
+                {
+                    var now = Environment.TickCount64;
+                    string id = order.GetProperty("id").GetString()!;
+                    string command = order.GetProperty("command").GetString()!;
+                    string? session = order.TryGetProperty("hostSession", out var value) ? value.GetString() : null;
+                    bool accepted = true;
+                    switch (command)
+                    {
+                        case "host-heartbeat": accepted = lease.Renew(session, now); break;
+                        case "host-disconnect": lease.Disconnect(session); break;
+                        case "test-action":
+                            accepted = session != null && lease.Current(now) == session;
+                            if (accepted) actions++;
+                            break;
+                        case "pause-dispatch": pauseUntil = now + 450; break;
+                    }
+                    return new { id, ok = true, accepted, actions, statusText = "联机快照" };
+                });
+            Thread.Sleep(4);
+        }
+        return 0;
     }
 
     private static void CheckCollectionPolicy()
@@ -60,44 +137,6 @@ internal static class Program
             WoodCollectionPolicy.AssessPickup(10, 6, 5, 17, 17) == (0, 1));
         Check("partial inventory gain and unverified removal keep at most the remaining wood",
             WoodCollectionPolicy.AssessPickup(10, 6, 4, 17, 22) == (1, 4));
-    }
-
-    private static void CheckRequestClaim()
-    {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            string single = Path.Combine(directory.FullName, "request-single-first.json");
-            string multiplayer = Path.Combine(directory.FullName, "request-mp-second.json");
-            File.WriteAllText(single, "first action");
-            File.Delete(single);
-            File.WriteAllText(multiplayer, "second action");
-            Check("withdrawing a request before claim prevents its execution and preserves other channels",
-                RequestMailbox.Claim(directory.FullName, "request-single") == null && File.Exists(multiplayer));
-
-            string? claimed = RequestMailbox.Claim(directory.FullName, "request-mp");
-            Check("a claimed request is no longer pending or claimable again",
-                claimed != null && !File.Exists(multiplayer) && File.ReadAllText(claimed) == "second action" &&
-                RequestMailbox.Claim(directory.FullName, "request-mp") == null);
-            if (claimed != null) RequestMailbox.Release(claimed);
-            Check("claim cleanup leaves the mailbox empty", directory.GetFiles().Length == 0);
-
-            File.WriteAllText(single, "racing action");
-            string withdrawn = single + ".withdrawn";
-            string? racingClaim = null;
-            Parallel.Invoke(
-                () => racingClaim = RequestMailbox.Claim(directory.FullName, "request-single"),
-                () =>
-                {
-                    try { File.Move(single, withdrawn, overwrite: true); }
-                    catch (FileNotFoundException) { }
-                });
-            Check("only one side wins a concurrent claim and withdrawal",
-                (racingClaim != null) != File.Exists(withdrawn));
-            if (racingClaim != null) RequestMailbox.Release(racingClaim);
-            File.Delete(withdrawn);
-        }
-        finally { directory.Delete(recursive: false); }
     }
 
     private static void CheckCommandParsing()

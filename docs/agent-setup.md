@@ -1,6 +1,6 @@
 # 安装、构建与 Agent 运行
 
-更新于 2026-11-27。本文提供 Windows 新机准备、构建与 Agent 操作，验收结果见 [集中清单](acceptance-checklist.md)，邮箱和状态口径见 [多人协议](multiplayer-probe.md)。
+更新于 2026-12-04。本文提供 Windows 新机准备、构建与 Agent 操作，验收结果见 [集中清单](acceptance-checklist.md)，命名管道和状态口径见 [多人协议](multiplayer-probe.md)。
 
 ## Windows 新机准备与构建
 
@@ -67,6 +67,10 @@ notepad .env
 
 通过「开服并游玩」进入独立测试世界。持续游玩时省略 `-MaxGoals`，宿主按目标处理，空闲时待命。单次验收加 `-MaxGoals 1`，接完一单退出。后续出现 `Start run-agent.ps1…` 时，确认宿主窗口与心跳。
 
+联机局内点左上方的 **AI 面板** 或按 **O**，可生成 AI、停止、跟随、等候、叫回、查看状态和设置队伍。用 `./scripts/play.ps1 -MultiplayerAgent -MultiplayerTestControls` 启动测试房间后，生成者可调整 AI 血量，点击 **测试死亡** 施加一次原生致死伤害，再点 **立即重生** 跳过倒计时。受击、死亡和重生仍由游戏处理；软核 AI 重生后保留背包。
+
+面板的 **诊断** 开启 20 秒服务器和客户端采样。服务器记录反击判定、附近敌怪目标和 AI 状态，客户端记录收到的动画值和实际镜像姿势。客户端与服务器须加载同一构建。
+
 ### 固定傀儡任务
 
 在平地让默认持铜短剑的 AI 与傀儡隔开几格，距离最多 480 像素，真人靠近使傀儡激活。先 `/tpamp spawn`，再提交目标。
@@ -83,70 +87,9 @@ notepad .env
 
 单在途模型请求会限制线程积累；旧请求可能仍在服务端执行／计费，新目标有时要等它返回才能开始模型调用。取消旧输入与取消服务端请求是两件事。
 
-## 单人运行目标（历史基线）
+## 单人手动演示
 
-以下只适用于单人。保持游戏前台，准备 AI 及测试木剑／铜镐；`/tpa equip wood/pick` 是开发发物资，不是正常成长来源。缺少时按调试说明准备，不将其复制到多人产品路径。
-
-```powershell
-.\scripts\run-agent.ps1 -GoalFile agent/prompts/explore.md -MaxTurns 12
-.\scripts\run-agent.ps1 -Goal '向左走一小段，然后停止并报告实际位移。'
-```
-
-explore.md包含教程和有限探索／挖掘目标。宿主在调用模型前，以本轮AI当前X建立左右25格（400像素）范围及home；模型自行选路线、工具、目标。模板约定最多8批行动，允许遇险提前结束，并预留文字总结；这是模型任务约定，宿主硬限制为MaxTurns，不应说成已实现完整通用任务策略。
-
-普通自定义Goal不会自动重设已有范围。不传Goal／GoalFile仍使用weapon-test.md历史武器任务；该任务目标与探索不同，不建议把它当默认自由游玩入口。`-CheckApi`仅检查连通，按需使用，不在每次运行前重复调用。
-
-### 单人常驻宿主
-
-```powershell
-.\scripts\run-agent.ps1 -HostMode
-```
-
-单人用 `/tpa goal <文本>`（需 `-tpatest`）；切换与取消沿用单人身份和独立停止通道。常驻宿主的领取、回执及心跳见 [多人协议的文件邮箱](multiplayer-probe.md#文件邮箱)。单人实测边界见 [单人阶段报告](milestone-acceptance.md)。
-
-系统提示词只发能力、规则和限制；目标单独传入，附当前观察和工具定义，不每轮重发整份项目文档／百科。
-
-## 单人工具语义与观察
-
-commands最多6条白名单命令，必须写完整`/tpa`前缀，只有status可省略；wait_seconds为整批后的额外模拟等待（0–15秒）。
-
-| 操作 | 语义 |
-| --- | --- |
-| left/right、jump left/right、down | 定时输入；方向jump组合水平与跳跃，普通jump保留已有移动；down只尝试原生平台下落 |
-| goto pixelX、home | 默认最多10秒；本地位置／速度控制，水平8像素误差内、落地低速才arrived |
-| select slot | 选择已有库存物品，不生成 |
-| mine tileX tileY [seconds] | 世界方块格坐标，默认最多2秒、最多10秒；须选普通挥动镐，复用原生范围／强度／冷却 |
-| attack left/right [seconds] | 朝指定方向原地用支持的剑，不追敌 |
-| stop | 停止主动输入；不冻结惯性、重力和已开始的原生动画 |
-
-宿主逐条等待移动／跳跃／使用输入和当前动画结束，再发下一条；即时命令直接返回。手动聊天命令没有该顺序等待。结果actions包含实际状态；blocked、rejected、unconfirmed、interrupted、unknown与completed分别记录，拒绝／受阻等情况跳过该批剩余动作。
-
-goto／home核对本次sequence和实际误差，挖掘核对本次目标、工具及原生broken事件。没有命中事件不能根据目标掉血补出归属；草地变泥土不算移除，移除不算入包。
-
-## 观察与范围
-
-- terrain：17×11格，从上到下／左到右，含世界原点、脚下坐标。headClear表示头顶空间；jumpClearance只表示发现可尝试跨越的障碍，无障碍时也可为false。未知液体／区域不作安全推断。
-- mineCandidates：附近实心目标，已排除原生CanKillTile=false的受保护方块；canKill=true不保证镐强度足够。收到native_cannot_kill_tile就换目标，不重复空挖。
-- nearbyHostiles：480像素内最多8个最近的有接触伤害敌怪；dx/dy相对AI中心，正值在右／下，含距离／速度／生命／接触状态。contactDamage是NPC.damage，实际伤害看hurt；列表和槽位不是永久事实，也不覆盖所有弹幕。
-- inventory／mining／navigation：实际背包、本次挖掘结果、目标及活动范围，不能把旧事件或历史arrived当成当前新任务的成功。
-
-真人可用`/tpa range 25`设置范围（允许1–100格），或`/tpa range off`解除，同时取消旧任务。模型工具白名单不开放range。范围保留到重设／移除／退出世界，普通stop不清除；被击退或重生可能出界，outsideBounds反映实际位置，向内返回仍允许。
-
-## 单人停止、失败与报告
-
-游戏内`/tpa stop`，或另一个PowerShell：
-
-```powershell
-.\scripts\run-agent.ps1 -Stop
-```
-
-单人 `stop-<id>.json` 独立优先处理，游戏侧更新 stopRevision。Agent 等待 API、动作或额外等待期间检查取消，后续动作带 expectedStopRevision，游戏线程拒绝过期任务。旧任务清理也带版本，不覆盖新任务。迟到 API 响应不执行，但模型请求本身可能已在服务端完成或计费。
-
-当前失焦暂停可能让入口不响应，停止超时只能说未确认；聚焦后先查状态，不盲目重发有副作用动作。
-
-宿主侧已区分五类中断：明确暂停（paused）、tick冻结但桥仍应答、请求没被消费（未执行）、被消费但无回执（结果未知）、主动取消。挂起后会等通信恢复并核对stopRevision、世界、AI身份与仍在执行的动作；仍在执行则先发stop接管，再按unknown收尾，不重放原命令。结果和报告带interruption（paused／tick_stalled／unreachable／cancelled／unknown）和resume（resumed／takeover／cancelled／reason）。以上只做了离线检查（2026-11-10，27项通过），未经实机验证；失焦时的真实行为和后台持续模拟仍需在验收电脑确认。
-
-正常结束、预算用尽或异常时宿主尝试stop并保留AI；无法确认时记stop_error。报告在`.local/test-results/agent-日期时间-标识.json`，包含模型实际调用、游戏结果和usage。model_finished不等于通用目标自动验收通过；默认武器任务另有指定命中判定，自定义Goal须结合实际证据。
+单人模式可在游戏聊天内用 `/tpa spawn`、`/tpa status`、`/tpa right 2` 和 `/tpa stop`。单人文件桥和自动脚本已退役。外部 Python Agent 从「开服并游玩」通过 Windows 命名管道运行，目标在游戏中用 `/tpamp goal` 提交。历史测试结果见 [单人阶段报告](milestone-acceptance.md)。
 
 ## 已有检查与用量
 

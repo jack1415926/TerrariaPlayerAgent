@@ -1,1 +1,6 @@
-Mods.TerrariaPlayerAgent.DemoDescription: Independent player movement prototype
+Mods: {
+	TerrariaPlayerAgent: {
+		DemoDescription: Independent player movement prototype
+		Keybinds.AI控制面板.DisplayName: A I控制面板
+	}
+}

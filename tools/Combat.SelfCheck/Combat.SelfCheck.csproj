@@ -13,7 +13,9 @@
     <Compile Include="..\..\Common\MultiplayerTestEquipPolicy.cs" Link="MultiplayerTestEquipPolicy.cs" />
     <Compile Include="..\..\Common\StartingKit.cs" Link="StartingKit.cs" />
     <Compile Include="..\..\Common\WoodCollectionPolicy.cs" Link="WoodCollectionPolicy.cs" />
-    <Compile Include="..\..\Common\RequestMailbox.cs" Link="RequestMailbox.cs" />
+    <Compile Include="..\..\Common\MultiplayerLocalGoal.cs" Link="MultiplayerLocalGoal.cs" />
+    <Compile Include="..\..\Common\WindowsAgentPipe.cs" Link="WindowsAgentPipe.cs" />
+    <Compile Include="..\..\Common\AgentHostLease.cs" Link="AgentHostLease.cs" />
   </ItemGroup>
 
 </Project>
