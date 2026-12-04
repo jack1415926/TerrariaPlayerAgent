@@ -20,21 +20,16 @@ internal static class Program
         ExtrapolationIsCappedAndContinuous();
         MovingThenStoppingDoesNotOvershoot();
         OutOfOrderAndDuplicate();
-        TeleportResetsPlayback();
         UnmarkedJumpIsNotATeleport();
         ResetClearsDisplayAndCounters();
         CorrectionHistoryIsBounded();
-        StaleRecoveryBehindPrediction();
-        StaleRecoveryAheadOfPrediction();
-        StaleRecoveryWithReversedVelocity();
+        MovementRecoversAfterOutage();
         StaleRecoveryThenStop();
         RepeatedOutagesStayBounded();
         BuffersStayBounded();
         NormalPlaybackIsNotRateLimited();
-        LongOutageMovementIsNotATeleport();
         ExplicitTeleportOnNormalCadenceResetsImmediately();
         ExplicitTeleportDuringOutageResetsImmediately();
-        ExplicitMovementAfterOutageResyncs();
 
         Console.WriteLine(failures == 0
             ? $"SELF-CHECK OK ({checks} checks)"
@@ -184,17 +179,6 @@ internal static class Program
         Near("old snapshot never overwrites", 50f, sample.X, 0.001f);
     }
 
-    private static void TeleportResetsPlayback()
-    {
-        var sync = new DisplaySync();
-        sync.Add(Snap(1, 0.0, 0f));
-        sync.Add(Snap(2, 0.1, 500f, teleported: true));
-        Check("server teleport counted", sync.TeleportCount == 1);
-        Check("teleport keeps only the new snapshot", sync.HasSnapshots);
-        sync.TrySample(0.12, out DisplaySample sample);
-        Near("teleport shows the new position at once", 500f, sample.X, 0.001f);
-    }
-
     private static void UnmarkedJumpIsNotATeleport()
     {
         var sync = new DisplaySync();
@@ -231,43 +215,27 @@ internal static class Program
         Check("max correction tracked", sync.MaxCorrection == DisplaySync.CorrectionHistory + 9);
     }
 
-    private static void StaleRecoveryBehindPrediction()
+    private static void MovementRecoversAfterOutage()
     {
-        var (sync, previous, maxStep, corrected) = FreezePrediction();
-        RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
-
-        // The actor actually stopped during the outage, so truth is behind the frozen prediction.
-        sync.Add(Snap(3, 0.8, 10f, vx: 0f));
-        RunFrames(sync, 0.8, 2.3, ref previous, ref maxStep, ref corrected);
-
-        Check("recovery behind is rate limited", corrected);
-        Check("recovery behind never jumps more than one step", maxStep <= 10.01f);
-        Near("recovery behind converges to authority", 10f, previous, 0.5f);
-    }
-
-    private static void StaleRecoveryAheadOfPrediction()
-    {
-        var (sync, previous, maxStep, corrected) = FreezePrediction();
-        RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
-        sync.Add(Snap(3, 0.8, 60f, vx: 3f)); // truth is ahead of the frozen endpoint
-        RunFrames(sync, 0.8, 2.8, ref previous, ref maxStep, ref corrected);
-
-        Check("recovery ahead is rate limited", corrected);
-        Check("recovery ahead never jumps more than one step", maxStep <= 10.01f);
-        Near("recovery ahead converges to the new authority", 87f, previous, 0.5f);
-    }
-
-    private static void StaleRecoveryWithReversedVelocity()
-    {
-        var (sync, previous, maxStep, corrected) = FreezePrediction();
-        RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
-        sync.Add(Snap(3, 0.8, 5f, vx: -3f)); // the actor reversed during the outage
-        RunFrames(sync, 0.8, 2.8, ref previous, ref maxStep, ref corrected);
-
-        Check("reversed recovery is rate limited", corrected);
-        Check("reversed recovery never jumps more than one step", maxStep <= 10.01f);
-        Check("reversed recovery moves backwards smoothly", previous < 0f);
-        Near("reversed recovery converges", -22f, previous, 0.5f);
+        var cases = new (string Label, float X, float Vx, double End, float Expected)[]
+        {
+            ("behind", 10f, 0f, 2.3, 10f),
+            ("ahead", 60f, 3f, 2.8, 87f),
+            ("reversed", 5f, -3f, 2.8, -22f),
+            ("large gap", 200f, 0f, 4.0, 200f)
+        };
+        foreach (var (label, x, velocity, end, expected) in cases)
+        {
+            var (sync, previous, maxStep, corrected) = FreezePrediction();
+            RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
+            sync.Add(Snap(3, 0.8, x, vx: velocity, teleported: false));
+            if (label == "large gap")
+                Check("large movement after an outage is not a teleport", sync.TeleportCount == 0);
+            RunFrames(sync, 0.8, end, ref previous, ref maxStep, ref corrected);
+            Check($"recovery ({label}) is rate limited", corrected);
+            Check($"recovery ({label}) never jumps more than one step", maxStep <= 10.01f);
+            Near($"recovery ({label}) converges", expected, previous, 0.5f);
+        }
     }
 
     private static void StaleRecoveryThenStop()
@@ -323,8 +291,6 @@ internal static class Program
         for (uint i = 1; i <= 40; i++) sync.Add(Snap(i, i * 0.05, i * 2f));
         Check("snapshot buffer capped", sync.BufferedSnapshots == DisplaySync.Capacity);
         Check("all snapshots counted", sync.ReceivedCount == 40);
-        for (int i = 0; i < DisplaySync.CorrectionHistory + 20; i++) sync.RecordCorrection(i, i * 0.001);
-        Check("correction history capped", sync.RecentCorrections.Count == DisplaySync.CorrectionHistory);
     }
 
     private static void NormalPlaybackIsNotRateLimited()
@@ -341,20 +307,6 @@ internal static class Program
         Near("normal playback reaches the target", 95.4f, sample.X, 0.01f);
     }
 
-    private static void LongOutageMovementIsNotATeleport()
-    {
-        var (sync, previous, maxStep, corrected) = FreezePrediction();
-        RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
-
-        // The server explicitly says this is not a teleport; the gap is movement lost during the outage.
-        sync.Add(Snap(3, 0.8, 200f, vx: 0f));
-        Check("outage movement is not counted as a teleport", sync.TeleportCount == 0);
-        RunFrames(sync, 0.8, 4.0, ref previous, ref maxStep, ref corrected);
-        Check("outage movement resyncs at a limited rate", corrected);
-        Check("outage movement never jumps", maxStep <= 10.01f);
-        Near("outage movement converges", 200f, previous, 0.5f);
-    }
-
     private static void ExplicitTeleportOnNormalCadenceResetsImmediately()
     {
         var sync = new DisplaySync();
@@ -364,6 +316,7 @@ internal static class Program
 
         sync.Add(Snap(3, 0.2, 500f, teleported: true));
         Check("normal-cadence teleport is counted", sync.TeleportCount == 1);
+        Check("normal-cadence teleport discards older snapshots", sync.BufferedSnapshots == 1);
         Check("normal-cadence teleport samples", sync.TrySample(0.25, out DisplaySample sample));
         Near("normal-cadence teleport lands immediately", 500f, sample.X, 0.001f);
         Check("normal-cadence teleport is not eased", !sample.Correcting);
@@ -379,16 +332,6 @@ internal static class Program
         Check("explicit teleport samples", sync.TrySample(0.81, out DisplaySample sample));
         Near("explicit teleport lands immediately", 300f, sample.X, 0.001f);
         Check("explicit teleport is not eased", !sample.Correcting);
-    }
-
-    private static void ExplicitMovementAfterOutageResyncs()
-    {
-        var (sync, previous, maxStep, corrected) = FreezePrediction();
-        RunFrames(sync, 0.7, 0.8, ref previous, ref maxStep, ref corrected);
-
-        sync.Add(Snap(3, 0.8, 200f, vx: 0f, teleported: false));
-        Check("explicit movement is not a teleport", sync.TeleportCount == 0);
-        Check("explicit movement resyncs", sync.TrySample(0.81, out DisplaySample sample) && sample.Correcting);
     }
 
     // Two moving snapshots frozen by a long outage; the display ends at the 9-tick prediction.

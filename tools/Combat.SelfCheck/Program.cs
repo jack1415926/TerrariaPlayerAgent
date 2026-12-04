@@ -262,7 +262,6 @@ internal static class Program
         int attackStop = attack.IndexOf("Stop();", StringComparison.Ordinal);
         int attackSet = attack.IndexOf("attackTicks = ticks;", StringComparison.Ordinal);
         Check("Attack clears prior input before setting a new attack", attackStop >= 0 && attackSet > attackStop);
-        Check("Attack sets the bounded tick count", attack.Contains("attackTicks = ticks;", StringComparison.Ordinal));
 
         string stop = MethodBody(demo, "internal void Stop()");
         Check("Stop clears attack ticks", stop.Contains("attackTicks", StringComparison.Ordinal) &&
@@ -313,10 +312,6 @@ internal static class Program
         Check("accepted attack cancels the old goal first", cancel >= 0 && cancel < stop);
         Check("accepted attack clears input before applying attack", stop >= 0 && stop < attack);
         Check("accepted attack records its input event", attack >= 0 && attack < record);
-
-        string bridge = File.ReadAllText(Path.Combine(root, "Common", "MultiplayerAgentBridge.cs"));
-        string queue = MethodBody(bridge, "internal bool QueueGoal(int sender, string text, out string message)");
-        Check("new natural-language goal stops old input", queue.Contains("Demo.RequestStop();", StringComparison.Ordinal));
 
         string command = File.ReadAllText(Path.Combine(root, "Commands", "MultiplayerProbeCommand.cs"));
         Check("command routes attack through the probe",

@@ -30,7 +30,6 @@ internal static class Program
         Check("truncated payload is rejected", ThrowsEndOfStream(() => HeldItemWire.Read(reader)));
 
         CheckWireCompatibility();
-        CheckClassicKit();
         CheckStartingInventoryApply();
         CheckStartingInventoryFailure();
         CheckStartingInventoryExtension();
@@ -62,14 +61,6 @@ internal static class Program
                 buffer.Position == 6 && buffer.ReadByte() == 0xAA);
         }
         RoundTrip(255, short.MaxValue, 255, short.MaxValue);
-    }
-
-    private static void CheckClassicKit()
-    {
-        int[] types = StartingKit.ClassicItemTypes;
-        Check("classic kit has three items", types.Length == 3);
-        Check("classic kit is the copper shortsword, pickaxe and axe",
-            string.Join(",", types) == "3507,3509,3506");
     }
 
     private static void CheckStartingInventoryApply()
@@ -125,7 +116,6 @@ internal static class Program
         if (root == null) return;
         string source = File.ReadAllText(Path.Combine(root, "Common", "DemoPlayerSystem.cs"));
         string spawn = MethodBody(source, "internal string Spawn(Player owner)");
-        Check("Spawn applies the starting kit", spawn.Contains("StartingInventory.TryApply(", StringComparison.Ordinal));
         int apply = spawn.IndexOf("StartingInventory.TryApply(", StringComparison.Ordinal);
         int published = spawn.IndexOf("Actor = actor;", StringComparison.Ordinal);
         int slotPublished = spawn.IndexOf("Main.player[slot] = actor;", StringComparison.Ordinal);

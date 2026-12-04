@@ -16,97 +16,46 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_DIR = ROOT / ".local/tModLoader/TPA"
 REPORT_DIR = ROOT / ".local/test-results"
-COMMAND = re.compile(
-    r"(?:status|/tpa (?:spawn|status|stop|jump|clear-enemies)|"
-    r"/tpa equip (?:wood|iron|pick)|/tpa select [0-9]{1,2}|"
-    r"/tpa mine [0-9]{1,5} [0-9]{1,5}(?: [0-9]+(?:\.[0-9]+)?)?|"
-    r"/tpa goto [0-9]+(?:\.[0-9]+)?(?: [0-9]+(?:\.[0-9]+)?)?|"
-    r"/tpa home(?: [0-9]+(?:\.[0-9]+)?)?|"
-    r"/tpa enemy (?:slime|zombie|eye)|"
-    r"/tpa (?:left|right|down|(?:attack|jump) (?:left|right))(?: [0-9]+(?:\.[0-9]+)?)?)"
-)
-TOOL = {
+MULTIPLAYER_COMMAND = re.compile(r"(?:status|/tpa stop|/tpa (?:left|right)(?: [0-9]+(?:\.[0-9]+)?)?"
+                                 r"|/tpa (?:approach|retreat)|/tpa select [0-9]{1,2}|/tpa attack (?:left|right)(?: 1)?)")
+MULTIPLAYER_TOOL = {
     "type": "function", "function": {
         "name": "game_actions",
         "description": (
-            "按顺序完成一小批游戏动作，逐条返回实际结果和最新状态。"
-            "commands中每条保留/tpa前缀，例如/tpa left 1；只有status可以不带前缀。"
-            "优先用/tpa goto 水平世界像素X [最多秒数]到指定位置，或/tpa home [最多秒数]回活动起点；默认最多10秒。"
-            "本地按实际位置减速停止，水平误差8像素且落地低速才arrived，卡住或超时会报告失败。"
-            "actor.navigation含homeX/minX/maxX和目标结果；活动范围由宿主设置，模型不能修改。"
-            "支持 status、/tpa spawn、/tpa equip wood或iron或pick、/tpa enemy slime或zombie或eye、"
-            "/tpa select 背包槽位0-49、/tpa mine 世界方块X 世界方块Y [秒数]。"
-            "equip pick发测试铜镐（slot1），不会替换slot0的剑；select只选择已有物品。"
-            "actor.inventory提供非空物品槽位，mineCandidates提供附近方块坐标和类型。"
-            "mineCandidates已排除原生禁止破坏的支撑等方块；canKill=true不保证镐强度足够。"
-            "nearbyHostiles提供480像素内最近8个敌怪的位置、dx/dy、距离与接触状态；近敌优先短攻击或退避，不站着挖。"
-            "挖掘需要先选择镐，默认最多2秒，最多10秒；沿用原生范围、工具强度与冷却，不保证挖得动所有方块。"
-            "挖掘会等目标被原生PickTile移除或超时才返回；只有mining.status=broken及对应事件才能确认挖掉。"
-            "/tpa left或right [秒数]、/tpa attack left或right [秒数]、/tpa jump [left或right [秒数]]、"
-            "/tpa down [秒数]（默认0.25秒，原生平台下落）、/tpa stop、"
-            "/tpa clear-enemies。移动/攻击默认2秒，最多10秒，新动作替换旧动作。"
-            "每条移动/攻击/跳跃会等待输入结束后才执行下一条，不会互相覆盖。"
-            "enemy在当前朝向前方生成；要测试命中，先生成敌人再攻击。"
-            "wait_seconds是整批完成后额外等待的游戏模拟秒数。"
-            "受阻或拒绝时停止该批后续动作；停止/移除会取消旧任务。"
-            "状态actor.terrain提供附近17列11行地形、左右障碍与跳跃空间；行从上到下，列从左到右。"
-            "jumpClearance只表示检测到可跨越的障碍；无障碍时也为false。头顶空间看headClear，不能从jumpClearance=false推断不能跳。"
-            "移动会自动尝试跨坎，卡住会最多尝试两次跳跃调整并返回blockedReason。"
-            "jump left/right是边走边跳；普通jump不清除已有移动。down不能穿过实心方块。"
-            "不要只凭回复文字认为成功，查看返回的实际状态和命中事件。"
+            "每次只选一个动作：status、/tpa left [秒数]、/tpa right [秒数]、/tpa stop，"
+            "或 /tpa select 槽位、/tpa approach、/tpa attack left 1、/tpa attack right 1、/tpa retreat。"
+            "战斗任务从 inventory 选取与 attackWeapon 匹配的已有武器。approach 根据指定目标的当前位置靠近，"
+            "蓝史莱姆任务命中后用 retreat 退避；固定傀儡命中后自动结束。wait_seconds 可省略，默认0。"
         ),
         "parameters": {
             "type": "object", "properties": {
-                "commands": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
+                "commands": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1},
                 "wait_seconds": {"type": "number", "minimum": 0, "maximum": 15},
             }, "required": ["commands"], "additionalProperties": False,
         },
     },
 }
-
-
-MULTIPLAYER_COMMAND = re.compile(r"(?:status|/tpa stop|/tpa (?:left|right)(?: [0-9]+(?:\.[0-9]+)?)?"
-                                 r"|/tpa (?:approach|retreat)|/tpa select [0-9]{1,2}|/tpa attack (?:left|right)(?: 1)?)")
-MULTIPLAYER_TOOL = {"type": "function", "function": {**TOOL["function"], "description":
-     "每次只选一个动作：status、/tpa left [秒数]、/tpa right [秒数]、/tpa stop，"
-     "或 /tpa select 槽位、/tpa approach、/tpa attack left 1、/tpa attack right 1、/tpa retreat。"
-     "战斗任务从 inventory 选取与 attackWeapon 匹配的已有武器。approach 根据指定目标的当前位置靠近，"
-     "蓝史莱姆任务命中后用 retreat 退避；固定傀儡命中后自动结束。wait_seconds 可省略，默认0。",
-     "parameters": {**TOOL["function"]["parameters"], "properties": {
-         **TOOL["function"]["parameters"]["properties"],
-         "commands": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1},
-     }}}}
 MAX_COMBAT_TURNS = 6
 MAX_SLIME_TURNS = 8
 MAX_COMBAT_ATTACKS = 3
 COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑"}
 
 
-def validate_actions(arguments, agent_mode="singleplayer"):
+def validate_actions(arguments):
     if not isinstance(arguments, dict) or set(arguments) - {"commands", "wait_seconds"}:
         raise ValueError("Expected commands and optional wait_seconds.")
     commands = arguments.get("commands")
-    if not isinstance(commands, list) or len(commands) > 6:
-        raise ValueError("commands must contain at most six commands.")
-    if agent_mode == "multiplayer_server" and len(commands) != 1:
+    if not isinstance(commands, list) or len(commands) != 1:
         raise ValueError("Choose exactly one multiplayer action per observation.")
-    pattern = MULTIPLAYER_COMMAND if agent_mode == "multiplayer_server" else COMMAND
-    for command in commands:
-        if not isinstance(command, str) or not pattern.fullmatch(command):
-            raise ValueError("Unsupported game command.")
-        if agent_mode == "multiplayer_server":
-            words = command.split()
-            if len(words) == 3 and words[1] in ("left", "right") and float(words[2]) > 3:
-                raise ValueError("Multiplayer movement must be > 0 and <= 3 seconds.")
-        parts = command.split()
-        if len(parts) > 1 and parts[1] == "select" and int(parts[2]) >= 50:
-            raise ValueError("Inventory slot must be between 0 and 49.")
-        if parts[0] == "/tpa" and (parts[1] in ("left", "right", "down", "attack", "mine", "goto", "home") or
-                                       parts[1] == "jump" and len(parts) > 2):
-            duration_index = 4 if parts[1] == "mine" else 3 if parts[1] in ("attack", "jump", "goto") else 2
-            if len(parts) > duration_index and not 0 < float(parts[duration_index]) <= 10:
-                raise ValueError("Movement/attack duration must be > 0 and <= 10 seconds.")
-    wait = arguments.get("wait_seconds", 0 if agent_mode == "multiplayer_server" else 0.5)
+    command = commands[0]
+    if not isinstance(command, str) or not MULTIPLAYER_COMMAND.fullmatch(command):
+        raise ValueError("Unsupported game command.")
+    parts = command.split()
+    if len(parts) == 3 and parts[1] in ("left", "right") and not 0 < float(parts[2]) <= 3:
+        raise ValueError("Multiplayer movement must be > 0 and <= 3 seconds.")
+    if len(parts) == 3 and parts[1] == "select" and int(parts[2]) >= 50:
+        raise ValueError("Inventory slot must be between 0 and 49.")
+    wait = arguments.get("wait_seconds", 0)
     if type(wait) not in (int, float) or not math.isfinite(wait) or not 0 <= wait <= 15:
         raise ValueError("wait_seconds must be between 0 and 15.")
     return commands, wait
@@ -139,7 +88,8 @@ class Unreachable(RuntimeError):
 
 
 INTERRUPTIONS = (TaskInterrupted, GameSuspended, TickStalled, Unreachable, OutcomeUnknown)
-AGENT_MODES = {"singleplayer": 0, "multiplayer_server": 2}
+SERVER_MODE = "multiplayer_server"
+SERVER_NET_MODE = 2
 REQUEST_TIMEOUT = 5
 RESUME_TIMEOUT = 15
 TICK_STALL_SECONDS = 2
@@ -164,8 +114,6 @@ def _sequence_evidence(before, after):
 def _paused_reason(state):
     if state.get("gameMenu"):
         return "menu"
-    if state.get("focused") is False:
-        return "focus_lost"
     if state.get("paused"):
         return "paused"
     return None
@@ -231,9 +179,7 @@ def pipe_exchange(command, expected_revision=None, context=None):
 
 
 def mode_request(mode, command="status", expected_revision=None, context=None):
-    if mode == "multiplayer_server":
-        return game_request(command, expected_revision, context={**(context or {}), "agentMode": mode})
-    return game_request(command, expected_revision)
+    return game_request(command, expected_revision, context={**(context or {}), "agentMode": mode})
 
 
 def multiplayer_identity(state):
@@ -271,12 +217,9 @@ class TaskControl:
             raise RuntimeError("Rebuild/reload the mod: this Agent requires stopRevision support.")
         self.revision = state["stopRevision"]
         self.state = state
-        self.events = []
         self.takeover = False
         self.evidence = None
-        self.world_session = state.get("worldSession") or None
-        self.agent_mode = state.get("agentMode") or "singleplayer"
-        self.identity = multiplayer_identity(state) if self.agent_mode == "multiplayer_server" else None
+        self.identity = multiplayer_identity(state)
         self.target_slot = state.get("attackTargetSlot")
         self.slime_trial = state.get("attackTargetKind") == "slime"
         self.weapon = state.get("attackWeapon")
@@ -289,7 +232,6 @@ class TaskControl:
         self.actor_death = (actor.get("deathCount"), actor.get("respawnCount"))
 
     def update(self, reply):
-        self.events = (reply["state"].get("actor") or {}).get("combatEvents", [])
         self.state = observation(reply)
         actor = self.state.get("actor") or {}
         if actor.get("slot") is not None:
@@ -300,20 +242,18 @@ class TaskControl:
         self.update(self.request("status"))
         if self.state["stopRevision"] != self.revision:
             raise TaskInterrupted("User stopped/removed the AI; old task cancelled.")
-        if self.state["gameMenu"] or self.state["netMode"] != AGENT_MODES[self.agent_mode]:
+        if self.state["gameMenu"] or self.state["netMode"] != SERVER_NET_MODE:
             raise TaskInterrupted("The configured game world is no longer running.")
-        if self.identity is not None and multiplayer_identity(self.state) != self.identity:
+        if multiplayer_identity(self.state) != self.identity:
             raise TaskInterrupted("The multiplayer goal, controller or AI identity changed.")
         if self.target_slot is not None and not (self.state.get("attackTarget") or self.state.get("attackHit")):
             raise TaskInterrupted("指定战斗目标已消失。", self.state)
-        if self.world_session and self.state.get("worldSession") and self.state["worldSession"] != self.world_session:
-            raise TaskInterrupted("The world session changed; this task no longer owns the world.")
         if self.state["paused"]:
             raise GameSuspended("The game is paused; no new command was dispatched.")
         return self.state
 
     def request(self, command, revision=None):
-        return mode_request(self.agent_mode, command, revision, self.identity)
+        return mode_request(SERVER_MODE, command, revision, self.identity)
 
     def resume(self):
         """Wait out a pause or outage, then prove this task still owns the AI."""
@@ -327,12 +267,10 @@ class TaskControl:
                 continue
             if state["stopRevision"] != self.revision:
                 raise TaskInterrupted("User stopped/removed the AI while the task was suspended.")
-            if state["gameMenu"] or state["netMode"] != AGENT_MODES[self.agent_mode]:
+            if state["gameMenu"] or state["netMode"] != SERVER_NET_MODE:
                 raise TaskInterrupted("The configured game world is no longer running.")
-            if self.identity is not None and multiplayer_identity(state) != self.identity:
+            if multiplayer_identity(state) != self.identity:
                 raise TaskInterrupted("The multiplayer goal, controller or AI identity changed during recovery.")
-            if self.world_session and state.get("worldSession") and state["worldSession"] != self.world_session:
-                raise TaskInterrupted("The world session changed while the task was suspended.")
             actor = state.get("actor") or {}
             if (actor.get("slot") != self.actor_slot or
                     (actor.get("deathCount"), actor.get("respawnCount")) != self.actor_death):
@@ -424,7 +362,7 @@ def chat_interruptibly(messages, control):
         control.observe()
     try:
         control.observe()
-        if control.agent_mode == "multiplayer_server" and messages:
+        if messages:
             current = {**multiplayer_model_state(control.state),
                        "modelRequestsRemaining": control.model_requests_remaining,
                        "attackAttemptsRemaining": (MAX_COMBAT_ATTACKS - control.attack_attempts
@@ -441,7 +379,7 @@ def chat_interruptibly(messages, control):
 
     def fetch():
         try:
-            result["reply"] = chat(messages, [MULTIPLAYER_TOOL if control.agent_mode == "multiplayer_server" else TOOL])
+            result["reply"] = chat(messages, [MULTIPLAYER_TOOL])
         except Exception as exc:
             result["error"] = exc
         finally:
@@ -478,10 +416,8 @@ def _execute_actions(commands, wait, control, actions):
     for command in commands:
         before = control.observe()
         entry = {"command": command, "start_tick": before["tick"], "status": "running"}
-        server_action = control.agent_mode == "multiplayer_server"
-        server_attack = server_action and command.startswith("/tpa attack ")
-        if server_action:
-            entry["observationBefore"] = multiplayer_model_state(before)
+        server_attack = command.startswith("/tpa attack ")
+        entry["observationBefore"] = multiplayer_model_state(before)
         actions.append(entry)
         if command == "/tpa approach" and control.target_slot is None:
             entry.update(status="rejected", reason="靠近动作需要已分配的战斗目标。", state=before)
@@ -502,7 +438,7 @@ def _execute_actions(commands, wait, control, actions):
             entry.update(status="rejected", state=control.state)
             break
         parts = command.split()
-        timed = len(parts) > 1 and parts[1] in ("left", "right", "attack", "jump", "down", "mine", "goto", "home", "approach", "retreat")
+        timed = len(parts) > 1 and parts[1] in ("left", "right", "attack", "approach", "retreat")
         previous = before.get("actor")
         sequence = None
         if server_attack:
@@ -515,7 +451,7 @@ def _execute_actions(commands, wait, control, actions):
         after = (control.wait(action=True, actor_before=previous, attack_sequence=sequence) if timed else control.state)
         actor = after.get("actor")
         entry.update(status="completed", end_tick=after["tick"], state=after)
-        if len(parts) > 1 and parts[1] in ("goto", "home", "approach", "retreat"):
+        if len(parts) > 1 and parts[1] in ("approach", "retreat"):
             nav = (actor or {}).get("navigation") or {}
             previous_nav = (before.get("actor") or {}).get("navigation") or {}
             entry["navigation"] = nav
@@ -526,55 +462,25 @@ def _execute_actions(commands, wait, control, actions):
                 entry.update(status="blocked" if nav.get("status") == "blocked" else "unconfirmed",
                              reason=nav.get("reason") or "Target arrival was not confirmed.")
                 break
-        if server_action and len(parts) > 1 and parts[1] == "select":
+        if len(parts) > 1 and parts[1] == "select":
             if actor.get("selectedSlot") != int(parts[2]) or actor.get("item") != control.weapon:
                 entry.update(status="unconfirmed", reason="未确认指定武器已选中。")
                 break
-        if len(parts) > 1 and parts[1] == "mine":
-            mining = (actor or {}).get("mining") or {}
-            previous_mining = (before.get("actor") or {}).get("mining") or {}
-            confirmed = (mining.get("status") == "broken" and
-                         mining.get("sequence") != previous_mining.get("sequence") and
-                         mining.get("x") == int(parts[2]) and mining.get("y") == int(parts[3]) and
-                         any(event.get("broken") and event.get("actor") == actor.get("slot")
-                             and event.get("item") == mining.get("item") and
-                             event.get("x") == int(parts[2]) and event.get("y") == int(parts[3])
-                             for event in mining.get("events", [])))
-            entry["mining"] = mining
-            if not confirmed:
-                entry.update(status="blocked" if mining.get("status") == "blocked" else "unconfirmed",
-                             reason=mining.get("reason") or "No matching native pick break was confirmed.")
-                break
         if timed and previous and actor:
             entry.update(deltaX=actor["x"] - previous["x"], deltaY=actor["y"] - previous["y"], input_finished=True)
-            direction_name = parts[1] if parts[1] in ("left", "right") else (
-                parts[2] if parts[1] == "jump" and len(parts) > 2 else None)
-            if direction_name:
-                direction = -1 if direction_name == "left" else 1
+            if parts[1] in ("left", "right"):
+                direction = -1 if parts[1] == "left" else 1
                 if actor.get("blockedReason") or entry["deltaX"] * direction <= 2:
                     entry.update(status="blocked", reason=actor.get("blockedReason") or
                                  "No meaningful movement in the requested direction was observed.")
                     break
-            if parts[1] == "down" and entry["deltaY"] <= 2:
-                entry.update(status="blocked", reason="No downward progress observed; down only drops through platforms.")
-                break
-            if parts[1] == "attack":
-                if server_attack:
-                    if control.target_hit is None:
-                        entry.update(status="unconfirmed", reason="这次出招未命中指定目标。")
-                    elif control.target_hit["kind"] == "item-hit":
-                        entry["item_hits"] = [control.target_hit]
-                    else:
-                        entry["projectile_hit"] = control.target_hit
-                    continue
-                # Read the full bounded game event buffer before compacting it for the model.
-                hits = [event for event in control.events
-                        if event.get("kind") == "item-hit" and event.get("tick", 0) > before["tick"]
-                        and event.get("attacker") == actor["slot"] and event.get("item") == actor["item"]
-                        and event.get("damage", 0) > 0]
-                entry["item_hits"] = hits
-                if not hits:
-                    entry.update(status="unconfirmed", reason="Attack input ended; no corresponding item-hit was observed.")
+            if server_attack:
+                if control.target_hit is None:
+                    entry.update(status="unconfirmed", reason="这次出招未命中指定目标。")
+                elif control.target_hit["kind"] == "item-hit":
+                    entry["item_hits"] = [control.target_hit]
+                else:
+                    entry["projectile_hit"] = control.target_hit
     state = control.state if control.target_hit is not None and not control.slime_trial else control.wait(wait)
     return {"ok": all(action["status"] == "completed" for action in actions), "actions": actions, "state": state}
 
@@ -606,51 +512,30 @@ def chat(messages, tools=None, max_tokens=None):
 
 
 def run(args, report, expected=None):
-    if args.stop:
-        result = game_request("/tpa stop")
-        report.update(outcome="stopped", final_state=observation(result))
-        print("Stop confirmed by game; active Agent task will be cancelled.", flush=True)
-        return
     if args.check_api:
         reply = chat([{"role": "user", "content": "只回复OK"}], max_tokens=8)
         report.update(outcome="api_connected", model=reply.get("model"), usage=reply.get("usage"))
         print(f"API connected: model={reply.get('model')}, reply={reply['choices'][0]['message'].get('content')}", flush=True)
         return
-    mode = getattr(args, "agent_mode", "singleplayer")
+    mode = SERVER_MODE
     initial = observation(mode_request(mode, context=expected))
-    if initial["gameMenu"] or initial["netMode"] != AGENT_MODES[mode] or initial["paused"]:
+    if initial["gameMenu"] or initial["netMode"] != SERVER_NET_MODE or initial["paused"]:
         raise RuntimeError("Enter a running world matching the Agent mode.")
-    if mode == "multiplayer_server":
-        validate_snapshot(initial, mode)
-        if not expected or any(expected.get(key) != value for key, value in multiplayer_identity(initial).items()):
-            raise TaskInterrupted("The multiplayer goal identity expired before execution.")
-    if expected:
-        # The host validated this goal a moment ago; a stop or world change since then must win.
-        if expected.get("stopRevision") is not None and initial["stopRevision"] != expected["stopRevision"]:
-            raise TaskInterrupted("A stop was issued before the task started; this goal is expired.")
-        if expected.get("worldSession") and initial.get("worldSession") and initial["worldSession"] != expected["worldSession"]:
-            raise TaskInterrupted("The world session changed before the task started; this goal is expired.")
-    if not args.goal and Path(args.goal_file).resolve() == ROOT / "agent/prompts/explore.md":
-        if not initial.get("actor") or initial["actor"]["dead"]:
-            raise RuntimeError("Prepare a living exploration AI and its starting equipment first.")
-        prepared = game_request("/tpa range 25", initial["stopRevision"])
-        if not prepared.get("accepted"):
-            raise RuntimeError(prepared["reply"])
-        initial = observation(prepared)
-        report["activity_range_setup"] = prepared["reply"]
-    goal = args.goal or Path(args.goal_file).read_text(encoding="utf-8")
+    validate_snapshot(initial, mode)
+    if not expected or any(expected.get(key) != value for key, value in multiplayer_identity(initial).items()):
+        raise TaskInterrupted("The multiplayer goal identity expired before execution.")
+    if initial["stopRevision"] != expected.get("stopRevision"):
+        raise TaskInterrupted("A stop was issued before the task started; this goal is expired.")
+    goal = args.goal
     report.update(goal=goal, initial_state=initial, turns=[], outcome="budget_exhausted")
     control = TaskControl(initial)
-    multiplayer = mode == "multiplayer_server"
     combat_trial = control.target_slot is not None
     max_turns = min(args.max_turns, MAX_SLIME_TURNS if control.slime_trial else MAX_COMBAT_TURNS) if combat_trial else args.max_turns
     if combat_trial:
         report["summary"] = "未确认命中指定目标。"
     messages = [
-        {"role": "system", "content": (ROOT / ("agent/prompts/multiplayer.md" if multiplayer
-                                                   else "agent/prompts/system.md")).read_text(encoding="utf-8")},
-        {"role": "user", "content": goal if multiplayer else
-         goal + "\n初始状态：\n" + json.dumps(initial, ensure_ascii=False)},
+        {"role": "system", "content": (ROOT / "agent/prompts/multiplayer.md").read_text(encoding="utf-8")},
+        {"role": "user", "content": goal},
     ]
     try:
         for turn in range(1, max_turns + 1):
@@ -661,21 +546,20 @@ def run(args, report, expected=None):
             message = choice["message"]
             entry = {"model": reply.get("model"), "usage": reply.get("usage"), "assistant": message, "tools": [],
                      "finish_reason": choice.get("finish_reason")}
-            if multiplayer:
-                entry["observation"] = control.last_model_observation
+            entry["observation"] = control.last_model_observation
             report["turns"].append(entry)
             messages.append(message)
             if message.get("content"):
                 print(message["content"], flush=True)
             calls = message.get("tool_calls", [])
-            if multiplayer and choice.get("finish_reason") == "length":
+            if choice.get("finish_reason") == "length":
                 report.update(outcome="model_truncated", summary="模型回复达到长度上限，未确认任务完成。")
                 break
             if not calls:
                 moved = any(action["status"] == "completed" and action["command"].startswith(("/tpa left", "/tpa right"))
                             for past in report["turns"] for tool in past["tools"]
                             for action in tool["result"].get("actions", []))
-                if multiplayer and (combat_trial or not moved):
+                if combat_trial or not moved:
                     report.update(outcome="task_unconfirmed", summary=(report["summary"] if combat_trial else
                                   "没有可确认的动作结果。"))
                 else:
@@ -685,11 +569,11 @@ def run(args, report, expected=None):
                 raise RuntimeError("Too many tool batches in one response.")
             for call in calls:
                 try:
-                    if multiplayer and len(calls) != 1:
+                    if len(calls) != 1:
                         raise ValueError("Choose exactly one multiplayer action per observation.")
                     if call["function"]["name"] != "game_actions":
                         raise ValueError("Unknown tool.")
-                    commands, wait = validate_actions(json.loads(call["function"]["arguments"]), mode)
+                    commands, wait = validate_actions(json.loads(call["function"]["arguments"]))
                 except (ValueError, TypeError) as exc:
                     result = {"ok": False, "error": str(exc)}
                 else:
@@ -699,15 +583,11 @@ def run(args, report, expected=None):
                         hits = len(action.get("item_hits", [])) + int("projectile_hit" in action)
                         print(f"Action {action['command']}: {action['status']}; "
                               f"deltaX={action.get('deltaX')}, hits={hits}", flush=True)
-                        if action.get("mining"):
-                            mining = action["mining"]
-                            print(f"Mining ({mining.get('x')},{mining.get('y')}): {mining.get('status')}; "
-                                  f"attempts={mining.get('attempts')}, reason={mining.get('reason')}", flush=True)
                     actor = result["state"].get("actor") or {}
                     print(f"Observed: item={actor.get('item')}, hits={actor.get('hitCount')}, life={actor.get('life')}", flush=True)
                 entry["tools"].append({"call_id": call["id"], "result": result})
                 model_result = result
-                if multiplayer and "state" in result:
+                if "state" in result:
                     model_result = {**result, "state": multiplayer_model_state(result["state"]),
                                     "actions": [{k: v for k, v in action.items() if k not in ("state", "observationBefore")}
                                                 for action in result.get("actions", [])]}
@@ -757,27 +637,16 @@ def run(args, report, expected=None):
 
 def validate_snapshot(state, agent_mode):
     """Reject a snapshot that does not come from the configured game role."""
-    expected_net = AGENT_MODES.get(agent_mode)
-    if expected_net is None:
-        raise RuntimeError(f"Unknown agent mode: {agent_mode}")
-    if state.get("netMode") != expected_net:
-        raise RuntimeError(f"Snapshot netMode={state.get('netMode')} does not match "
-                           f"agent mode {agent_mode} (expected {expected_net}).")
-    snapshot_mode = state.get("agentMode")
-    if agent_mode == "singleplayer":
-        if snapshot_mode not in (None, "singleplayer"):
-            raise RuntimeError(f"Snapshot agentMode={snapshot_mode} is not singleplayer.")
-    else:
-        if snapshot_mode != agent_mode:
-            raise RuntimeError(f"Snapshot agentMode={snapshot_mode} does not match {agent_mode}.")
-        if state.get("player") is not None:
-            raise RuntimeError("A multiplayer_server snapshot must not describe a human player.")
+    if agent_mode != SERVER_MODE or state.get("netMode") != SERVER_NET_MODE:
+        raise RuntimeError(f"Snapshot does not match multiplayer server mode: netMode={state.get('netMode')}.")
+    if state.get("agentMode") != SERVER_MODE or state.get("player") is not None:
+        raise RuntimeError("Expected a multiplayer server snapshot without a human player.")
     if state.get("gameMenu"):
         raise RuntimeError("Enter a running world and spawn the AI first.")
     actor = state.get("actor")
     if not actor or actor.get("slot") is None:
         raise RuntimeError("The snapshot has no AI actor.")
-    if agent_mode == "multiplayer_server" and actor.get("generation") is None:
+    if actor.get("generation") is None:
         raise RuntimeError("The server snapshot has no actor generation.")
 
 
@@ -811,9 +680,7 @@ def probe_conflicts(args):
             conflicts.append(flag)
     if getattr(args, "max_goals", 0):
         conflicts.append("--max-goals")
-    default_goal = (ROOT / "agent/prompts/weapon-test.md").resolve()
-    goal_file = getattr(args, "goal_file", None)
-    if goal_file and Path(goal_file).resolve() != default_goal:
+    if getattr(args, "goal_file", None):
         conflicts.append("--goal-file")
     return conflicts
 
@@ -821,9 +688,7 @@ def probe_conflicts(args):
 def mode_usage_error(args):
     if args.agent_mode != "multiplayer_server":
         return "The single-player Agent bridge has been retired; use Host & Play."
-    if (getattr(args, "goal", None) or getattr(args, "stop", False) or
-            (getattr(args, "goal_file", None) and Path(args.goal_file).resolve() !=
-             (ROOT / "agent/prompts/weapon-test.md").resolve())):
+    if any(getattr(args, name, None) for name in ("goal", "goal_file", "stop")):
         return "Submit and stop goals in-game through /tpamp goal or /tpamp stop."
     if getattr(args, "check_api", False):
         return "Use --check-api by itself." if getattr(args, "host", False) else None
@@ -868,7 +733,7 @@ def host_tick(args, report, seen):
     if not text or len(text) > GOAL_TEXT_LIMIT:
         goal_ack(goal, "rejected", f"Goal text must be 1-{GOAL_TEXT_LIMIT} characters.")
         return True
-    if mode == "multiplayer_server" and goal.get("agentMode") != mode:
+    if goal.get("agentMode") != mode:
         goal_ack(goal, "rejected", "Goal does not belong to this Agent mode.")
         return True
     try:
@@ -876,40 +741,33 @@ def host_tick(args, report, seen):
     except INTERRUPTIONS as exc:
         goal_ack(goal, "rejected", f"The game did not answer: {exc}")
         return True
-    if current["gameMenu"] or current["netMode"] != AGENT_MODES[mode]:
+    if current["gameMenu"] or current["netMode"] != SERVER_NET_MODE:
         goal_ack(goal, "rejected", "Enter a running world matching the Agent mode.")
         return True
-    if mode == "multiplayer_server":
-        try:
-            validate_snapshot(current, mode)
-        except RuntimeError as exc:
-            goal_ack(goal, "rejected", str(exc))
-            return True
-        identity = multiplayer_identity(current)
-        if (not all(identity.values()) or goal.get("hostSession") != getattr(args, "host_session", None) or
-                any(goal.get(key if key != "goalId" else "id") != value for key, value in identity.items())):
-            goal_ack(goal, "stale", "The controller, host, goal or AI identity changed.")
-            return True
+    try:
+        validate_snapshot(current, mode)
+    except RuntimeError as exc:
+        goal_ack(goal, "rejected", str(exc))
+        return True
+    identity = multiplayer_identity(current)
+    if (not all(identity.values()) or goal.get("hostSession") != getattr(args, "host_session", None) or
+            any(goal.get(key if key != "goalId" else "id") != value for key, value in identity.items())):
+        goal_ack(goal, "stale", "The controller, host, goal or AI identity changed.")
+        return True
     if current["paused"]:
         goal_ack(goal, "rejected", "The game is paused; resume it and post the goal again.")
         return True
     if goal.get("stopRevision") is not None and current["stopRevision"] != goal["stopRevision"]:
         goal_ack(goal, "stale", "A stop was issued after this goal was posted.")
         return True
-    if goal.get("worldSession") and current.get("worldSession") and goal["worldSession"] != current["worldSession"]:
-        goal_ack(goal, "stale", "The world session changed after this goal was posted.")
-        return True
     goal_ack(goal, "accepted")
     entry = {"id": goal["id"], "text": text}
     report["goals"].append(entry)
     goal_report = {}
     # Bind the task to the snapshot just checked: a stop after this point must invalidate it.
-    expected = {"stopRevision": current["stopRevision"], "worldSession": current.get("worldSession")}
-    if mode == "multiplayer_server":
-        expected.update(multiplayer_identity(current))
+    expected = {"stopRevision": current["stopRevision"], **identity}
     try:
-        run(SimpleNamespace(stop=False, check_api=False, goal=text, goal_file="",
-                            max_turns=args.max_turns, agent_mode=mode), goal_report, expected)
+        run(SimpleNamespace(check_api=False, goal=text, max_turns=args.max_turns), goal_report, expected)
     except TaskInterrupted as exc:
         goal_report.update(outcome="interrupted", error=str(exc))
     except Exception as exc:  # one failed goal must not stop the host
@@ -918,11 +776,10 @@ def host_tick(args, report, seen):
     status = RESULT_STATUS.get(outcome, "failed")
     entry.update(outcome=outcome, status=status, error=goal_report.get("error"),
                  turns=len(goal_report.get("turns", [])))
-    if mode == "multiplayer_server":
-        entry.update(initial_state=goal_report.get("initial_state"), final_state=goal_report.get("final_state"),
-                     actions=[{key: action[key] for key in ("command", "status", "deltaX", "start_tick", "end_tick")
-                               if key in action} for turn in goal_report.get("turns", [])
-                              for tool in turn.get("tools", []) for action in tool["result"].get("actions", [])])
+    entry.update(initial_state=goal_report.get("initial_state"), final_state=goal_report.get("final_state"),
+                 actions=[{key: action[key] for key in ("command", "status", "deltaX", "start_tick", "end_tick")
+                           if key in action} for turn in goal_report.get("turns", [])
+                          for tool in turn.get("tools", []) for action in tool["result"].get("actions", [])])
     goal_report.update(id=goal["id"], goal=text, status=status, agent_mode=mode)
     try:
         REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -996,7 +853,7 @@ def main():
     parser.add_argument("--check-api", action="store_true")
     parser.add_argument("--stop", action="store_true")
     parser.add_argument("--goal")
-    parser.add_argument("--goal-file", default=str(ROOT / "agent/prompts/weapon-test.md"))
+    parser.add_argument("--goal-file")
     parser.add_argument("--max-turns", type=int, default=int(os.environ.get("TPA_AGENT_MAX_TURNS", "8")))
     parser.add_argument("--host", action="store_true")
     parser.add_argument("--max-goals", type=int, default=0)

@@ -63,20 +63,42 @@
 
 ## 仓库离线检查
 
+### 按改动选测试
+
+日常改动默认跑受影响的最小用例。先确认正常入口、改动触发条件和既有行为，再决定覆盖哪些相邻路径。全套命令供跨模块改动、联机协议或启动环境变更，以及需要建立交付基线时选用。
+
+| 改动范围 | 从这里开始 |
+| --- | --- |
+| 仅文档 | 检查变更、链接和示例。通常无需运行游戏或代码测试 |
+| PowerShell 启动参数或测试脚本 | 检查脚本语法，再验受影响的入口。有运行时影响时才启动相应用例 |
+| Python 口令、模型结果或单项任务行为 | 优先用 `unittest -k` 运行相关用例。修改公共任务控制、身份校验或中断逻辑时，再扩到相关测试类或整套 Python |
+| C# 战斗、采集、背包或显示 | 运行负责该行为的自检。改了模组 C# 时按需构建；涉及原生钩子或玩家可见行为时，另验一个能观察到结果的实机场景 |
+| 命名管道的封包、请求期限、身份或重连 | 运行涉及的协议用例；改动影响 Python 和 .NET 互通时，加跑一次真实 Windows 跨进程回归 |
+
+例如，只改傀儡攻击中断，可以先跑：
+
+```powershell
+python -B -m unittest discover -s agent -p test_run.py -k stop_during_dummy_attack -v
+```
+
+若定向检查失败、发现共享路径受影响，或离线用例无法覆盖改动，再扩大验证。已经通过的实机用例，只有其依赖行为受改动或出现新症状时才复测。报告说明实际跑了哪些检查和仍需验证的部分。
+
+### 跨模块回归入口
+
 ```powershell
 New-Item -ItemType Directory -Force .local/test-mailbox | Out-Null
 $env:TPA_TEST_MAILBOX = "$PWD\.local\test-mailbox"
 python -B -m unittest discover -s agent -p test_run.py -v
 ```
 
-单人文件桥退役后，主套件包含 55 项 Python 检查，覆盖多人目标、换装、指定命中和退避。Windows 命名管道另跑跨进程测试。本机历史额外验证留在被忽略的 `.local/research`，涉及实际程序集和本机环境。
+主套件包含 40 项 Python 检查，覆盖多人目标、取消与恢复、换装、指定命中和退避。Windows 命名管道另跑跨进程测试。本机历史额外验证留在被忽略的 `.local/research`，涉及实际程序集和本机环境。
 
 C# 自检同样可脱离游戏和 API 运行。
 
 ```powershell
-dotnet run --project tools/InventorySync.SelfCheck -c Release   # 37项：HeldItemWire布局、三件清单与失败处理
-dotnet run --project tools/DisplaySync.SelfCheck -c Release    # 110项：显示同步回归
-dotnet run --project tools/Combat.SelfCheck -c Release         # 攻击、身份、生命周期、木材和宿主租约
+dotnet run --project tools/InventorySync.SelfCheck -c Release   # 34 项断言：持有物协议、起始发放与失败处理
+dotnet run --project tools/DisplaySync.SelfCheck -c Release    # 102 项断言：显示同步回归
+dotnet run --project tools/Combat.SelfCheck -c Release         # 79 项断言：攻击、身份、生命周期、木材和宿主租约
 ```
 
 Windows 跨进程回归直接使用同一套管道收发代码。先构建 Combat 自检，再运行：
