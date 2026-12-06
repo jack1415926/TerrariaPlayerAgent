@@ -23,6 +23,7 @@ internal static class Program
         CheckProbeAndNativeContracts();
         CheckCollectionPolicy();
         CheckHostLease();
+        CheckFollowMovement();
         CheckDeferredModelTakeover();
         Check("common local phrases stay local despite trailing punctuation",
             MultiplayerLocalGoals.Parse("跟随我，") == MultiplayerLocalGoal.Follow &&
@@ -51,6 +52,31 @@ internal static class Program
             lease.Current(5000) == first && lease.Renew(first, 6000) && lease.Current(20999) == first);
         Check("expired host can be replaced without replaying its ownership",
             lease.Current(21000) == null && lease.Renew(second, 21001) && !lease.Renew(first, 21002));
+    }
+
+    private static void CheckFollowMovement()
+    {
+        var follow = new FollowMovement();
+        Check("follow enters and exits pursuit at different distances",
+            !follow.ShouldChase(56, true, false) &&
+            follow.ShouldChase(65, true, false) &&
+            follow.ShouldChase(56, true, false) &&
+            !follow.ShouldChase(40, true, false) &&
+            !follow.ShouldChase(50, true, false));
+        Check("an obstruction cannot count as arrival",
+            follow.ShouldChase(36, false, false) && follow.ShouldChase(20, false, true));
+        Check("short reversal releases the old input without immediately starting the reverse leg",
+            follow.AllowDirection(1, 20, false) &&
+            !follow.AllowDirection(-1, 30, false) &&
+            follow.AllowDirection(1, 39, false) &&
+            !follow.AllowDirection(-1, 40, false) &&
+            !follow.AllowDirection(-1, 51, false) &&
+            follow.AllowDirection(-1, 52, false));
+        Check("return can turn immediately and clearing erases previous turn state",
+            follow.AllowDirection(1, 53, true));
+        follow.Clear();
+        Check("a new follow accepts its first heading immediately",
+            follow.AllowDirection(-1, 54, false));
     }
 
     private static void CheckDeferredModelTakeover()
@@ -186,6 +212,10 @@ internal static class Program
         Check("wooden sword overrides the selected copper shortsword",
             MultiplayerAttackPolicy.ResolveGoalWeapon("换成木剑，然后攻击傀儡", StartingKit.CopperShortsword) ==
             MultiplayerAttackPolicy.WoodenSword);
+        Check("wooden bow binds a distinct weapon, while a mixed request is refused",
+            MultiplayerAttackPolicy.ResolveGoalWeapon("用木弓射中傀儡", StartingKit.CopperShortsword) ==
+                MultiplayerAttackPolicy.WoodenBow &&
+            MultiplayerAttackPolicy.ResolveGoalWeapon("先用木剑再用木弓攻击傀儡", StartingKit.CopperShortsword) == 0);
         Check("unsupported and ambiguous weapon requests are rejected",
             MultiplayerAttackPolicy.ResolveGoalWeapon("换成银短剑，然后攻击傀儡", StartingKit.CopperShortsword) == 0 &&
             MultiplayerAttackPolicy.ResolveGoalWeapon("用乌木剑攻击傀儡", StartingKit.CopperShortsword) == 0 &&
@@ -262,7 +292,7 @@ internal static class Program
         if (root == null) return;
         string demo = File.ReadAllText(Path.Combine(root, "Common", "DemoPlayerSystem.cs"));
 
-        string attack = MethodBody(demo, "internal void Attack(int direction, int ticks)");
+        string attack = MethodBody(demo, "internal void Attack(int direction, int ticks,");
         int attackStop = attack.IndexOf("Stop();", StringComparison.Ordinal);
         int attackSet = attack.IndexOf("attackTicks = ticks;", StringComparison.Ordinal);
         Check("Attack clears prior input before setting a new attack", attackStop >= 0 && attackSet > attackStop);

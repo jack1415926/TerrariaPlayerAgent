@@ -20,13 +20,20 @@ public sealed class DemoPlayerSystem : ModSystem
     private int autoJumpCount;
     private int dropTicks, stalledTicks, recoveryJumps;
     private float progressX;
+    private int progressDirection;
+    private (Vector2 Start, int Direction, ulong Tick, bool LeftGround)? obstacleJump;
     private string blockedReason = "";
+    internal string MovementBlockedReason => blockedReason;
     private readonly GroundNavigation navigation = new();
     private int updatesThisTick;
     private int lastUpdates;
     private long totalUpdates;
     private int attackTicks;
     private int attackDirection;
+    private int attackItem;
+    private int? bowAmmoAtPress;
+    private Func<bool>? attackReady;
+    internal Vector2? AttackAim { get; private set; }
     internal int AttackSequence { get; private set; }
     private int movementProbeTicks;
     private float movementProbeStartX;
@@ -117,6 +124,7 @@ public sealed class DemoPlayerSystem : ModSystem
         moveDirection = direction;
         moveTicks = ticks;
         progressX = Actor?.position.X ?? 0;
+        progressDirection = direction;
         if (Main.netMode == NetmodeID.Server && Actor != null)
         {
             movementProbeTicks = ticks + 30;
@@ -164,6 +172,7 @@ public sealed class DemoPlayerSystem : ModSystem
         attackTicks = dropTicks = 0;
         blockedReason = "";
         stalledTicks = recoveryJumps = 0;
+        obstacleJump = null;
         jumpTicks = 12;
     }
 
@@ -178,6 +187,11 @@ public sealed class DemoPlayerSystem : ModSystem
         ModContent.GetInstance<NativeMining>().Cancel();
         navigation.Cancel();
         moveTicks = jumpTicks = moveDirection = attackTicks = dropTicks = stalledTicks = recoveryJumps = 0;
+        obstacleJump = null;
+        progressDirection = 0;
+        attackReady = null;
+        AttackAim = null;
+        bowAmmoAtPress = null;
         blockedReason = "";
         if (Actor != null)
             ClearInput(Actor);
@@ -189,12 +203,15 @@ public sealed class DemoPlayerSystem : ModSystem
         Stop();
     }
 
-    internal void Attack(int direction, int ticks)
+    internal void Attack(int direction, int ticks, Vector2? aim = null, Func<bool>? ready = null)
     {
         Stop();
         AttackSequence++;
         attackDirection = direction;
         attackTicks = ticks;
+        attackItem = Actor?.HeldItem.type ?? 0;
+        AttackAim = aim;
+        attackReady = ready;
     }
 
     internal string Equip(string weapon)
@@ -260,18 +277,17 @@ public sealed class DemoPlayerSystem : ModSystem
 
     internal void RecordProjectileHit(Projectile projectile, NPC npc, int damage)
     {
-        if (Actor == null) return;
+        if (Actor == null || NativeCombat.FindWeaponShot(projectile) is not { } shot ||
+            !ReferenceEquals(shot.Owner, Actor) || shot.Generation != ActorGeneration) return;
         hitCount++;
-        int? sequence = NativeCombat.ShortswordAttackSequence(projectile);
         // The projectile may outlive the weapon that spawned it; do not claim the current held item is the source.
         var hit = new { kind = "projectile-hit", tick = Main.GameUpdateCount, attacker = Actor.whoAmI,
             projectileOwner = projectile.owner, projectile = projectile.type,
-            attackSequence = sequence,
+            attackSequence = shot.AttackSequence, item = shot.ItemType,
             heldItemAtHit = Actor.HeldItem.type, npc = npc.whoAmI, npcType = npc.type,
             damage, targetLifeAfter = npc.life };
         RecordCombat(hit);
-        if (sequence.HasValue)
-            ModContent.GetInstance<MultiplayerAgentBridge>().ObserveAttackHit(npc, sequence.Value, ItemID.CopperShortsword, damage, hit);
+        ModContent.GetInstance<MultiplayerAgentBridge>().ObserveAttackHit(npc, shot.AttackSequence, shot.ItemType, damage, hit);
     }
 
     internal void RecordAttackStart(int direction, int ticks)
@@ -279,6 +295,15 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Actor == null) return;
         RecordCombat(new { kind = "attack-input", tick = Main.GameUpdateCount, attacker = Actor.whoAmI,
             item = Actor.HeldItem.type, direction, ticks, attackSequence = AttackSequence });
+    }
+
+    internal void RecordBowShot(Projectile projectile)
+    {
+        if (Actor == null) return;
+        RecordCombat(new { kind = "bow-shot", tick = Main.GameUpdateCount, attackSequence = AttackSequence,
+            item = ItemID.WoodenBow, ammo = ItemID.WoodenArrow, projectile = projectile.type,
+            projectileOwner = projectile.owner, ammoBefore = bowAmmoAtPress,
+            ammoAfter = MultiplayerPickup.Count(Actor, ItemID.WoodenArrow) });
     }
 
     internal void RecordHurt(Player.HurtInfo info)
@@ -383,22 +408,26 @@ public sealed class DemoPlayerSystem : ModSystem
             blockedReason = "activity_boundary";
             moveTicks = jumpTicks = 0;
         }
+        ObserveObstacleJump(Actor);
         if (moveTicks > 0 && moveDirection != 0) AdjustMovement(Actor);
         Actor.controlLeft = moveTicks > 0 && moveDirection < 0;
         Actor.controlRight = moveTicks > 0 && moveDirection > 0;
-        if (moveTicks > 0 && jumpTicks == 0 && LocalTerrain.Grounded(Actor) &&
-            Actor.releaseJump && LocalTerrain.CanJumpObstacle(Actor, moveDirection))
-        {
-            jumpTicks = 12;
-            autoJumpCount++;
-            Mod.Logger.Info($"[TPA] AutoJump tick={Main.GameUpdateCount}, direction={moveDirection}, position={Actor.position}");
-        }
         Actor.controlJump = jumpTicks > 0;
         Actor.controlDown = dropTicks > 0;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
+        if (attackTicks > 0 && (Actor.HeldItem.type != attackItem || attackReady?.Invoke() == false ||
+            NativeCombat.IsWoodenBow(Actor.HeldItem) &&
+                (Actor.itemTime != 0 || Actor.itemAnimation != 0 || !NativeCombat.HasWoodenArrow(Actor, Actor.HeldItem))))
+        {
+            RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem,
+                tick = Main.GameUpdateCount, reason = "attack_conditions_changed" });
+            attackTicks = 0;
+        }
         if (attackTicks > 0)
         {
             Actor.direction = attackDirection;
+            if (NativeCombat.IsWoodenBow(Actor.HeldItem))
+                bowAmmoAtPress = MultiplayerPickup.Count(Actor, ItemID.WoodenArrow);
             Actor.controlUseItem = true;
             // A new press between swings preserves vanilla non-auto-reuse swords.
             if (Actor.itemAnimation == 0) Actor.releaseUseItem = true;
@@ -412,25 +441,53 @@ public sealed class DemoPlayerSystem : ModSystem
 
     private void AdjustMovement(Player player)
     {
+        if (progressDirection != moveDirection)
+        {
+            progressDirection = moveDirection;
+            progressX = player.position.X;
+            stalledTicks = recoveryJumps = 0;
+        }
+        if (obstacleJump.HasValue) return;
         if ((player.position.X - progressX) * moveDirection > 4)
         {
             progressX = player.position.X;
             stalledTicks = 0;
         }
         else stalledTicks++;
-        if (stalledTicks < 45 || !LocalTerrain.Grounded(player) || !player.releaseJump) return;
-        if (recoveryJumps < 2 && LocalTerrain.HeadClear(player))
+        if (jumpTicks > 0 || !LocalTerrain.Grounded(player) || !player.releaseJump) return;
+        if (recoveryJumps < 2 && LocalTerrain.CanJumpObstacle(player, moveDirection))
         {
-            jumpTicks = 18;
+            jumpTicks = recoveryJumps == 0 ? 12 : 18;
             recoveryJumps++;
+            autoJumpCount++;
             stalledTicks = 0;
-            Mod.Logger.Info($"[TPA] MovementRecovery tick={Main.GameUpdateCount}, attempt={recoveryJumps}, position={player.position}");
+            obstacleJump = (player.position, moveDirection, Main.GameUpdateCount, false);
+            Mod.Logger.Info($"[TPA-Move] recovery started tick={Main.GameUpdateCount}, attempt={recoveryJumps}, position={player.position}, direction={moveDirection}");
             return;
         }
-        blockedReason = LocalTerrain.HeadClear(player) ? "no_progress_after_jump_attempts" : "blocked_with_low_ceiling";
+        if (stalledTicks < 45) return;
+        blockedReason = !LocalTerrain.HeadClear(player) ? "blocked_with_low_ceiling" :
+            recoveryJumps >= 2 ? "no_progress_after_jump_attempts" : "no_reachable_jump_clearance";
         if (navigation.Active) navigation.Finish("blocked", blockedReason);
         moveTicks = jumpTicks = 0;
         Mod.Logger.Info($"[TPA] MovementBlocked tick={Main.GameUpdateCount}, reason={blockedReason}, position={player.position}");
+    }
+
+    private void ObserveObstacleJump(Player player)
+    {
+        if (obstacleJump is not { } attempt) return;
+        bool grounded = LocalTerrain.Grounded(player);
+        if (!grounded)
+        {
+            obstacleJump = (attempt.Start, attempt.Direction, attempt.Tick, true);
+            return;
+        }
+        if (!attempt.LeftGround && Main.GameUpdateCount - attempt.Tick < 20) return;
+        float gain = (player.position.X - attempt.Start.X) * attempt.Direction;
+        if (attempt.LeftGround && gain >= 12) recoveryJumps = 0;
+        obstacleJump = null;
+        Mod.Logger.Info($"[TPA-Move] recovery finished tick={Main.GameUpdateCount}, leftGround={attempt.LeftGround}, " +
+            $"gain={gain:F1}px, takeoff={attempt.Start}, landing={player.position}");
     }
 
     internal void RecordUpdate(Player player)

@@ -175,7 +175,8 @@ public sealed class MultiplayerProbe : ModSystem
                 reply = Demo.Status(Main.player[sender]);
                 var bridge = ModContent.GetInstance<MultiplayerAgentBridge>();
                 if (Demo.Actor != null && bridge.CompanionStatus is { } status)
-                    reply += bridge.ResourceProgress is { } progress ? $" 采集进度：{progress}。" : $" 同行状态：{status}。";
+                    reply += bridge.PickupProgress is { } pickup ? $" {pickup}。" :
+                        bridge.ResourceProgress is { } progress ? $" 采集进度：{progress}。" : $" 同行状态：{status}。";
             }
             else if (controller >= 0 && (!ControllerValid || controller != sender))
                 reply = "Only the player who spawned this probe can control it.";
@@ -267,14 +268,22 @@ public sealed class MultiplayerProbe : ModSystem
                         reply = invalid;
                     else if (!NativeCombat.IsSupportedServerWeapon(Demo.Actor!.HeldItem))
                         reply = "The selected weapon does not meet the native attack conditions.";
+                    else if (NativeCombat.IsWoodenBow(Demo.Actor!.HeldItem) &&
+                        !NativeCombat.HasWoodenArrow(Demo.Actor, Demo.Actor.HeldItem))
+                        reply = "[TPA] 木弓缺少原生优先选中的木箭。";
+                    else if (NativeCombat.IsWoodenBow(Demo.Actor!.HeldItem) &&
+                        (Demo.Actor.itemTime != 0 || Demo.Actor.itemAnimation != 0))
+                        reply = "[TPA] 请等待木弓冷却。";
                     else
                     {
                         ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
                         Demo.RequestStop();
-                        Demo.Attack(direction, value * 60);
-                        Demo.RecordAttackStart(direction, value * 60);
-                        reply = $"Probe attacking {(direction < 0 ? "left" : "right")} for {value}s with " +
-                            $"{Demo.Actor!.HeldItem.Name}.";
+                        bool bow = NativeCombat.IsWoodenBow(Demo.Actor!.HeldItem);
+                        int ticks = bow ? 1 : value * 60;
+                        Demo.Attack(direction, ticks);
+                        Demo.RecordAttackStart(direction, ticks);
+                        reply = bow ? $"[TPA] 已请求向{(direction < 0 ? "左" : "右")}射一箭。" :
+                            $"Probe attacking {(direction < 0 ? "left" : "right")} for {value}s with {Demo.Actor.HeldItem.Name}.";
                     }
                 }
             }
@@ -413,7 +422,9 @@ public sealed class MultiplayerProbe : ModSystem
         Mod.Logger.Info($"[TPA-Combat] tick={Main.GameUpdateCount},slot={actor.whoAmI},active={actor.active},dead={actor.dead},ghost={actor.ghost}," +
             $"life={actor.statLife},immune={actor.immune}/{actor.immuneTime},god={actor.creativeGodMode},aggro={actor.aggro}," +
             $"position={actor.position},velocity={actor.velocity},controllerOffset={offset},animation={actor.itemAnimation}," +
-            $"companion={bridge.CompanionStatus},defense={bridge.CompanionDefense}; {enemies}");
+            $"left={actor.controlLeft},right={actor.controlRight},jump={actor.controlJump},down={actor.controlDown},use={actor.controlUseItem}," +
+            $"generation={Demo.ActorGeneration},stopRevision={Demo.StopRevision}," +
+            $"companion={bridge.CompanionStatus},movement={bridge.CompanionMovement},defense={bridge.CompanionDefense}; {enemies}");
     }
 
     // Called after native player updates, before drawing: the mirror is positioned for this frame.

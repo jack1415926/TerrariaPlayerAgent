@@ -618,6 +618,9 @@ class MultiplayerHostTests(unittest.TestCase):
     def test_select_wooden_sword_then_hit_slime_and_retreat(self):
         self.check_select_swing_then_hit_slime_and_retreat(24, '木剑')
 
+    def test_wooden_bow_requires_an_arrow_receipt_bound_to_the_current_attack(self):
+        self.check_select_swing_then_hit_slime_and_retreat(39, '木弓')
+
     def check_select_swing_then_hit_slime_and_retreat(self, weapon, weapon_name):
         self.prepare_dummy()
         state = self.game.state
@@ -626,8 +629,10 @@ class MultiplayerHostTests(unittest.TestCase):
         actor = state['actor']
         actor.update(selectedSlot=0, inventory=[{'slot': 0, 'type': 3507}, {'slot': 3, 'type': weapon}])
         commands = iter(('/tpa select 3', '/tpa attack right 1', '/tpa retreat'))
+        saw_old_arrow = False
 
         def game(command, expected_revision=None, context=None):
+            nonlocal saw_old_arrow
             if command == '/tpa select 3':
                 actor.update(item=weapon, selectedSlot=3)
             if command == '/tpa retreat':
@@ -638,6 +643,12 @@ class MultiplayerHostTests(unittest.TestCase):
             elif command == 'status' and actor['attackTicks']:
                 hit = dict(kind='item-hit', item=weapon, damage=12, attacker=1, attackSequence=1,
                            npc=103, targetLifeAfter=0, tick=state['tick'])
+                if weapon == 39:
+                    hit.update(kind='projectile-hit', projectile=1, projectileOwner=1)
+                    if not saw_old_arrow:
+                        saw_old_arrow = True
+                        reply['state']['attackHit'] = dict(hit, attackSequence=0)
+                        return reply
                 state['attackHit'] = reply['state']['attackHit'] = hit
                 state['attackTarget'] = reply['state']['attackTarget'] = None
                 actor['attackTicks'] = reply['state']['actor']['attackTicks'] = 0

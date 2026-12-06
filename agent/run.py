@@ -38,7 +38,7 @@ MULTIPLAYER_TOOL = {
 MAX_COMBAT_TURNS = 6
 MAX_SLIME_TURNS = 8
 MAX_COMBAT_ATTACKS = 3
-COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑", 24: "木剑"}
+COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑", 24: "木剑", 39: "木弓"}
 
 
 def validate_actions(arguments):
@@ -331,6 +331,10 @@ class TaskControl:
                     self.weapon == 3507 and hit.get("kind") == "projectile-hit" and
                     hit.get("projectile") == 938 and hit.get("projectileOwner") == self.actor_slot
                 ) or (self.weapon in (4, 24) and hit.get("kind") == "item-hit" and hit.get("item") == self.weapon)
+                matching_weapon = matching_weapon or (
+                    self.weapon == 39 and hit.get("kind") == "projectile-hit" and hit.get("item") == 39
+                    and hit.get("projectile") == 1 and hit.get("projectileOwner") == self.actor_slot
+                )
                 if (matching_weapon and hit.get("attackSequence") == attack_sequence and hit.get("tick", -1) >= start
                         and hit.get("npc") == self.target_slot and hit.get("attacker") == self.actor_slot
                         and hit.get("damage", 0) > 0):

@@ -20,7 +20,8 @@ internal static class MultiplayerInventory
         reply = "";
         if (text is "你背包里有什么" or "背包" or "查看背包")
         {
-            var inventory = actor.inventory.Take(50).Where(item => !item.IsAir).ToArray();
+            var inventory = actor.inventory.Take(50).Concat(actor.inventory.Skip(54).Take(4))
+                .Where(item => !item.IsAir).ToArray();
             reply = inventory.Length == 0 ? "[TPA] 背包为空。" : "[TPA] " +
                 string.Join("、", inventory.Select(item => $"{item.AffixName()} #{item.type}×{item.stack}"));
             return true;
@@ -31,16 +32,20 @@ internal static class MultiplayerInventory
         int type = name switch
         {
             "木材" => ItemID.Wood, "木剑" => ItemID.WoodenSword, "铁阔剑" => ItemID.IronBroadsword,
+            "木弓" => ItemID.WoodenBow, "木箭" => ItemID.WoodenArrow,
             "铜短剑" => ItemID.CopperShortsword, "石块" => ItemID.StoneBlock, "泥土块" => ItemID.DirtBlock,
             "铜矿" => ItemID.CopperOre, "锡矿" => ItemID.TinOre, _ => 0
         };
         if (name.StartsWith('#')) int.TryParse(name.AsSpan(1), out type);
-        var slots = Enumerable.Range(0, 50).Where(slot => !actor.inventory[slot].IsAir &&
+        bool query = match.Groups["query"].Success;
+        var candidates = Enumerable.Range(0, 50);
+        if (query) candidates = candidates.Concat(Enumerable.Range(54, 4));
+        var slots = candidates.Where(slot => !actor.inventory[slot].IsAir &&
             (type > 0 ? actor.inventory[slot].type == type :
                 string.Equals(actor.inventory[slot].Name, name, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (slots.Select(slot => actor.inventory[slot].type).Distinct().Count() > 1)
             reply = "[TPA] 物品名有歧义，请使用背包中显示的 #物品ID。";
-        else if (match.Groups["query"].Success)
+        else if (query)
             reply = $"[TPA] 当前背包有 {slots.Sum(slot => actor.inventory[slot].stack)} 个 {name}。";
         else if (actor.dead)
             reply = "[TPA] AI 已死亡，重生后才能操作背包。";

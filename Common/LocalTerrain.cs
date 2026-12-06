@@ -26,6 +26,26 @@ internal static class LocalTerrain
         return false;
     }
 
+    internal static bool CanDropThroughPlatform(Player player, Player target)
+    {
+        float drop = target.Bottom.Y - player.Bottom.Y;
+        if (!Grounded(player) || !Grounded(target) || Math.Abs(target.Center.X - player.Center.X) > 12 ||
+            drop is < 24 or > 64 || player.gravDir != 1 || player.wet) return false;
+        int x = (int)(player.Center.X / 16), y = (int)((player.Bottom.Y + 2) / 16);
+        if (!WorldGen.InWorld(x, y, 2)) return false;
+        Tile support = Main.tile[x, y];
+        if (!support.HasTile || support.IsActuated || !Main.tileSolidTop[support.TileType]) return false;
+
+        var landing = new Vector2(player.position.X, target.Bottom.Y - player.height);
+        int left = Math.Max(0, (int)(player.Left.X / 16)), right = Math.Min(Main.maxTilesX - 1, (int)(player.Right.X / 16));
+        int top = Math.Max(0, (int)(player.Top.Y / 16)), bottom = Math.Min(Main.maxTilesY - 1, (int)(target.Bottom.Y / 16));
+        for (int column = left; column <= right; column++)
+            for (int row = top; row <= bottom; row++)
+                if (Main.tile[column, row].LiquidAmount != 0) return false;
+        return !Collision.SolidCollision(player.position, player.width, player.height + (int)drop - 2) &&
+            Collision.SolidCollision(landing + new Vector2(0, 2), player.width, player.height, true);
+    }
+
     internal static object Observe(Player player)
     {
         int centerX = (int)(player.Center.X / 16), footY = (int)(player.Bottom.Y / 16);

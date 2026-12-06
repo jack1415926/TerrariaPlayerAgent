@@ -15,11 +15,11 @@ namespace TerrariaPlayerAgent.Common;
 // The owner checks used here were inspected in tML 2026.08.3.0. Never change Main.myPlayer.
 public sealed class NativeCombat : ModSystem
 {
-    private sealed record ShortswordShot(Player Owner, int AttackSequence);
-    private static readonly ConditionalWeakTable<Projectile, ShortswordShot> shortswordOwners = new();
+    internal sealed record WeaponShot(Player Owner, int Generation, int AttackSequence, int ItemType);
+    private static readonly ConditionalWeakTable<Projectile, WeaponShot> projectileOwners = new();
 
-    internal static int? ShortswordAttackSequence(Projectile projectile) =>
-        shortswordOwners.TryGetValue(projectile, out var shot) ? shot.AttackSequence : null;
+    internal static WeaponShot? FindWeaponShot(Projectile projectile) =>
+        projectileOwners.TryGetValue(projectile, out var shot) ? shot : null;
 
     public override void Load()
     {
@@ -28,8 +28,8 @@ public sealed class NativeCombat : ModSystem
         IL_Player.ItemCheck_Shoot += ProjectileStart;
         IL_Player.ItemCheck_ApplyUseStyle_Inner += ServerSwingPose;
         IL_Player.UpdateMeleeHitCooldowns += MeleeCooldown;
-        IL_Projectile.Damage += ServerShortswordDamage;
-        On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += TrackShortsword;
+        IL_Projectile.Damage += ServerProjectileDamage;
+        On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += TrackWeaponShot;
         On_Player.ItemCheck_PlayInstruments += PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool += LethalHurt;
         On_Player.UpdateDead += UpdateDead;
@@ -43,9 +43,9 @@ public sealed class NativeCombat : ModSystem
         IL_Player.ItemCheck_Shoot -= ProjectileStart;
         IL_Player.ItemCheck_ApplyUseStyle_Inner -= ServerSwingPose;
         IL_Player.UpdateMeleeHitCooldowns -= MeleeCooldown;
-        IL_Projectile.Damage -= ServerShortswordDamage;
-        On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float -= TrackShortsword;
-        shortswordOwners.Clear();
+        IL_Projectile.Damage -= ServerProjectileDamage;
+        On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float -= TrackWeaponShot;
+        projectileOwners.Clear();
         On_Player.ItemCheck_PlayInstruments -= PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool -= LethalHurt;
         On_Player.UpdateDead -= UpdateDead;
@@ -108,7 +108,14 @@ public sealed class NativeCombat : ModSystem
         item.useStyle == ItemUseStyleID.Swing && !item.noMelee && item.shoot <= ProjectileID.None;
 
     internal static bool IsSupportedServerWeapon(Item item) =>
-        !item.IsAir && (item.type == ItemID.CopperShortsword || IsSwingWeapon(item));
+        !item.IsAir && (item.type == ItemID.CopperShortsword || IsSwingWeapon(item) || IsWoodenBow(item));
+
+    internal static bool IsWoodenBow(Item item) => item.type == ItemID.WoodenBow &&
+        item.useAmmo == AmmoID.Arrow && item.shoot == ProjectileID.WoodenArrowFriendly &&
+        item.useStyle == ItemUseStyleID.Shoot && item.noMelee;
+
+    internal static bool HasWoodenArrow(Player player, Item bow) =>
+        player.ChooseAmmo(bow) is { type: ItemID.WoodenArrow, consumable: true, stack: > 0 };
 
     // The last chop can finish before the same swing reaches the native melee code.
     internal static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
@@ -116,6 +123,9 @@ public sealed class NativeCombat : ModSystem
 
     private static bool IsServerShortsword(Player player) => Main.netMode == NetmodeID.Server &&
         player.HeldItem.type == ItemID.CopperShortsword;
+
+    private static bool IsServerProjectileWeapon(Player player) => IsServerShortsword(player) ||
+        Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem) && HasWoodenArrow(player, player.HeldItem);
 
     private static void PlayInstruments(On_Player.orig_ItemCheck_PlayInstruments orig, Player player, Item item)
     {
@@ -130,9 +140,10 @@ public sealed class NativeCombat : ModSystem
         OwnerRule.Melee => IsSinglePlayerMelee(player) || IsServerSwing(player) ||
             NativeMining.Active(player),
         OwnerRule.ServerSwing => HasServerSwingPose(player, player.HeldItem),
-        OwnerRule.Ranged => IsServerShortsword(player),
+        // PickAmmo runs before this gate and may already have consumed the last arrow.
+        OwnerRule.Ranged => IsServerShortsword(player) || Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem),
         OwnerRule.Supported => IsSinglePlayerMelee(player) || IsServerSwing(player) ||
-            IsServerShortsword(player) || NativeMining.Active(player),
+            IsServerProjectileWeapon(player) || NativeMining.Active(player),
         _ => true
     };
 
@@ -148,8 +159,9 @@ public sealed class NativeCombat : ModSystem
             throw new InvalidOperationException($"TPA projectile aim missing in {il.Method.Name}; recheck the tML version.");
         cursor.Emit(OpCodes.Ldarg_0);
         cursor.EmitDelegate<Func<Vector2, Player, Vector2>>((mouse, player) =>
-            IsServerShortsword(player) && IsAuthoritativeActor(player)
-                ? player.MountedCenter + new Vector2(64f * player.direction, 0f)
+            Main.netMode == NetmodeID.Server && (IsServerShortsword(player) || IsWoodenBow(player.HeldItem)) &&
+                IsAuthoritativeActor(player)
+                ? ProjectileAim(player)
                 : mouse);
 
         if (!cursor.TryGotoNext(MoveType.Before, i => i.MatchCall("Terraria.ModLoader.CombinedHooks", "ModifyShootStats")) ||
@@ -159,38 +171,48 @@ public sealed class NativeCombat : ModSystem
         // Supply horizontal aim before the native shoot-stat hooks apply weapon modifiers.
         cursor.Emit(OpCodes.Ldloca, il.Body.Variables[velocity]);
         cursor.Emit(OpCodes.Ldarg_0);
-        cursor.EmitDelegate<SetShortswordVelocity>((ref Vector2 nativeVelocity, Player player) =>
+        cursor.EmitDelegate<SetProjectileVelocity>((ref Vector2 nativeVelocity, Player player) =>
         {
             if (IsServerShortsword(player) && IsAuthoritativeActor(player))
                 nativeVelocity = new Vector2(player.direction * nativeVelocity.Length(), 0f);
+            else if (Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem) && IsAuthoritativeActor(player))
+                nativeVelocity = (ProjectileAim(player) - player.MountedCenter)
+                    .SafeNormalize(new Vector2(player.direction, 0f)) * nativeVelocity.Length();
         });
     }
 
-    private delegate void SetShortswordVelocity(ref Vector2 velocity, Player player);
+    private static Vector2 ProjectileAim(Player player) =>
+        (IsWoodenBow(player.HeldItem) ? ModContent.GetInstance<DemoPlayerSystem>().AttackAim : null) ??
+        player.MountedCenter + new Vector2(64f * player.direction, 0f);
 
-    private static int TrackShortsword(
+    private delegate void SetProjectileVelocity(ref Vector2 velocity, Player player);
+
+    private static int TrackWeaponShot(
         On_Projectile.orig_NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float orig,
         IEntitySource source, float x, float y, float speedX, float speedY, int type, int damage,
         float knockback, int owner, float ai0, float ai1, float ai2)
     {
         int index = orig(source, x, y, speedX, speedY, type, damage, knockback, owner, ai0, ai1, ai2);
-        if (Main.netMode != NetmodeID.Server || index >= Main.maxProjectiles) return index;
+        if (Main.netMode != NetmodeID.Server || index < 0 || index >= Main.maxProjectiles) return index;
 
         Projectile projectile = Main.projectile[index];
-        shortswordOwners.Remove(projectile);
-        if (type == ProjectileID.CopperShortswordStab &&
-            source is EntitySource_ItemUse { Entity: Player player, Item.type: ItemID.CopperShortsword } &&
+        projectileOwners.Remove(projectile);
+        if (source is EntitySource_ItemUse { Entity: Player player } use &&
+            (type == ProjectileID.CopperShortswordStab && use.Item.type == ItemID.CopperShortsword ||
+                type == ProjectileID.WoodenArrowFriendly && IsWoodenBow(use.Item) &&
+                source is EntitySource_ItemUse_WithAmmo { AmmoItemIdUsed: ItemID.WoodenArrow }) &&
             projectile.owner == player.whoAmI && IsAuthoritativeActor(player))
         {
-            shortswordOwners.Add(projectile, new ShortswordShot(player,
-                ModContent.GetInstance<DemoPlayerSystem>().AttackSequence));
-            // Vanilla only broadcasts creation for the local owner, so send the virtual player's stab explicitly.
+            var demo = ModContent.GetInstance<DemoPlayerSystem>();
+            projectileOwners.Add(projectile, new WeaponShot(player, demo.ActorGeneration, demo.AttackSequence, use.Item.type));
+            if (use.Item.type == ItemID.WoodenBow) demo.RecordBowShot(projectile);
+            // Vanilla only broadcasts creation for the local owner.
             NetMessage.SendData(MessageID.SyncProjectile, number: index);
         }
         return index;
     }
 
-    private static void ServerShortswordDamage(ILContext il)
+    private static void ServerProjectileDamage(ILContext il)
     {
         var cursor = new ILCursor(il);
         // Match the NPC hit gate after the earlier projectile-versus-player and tile-cutting owner checks.
@@ -202,9 +224,10 @@ public sealed class NativeCombat : ModSystem
         cursor.Index -= 2;
         cursor.Emit(OpCodes.Ldarg_0);
         cursor.EmitDelegate<Func<int, Projectile, int>>((local, projectile) =>
-            Main.netMode == NetmodeID.Server && projectile.type == ProjectileID.CopperShortswordStab &&
-            shortswordOwners.TryGetValue(projectile, out var shot) && shot.Owner is { dead: false, hostile: false } player &&
-            projectile.owner == player.whoAmI && IsAuthoritativeActor(player) ? projectile.owner : local);
+            Main.netMode == NetmodeID.Server && projectileOwners.TryGetValue(projectile, out var shot) &&
+            shot.Owner is { dead: false, hostile: false } player && projectile.owner == player.whoAmI &&
+            shot.Generation == ModContent.GetInstance<DemoPlayerSystem>().ActorGeneration &&
+            IsAuthoritativeActor(player) ? projectile.owner : local);
     }
 
     private static void LethalHurt(ILContext il) => ExtendOwnerCheck(il, true, OwnerRule.Any);

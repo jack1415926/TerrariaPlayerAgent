@@ -16,6 +16,7 @@
     <Compile Include="..\..\Common\MultiplayerLocalGoal.cs" Link="MultiplayerLocalGoal.cs" />
     <Compile Include="..\..\Common\WindowsAgentPipe.cs" Link="WindowsAgentPipe.cs" />
     <Compile Include="..\..\Common\AgentHostLease.cs" Link="AgentHostLease.cs" />
+    <Compile Include="..\..\Common\FollowMovement.cs" Link="FollowMovement.cs" />
   </ItemGroup>
 
 </Project>
