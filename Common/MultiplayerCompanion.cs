@@ -129,9 +129,8 @@ internal sealed class MultiplayerCompanion
 
     private static int? DefenseSlot(Player actor)
     {
-        if (MultiplayerAttackPolicy.IsSupportedAttackItem(actor.HeldItem.type)) return actor.selectedItem;
-        int slot = Array.FindIndex(actor.inventory, 0, 50,
-            item => !item.IsAir && MultiplayerAttackPolicy.IsSupportedAttackItem(item.type));
+        if (NativeCombat.IsSupportedServerWeapon(actor.HeldItem)) return actor.selectedItem;
+        int slot = Array.FindIndex(actor.inventory, 0, 50, NativeCombat.IsSupportedServerWeapon);
         return slot < 0 ? null : slot;
     }
 

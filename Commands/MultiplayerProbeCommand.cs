@@ -11,7 +11,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
 {
     public override string Command => "tpamp";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/tpamp spawn | status | goal <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron | stop | remove";
+    public override string Usage => "/tpamp spawn [new] | status | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
     public override string Description => "Experimental multiplayer player probe.";
 
     public override void Action(CommandCaller caller, string input, string[] args)
@@ -22,11 +22,19 @@ public sealed class MultiplayerProbeCommand : ModCommand
             return;
         }
         string action = args.Length > 0 ? args[0].ToLowerInvariant() : "";
-        if (action == "goal")
+        if (action == "spawn" && args.Length == 2 && args[1] == "new")
+        {
+            ModContent.GetInstance<MultiplayerProbe>().Request("spawn_new");
+            return;
+        }
+        if (action is "goal" or "chat")
         {
             string text = string.Join(" ", args, 1, args.Length - 1).Trim();
-            if (text.Length is < 1 or > 500) { caller.Reply("Goal must contain 1-500 characters."); return; }
-            ModContent.GetInstance<MultiplayerProbe>().RequestGoal(text);
+            int limit = action == "chat" ? 300 : 500;
+            if (text.Length < 1 || text.Length > limit) { caller.Reply($"Text must contain 1-{limit} characters."); return; }
+            var probe = ModContent.GetInstance<MultiplayerProbe>();
+            if (action == "chat") probe.RequestChat(text);
+            else probe.RequestGoal(text);
             return;
         }
         if (action == "diag" && args.Length == 1)
@@ -36,12 +44,12 @@ public sealed class MultiplayerProbeCommand : ModCommand
         }
         if (action == "equip")
         {
-            if (args.Length == 2 && args[1] == "iron")
+            if (args.Length == 2 && args[1] is "iron" or "wood")
             {
-                ModContent.GetInstance<MultiplayerProbe>().Request("equip_iron");
+                ModContent.GetInstance<MultiplayerProbe>().Request($"equip_{args[1]}");
                 return;
             }
-            caller.Reply("Use /tpamp equip iron (isolated test fixture only).");
+            caller.Reply("Use /tpamp equip iron/wood (isolated test fixture only).");
             return;
         }
         if (action == "attack")

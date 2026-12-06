@@ -36,7 +36,7 @@ internal static class MultiplayerLocalGoals
         }
         if ((text.Contains("挖") && (text.Contains("土") || text.Contains("方块"))) ||
             text.Contains("拾取") || text.Contains("捡"))
-            return "当前多人模式尚未支持主动挖掘或寻找指定掉落物。";
+            return "采矿请指定单一资源和数量，例如「收集10个泥土块」。拾取请先查询「附近掉落物」，再发送「拾取 #地面槽位」。";
         if (text.Contains("砍") && text.Contains("树"))
             return "当前只能按数量采集，请说「帮我收集 10 个木材」。";
         return null;

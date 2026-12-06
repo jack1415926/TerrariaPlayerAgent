@@ -14,7 +14,7 @@
 
 | 真人命令 | 用途 |
 | --- | --- |
-| `/tpamp spawn`、`remove` | 生成或移除独立 AI，重建会初始化新的经典三件 |
+| `/tpamp spawn new`、`spawn`、`remove` | 本机单真人在新世界建档、恢复既有档案或收起角色。武器夹具在独立测试世界用 `spawn` |
 | `/tpamp status`、`diag`、`combat` | 查看服务器状态、客户端显示统计，或开启 20 秒接触／选敌诊断 |
 | `/tpamp team 0-5` | 设置原生队伍编号 |
 | `/tpamp left/right 1-10` | 手动左右移动，时长用整数秒 |

@@ -142,11 +142,11 @@ internal static class Program
         Check("repository root is reachable for the call-site check", root != null);
         if (root == null) return;
         string source = File.ReadAllText(Path.Combine(root, "Common", "DemoPlayerSystem.cs"));
-        string spawn = MethodBody(source, "internal string Spawn(Player owner)");
-        int apply = spawn.IndexOf("StartingInventory.TryApply(", StringComparison.Ordinal);
+        string spawn = MethodBody(source, "internal string Spawn(Player owner, bool createProfile");
+        int apply = spawn.IndexOf("Prepare(owner, actor, createProfile)", StringComparison.Ordinal);
         int published = spawn.IndexOf("Actor = actor;", StringComparison.Ordinal);
         int slotPublished = spawn.IndexOf("Main.player[slot] = actor;", StringComparison.Ordinal);
-        Check("Spawn rejects starting-inventory failure before publishing",
+        Check("Spawn rejects profile restore or starting inventory failure before publishing",
             apply >= 0 && published > apply && slotPublished > apply &&
             spawn[apply..published].Contains("return", StringComparison.Ordinal));
         int total = Directory.EnumerateFiles(Path.Combine(root, "Common"), "*.cs", SearchOption.AllDirectories)

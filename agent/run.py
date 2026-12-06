@@ -38,7 +38,7 @@ MULTIPLAYER_TOOL = {
 MAX_COMBAT_TURNS = 6
 MAX_SLIME_TURNS = 8
 MAX_COMBAT_ATTACKS = 3
-COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑"}
+COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑", 24: "木剑"}
 
 
 def validate_actions(arguments):
@@ -330,7 +330,7 @@ class TaskControl:
                 matching_weapon = (
                     self.weapon == 3507 and hit.get("kind") == "projectile-hit" and
                     hit.get("projectile") == 938 and hit.get("projectileOwner") == self.actor_slot
-                ) or (self.weapon == 4 and hit.get("kind") == "item-hit" and hit.get("item") == self.weapon)
+                ) or (self.weapon in (4, 24) and hit.get("kind") == "item-hit" and hit.get("item") == self.weapon)
                 if (matching_weapon and hit.get("attackSequence") == attack_sequence and hit.get("tick", -1) >= start
                         and hit.get("npc") == self.target_slot and hit.get("attacker") == self.actor_slot
                         and hit.get("damage", 0) > 0):
@@ -485,7 +485,7 @@ def _execute_actions(commands, wait, control, actions):
     return {"ok": all(action["status"] == "completed" for action in actions), "actions": actions, "state": state}
 
 
-def chat(messages, tools=None, max_tokens=None):
+def chat(messages, tools=None, max_tokens=None, timeout=45):
     key = os.environ.get("TPA_API_KEY", "")
     if not key:
         raise RuntimeError("TPA_API_KEY is not configured.")
@@ -502,7 +502,7 @@ def chat(messages, tools=None, max_tokens=None):
         "Authorization": f"Bearer {key}", "Content-Type": "application/json",
     })
     try:
-        with request.urlopen(req, timeout=45) as reply:
+        with request.urlopen(req, timeout=timeout) as reply:
             return json.load(reply)
     except error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").replace(key, "[REDACTED]")[:400]
@@ -798,6 +798,33 @@ def host_tick(args, report, seen):
     return True
 
 
+def conversation_tick(host_session):
+    context = {"hostSession": host_session}
+    pending = pipe_exchange("chat-poll", context=context).get("chat")
+    if not pending:
+        return
+    summary = "模型正在处理任务，请稍后再聊。"
+    if MODEL_REQUEST_SLOT.acquire(blocking=False):
+        try:
+            messages = [
+                {"role": "system", "content": (
+                    "你在 Terraria 队友的普通对话频道。用简短中文交流或提出建议，不执行任务。"
+                    "你没有实时状态，不得声称看到了库存、位置、敌怪、历史行动或执行结果。"
+                    "若需实时信息，请让玩家查看 /tpamp status 或询问库存。"
+                    "玩家提出行动时，建议用 /tpamp goal 明确下达。"
+                )},
+                {"role": "user", "content": pending["text"][:300]},
+            ]
+            answer = chat(messages, max_tokens=160, timeout=12)["choices"][0]["message"]
+            content = answer.get("content")
+            summary = content.strip()[:300] if isinstance(content, str) and content.strip() else "暂时没有得到对话回复。"
+        except Exception:
+            summary = "对话模型暂时不可用。"
+        finally:
+            MODEL_REQUEST_SLOT.release()
+    pipe_exchange("chat-result", context={**context, "chatId": pending["id"], "summary": summary})
+
+
 def host(args, report, idle_polls=None, max_goals=0):
     report.update(mode="host", goals=[], outcome="host_stopped")
     args.host_session = uuid.uuid4().hex
@@ -822,6 +849,18 @@ def host(args, report, idle_polls=None, max_goals=0):
 
     beat_thread = threading.Thread(target=keep_alive, daemon=True)
     beat_thread.start()
+
+    def converse():
+        while not stopping.wait(1):
+            try:
+                conversation_tick(args.host_session)
+            except INTERRUPTIONS:
+                pass
+            except (RuntimeError, OSError) as exc:
+                print(f"Conversation bridge failed: {exc}", file=sys.stderr)
+
+    chat_thread = threading.Thread(target=converse, daemon=True)
+    chat_thread.start()
     seen = set()
     idle = 0
     try:

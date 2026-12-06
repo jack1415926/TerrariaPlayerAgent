@@ -35,7 +35,7 @@ public sealed class DemoPlayerSystem : ModSystem
     private int hitCount, hurtCount, deathCount, respawnCount;
     internal int ActorGeneration { get; private set; }
 
-    internal string Spawn(Player owner)
+    internal string Spawn(Player owner, bool createProfile = false)
     {
         if (Actor != null)
             return "Demo already exists. Use /tpa status or /tpa remove.";
@@ -75,13 +75,8 @@ public sealed class DemoPlayerSystem : ModSystem
         actor.fallStart = actor.fallStart2 = (int)(actor.position.Y / 16);
         if (Main.netMode == NetmodeID.Server)
         {
-            // Initialize before publishing the actor: a failure leaves the slot, controller and generation untouched.
-            if (StartingInventory.TryApply(actor) is { } failure)
-            {
-                Mod.Logger.Error($"[TPA] starting inventory failed; AI not spawned: {failure}");
-                return $"Spawn failed: starting inventory initialization failed ({failure.GetType().Name}); " +
-                    "AI was not spawned. See the server log.";
-            }
+            if (ModContent.GetInstance<MultiplayerProfile>().Prepare(owner, actor, createProfile) is { } failure)
+                return failure;
             Mod.Logger.Info($"[TPA] starting inventory: {StartingInventory.Describe(actor)}");
         }
         previousSlot = Main.player[slot];

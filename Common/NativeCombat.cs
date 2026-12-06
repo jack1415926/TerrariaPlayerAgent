@@ -101,14 +101,18 @@ public sealed class NativeCombat : ModSystem
 
     // Representative server swing only. The field checks guard against a modded item merely
     // sharing the ID; the ID whitelist stays until the hitbox path is verified in game.
-    private static bool IsServerSwing(Player player) => Main.netMode == NetmodeID.Server &&
-        player.HeldItem.type is ItemID.IronBroadsword &&
-        player.HeldItem.useStyle == ItemUseStyleID.Swing &&
-        !player.HeldItem.noMelee && player.HeldItem.shoot <= ProjectileID.None;
+    private static bool IsServerSwing(Player player) => Main.netMode == NetmodeID.Server && IsSwingWeapon(player.HeldItem);
+
+    internal static bool IsSwingWeapon(Item item) =>
+        item.type is ItemID.WoodenSword or ItemID.IronBroadsword &&
+        item.useStyle == ItemUseStyleID.Swing && !item.noMelee && item.shoot <= ProjectileID.None;
+
+    internal static bool IsSupportedServerWeapon(Item item) =>
+        !item.IsAir && (item.type == ItemID.CopperShortsword || IsSwingWeapon(item));
 
     // The last chop can finish before the same swing reaches the native melee code.
     internal static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
-        (item.type == ItemID.IronBroadsword && IsServerSwing(player) || NativeMining.SupportedAxe(item));
+        (IsSwingWeapon(item) || NativeMining.SupportedAxe(item) || NativeMining.ActiveServerTool(player));
 
     private static bool IsServerShortsword(Player player) => Main.netMode == NetmodeID.Server &&
         player.HeldItem.type == ItemID.CopperShortsword;
@@ -116,7 +120,7 @@ public sealed class NativeCombat : ModSystem
     private static void PlayInstruments(On_Player.orig_ItemCheck_PlayInstruments orig, Player player, Item item)
     {
         // The server-side swing enters owner-only code, where instrument input expects a local client.
-        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveChop(player)) &&
+        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveServerTool(player)) &&
             IsAuthoritativeActor(player)) return;
         orig(player, item);
     }

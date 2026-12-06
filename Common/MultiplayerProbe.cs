@@ -16,10 +16,12 @@ namespace TerrariaPlayerAgent.Common;
 // Disposable test-world probe. This is not a network-connected vanilla client.
 public sealed class MultiplayerProbe : ModSystem
 {
-    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5;
+    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6;
     private int controller = -1, mirrorSlot = -1;
     private Player? controllerPlayer;
     private object? controllerSocket;
+    private object? goalSequenceSocket;
+    private long sentGoalSequence, receivedGoalSequence;
     private string? controllerToken;
     internal bool ControllerValid => controller >= 0 && controller < Main.maxPlayers &&
         controllerSocket != null && Main.player[controller].active && ReferenceEquals(Main.player[controller], controllerPlayer) &&
@@ -109,7 +111,16 @@ public sealed class MultiplayerProbe : ModSystem
 
     internal void RequestGoal(string text)
     {
-        var packet = Mod.GetPacket(); packet.Write(GoalKind); packet.Write(text); packet.Send();
+        var packet = Mod.GetPacket();
+        packet.Write(GoalKind);
+        packet.Write(++sentGoalSequence);
+        packet.Write(text);
+        packet.Send();
+    }
+
+    internal void RequestChat(string text)
+    {
+        var packet = Mod.GetPacket(); packet.Write(ChatKind); packet.Write(text); packet.Send();
     }
 
     internal void NotifyController(string text)
@@ -125,10 +136,28 @@ public sealed class MultiplayerProbe : ModSystem
     internal void Receive(BinaryReader reader, int sender)
     {
         byte kind = reader.ReadByte();
-        if (Main.netMode == NetmodeID.Server && kind == GoalKind)
+        if (Main.netMode == NetmodeID.Server && kind == ChatKind)
         {
             string text = reader.ReadString();
+            if (sender >= 0 && sender < Main.maxPlayers && Main.player[sender].active)
+                SendReply(sender, ModContent.GetInstance<MultiplayerAgentBridge>().QueueChat(sender, text));
+            return;
+        }
+        if (Main.netMode == NetmodeID.Server && kind == GoalKind)
+        {
+            long sequence = reader.ReadInt64();
+            string text = reader.ReadString();
             if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            if (ControllerValid && controller == sender)
+            {
+                if (!ReferenceEquals(goalSequenceSocket, controllerSocket))
+                {
+                    goalSequenceSocket = controllerSocket;
+                    receivedGoalSequence = 0;
+                }
+                if (sequence <= receivedGoalSequence) return;
+                receivedGoalSequence = sequence;
+            }
             bool accepted = ModContent.GetInstance<MultiplayerAgentBridge>().QueueGoal(sender, text, out string message);
             Mod.Logger.Info($"[TPA-MP] goal sender={sender}, accepted={accepted}, reply={message}");
             SendReply(sender, message);
@@ -150,9 +179,9 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (controller >= 0 && (!ControllerValid || controller != sender))
                 reply = "Only the player who spawned this probe can control it.";
-            else if (action == "spawn")
+            else if (action is "spawn" or "spawn_new")
             {
-                reply = Demo.Spawn(Main.player[sender]);
+                reply = Demo.Spawn(Main.player[sender], action == "spawn_new");
                 if (Demo.Actor != null && controller < 0)
                 {
                     controller = sender; controllerPlayer = Main.player[sender];
@@ -163,6 +192,7 @@ public sealed class MultiplayerProbe : ModSystem
             else if (action == "remove")
             {
                 ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+                ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
                 Demo.Remove(); controller = -1; reply = "Probe removed.";
             }
             else if (Demo.Actor == null) reply = "Use /tpamp spawn first.";
@@ -205,7 +235,7 @@ public sealed class MultiplayerProbe : ModSystem
                 combatDiagnosticTicks = 1200;
                 reply = "Combat diagnostics enabled for 20s; repeat your position-switching test, then query status.";
             }
-            else if (action == "equip_iron")
+            else if (action is "equip_iron" or "equip_wood")
             {
                 if (!MultiplayerTestEquipPolicy.Enabled)
                     reply = MultiplayerTestEquipPolicy.DisabledMessage;
@@ -219,7 +249,7 @@ public sealed class MultiplayerProbe : ModSystem
                 {
                     ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
                     Demo.RequestStop();
-                    reply = Demo.Equip("iron") + " Test fixture only; not normal progression.";
+                    reply = Demo.Equip(action == "equip_wood" ? "wood" : "iron") + " Test fixture only; not normal progression.";
                 }
             }
             else if (action is "attack_left" or "attack_right")
@@ -235,6 +265,8 @@ public sealed class MultiplayerProbe : ModSystem
                         Demo.Actor?.HeldItem.type ?? 0, direction, value);
                     if (invalid != null)
                         reply = invalid;
+                    else if (!NativeCombat.IsSupportedServerWeapon(Demo.Actor!.HeldItem))
+                        reply = "The selected weapon does not meet the native attack conditions.";
                     else
                     {
                         ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
@@ -345,6 +377,7 @@ public sealed class MultiplayerProbe : ModSystem
             Netplay.Clients[Demo.Actor.whoAmI].State != 0)
         {
             ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+            ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
             Demo.Remove(); controller = -1; SendState();
         }
     }

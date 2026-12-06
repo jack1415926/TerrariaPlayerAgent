@@ -19,12 +19,19 @@ public sealed class NativeMining : ModSystem
     private readonly List<object> events = new();
     private Player? miner;
     private bool chopping, inChopCall;
+    private SurfaceMining? surfaceMining;
     internal string Result => status;
     internal string Reason => reason;
     internal static bool Active(Player player) =>
         (Main.netMode == NetmodeID.SinglePlayer &&
             ReferenceEquals(player, ModContent.GetInstance<DemoPlayerSystem>().Actor) &&
-            ModContent.GetInstance<NativeMining>().Ticks > 0) || ActiveChop(player);
+            ModContent.GetInstance<NativeMining>().Ticks > 0) || ActiveServerTool(player);
+
+    internal static bool ActiveServerTool(Player player) =>
+        ActiveChop(player) || Main.netMode == NetmodeID.Server && !player.dead &&
+        SupportedPickaxe(player.HeldItem) && NativeCombat.IsAuthoritativeActor(player) &&
+        ModContent.GetInstance<NativeMining>() is { Ticks: > 0, surfaceMining: not null } mining &&
+        ReferenceEquals(mining.miner, player);
 
     internal static bool ActiveChop(Player player) =>
         Main.netMode == NetmodeID.Server && !player.dead && SupportedAxe(player.HeldItem) &&
@@ -82,6 +89,9 @@ public sealed class NativeMining : ModSystem
     internal static bool SupportedAxe(Item item) => !item.IsAir && item.axe > 0 && item.pick == 0 &&
         item.hammer == 0 && item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing;
 
+    internal static bool SupportedPickaxe(Item item) => !item.IsAir && item.pick > 0 && item.axe == 0 &&
+        item.hammer == 0 && item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing;
+
     internal static bool IsForestTree(int x, int y)
     {
         if (!InBounds(x, y) || y < 2) return false;
@@ -104,12 +114,26 @@ public sealed class NativeMining : ModSystem
     internal static bool CanReachTree(Player player, int x, int y) => InRange(player, x, y) &&
         Collision.CanHitLine(player.position, player.width, player.height, new Vector2(x * 16 + 4, y * 16 + 4), 8, 8);
 
+    internal static bool CanReachSurfaceTile(Player player, int x, int y) => InRange(player, x, y) &&
+        // The target is solid. Test visibility to the exposed face, outside the tile.
+        Collision.CanHitLine(player.position, player.width, player.height, new Vector2(x * 16 + 4, y * 16 - 8), 8, 8);
+
     internal bool StartChop(Player player, int x, int y)
     {
         if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) ||
             player.dead || player.noBuilding || !SupportedAxe(player.HeldItem) ||
             !IsForestTree(x, y) || !CanReachTree(player, x, y)) return false;
         Begin(player, x, y, 600, true);
+        return true;
+    }
+
+    internal bool StartSurfacePick(Player player, int x, int y, SurfaceMining area)
+    {
+        if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) || player.dead ||
+            player.noBuilding || !SupportedPickaxe(player.HeldItem) ||
+            !area.Allows(x, y) || !CanReachSurfaceTile(player, x, y)) return false;
+        Begin(player, x, y, 480, false);
+        surfaceMining = area;
         return true;
     }
 
@@ -134,6 +158,7 @@ public sealed class NativeMining : ModSystem
         ModContent.GetInstance<DemoPlayerSystem>().Stop();
         miner = player;
         chopping = chop;
+        surfaceMining = null;
         targetX = x;
         targetY = y;
         initialType = Main.tile[x, y].TileType;
@@ -158,6 +183,7 @@ public sealed class NativeMining : ModSystem
         Cancel();
         miner = null;
         chopping = inChopCall = false;
+        surfaceMining = null;
         status = "idle";
         events.Clear();
     }
@@ -176,6 +202,7 @@ public sealed class NativeMining : ModSystem
     internal void PrepareInput(Player player)
     {
         if (chopping && Ticks > 0 && ReferenceEquals(miner, player) && !ValidateChop(player)) return;
+        if (surfaceMining != null && Ticks > 0 && ReferenceEquals(miner, player) && !ValidateSurfacePick(player)) return;
         if (!Active(player)) return;
         if (!InRange(player, targetX, targetY) || player.noBuilding)
         { Finish("blocked", "out_of_range_or_building_disabled"); return; }
@@ -196,6 +223,16 @@ public sealed class NativeMining : ModSystem
         return false;
     }
 
+    private bool ValidateSurfacePick(Player player)
+    {
+        if (ActiveServerTool(player) && player.HeldItem.type == itemType && player.HeldItem.pick == pickPower &&
+            !player.noBuilding && surfaceMining?.Allows(targetX, targetY) == true &&
+            CanReachSurfaceTile(player, targetX, targetY))
+            return true;
+        Finish("blocked", "mining_tile_tool_or_range_changed");
+        return false;
+    }
+
     public override void PostUpdatePlayers()
     {
         if (Ticks > 0 && --Ticks == 0) Finish("unconfirmed", "time_limit_without_confirmed_break");
@@ -208,18 +245,24 @@ public sealed class NativeMining : ModSystem
         if (!Active(player)) return;
         var mining = ModContent.GetInstance<NativeMining>();
         if (mining.chopping && !mining.ValidateChop(player)) return;
+        if (mining.surfaceMining != null && !mining.ValidateSurfacePick(player)) return;
         AtTarget(mining.targetX, mining.targetY, () => { orig(player, item); return true; });
     }
 
     private static void UseTool(On_Player.orig_ItemCheck_UseMiningTools_ActuallyUseMiningTool orig,
         Player player, Item item, out bool canHitWalls, int x, int y)
     {
+        var mining = ModContent.GetInstance<NativeMining>();
         if (!ActiveChop(player))
         {
+            if (ActiveServerTool(player) && (x != mining.targetX || y != mining.targetY))
+            {
+                canHitWalls = false;
+                return;
+            }
             orig(player, item, out canHitWalls, x, y);
             return;
         }
-        var mining = ModContent.GetInstance<NativeMining>();
         if (x != mining.targetX || y != mining.targetY || !mining.ValidateChop(player))
         {
             canHitWalls = false;
@@ -238,18 +281,26 @@ public sealed class NativeMining : ModSystem
 
     internal void ObserveDrop(Item item, Point source)
     {
-        if (inChopCall)
+        if (inChopCall || inSurfacePick && source.X == targetX && source.Y == targetY)
             ModContent.GetInstance<MultiplayerAgentBridge>().ObserveWoodDrop(item, source);
     }
+
+    private bool inSurfacePick;
 
     private static void PickTile(On_Player.orig_PickTile orig, Player player, int x, int y, int power)
     {
         var mining = ModContent.GetInstance<NativeMining>();
+        if (Main.netMode == NetmodeID.Server && ActiveServerTool(player) &&
+            (mining.surfaceMining == null || x != mining.targetX || y != mining.targetY)) return;
         bool tracked = !mining.chopping && Active(player) && x == mining.targetX && y == mining.targetY;
         bool hadTile = tracked && Main.tile[x, y].HasTile;
         int beforeType = tracked ? Main.tile[x, y].TileType : -1;
         bool canKillBefore = tracked && WorldGen.CanKillTile(x, y);
-        orig(player, x, y, power);
+        bool serverPick = tracked && Main.netMode == NetmodeID.Server;
+        if (serverPick && !mining.ValidateSurfacePick(player)) return;
+        mining.inSurfacePick = serverPick;
+        try { orig(player, x, y, power); }
+        finally { mining.inSurfacePick = false; }
         if (!tracked) return;
         Tile after = Main.tile[x, y];
         mining.attempts++;
@@ -260,7 +311,11 @@ public sealed class NativeMining : ModSystem
             broken = hadTile && !after.HasTile };
         mining.events.Add(entry);
         ModContent.GetInstance<NativeMining>().Mod.Logger.Info($"[TPA] Mining {System.Text.Json.JsonSerializer.Serialize(entry)}");
-        if (entry.broken) mining.Finish("broken", "native_pick_removed_target");
+        if (entry.broken)
+        {
+            if (serverPick) NetMessage.SendTileSquare(-1, x, y, 3);
+            mining.Finish("broken", "native_pick_removed_target");
+        }
     }
 
     internal object? Snapshot() => status == "idle" ? null : new

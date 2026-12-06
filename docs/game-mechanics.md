@@ -81,3 +81,8 @@ Wiki 查阅入口：[Copper Shortsword](https://terraria.wiki.gg/wiki/Copper_Sho
 - 专用服务器的铁阔剑复用原生挥砍姿势计算和 `UpdateMeleeHitCooldowns`，并避开专属客户端的乐器逻辑。同一个固定傀儡在多条攻击指令下重复触发原生 `item-hit`。
 - 铜短剑的横向输入替代专用服务器没有有效操作者的鼠标瞄准。服务器跟踪发射该射弹的 `Player` 对象，放行 NPC 原生命中并广播 `SyncProjectile`。客户端采用原生刺击射弹绘制剑身。
 - 原生 `UpdateBuffs` 倒计时和玩家更新中的到期清除限权威 AI 放行。本机程序集已验证。拾取复用 `GrabItems`／`PickupItem` 并广播地面堆叠变化；Host & Play 已确认墓碑入包。
+
+## 物品拆分、放下和浅层挖矿（2026-12-06）
+
+- 本机 `ItemLoader.TransferWithLimit` 克隆来源物品，再调用 tModLoader 的拆分钩子。交付在库存副本上执行，保留不同槽的修饰词和附加数据。 `Item.NewItem(Item)` 克隆输入并执行生成钩子。世界槽位满时原生可能复用旧位置，交付因此预先要求足够空位。
+- `Player.ItemCheck_UseMiningTools_ActuallyUseMiningTool` 会按所持工具进入 `Player.PickTile`，后者调用原生方块保护、镐力、破坏和掉落逻辑。服务器每次挥镐前重验授权区域、工具和可达性。采集计数属于已确认入包的本次掉落物。

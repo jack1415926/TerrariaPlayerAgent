@@ -419,6 +419,25 @@ class MultiplayerHostTests(unittest.TestCase):
                          ['host-heartbeat', 'host-poll', 'host-disconnect'])
         self.assertEqual(report['goals'], [])
 
+    def test_conversation_returns_text_without_exposing_action_tools(self):
+        pending = {'chat': {'id': 'c1', 'text': '我们接下来做什么？'}}
+        answer = {'choices': [{'message': {'content': '可以一起准备建房材料。'}}]}
+        with patch.object(agent, 'pipe_exchange', side_effect=[pending, {}]) as exchange, \
+                patch.object(agent, 'chat', return_value=answer) as model:
+            agent.conversation_tick('host')
+        self.assertEqual(model.call_args.kwargs, {'max_tokens': 160, 'timeout': 12})
+        self.assertEqual([call.args[0] for call in exchange.call_args_list], ['chat-poll', 'chat-result'])
+        self.assertEqual(exchange.call_args.kwargs['context'],
+                         {'hostSession': 'host', 'chatId': 'c1', 'summary': '可以一起准备建房材料。'})
+
+    def test_conversation_model_failure_returns_only_a_chat_result(self):
+        pending = {'chat': {'id': 'c2', 'text': '你觉得呢？'}}
+        with patch.object(agent, 'pipe_exchange', side_effect=[pending, {}]) as exchange, \
+                patch.object(agent, 'chat', side_effect=RuntimeError('offline')):
+            agent.conversation_tick('host')
+        self.assertEqual([call.args[0] for call in exchange.call_args_list], ['chat-poll', 'chat-result'])
+        self.assertEqual(exchange.call_args.kwargs['context']['summary'], '对话模型暂时不可用。')
+
     def request(self, command, expected_revision=None, context=None):
         self.assertEqual(context['agentMode'], 'multiplayer_server')
         self.sent.append((command, copy.deepcopy(context)))
@@ -594,24 +613,30 @@ class MultiplayerHostTests(unittest.TestCase):
         self.assertEqual(detailed['turns'][2]['observation'], observations[2])
 
     def test_select_iron_then_hit_slime_and_retreat_after_killing_blow(self):
+        self.check_select_swing_then_hit_slime_and_retreat(4, '铁阔剑')
+
+    def test_select_wooden_sword_then_hit_slime_and_retreat(self):
+        self.check_select_swing_then_hit_slime_and_retreat(24, '木剑')
+
+    def check_select_swing_then_hit_slime_and_retreat(self, weapon, weapon_name):
         self.prepare_dummy()
         state = self.game.state
-        state.update(attackWeapon=4, attackTargetKind='slime')
+        state.update(attackWeapon=weapon, attackTargetKind='slime')
         state['attackTarget']['dx'] = 24
         actor = state['actor']
-        actor.update(selectedSlot=0, inventory=[{'slot': 0, 'type': 3507}, {'slot': 3, 'type': 4}])
+        actor.update(selectedSlot=0, inventory=[{'slot': 0, 'type': 3507}, {'slot': 3, 'type': weapon}])
         commands = iter(('/tpa select 3', '/tpa attack right 1', '/tpa retreat'))
 
         def game(command, expected_revision=None, context=None):
             if command == '/tpa select 3':
-                actor.update(item=4, selectedSlot=3)
+                actor.update(item=weapon, selectedSlot=3)
             if command == '/tpa retreat':
                 actor.update(x=52, velocityX=0, navigation={'sequence': 1, 'status': 'arrived', 'targetX': 52})
             reply = self.request(command, expected_revision, context)
             if command.startswith('/tpa attack'):
                 actor['attackSequence'] = reply['state']['actor']['attackSequence'] = 1
             elif command == 'status' and actor['attackTicks']:
-                hit = dict(kind='item-hit', item=4, damage=12, attacker=1, attackSequence=1,
+                hit = dict(kind='item-hit', item=weapon, damage=12, attacker=1, attackSequence=1,
                            npc=103, targetLifeAfter=0, tick=state['tick'])
                 state['attackHit'] = reply['state']['attackHit'] = hit
                 state['attackTarget'] = reply['state']['attackTarget'] = None
@@ -624,7 +649,7 @@ class MultiplayerHostTests(unittest.TestCase):
             agent.host_tick(self.args, report, set())
         result = self.wait_for('goal-result-g1.json')
         self.assertEqual(result['status'], 'succeeded')
-        self.assertIn('铁阔剑', result['summary'])
+        self.assertIn(weapon_name, result['summary'])
         self.assertIn('已退避', result['summary'])
         self.assertEqual([a['status'] for a in report['goals'][0]['actions']], ['completed'] * 3)
 

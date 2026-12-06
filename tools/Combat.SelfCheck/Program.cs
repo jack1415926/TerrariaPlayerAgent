@@ -58,7 +58,7 @@ internal static class Program
         string? root = FindRepoRoot();
         if (root == null) return;
         string bridge = File.ReadAllText(Path.Combine(root, "Common", "MultiplayerAgentBridge.cs"));
-        int queue = bridge.IndexOf("if (companion.Active || woodCollection != null)", StringComparison.Ordinal);
+        int queue = bridge.IndexOf("if (companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
         int pending = bridge.IndexOf("if (pendingModel is { } next", StringComparison.Ordinal);
         int cleanup = pending < 0 ? -1 :
             bridge.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);
@@ -183,12 +183,16 @@ internal static class Program
         Check("named copper shortsword requirement is recognized",
             MultiplayerAttackPolicy.ResolveGoalWeapon("用手上的铜短剑打中傀儡一次", StartingKit.CopperShortsword) ==
             StartingKit.CopperShortsword);
+        Check("wooden sword overrides the selected copper shortsword",
+            MultiplayerAttackPolicy.ResolveGoalWeapon("换成木剑，然后攻击傀儡", StartingKit.CopperShortsword) ==
+            MultiplayerAttackPolicy.WoodenSword);
         Check("unsupported and ambiguous weapon requests are rejected",
-            MultiplayerAttackPolicy.ResolveGoalWeapon("换成木剑，然后攻击傀儡", StartingKit.CopperShortsword) == 0 &&
+            MultiplayerAttackPolicy.ResolveGoalWeapon("换成银短剑，然后攻击傀儡", StartingKit.CopperShortsword) == 0 &&
+            MultiplayerAttackPolicy.ResolveGoalWeapon("用乌木剑攻击傀儡", StartingKit.CopperShortsword) == 0 &&
             MultiplayerAttackPolicy.ResolveGoalWeapon("换武器后攻击傀儡", StartingKit.CopperShortsword) == 0 &&
             MultiplayerAttackPolicy.ResolveGoalWeapon("先用铜短剑，再换铁阔剑打傀儡", StartingKit.CopperShortsword) == 0);
         Check("unsupported attack item is rejected",
-            MultiplayerAttackPolicy.Validate(true, true, true, true, 24, 1, 1) != null);
+            MultiplayerAttackPolicy.Validate(true, true, true, true, 1, 1, 1) != null);
         Check("non-controller is rejected",
             MultiplayerAttackPolicy.Validate(false, true, true, true, StartingKit.CopperShortsword, 1, 1) != null);
         Check("controller mismatch is rejected",
@@ -228,12 +232,12 @@ internal static class Program
         if (root == null) return;
 
         string probe = File.ReadAllText(Path.Combine(root, "Common", "MultiplayerProbe.cs"));
-        int start = probe.IndexOf("action == \"equip_iron\"", StringComparison.Ordinal);
+        int start = probe.IndexOf("action is \"equip_iron\" or \"equip_wood\"", StringComparison.Ordinal);
         int end = start < 0 ? -1 : probe.IndexOf("else if (action is \"attack_left\"", start, StringComparison.Ordinal);
         string section = start >= 0 && end > start ? probe[start..end] : "";
         int gate = section.IndexOf("MultiplayerTestEquipPolicy.Enabled", StringComparison.Ordinal);
         int cancel = section.IndexOf("CancelGoal();", StringComparison.Ordinal);
-        int equip = section.IndexOf("Demo.Equip(\"iron\")", StringComparison.Ordinal);
+        int equip = section.IndexOf("Demo.Equip(", StringComparison.Ordinal);
         Check("server rejects equip before controller or inventory work", gate >= 0 && gate < cancel && gate < equip);
         Check("disabled equip uses the explicit server message",
             section.Contains("MultiplayerTestEquipPolicy.DisabledMessage", StringComparison.Ordinal));
@@ -317,13 +321,13 @@ internal static class Program
         Check("command routes attack through the probe",
             command.Contains("MultiplayerAttackPolicy.TryParseCommand(args", StringComparison.Ordinal) &&
             command.Contains("Request(attackAction, seconds)", StringComparison.Ordinal));
-        Check("equip iron is an explicit test fixture",
-            command.Contains("args[1] == \"iron\"", StringComparison.Ordinal) &&
-            command.Contains("Request(\"equip_iron\")", StringComparison.Ordinal));
+        Check("equip iron and wood are explicit test fixtures",
+            command.Contains("args[1] is \"iron\" or \"wood\"", StringComparison.Ordinal) &&
+            command.Contains("Request($\"equip_{args[1]}\")", StringComparison.Ordinal));
         Check("server equip fixture validates controller and authority",
-            probe.Contains("action == \"equip_iron\"", StringComparison.Ordinal) &&
+            probe.Contains("action is \"equip_iron\" or \"equip_wood\"", StringComparison.Ordinal) &&
             probe.Contains("NativeCombat.IsAuthoritativeActor(Demo.Actor)", StringComparison.Ordinal) &&
-            probe.Contains("Demo.Equip(\"iron\")", StringComparison.Ordinal));
+            probe.Contains("Demo.Equip(action == \"equip_wood\" ? \"wood\" : \"iron\")", StringComparison.Ordinal));
 
         string combat = File.ReadAllText(Path.Combine(root, "Common", "NativeCombat.cs"));
         Check("server projectile guard is hooked",
@@ -334,12 +338,12 @@ internal static class Program
         Check("server copper shortsword is the ranged rule",
             combat.Contains("ItemID.CopperShortsword", StringComparison.Ordinal) &&
             combat.Contains("OwnerRule.Ranged", StringComparison.Ordinal));
-        Check("server iron broadsword is the swing rule",
+        Check("server supports wooden sword and iron broadsword with native swing fields",
             combat.Contains("IsServerSwing", StringComparison.Ordinal) &&
             combat.Contains("ItemID.IronBroadsword", StringComparison.Ordinal) &&
             combat.Contains("ItemUseStyleID.Swing", StringComparison.Ordinal) &&
-            combat.Contains("!player.HeldItem.noMelee", StringComparison.Ordinal) &&
-            combat.Contains("player.HeldItem.shoot <= ProjectileID.None", StringComparison.Ordinal));
+            combat.Contains("!item.noMelee", StringComparison.Ordinal) &&
+            combat.Contains("item.shoot <= ProjectileID.None", StringComparison.Ordinal));
         Check("server swing is allowed by both input and melee owner rules",
             combat.Contains("OwnerRule.Melee => IsSinglePlayerMelee(player) || IsServerSwing(player)", StringComparison.Ordinal) &&
             combat.Contains("OwnerRule.Supported => IsSinglePlayerMelee(player) || IsServerSwing(player)", StringComparison.Ordinal));
