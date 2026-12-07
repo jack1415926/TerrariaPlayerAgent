@@ -12,7 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 internal static class MultiplayerInventory
 {
     private static readonly Regex Request = new(
-        @"^(?:(?<drop>给我|丢出)\s*(?<count>[0-9]{1,4})\s*(?:个|块|份)?\s*|(?<select>换上|选中)\s*|(?<query>你?有多少)\s*)(?<item>[^，,；;。！？!?]+)$");
+        $@"^(?:请\s*)?(?:(?<drop>给我|丢出)\s*(?<count>{WoodCollectionPolicy.QuantityPattern})?\s*(?:个|块|份)?\s*|(?<select>切换到|换上|换到|选中)\s*|(?<query>你?有多少)\s*)(?<item>[^，,；;。！？!?]+)$");
 
     internal static bool TryHandle(string text, Player actor, Player controller, DemoPlayerSystem demo,
         Action stop, out string reply)
@@ -28,6 +28,15 @@ internal static class MultiplayerInventory
         }
         Match match = Request.Match(text);
         if (!match.Success) return false;
+        // A combined combat request must reach the combat dispatcher with its weapon intact.
+        if (match.Groups["select"].Success && (text.Contains("攻击") || text.Contains("傀儡") ||
+            text.Contains("史莱姆") || text.Contains("射击") || text.Contains("打中"))) return false;
+        int count = WoodCollectionPolicy.ParseQuantity(match.Groups["count"].Value);
+        if (match.Groups["drop"].Success && count is < 1 or > 9999)
+        {
+            reply = "[TPA] 请指定 1–9999 个物品，例如「给我两个木材」。";
+            return true;
+        }
         string name = match.Groups["item"].Value.Trim();
         int type = name switch
         {
@@ -61,8 +70,6 @@ internal static class MultiplayerInventory
                     $"[TPA] 已选中第 {slots[0]} 槽的 {actor.HeldItem.AffixName()}。" : "[TPA] 选槽失败。";
             }
         }
-        else if (!int.TryParse(match.Groups["count"].Value, out int count) || count <= 0)
-            reply = "[TPA] 请指定正整数数量。";
         else if (controller.dead || !actor.WithinRange(controller.Center, 96))
             reply = "[TPA] 请到 AI 身边再领取物品。";
         else if (actor.itemAnimation > 0)

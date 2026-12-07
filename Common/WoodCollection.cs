@@ -17,6 +17,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private readonly float originX = actor.Center.X;
     private readonly ulong deadline = Main.GameUpdateCount + 7200;
     private readonly HashSet<Point> visited = new();
+    private readonly HashSet<Point> retried = new();
+    private readonly TerrainRoute route = new();
     private readonly Dictionary<Item, (int Stack, int Own)> drops = new(ReferenceEqualityComparer.Instance);
     private readonly List<object> events = new();
     private readonly Item sample = new(miningArea?.ItemType ?? ItemID.Wood);
@@ -25,14 +27,24 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private Point tree;
     private ulong pickupDeadline;
     private string status = "running", reason = "", lastFailure = "";
-    private int acquired;
+    private int acquired, acquiredBeforeSwing;
 
     internal Player Actor => actor;
-    internal bool Complete => acquired >= requested;
-    internal string Progress => $"{acquired}/{requested} {miningArea?.Name ?? "木材"}";
+    private int Depth => miningArea == null ? 0 : Math.Max(0, (int)((actor.Bottom.Y + 2) / 16) - miningArea.Center.Y);
+    internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
+    internal string Progress => miningArea is { DepthTarget: > 0 } dig ? $"{acquired} 个{dig.Name}，已下挖 {Depth}/{dig.DepthTarget} 层" :
+        $"{acquired}/{requested} {miningArea?.Name ?? "木材"}";
+    internal string CompletionReason => miningArea is { DepthTarget: > 0 } ? "已达到指定挖掘深度" : "已达到实际拾取数量";
+    internal SurfaceMining? ResumeMining => miningArea == null || Complete ? miningArea : miningArea with
+    {
+        Quantity = Math.Max(1, requested - acquired),
+        DepthTarget = Math.Max(0, miningArea.DepthTarget - Depth)
+    };
     internal int ItemType => sample.type;
     internal static int AxeSlot(Player player) => Array.FindIndex(player.inventory, 0, 50, NativeMining.SupportedAxe);
-    internal static int PickaxeSlot(Player player) => Array.FindIndex(player.inventory, 0, 50, NativeMining.SupportedPickaxe);
+    internal static int PickaxeSlot(Player player) => Enumerable.Range(0, 50)
+        .Where(slot => NativeMining.SupportedPickaxe(player.inventory[slot]))
+        .OrderByDescending(slot => player.inventory[slot].pick).DefaultIfEmpty(-1).First();
     internal static int Count(Player player, int type) => player.inventory.Take(50)
         .Where(item => !item.IsAir && item.type == type).Sum(item => item.stack);
 
@@ -59,11 +71,20 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
                 phase = Phase.Pickup;
                 pickupDeadline = Main.GameUpdateCount + 240;
             }
-            else NextTree(demo, mining.Result == "broken" ? "未确认目标资源掉落" : "采集受阻或未确认");
+            else if (acquired > acquiredBeforeSwing) NextTree(demo, "已拾取目标资源", completed: true);
+            else if (miningArea?.TileType == TileID.Dirt && mining.Reason == "mining_tile_tool_or_range_changed" &&
+                ValidTarget(tree.X, tree.Y) && retried.Add(tree))
+            {
+                visited.Remove(tree);
+                NextTree(demo, "挥镐时位置或可达性变化，将重试一次");
+            }
+            else NextTree(demo, mining.Result == "broken" ? "未确认目标资源掉落" :
+                mining.Reason == "time_limit_without_confirmed_break" ? "当前工具在时限内未能破坏方块，可能镐力不足" : "采集受阻或未确认");
             return null;
         }
         if (actor.itemAnimation > 0) return null;
-        if (!(miningArea == null ? NativeMining.SupportedAxe(actor.HeldItem) : NativeMining.SupportedPickaxe(actor.HeldItem)))
+        if (miningArea == null && !NativeMining.SupportedAxe(actor.HeldItem) || miningArea != null &&
+            (!NativeMining.SupportedPickaxe(actor.HeldItem) || actor.selectedItem != PickaxeSlot(actor)))
         {
             int slot = miningArea == null ? AxeSlot(actor) : PickaxeSlot(actor);
             if (slot < 0 || !demo.SelectItem(slot)) return miningArea == null ? "背包没有可用斧头" : "背包没有可用镐";
@@ -72,7 +93,10 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         {
             if (visited.Count >= (miningArea == null ? 16 : 96)) return Reason("已达到采集尝试上限");
             if (FindTree(actor) is not { } candidate)
-                return Reason(miningArea == null ? "附近没有可尝试的森林树木" : "许可范围内没有可尝试的露出资源");
+            {
+                if (miningArea is { DepthTarget: > 0 } && !LocalTerrain.Grounded(actor)) return null;
+                return Reason(miningArea?.ExplainNoTarget(actor.Bottom.ToTileCoordinates()) ?? "附近没有可尝试的森林树木");
+            }
             tree = candidate;
             visited.Add(tree);
             Record(new { kind = miningArea == null ? "tree_selected" : "tile_selected", tick = Main.GameUpdateCount, x = tree.X, y = tree.Y,
@@ -80,13 +104,30 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         }
         if (!ValidTarget(tree.X, tree.Y))
             NextTree(demo, "目标已变化或受到保护");
+        else if (miningArea != null && TileLoader.GetTile(Main.tile[tree.X, tree.Y].TileType) is { } modTile &&
+            actor.HeldItem.pick < modTile.MinPick)
+            NextTree(demo, $"目标需要至少 {modTile.MinPick} 镐力，当前为 {actor.HeldItem.pick}");
         else if (miningArea == null ? NativeMining.CanReachTree(actor, tree.X, tree.Y) :
             NativeMining.CanReachSurfaceTile(actor, tree.X, tree.Y))
         {
             bool started = miningArea == null ? mining.StartChop(actor, tree.X, tree.Y) :
                 mining.StartSurfacePick(actor, tree.X, tree.Y, miningArea);
-            if (started) phase = Phase.Chop;
+            if (started)
+            {
+                route.Clear();
+                acquiredBeforeSwing = acquired;
+                phase = Phase.Chop;
+            }
             else NextTree(demo, "原生工具操作被拒绝");
+        }
+        else if (miningArea != null)
+        {
+            float centerX = tree.X * 16 + 8;
+            float standX = centerX - Math.Clamp(centerX - actor.Center.X, -24f, 24f);
+            Vector2 feet = LocalTerrain.GroundNear(new Vector2(standX, tree.Y * 16));
+            RouteProgress progress = route.Advance(demo, actor, feet, 10, 12);
+            if (progress == RouteProgress.Moving) phase = Phase.Approach;
+            else NextTree(demo, "目标受地形阻挡或在工具范围之外");
         }
         else if (phase == Phase.Search)
         {
@@ -109,10 +150,10 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         for (int x = center - SearchRadius; x <= center + SearchRadius; x++)
         {
             if (Math.Abs(x * 16 + 8 - originX) > TaskRadius * 16) continue;
-            for (int y = feet - 5; y <= feet + 3; y++)
+            for (int y = feet - 5; y <= feet + (miningArea == null ? 3 : 5); y++)
             {
                 var candidate = new Point(x, y);
-                int distance = Math.Abs(x - center) + 2 * Math.Abs(y + 1 - feet);
+                int distance = Math.Abs(x - center) * (miningArea?.Downward == true ? 3 : 1) + 2 * Math.Abs(y + 1 - feet);
                 if (distance >= bestDistance || visited.Contains(candidate) || !ValidTarget(x, y)) continue;
                 best = candidate;
                 bestDistance = distance;
@@ -127,20 +168,28 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
             .OrderBy(i => Vector2.DistanceSquared(i.Center, actor.Center)).FirstOrDefault();
         if (item == null || Main.GameUpdateCount >= pickupDeadline)
         {
-            NextTree(demo, item == null ? "掉落物已拾取或已不可追踪" : "未能接近并拾取剩余掉落物");
+            bool collected = item == null && acquired > acquiredBeforeSwing;
+            NextTree(demo, collected ? "已拾取目标资源" : item == null ? "掉落物已不可追踪" : "未能接近并拾取剩余掉落物",
+                completed: collected);
             return;
         }
-        if (!demo.NavigationActive && Math.Abs(item.Center.X - actor.Center.X) > 12 &&
+        if (miningArea != null)
+        {
+            RouteProgress progress = route.Advance(demo, actor, new Vector2(item.Center.X, item.position.Y + item.height), 10, 16);
+            if (progress == RouteProgress.Blocked) NextTree(demo, "掉落物所在位置不可达");
+        }
+        else if (!demo.NavigationActive && Math.Abs(item.Center.X - actor.Center.X) > 12 &&
             Math.Abs(item.Center.X - originX) <= TaskRadius * 16 + 64 &&
             Math.Abs(item.Center.Y - actor.Bottom.Y) <= 80)
             demo.MoveTo(item.Center.X - actor.width / 2f, 90, out _);
     }
 
-    private void NextTree(DemoPlayerSystem demo, string failure)
+    private void NextTree(DemoPlayerSystem demo, string detail, bool completed = false)
     {
-        lastFailure = failure;
-        Record(new { kind = miningArea == null ? "tree_finished" : "tile_finished", tick = Main.GameUpdateCount, x = tree.X, y = tree.Y, detail = failure });
+        lastFailure = completed ? "" : detail;
+        Record(new { kind = miningArea == null ? "tree_finished" : "tile_finished", tick = Main.GameUpdateCount, x = tree.X, y = tree.Y, detail });
         drops.Clear();
+        route.Clear();
         demo.Stop();
         phase = Phase.Search;
     }
@@ -214,7 +263,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     internal object Snapshot() => new
     {
         id, resource = ItemType, source = "player", status, reason, requested, acquired, startingWood = startingInventory,
-        phase = phase.ToString(), treesTried = visited.Count, events = events.ToArray()
+        depth = Depth, requestedDepth = miningArea?.DepthTarget, phase = phase.ToString(), treesTried = visited.Count, events = events.ToArray()
     };
 }
 

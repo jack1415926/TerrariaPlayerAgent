@@ -564,8 +564,13 @@ def run(args, report, expected=None):
                             for past in report["turns"] for tool in past["tools"]
                             for action in tool["result"].get("actions", []))
                 if combat_trial or not moved:
-                    report.update(outcome="task_unconfirmed", summary=(report["summary"] if combat_trial else
-                                  "没有可确认的动作结果。"))
+                    rejected = next((a.get("reason") or a.get("reply")
+                                     for turn in reversed(report["turns"])
+                                     for tool in reversed(turn["tools"])
+                                     for a in reversed(tool["result"].get("actions", []))
+                                     if a.get("status") in ("rejected", "blocked") and (a.get("reason") or a.get("reply"))), None)
+                    report.update(outcome="task_unconfirmed", summary=rejected or report.get("summary") or
+                                  message.get("content") or "没有可确认的动作结果。")
                 else:
                     report.update(outcome="model_finished", summary=message.get("content", ""))
                 break
@@ -656,7 +661,8 @@ def validate_snapshot(state, agent_mode):
 
 def probe(args, report):
     """Batch 1: read one server snapshot. No goal, no model, no game actions."""
-    state = observation(mode_request(args.agent_mode))
+    reply = mode_request(args.agent_mode)
+    state = observation(reply)
     validate_snapshot(state, args.agent_mode)
     actor = state.get("actor") or {}
     summary = {
@@ -666,6 +672,7 @@ def probe(args, report):
         "stopRevision": state.get("stopRevision"),
         "tick": state.get("tick"),
         "player": state.get("player"),
+        "hostOnline": reply.get("hostOnline"),
         "actor": {key: actor.get(key) for key in
                   ("slot", "generation", "active", "x", "y", "velocityX", "velocityY", "life", "dead")},
     }
@@ -835,8 +842,21 @@ def host(args, report, idle_polls=None, max_goals=0):
     context = {"hostSession": args.host_session}
     stopping = threading.Event()
 
+    online = False
+
     def heartbeat():
-        return pipe_exchange("host-heartbeat", context=context).get("accepted", False)
+        nonlocal online
+        try:
+            accepted = pipe_exchange("host-heartbeat", context=context).get("accepted", False)
+        except INTERRUPTIONS:
+            if online:
+                print("Host heartbeat lost; waiting to reconnect.", flush=True)
+            online = False
+            raise
+        if accepted != online:
+            print("Host heartbeat accepted." if accepted else "Host lease no longer belongs to this process.", flush=True)
+        online = accepted
+        return accepted
 
     try:
         if not heartbeat():

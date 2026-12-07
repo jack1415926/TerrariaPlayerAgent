@@ -21,6 +21,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
     private MultiplayerAgentBridge Bridge => ModContent.GetInstance<MultiplayerAgentBridge>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
+    internal bool Running => testId != null;
 
     internal string Start()
     {

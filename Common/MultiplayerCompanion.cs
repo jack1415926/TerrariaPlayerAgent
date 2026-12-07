@@ -6,11 +6,9 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Server-side movement and short defensive reactions while following the controller.
+// Server-side companion movement and independent self-defense.
 internal sealed class MultiplayerCompanion
 {
-    private const float MaxDistance = 480f;
-    private const float MaxHeightDifference = 112f;
     private MultiplayerLocalGoal command;
     private string? controllerToken;
     private long stopRevision;
@@ -18,9 +16,13 @@ internal sealed class MultiplayerCompanion
     private float? waypoint;
     private ulong? platformDropUntil;
     private readonly FollowMovement movement = new();
-    private ulong nextDefenseTick;
+    private readonly TerrainRoute terrainRoute = new();
+    private readonly TerrainRoute defenseRoute = new();
+    private (NPC Target, object? Spawn, Vector2 Origin)? pursuit;
+    private (NPC Target, Vector2 Feet)? blockedThreat;
+    private bool pursuitSuspended;
     private long nextDefenseNotice;
-    private (NPC Target, object? Spawn, int Sequence, int Weapon)? defenseAttack;
+    private (NPC Target, object? Spawn, int Sequence, int Weapon, int Generation, long Revision, string? Controller)? defenseAttack;
     internal string DefenseDecision { get; private set; } = "inactive";
     internal string MovementDecision { get; private set; } = "inactive";
 
@@ -30,8 +32,9 @@ internal sealed class MultiplayerCompanion
     internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token)
     {
         command = requested;
+        pursuitSuspended = false;
         if (requested == MultiplayerLocalGoal.Wait)
-            return "[TPA] 已停止行动，原地等候。";
+            return "[TPA] 正在原地等候。";
         controllerToken = token;
         generation = demo.ActorGeneration;
         stopRevision = demo.StopRevision;
@@ -44,10 +47,89 @@ internal sealed class MultiplayerCompanion
         waypoint = null;
         platformDropUntil = null;
         movement.Clear();
+        terrainRoute.Clear();
+        defenseRoute.Clear();
+        pursuit = null;
+        blockedThreat = null;
         MovementDecision = "inactive";
-        nextDefenseTick = 0;
+    }
+
+    internal void ClearDefense()
+    {
         defenseAttack = null;
+        nextDefenseNotice = 0;
+        pursuitSuspended = false;
         DefenseDecision = "inactive";
+    }
+
+    internal void SuspendPursuit() => pursuitSuspended = true;
+
+    internal bool TryDefend(DemoPlayerSystem demo, MultiplayerProbe probe, bool enabled)
+    {
+        if (!probe.ControllerValid || demo.Actor is not { dead: false } actor || !NativeCombat.IsAuthoritativeActor(actor))
+        {
+            ClearDefense();
+            return false;
+        }
+        if (!enabled || (!Active && demo.MovementInputActive && !defenseRoute.InProgress) || platformDropUntil.HasValue ||
+            demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
+        {
+            DefenseDecision = "busy";
+            return false;
+        }
+        if (DefenseSlot(actor) is not int slot)
+        {
+            DefenseDecision = "no_weapon";
+            return false;
+        }
+        int weapon = actor.inventory[slot].type;
+        NPC? threat = FindThreat(actor, weapon);
+        if (threat == null)
+        {
+            DefenseDecision = "no_eligible_threat";
+            EndPursuit(demo);
+            pursuitSuspended = false;
+            return false;
+        }
+        if (slot != actor.selectedItem && !demo.SelectItem(slot)) return false;
+
+        int direction = threat.Center.X < actor.Center.X ? -1 : 1;
+        var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+        if (!LocalCombat.CanStrike(actor, threat, weapon, direction))
+        {
+            if (pursuitSuspended || Active && command == MultiplayerLocalGoal.Return ||
+                blockedThreat is { } blocked && blocked.Target == threat && Vector2.DistanceSquared(blocked.Feet, threat.Bottom) < 20 * 20)
+                return false;
+            if (pursuit is not { } old || old.Target != threat || !ReferenceEquals(old.Spawn, identity))
+            {
+                pursuit = (threat, identity, actor.Bottom);
+                defenseRoute.Clear();
+            }
+            bool withinLeash = Vector2.DistanceSquared(actor.Bottom, pursuit!.Value.Origin) < 144 * 144;
+            float distance = weapon == ItemID.WoodenBow ? 96 : 20;
+            Vector2 feet = LocalTerrain.GroundNear(threat.Bottom - new Vector2(direction * distance, 0));
+            if (withinLeash && defenseRoute.Advance(demo, actor, feet) == RouteProgress.Moving)
+            {
+                waypoint = null;
+                terrainRoute.Clear();
+                DefenseDecision = "approaching_threat";
+                return true;
+            }
+            blockedThreat = (threat, threat.Bottom);
+            EndPursuit(demo);
+            return false;
+        }
+        defenseRoute.Clear();
+        demo.Attack(direction, 1, ready: () =>
+            ReferenceEquals(Main.npc[threat.whoAmI], threat) &&
+            ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) &&
+            LocalCombat.IsHostile(threat) && LocalCombat.CanStrike(actor, threat, weapon, direction));
+        defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
+        demo.RecordAttackStart(direction, 1);
+        waypoint = null;
+        terrainRoute.Clear();
+        DefenseDecision = "target_found";
+        return true;
     }
 
     internal void Update(DemoPlayerSystem demo, MultiplayerProbe probe)
@@ -61,13 +143,13 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
+        if (demo.AttackInputActive || actor.itemAnimation > 0) return;
         Player owner = Main.player[probe.ControllerSlot];
         Vector2 offset = owner.Bottom - actor.Bottom;
         bool returning = command == MultiplayerLocalGoal.Return;
-        if (owner.dead || offset.LengthSquared() > MaxDistance * MaxDistance ||
-            Math.Abs(offset.Y) > MaxHeightDifference)
+        if (owner.dead)
         {
-            Finish(demo, probe, "你已离开可跟随范围，AI 已停下等候。");
+            Finish(demo, probe, "你已倒下，AI 已停下等候。");
             return;
         }
         if (platformDropUntil is ulong until)
@@ -81,7 +163,7 @@ internal sealed class MultiplayerCompanion
             platformDropUntil = null;
             demo.Stop();
         }
-        if (actor.itemAnimation == 0 && LocalTerrain.CanDropThroughPlatform(actor, owner))
+        if (LocalTerrain.CanDropThroughPlatform(actor, owner))
         {
             demo.Drop(12);
             waypoint = null;
@@ -90,39 +172,24 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
-        NPC? threat = null;
-        int slot = -1;
-        if (returning) DefenseDecision = "returning";
-        else if (actor.itemAnimation > 0 || actor.itemTime > 0) DefenseDecision = "item_cooldown";
-        else if (Main.GameUpdateCount < nextDefenseTick) DefenseDecision = "cooldown";
-        else if (offset.LengthSquared() > 144f * 144f) DefenseDecision = "controller_too_far";
-        else if (DefenseSlot(actor) is not int supportedSlot) DefenseDecision = "no_weapon";
-        else
-        {
-            slot = supportedSlot;
-            threat = FindThreat(actor, actor.inventory[slot].type);
-            DefenseDecision = threat != null ? "target_found" : "no_eligible_threat";
-        }
-        if (threat != null && (slot == actor.selectedItem || demo.SelectItem(slot)))
-        {
-            // One native use press. Re-evaluate the threat before each subsequent press.
-            int attackDirection = threat.Center.X < actor.Center.X ? -1 : 1;
-            var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
-            int weapon = actor.HeldItem.type;
-            demo.Attack(attackDirection, 1, ready: () =>
-                ReferenceEquals(Main.npc[threat.whoAmI], threat) &&
-                ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) &&
-                CanCounter(actor, threat, weapon) &&
-                (threat.Center.X - actor.Center.X) * attackDirection >= 0);
-            defenseAttack = (threat, identity, demo.AttackSequence, weapon);
-            demo.RecordAttackStart(attackDirection, 1);
-            waypoint = null;
-            nextDefenseTick = Main.GameUpdateCount + 60;
-            return;
-        }
-        if (!returning && actor.itemAnimation > 0) return;
-
         float distanceX = Math.Abs(offset.X);
+        if (terrainRoute.InProgress || LocalTerrain.Grounded(owner) &&
+            (Math.Abs(offset.Y) > 24f && distanceX <= 96 || waypoint.HasValue && demo.NavigationFailed))
+        {
+            bool failedWalk = waypoint.HasValue && demo.NavigationFailed;
+            waypoint = null;
+            RouteProgress route = terrainRoute.Advance(demo, actor, owner.Bottom, 16, 16, failedWalk);
+            if (route == RouteProgress.Moving)
+            {
+                MovementDecision = "routing_terrain";
+                return;
+            }
+            if (route == RouteProgress.Blocked)
+            {
+                Finish(demo, probe, "附近地形没有可通行的路线，AI 已停下等候。");
+                return;
+            }
+        }
         bool clear = distanceX <= FollowMovement.ChaseDistance && Math.Abs(offset.Y) <= 24f &&
             Collision.CanHitLine(actor.position, actor.width, actor.height,
             owner.position, owner.width, owner.height);
@@ -179,31 +246,30 @@ internal sealed class MultiplayerCompanion
 
     private static int? DefenseSlot(Player actor)
     {
-        static bool IsDefenseWeapon(Item item) =>
-            !item.IsAir && (item.type == ItemID.CopperShortsword || NativeCombat.IsSwingWeapon(item));
+        bool IsDefenseWeapon(Item item) => NativeCombat.IsSupportedServerWeapon(item) &&
+            (!NativeCombat.IsWoodenBow(item) || NativeCombat.HasWoodenArrow(actor, item));
         if (IsDefenseWeapon(actor.HeldItem)) return actor.selectedItem;
         int slot = Array.FindIndex(actor.inventory, 0, 50, IsDefenseWeapon);
         return slot < 0 ? null : slot;
     }
 
-    private static NPC? FindThreat(Player actor, int weapon)
-        => Main.npc.Where(npc => CanCounter(actor, npc, weapon))
-            .OrderBy(npc => Vector2.DistanceSquared(npc.Center, actor.Center)).FirstOrDefault();
+    private static NPC? FindThreat(Player actor, int weapon) => Main.npc.Where(npc => LocalCombat.IsHostile(npc) &&
+        actor.WithinRange(npc.Center, weapon == ItemID.WoodenBow ? 160 : 128) &&
+        Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height))
+        .OrderBy(npc => Vector2.DistanceSquared(npc.Center, actor.Center)).FirstOrDefault();
 
-    private static bool CanCounter(Player actor, NPC npc, int weapon)
+    private void EndPursuit(DemoPlayerSystem demo)
     {
-        float reachX = weapon == StartingKit.CopperShortsword ? 34f : 42f;
-        return npc.active && !npc.friendly && !npc.dontTakeDamage && npc.life > 0 && npc.damage > 0 &&
-            Math.Abs(npc.Center.X - actor.Center.X) <= reachX && Math.Abs(npc.Bottom.Y - actor.Bottom.Y) <= 28f &&
-            (npc.Hitbox.Intersects(actor.Hitbox) || Vector2.Dot(actor.Center - npc.Center, npc.velocity) > 0f) &&
-            Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
+        if (defenseRoute.InProgress) demo.Stop();
+        defenseRoute.Clear();
+        pursuit = null;
     }
 
     internal void ObserveHit(DemoPlayerSystem demo, MultiplayerProbe probe, NPC npc, int sequence, int weapon, int damage)
     {
-        if (!Active || command != MultiplayerLocalGoal.Follow || stopRevision != demo.StopRevision ||
-            controllerToken != probe.ControllerToken || generation != demo.ActorGeneration ||
-            damage <= 0 || defenseAttack is not { } attack || attack.Sequence != sequence || attack.Weapon != weapon ||
+        if (!probe.ControllerValid || damage <= 0 || defenseAttack is not { } attack ||
+            attack.Generation != demo.ActorGeneration || attack.Revision != demo.StopRevision ||
+            attack.Controller != probe.ControllerToken || attack.Sequence != sequence || attack.Weapon != weapon ||
             !ReferenceEquals(attack.Target, npc) || !ReferenceEquals(attack.Spawn, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity))
             return;
         defenseAttack = null;
@@ -211,7 +277,7 @@ internal sealed class MultiplayerCompanion
         long now = Environment.TickCount64;
         if (now < nextDefenseNotice) return;
         nextDefenseNotice = now + 5000;
-        probe.NotifyController($"[TPA] 跟随时反击命中 {npc.FullName}，造成 {damage} 点伤害。");
+        probe.NotifyController($"[TPA] 自卫命中 {npc.FullName}，造成 {damage} 点伤害。");
     }
 
     private void Finish(DemoPlayerSystem demo, MultiplayerProbe probe, string message)

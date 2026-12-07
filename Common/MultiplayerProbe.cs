@@ -45,7 +45,7 @@ public sealed class MultiplayerProbe : ModSystem
     private AvatarPoseWire mirrorPose;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static double Now => Environment.TickCount64 / 1000.0;
-    private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
+    private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") != "0";
     internal bool HasActor => mirror != null;
     internal bool CanControlActor => mirror != null && mirrorController == Main.myPlayer;
     internal bool PanelTestControls => CanControlActor && mirrorTestControls;
@@ -289,7 +289,7 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (action == "stop")
             {
-                ModContent.GetInstance<MultiplayerAgentBridge>().StopGoal();
+                ModContent.GetInstance<MultiplayerAgentBridge>().StopFromPlayer();
                 reply = "Probe stopped; goal cancelled.";
             }
             else if (action == "team" && value is >= 0 and <= 5)

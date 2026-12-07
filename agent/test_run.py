@@ -550,6 +550,23 @@ class MultiplayerHostTests(unittest.TestCase):
         self.assertEqual(detailed['outcome'], 'model_truncated')
         self.assertEqual(detailed['turns'][0]['finish_reason'], 'length')
 
+    def test_unconfirmed_goal_reports_actual_rejection(self):
+        self.post_goal()
+
+        def blocked(command, expected_revision=None, context=None):
+            reply = self.request(command, expected_revision, context)
+            if command == '/tpa right 1':
+                reply.update(accepted=False, reply='前方地形受阻。')
+            return reply
+
+        replies = [self.action_reply('/tpa right 1'),
+                   {'choices': [{'message': {'role': 'assistant', 'content': '动作没有执行。'}}]}]
+        with patch.object(agent, 'game_request', side_effect=blocked), patch.object(agent, 'chat', side_effect=replies):
+            agent.host_tick(self.args, {}, set())
+        result = self.wait_for('goal-result-g1.json')
+        self.assertEqual(result['status'], 'unconfirmed')
+        self.assertEqual(result['summary'], '前方地形受阻。')
+
     @staticmethod
     def action_reply(command):
         return {'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [

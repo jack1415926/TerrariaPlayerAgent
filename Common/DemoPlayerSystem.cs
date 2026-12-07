@@ -142,6 +142,8 @@ public sealed class DemoPlayerSystem : ModSystem
     }
 
     internal bool NavigationActive => navigation.Active;
+    internal bool AttackInputActive => attackTicks > 0;
+    internal bool MovementInputActive => moveTicks > 0 || jumpTicks > 0 || dropTicks > 0;
     internal bool NavigationFailed => navigation.Failed;
 
     internal bool ExtendMoveTo(float x, int ticks)
@@ -455,7 +457,8 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         else stalledTicks++;
         if (jumpTicks > 0 || !LocalTerrain.Grounded(player) || !player.releaseJump) return;
-        if (recoveryJumps < 2 && LocalTerrain.CanJumpObstacle(player, moveDirection))
+        if (recoveryJumps < 2 && (stalledTicks >= 6 || LocalTerrain.Blocked(player, moveDirection, 5)) &&
+            LocalTerrain.CanJumpObstacle(player, moveDirection))
         {
             jumpTicks = recoveryJumps == 0 ? 12 : 18;
             recoveryJumps++;

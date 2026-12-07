@@ -114,9 +114,18 @@ public sealed class NativeMining : ModSystem
     internal static bool CanReachTree(Player player, int x, int y) => InRange(player, x, y) &&
         Collision.CanHitLine(player.position, player.width, player.height, new Vector2(x * 16 + 4, y * 16 + 4), 8, 8);
 
-    internal static bool CanReachSurfaceTile(Player player, int x, int y) => InRange(player, x, y) &&
-        // The target is solid. Test visibility to the exposed face, outside the tile.
-        Collision.CanHitLine(player.position, player.width, player.height, new Vector2(x * 16 + 4, y * 16 - 8), 8, 8);
+    internal static bool CanReachSurfaceTile(Player player, int x, int y)
+    {
+        if (!InRange(player, x, y)) return false;
+        // Test visibility beside an exposed face instead of inside the solid tile.
+        if (!Main.tile[x, y - 1].HasTile && Collision.CanHitLine(player.position, player.width, player.height,
+            new Vector2(x * 16 + 4, y * 16 - 8), 8, 8)) return true;
+        // CanHitLine rejects grazing the solid side of the target itself.
+        bool SideVisible(int px) => Collision.CanHit(player.position, player.width, player.height,
+            new Vector2(px, y * 16 + 4), 8, 8);
+        return (!Main.tile[x - 1, y].HasTile && SideVisible(x * 16 - 8)) ||
+            (!Main.tile[x + 1, y].HasTile && SideVisible(x * 16 + 16));
+    }
 
     internal bool StartChop(Player player, int x, int y)
     {

@@ -12,8 +12,19 @@ internal static class LocalTerrain
     internal static bool HeadClear(Player player) => !Collision.SolidCollision(
         player.position - new Vector2(0, 16), player.width, player.height + 16);
 
-    internal static bool Blocked(Player player, int direction) => Collision.SolidCollision(
-        player.position + new Vector2(direction * 16, 0), player.width, player.height);
+    internal static Vector2 GroundNear(Vector2 feet)
+    {
+        for (int down = 0; down <= 96; down += 4)
+        {
+            var ground = feet + new Vector2(0, down);
+            if (WorldGen.InWorld((int)(ground.X / 16), (int)(ground.Y / 16), 2) &&
+                Collision.SolidCollision(new Vector2(ground.X - 2, ground.Y), 4, 2, true)) return ground;
+        }
+        return feet;
+    }
+
+    internal static bool Blocked(Player player, int direction, int distance = 16) => Collision.SolidCollision(
+        player.position + new Vector2(direction * distance, 0), player.width, player.height);
 
     internal static bool CanJumpObstacle(Player player, int direction)
     {
@@ -26,23 +37,32 @@ internal static class LocalTerrain
         return false;
     }
 
-    internal static bool CanDropThroughPlatform(Player player, Player target)
+    internal static bool CanDropThroughPlatform(Player player, Player target) => Grounded(target) &&
+        CanDropThroughPlatform(player, target.Bottom);
+
+    internal static bool CanDropThroughPlatform(Player player, Vector2 targetFeet)
     {
-        float drop = target.Bottom.Y - player.Bottom.Y;
-        if (!Grounded(player) || !Grounded(target) || Math.Abs(target.Center.X - player.Center.X) > 12 ||
-            drop is < 24 or > 64 || player.gravDir != 1 || player.wet) return false;
-        int x = (int)(player.Center.X / 16), y = (int)((player.Bottom.Y + 2) / 16);
+        return Grounded(player) && !player.wet && Math.Abs(targetFeet.X - player.Center.X) <= 12 &&
+            CanDropBetween(player, player.Bottom, new Vector2(player.Bottom.X, targetFeet.Y));
+    }
+
+    internal static bool CanDropBetween(Player player, Vector2 from, Vector2 to)
+    {
+        float drop = to.Y - from.Y;
+        if (drop is < 24 or > 64 || player.gravDir != 1) return false;
+        int x = (int)(from.X / 16), y = (int)((from.Y + 2) / 16);
         if (!WorldGen.InWorld(x, y, 2)) return false;
         Tile support = Main.tile[x, y];
         if (!support.HasTile || support.IsActuated || !Main.tileSolidTop[support.TileType]) return false;
 
-        var landing = new Vector2(player.position.X, target.Bottom.Y - player.height);
-        int left = Math.Max(0, (int)(player.Left.X / 16)), right = Math.Min(Main.maxTilesX - 1, (int)(player.Right.X / 16));
-        int top = Math.Max(0, (int)(player.Top.Y / 16)), bottom = Math.Min(Main.maxTilesY - 1, (int)(target.Bottom.Y / 16));
+        var takeoff = from - new Vector2(player.width / 2f, player.height);
+        var landing = takeoff + new Vector2(0, drop);
+        int left = Math.Max(0, (int)(takeoff.X / 16)), right = Math.Min(Main.maxTilesX - 1, (int)((takeoff.X + player.width) / 16));
+        int top = Math.Max(0, (int)(takeoff.Y / 16)), bottom = Math.Min(Main.maxTilesY - 1, (int)(to.Y / 16));
         for (int column = left; column <= right; column++)
             for (int row = top; row <= bottom; row++)
                 if (Main.tile[column, row].LiquidAmount != 0) return false;
-        return !Collision.SolidCollision(player.position, player.width, player.height + (int)drop - 2) &&
+        return !Collision.SolidCollision(takeoff, player.width, player.height + (int)drop - 2) &&
             Collision.SolidCollision(landing + new Vector2(0, 2), player.width, player.height, true);
     }
 

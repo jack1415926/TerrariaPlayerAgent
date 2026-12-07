@@ -1,21 +1,12 @@
 # TerrariaPlayerAgent 开源项目对比与技术调研
 
-调研基线为 2026-12-06 的 `TerrariaPlayerAgent main@1c27cc303ce0ad6288802f00b25d54710590a57b`。前五个仓库核对了实际调用链，其余三个按任务、技能和交互选读。证据来自固定提交源码、本机 tModLoader 2026.10.3.1 的制作 IL 和本项目验收记录。参考项目未构建或运行，文中“已实现”指可定位到源码中的生产入口。成本及开发收益为评估，尚无本机测量。
+本页记录 2026-12-06 的调研，基线为本项目提交 `1c27cc303ce0ad6288802f00b25d54710590a57b`。前五个仓库核对实际调用链，其余三个按任务、技能和交互选读。对参考项目的结论基于固定提交源码，运行成本未测量。当前项目实现见 [技术设计](technical-design.md)，验证进度见 [集中清单](acceptance-checklist.md)。
 
 ## 结论
 
 - **先做跟随诊断、局部导航和任务续接。** TerraBlind / DSTerraria 提供了按输入帧比较预测与实际位移的方法。AICompanion 的玩家意图区域、保留当前行动和实际效果回执，对跟随抖动、重复规划和失败归因都有参考价值。可以把这些能力加在现有 C# 局部控制层，保留服务器的角色权威和 Python 的高层决策。[重规划保护](https://github.com/Reisenbug/TerraBlind/blob/33a57a339b3990746e9272ef6afb1ed730a441ae/Nav/NavCoordinator.cs#L470-L512) · [玩家意图与可达性](https://github.com/Capataina/AICompanion/blob/9ce295362b7fc23680714eafbdb36127f2e24c7d/Companion/Brain/Infrastructure/Observation/ObservePlayerIntentRegion.cs#L245-L296)
 - **在已读提交中，未发现可直接移植到专服虚拟 Player 的完整原生制作事务。** TerraBlind 在图形本地角色上下文走原生制作，联机由真实客户端执行。neko_terraria 用本地角色的原生扣料，随后发放成品。DSTerraria 自行扣同类型材料。TerraGuardians 和 AICompanion 未找到对应的生产制作路径。[TerraBlind 制作](https://github.com/Reisenbug/TerraBlind/blob/33a57a339b3990746e9272ef6afb1ed730a441ae/Actions/CraftCoordinator.cs#L14-L70) · [neko 制作](https://github.com/miaoluoxue/n.e.k.o_plugin_neko_terraria/blob/6c46c5a2986bd3fb21212a030f8b82246286306e/mod/NekoTerrariaLink/NekoTerrariaLink.cs#L1960-L2019) · [DSTerraria 制作](https://github.com/WUDI-a/DSTerraria/blob/da6d8668ac16ae87525f84e9991da3554f1cbafe/Actions/CraftCoordinator.cs#L30-L107)
 - **下一阶段继续使用服务器权威 Player，由本项目自行实现。** 本轮调研用来提炼行为规则和验收方法。优先选择能改善既有游玩场景、且能用前后对照验证的改动。
-
-## 当前项目基线
-
-| 维度 | 已核对的实现与验收边界 |
-| --- | --- |
-| 角色与联机 | `DemoPlayerSystem.Spawn` 发布服务器虚拟槽位，`MultiplayerProbe` 保活并同步客户端镜像，`NativeCombat.IsAuthoritativeActor` 守住槽位及对象身份。历史 Host & Play 验过一人协作，当前版本的管道、第二观察端和持久化仍待实机。 [角色创建](../Common/DemoPlayerSystem.cs#L38-L94) · [技术设计](technical-design.md#多人角色与显示) |
-| 导航与战斗 | `GroundNavigation.Direction` 提供有界地表移动，`LocalTerrain` 查近端碰撞，`DemoPlayerSystem` 有卡住后的有限跳跃恢复。铜短剑走原生射弹，铁阔剑和木剑走原生直接近战。木剑、视线改动和浅层挖矿的当前证据来自离线夹具。 [导航](../Common/GroundNavigation.cs#L73-L97) · [本地地形](../Common/LocalTerrain.cs#L7-L46) · [战斗](../Common/NativeCombat.cs#L98-L133) |
-| 任务与结果 | 目标绑定世界、角色代次、控制者、宿主和停止版本。Windows 命名管道在游戏线程校验截止时间。木材与浅层挖矿按实际入包计数，木剑按原生命中取证。多步骤依赖和可恢复检查点仍有扩展空间。 [目标所有权](../Common/MultiplayerAgentBridge.cs#L505-L605) · [资源归属](../Common/WoodCollection.cs#L156-L213) |
-| 物品、制作、交流 | 物品查询、跨槽交付、目标拾取、世界档案及独立对话已接入。B03 只有配方查询。对话没有动作工具。错配世界档案拒绝恢复，备份还原需要配对文件。 [资源成长设计](v1-growth-design.md) · [最新验证](validation.md#2026-12-06-资源成长与交流离线批次) |
 
 ## 参考版本和许可证
 
@@ -78,15 +69,15 @@
 
 | 实现 | 配方与扣料 | 成品、失败和虚拟角色边界 |
 | --- | --- | --- |
-| 本机 tML 与当前项目 | `Recipe.Create(int,int)` 是注册配方的构造入口。无参 `Recipe.Create()` 是制作执行，读 `Main.player[Main.myPlayer]`，调用材料消耗、存储和 Mod 回调。 | `Main.CraftItem` 涉及鼠标物品和制作钩子，已核实的品种是木剑。当前只读查询支持改配方及屏蔽禁用配方。 [调用链与夹具记录](v1-growth-design.md#b03-基础制作调查) |
+| 本机 tML | 无参 `Recipe.Create()` 读取 `Main.player[Main.myPlayer]`。 | `Main.CraftItem` 涉及鼠标物品和制作钩子；本项目后续实现见 [服务器木剑制作](v1-growth-design.md#服务器木剑制作)。 |
 | TerraBlind | `CraftCoordinator.Craft` 要求空光标，刷新邻近制作站及可用配方，按背包容量预检，调用原生 `Main.CraftItem`。还有库存路径 `CraftAtCursor/CraftToSlot` 分别核对光标产物和指定槽的实际增量。 | `GetItem` 回收到角色背包，保留并报告鼠标残留及产物变化。预检后仍可能因前缀、钩子或空间变化而部分完成，因此以入包和残留分别核对。单机托管通过临时改本地上下文运行；联机在真实 AI 客户端执行。没有提供任意专服 Player 的制作接口。 [原生制作与回收](https://github.com/Reisenbug/TerraBlind/blob/33a57a339b3990746e9272ef6afb1ed730a441ae/Actions/CraftCoordinator.cs#L14-L70) · [光标操作和入包](https://github.com/Reisenbug/TerraBlind/blob/33a57a339b3990746e9272ef6afb1ed730a441ae/Agent/AgentTools.cs#L1989-L2068) |
 | neko_terraria | `CraftAsync` 在主线程检查请求截止和动作代次，用 `Main.LocalPlayer` 与 `Recipe.FindRecipes`，逐批用无参 `recipe.Create()` 扣料。 | 克隆产物、roll 前缀，手动调 `RecipeLoader.OnCraft`，再 `QuickSpawnItem`。它核对有效生成槽并累加生成数量，缺少实际进背包的确认和扣料后失败回滚。源码中的历史说明提到曾有直接发放版本，现版已执行扣料。 [请求到产物](https://github.com/miaoluoxue/n.e.k.o_plugin_neko_terraria/blob/6c46c5a2986bd3fb21212a030f8b82246286306e/mod/NekoTerrariaLink/NekoTerrariaLink.cs#L1960-L2019) |
 | DSTerraria | 从当地可用配方列表选出物品，对 `requiredItem` 扫本地背包并手扣同类型材料。 | 构造物品后 `GetItem`，区分接收和拒收。该循环没有完整复用配方组、外部材料、消耗钩子和事务回滚，背包不足时还会主动腾位置。 [本地扣料和收件](https://github.com/WUDI-a/DSTerraria/blob/da6d8668ac16ae87525f84e9991da3554f1cbafe/Actions/CraftCoordinator.cs#L30-L105) |
 | TerraGuardians 与 AICompanion | 检索生产源码中的 `Recipe.Create`、`CraftItem`、`availableRecipe` 和制作钩子。 | TerraGuardians 的相关命中是库存 UI 处理，AICompanion 的 `availableRecipe` 命中是 headless 测试初始化。未发现能替代当前 B03 的事务入口。 [库存 UI](https://github.com/nakano15/terraguardians/blob/d01ce34fc1d0df926ee8b5b53b20dcb3e2621805/Interfaces/CompanionInventoryInterface.cs#L138-L165) · [测试初始化](https://github.com/Capataina/AICompanion/blob/9ce295362b7fc23680714eafbdb36127f2e24c7d/Tools/WorldRun/PrepareTheHeadlessEngine.cs#L188-L213) |
 
-服务器制作继续按 B03 单独验证。参考项目提供了三条有用的验收思路：执行前重查配方和容量，分别记录扣料、成品产生及实际入包，明确区分部分完成和未知结果。当前项目有配方查询和物品入包取证，下一步可先为固定木剑配方设计容量不足、钩子失败和部分结果的对照。B03 的执行路径仍需原生规则和角色隔离证据。 [资源成长设计](v1-growth-design.md#b03-基础制作调查)
+比较时分别核对配方和容量预检、扣料、成品生成及实际入包。本项目 B03 的验证结果独立记录。 [木剑制作离线回归](validation.md#2026-12-07-b03-木剑制作离线回归)
 
-## 值得自行实现的能力
+## 调研当时的实施建议
 
 | 优先级 | 参考思路与本项目落点 | 收益与通过条件 |
 | --- | --- | --- |
@@ -96,6 +87,4 @@
 | **P1 改善已有近战，再按机制扩武器** | 从 TerraGuardians 借鉴先按库存、武器条件和距离筛选，从 TerraBlind 借鉴绑定目标身份及观察实际命中。现有 `DefenseSlot` 和 `FindThreat` 可承接这两点。先把同层近敌反击、隔墙克制和立即停手做稳，再选一把消耗弹药的原生弓作代表。 | 对同一敌人验证可达、距离、冷却和命中归属。停手后旧动作不发出新攻击，已在途的射弹按原生规则处理但不计入新任务。扩弓时同时核对实际扣弹、射弹归属、缺弹反馈和原生冷却。 [装备和威胁筛选](../Common/MultiplayerCompanion.cs#L130-L147) |
 | **P2 更有用的反馈与装备成长** | 从 neko 借鉴对状态变化发一次事件，从 DSTerraria 借鉴压缩重复观察，从 Voyager 借鉴验证后再登记固定行为。只保留当前任务、最近一次有效失败和角色实时危险的短摘要。装备升级先列清库存、差额和制作站，箱子先做可达的只读查询。 | 同一受阻状态只提示一次，恢复后再触发新提醒；普通聊天不改变任务。升级建议依据已注册配方和实际库存。箱子写入等明确有分工需求，再验证两端数量、锁、并发和保存重进。 |
 
-下一批建议只交付一个场景：同一地表路线内，AI 稳定跟随真人折返、跨过一个小坎，并能在受阻或收到停止时结束。先录一次当前行为，再修改跟随规则并复走。记录只需覆盖同一目标的服务器输入、位移和终态，现有快照与日志足够承接。局部预测、任务组合和更广的武器覆盖按该场景暴露的问题逐批推进。 [现有实机入口](testing.md#下一阶段集中实机验收)
-
-本轮更新是源码观察和实施建议。参考方案的收益需用当前服务器构建和同场景对照验收。
+后续实现与回归顺序以 [开发待办](../TODO.md) 为准。

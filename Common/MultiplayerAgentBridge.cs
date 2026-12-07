@@ -24,15 +24,17 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private Goal? activeGoal;
     private string? latestGoalId;
     private CombatTarget? goalTarget;
+    private LocalCombat? localCombat;
+    private (CombatTarget Target, int Generation, string Controller)? lastCombatTarget;
     private object? goalHit;
     private bool targetLost, retreatStarted;
     private int goalAttackSequence, goalAttackAttempts, goalAttackDirection;
     private float combatOriginX;
     private readonly MultiplayerCompanion companion = new();
     private WoodCollection? woodCollection;
+    private (SurfaceMining Area, int Generation, string Controller)? lastMining;
     private MultiplayerPickup? pickup;
     private object? lastPickup;
-    private (Point Center, int Generation, string Controller, ulong Deadline)? miningPermission;
     private Conversation? conversation;
     private long nextChatAt, nextDangerAt;
     private int dangerGeneration = -1;
@@ -64,11 +66,17 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
         if (++pollTicks % 3 != 0) return;
         pipe.Dispatch(ProcessRequest);
-        if (pendingModel is { } pending && !MatchesPending(pending)) ClearPending();
+        if (pendingModel is { } pending && !MatchesPending(pending))
+        {
+            bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
+            ClearPending();
+            if (stillOwnsRequest) Probe.NotifyController("[TPA] 模型宿主已离线或会话已变化，未执行新目标。");
+        }
         if (activeGoal is { } goal)
         {
             bool sameIdentity = Matches(goal);
-            if (!sameIdentity || !TryHost(out string session) || session != goal.hostSession)
+            bool hostLost = goal.hostSession.Length != 0 && (!TryHost(out string session) || session != goal.hostSession);
+            if (!sameIdentity || hostLost)
             {
                 bool reportedByTask = woodCollection != null || pickup != null;
                 CancelGoal(sameIdentity ? "模型宿主已离线或会话已变化" :
@@ -78,21 +86,30 @@ public sealed class MultiplayerAgentBridge : ModSystem
                     "目标已取消：AI、控制者或世界已变化。");
             }
         }
-        if (goalTarget != null && goalHit == null && !targetLost && ResolveTarget() == null)
+        if (localCombat == null && goalTarget != null && goalHit == null && !targetLost && ResolveTarget() == null)
         {
             targetLost = true;
             Demo.Stop();
         }
-        companion.Update(Demo, Probe);
+        bool foreground = activeGoal != null || ModContent.GetInstance<MultiplayerGoalAcceptance>().Running;
+        if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !foreground)) companion.Update(Demo, Probe);
         UpdateConversation();
         if (woodCollection is { } collection)
         {
-            if (collection.Complete) EndWoodCollection("succeeded", "已达到实际拾取数量");
+            if (collection.Complete) EndWoodCollection("succeeded", collection.CompletionReason);
             else if (collection.Advance(Demo, ModContent.GetInstance<NativeMining>()) is { } failure)
                 EndWoodCollection("failed", failure);
         }
         if (pickup?.Advance(Demo) is { } pickupResult)
             EndPickup(pickupResult);
+        if (localCombat is { } combat && activeGoal is { } fight &&
+            combat.Advance(Demo, ResolveTarget()) is { } result)
+        {
+            Demo.Stop();
+            ClearGoal();
+            Probe.NotifyController($"[TPA {fight.id[..6]}] {result}");
+            Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={result}");
+        }
     }
 
     private string WorldId => ModContent.GetInstance<WorldSession>().Id;
@@ -131,17 +148,24 @@ public sealed class MultiplayerAgentBridge : ModSystem
         return "[TPA] 已收到对话。";
     }
 
-    private bool MatchesConversation(Conversation current) => Probe.ControllerValid &&
+    private bool MatchesConversationOwner(Conversation current) => Probe.ControllerValid &&
         current.world == WorldId && current.generation == Demo.ActorGeneration &&
         current.controller == Probe.ControllerToken && Demo.Actor is { } actor &&
-        NativeCombat.IsAuthoritativeActor(actor) && TryHost(out string host) && host == current.host;
+        NativeCombat.IsAuthoritativeActor(actor);
+
+    private bool MatchesConversation(Conversation current) => MatchesConversationOwner(current) &&
+        TryHost(out string host) && host == current.host;
 
     private void UpdateConversation()
     {
         long now = Environment.TickCount64;
         if (conversation is { } current)
         {
-            if (!MatchesConversation(current)) conversation = null;
+            if (!MatchesConversation(current))
+            {
+                conversation = null;
+                if (MatchesConversationOwner(current)) Probe.NotifyController("[TPA] 对话宿主已离线或会话已变化。");
+            }
             else if (now >= current.deadline)
             {
                 conversation = null;
@@ -185,26 +209,23 @@ public sealed class MultiplayerAgentBridge : ModSystem
             message = WoodenSwordRecipe.Describe(actor);
             return true;
         }
-        if (normalized is "制作木剑" or "做一把木剑" or "帮我制作木剑")
+        if (normalized is "制作木剑" or "做一把木剑" or "帮我制作木剑" or "做木剑" or "造一把木剑")
         {
-            message = WoodenSwordRecipe.Describe(actor);
-            return false;
+            long revision = Demo.StopRevision;
+            return WoodenSwordRecipe.TryCraft(actor, Demo, () => Probe.ControllerValid && Probe.ControllerSlot == sender &&
+                Demo.StopRevision == revision && NativeCombat.IsAuthoritativeActor(actor), StopGoal, out message);
         }
         MultiplayerLocalGoal? localGoal = MultiplayerLocalGoals.Parse(text);
         if (localGoal == MultiplayerLocalGoal.Stop)
         {
-            StopGoal();
+            StopFromPlayer();
             message = "[TPA] 已停止行动，原地等候。";
             return true;
         }
         if (actor.dead) return false;
-        if (normalized == "允许在我周围采矿")
+        if (normalized is "允许在我周围采矿" or "允许在我周围挖掘")
         {
-            Player owner = Main.player[sender];
-            if (owner.dead) { message = "[TPA] 请先重生再指定采矿范围。"; return false; }
-            miningPermission = (owner.Bottom.ToTileCoordinates(), Demo.ActorGeneration, Probe.ControllerToken!,
-                Main.GameUpdateCount + 3600);
-            message = "[TPA] 已限定下一单采矿范围：当前标记左右各 12 格，一模拟分钟内有效，只尝试露出、无墙的目标方块。";
+            message = "[TPA] 可以直接下达采集目标，例如「挖土块」或「收集10个石块」。";
             return true;
         }
         if (localGoal is { } command)
@@ -219,26 +240,56 @@ public sealed class MultiplayerAgentBridge : ModSystem
             return true;
         }
         int? woodAmount = WoodCollectionPolicy.Parse(normalized);
-        SurfaceMining? mining = SurfaceMining.Parse(normalized, miningPermission?.Center ?? Point.Zero);
-        if (mining != null)
+        Point feet = actor.Bottom.ToTileCoordinates();
+        SurfaceMining? mining;
+        bool resumeMining = normalized is "继续挖" or "继续挖掘" or "继续采集" or "接着挖" or "继续往下挖" or "再挖一次";
+        if (resumeMining)
         {
-            if (miningPermission is not { } permission || permission.Generation != Demo.ActorGeneration ||
-                permission.Controller != Probe.ControllerToken || Main.GameUpdateCount >= permission.Deadline)
+            if (woodCollection is { } currentCollection && normalized is not ("继续往下挖" or "再挖一次"))
             {
-                message = "[TPA] 请到远离建筑的露天资源旁，先发送「允许在我周围采矿」。";
+                message = $"[TPA] 正在采集，进度 {currentCollection.Progress}。";
+                return true;
+            }
+            if (lastMining is not { } previous || previous.Generation != Demo.ActorGeneration || previous.Controller != Probe.ControllerToken)
+            {
+                message = "[TPA] 没有可继续的挖掘任务，请先指定资源或说「向下挖」。";
                 return false;
             }
-            if (mining.Quantity is < 1 or > 80 || WoodCollection.PickaxeSlot(actor) < 0)
+            mining = previous.Area with { Center = feet };
+            if (normalized == "继续往下挖") mining = mining with { Downward = true, DepthTarget = 3 };
+            if (normalized == "再挖一次") mining = mining with { Quantity = 1, DepthTarget = 0 };
+        }
+        else mining = woodAmount.HasValue ? null : SurfaceMining.Parse(normalized, feet);
+        if (mining != null)
+        {
+            if (mining.DepthTarget > 8)
             {
-                message = "[TPA] 采矿需要可用的镐，数量为 1–80。";
+                message = "[TPA] 单次向下挖最多 8 层。";
+                return false;
+            }
+            if (mining.Quantity is < 1 or > 80)
+            {
+                message = "[TPA] 浅层采集数量为 1–80。";
+                return false;
+            }
+            if (mining.ItemType == 0)
+            {
+                message = mining.Name == "附近资源" ? "[TPA] 附近没有找到符合条件的可挖资源。" :
+                    $"[TPA] 无法识别采集资源「{mining.Name}」。";
+                return false;
+            }
+            if (WoodCollection.PickaxeSlot(actor) < 0)
+            {
+                message = "[TPA] 背包没有可用的镐。";
                 return false;
             }
         }
-        bool pickupRequested = normalized == "把这把剑捡起来" || normalized.StartsWith("拾取 #", StringComparison.Ordinal);
-        int pickupSlot = pickupRequested ? MultiplayerPickup.Resolve(actor, normalized) : -1;
+        int pickupSlot = MultiplayerPickup.Resolve(actor, normalized);
+        bool pickupRequested = pickupSlot != -3;
         if (pickupRequested && pickupSlot < 0)
         {
-            message = "[TPA] 没有唯一可达的指定掉落物。可用「拾取 #地面槽位」。";
+            message = pickupSlot == -2 ? "[TPA] 附近有多个匹配的掉落物，请说物品名或走近你要捡的那一堆。" :
+                "[TPA] AI 附近没有找到你指定的地面掉落物。";
             return false;
         }
         if (woodAmount == 0)
@@ -256,28 +307,25 @@ public sealed class MultiplayerAgentBridge : ModSystem
             message = $"[TPA] {unsupported}";
             return false;
         }
-        message = "Start run-agent.ps1 -HostMode -AgentMode multiplayer_server first.";
-        if (!TryHost(out string hostSession)) return false;
         CombatTarget? target = null;
         int? weapon = null;
         bool wantsDummy = text.Contains("傀儡") || text.Contains("假人");
         bool wantsSlime = text.Contains("史莱姆");
-        if ((wantsDummy || wantsSlime) && (text.Contains("打") || text.Contains("攻击") || text.Contains("刺") ||
-            text.Contains("击中") || text.Contains("命中") || text.Contains("射") ||
-            text.Contains("杀") || text.Contains("消灭")))
+        bool repeat = normalized is "再次攻击" or "再攻击一次" or "再打一次" or "再射一次" or "继续攻击" or "继续打" or "攻击";
+        bool attack = text.Contains("攻击") || text.Contains("打中") || text.Contains("击中") || text.Contains("命中") ||
+            text.Contains("射") || text.Contains("消灭") || text.Contains("打死") || text.Contains("击败") ||
+            (wantsDummy || wantsSlime) && (text.Contains("打") || text.Contains("刺") || text.Contains("杀"));
+        if (!pickupRequested && !woodAmount.HasValue && mining == null && (attack || repeat))
         {
             if (wantsDummy && wantsSlime)
             {
                 message = "每个战斗目标只能指定一个傀儡或一只蓝史莱姆。";
                 return false;
             }
-            if (wantsSlime && ((!text.Contains("蓝史莱姆") && !text.Contains("蓝色史莱姆")) ||
-                text.Contains("杀") || text.Contains("消灭") || text.Contains("打死")))
-            {
-                message = "活动敌怪目标目前支持「命中一只蓝史莱姆，然后退避」。";
-                return false;
-            }
-            weapon = MultiplayerAttackPolicy.ResolveGoalWeapon(text, Demo.Actor.HeldItem.type);
+            int equipped = NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ? actor.HeldItem.type :
+                actor.inventory.Take(50).FirstOrDefault(item => NativeCombat.IsSupportedServerWeapon(item) &&
+                    (!NativeCombat.IsWoodenBow(item) || NativeCombat.HasWoodenArrow(actor, item)))?.type ?? ItemID.None;
+            weapon = MultiplayerAttackPolicy.ResolveGoalWeapon(text, equipped);
             if (weapon == 0)
             {
                 message = "请指定铜短剑、木剑、铁阔剑或木弓，或持有其中一件后再下令。";
@@ -294,20 +342,37 @@ public sealed class MultiplayerAgentBridge : ModSystem
                 message = "木弓任务需要 AI 背包中有原生优先选中的木箭。";
                 return false;
             }
-            Vector2 origin = Demo.Actor.Center;
-            int type = wantsDummy ? NPCID.TargetDummy : NPCID.BlueSlime;
+            bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
             int range = wantsDummy ? 480 : 240;
-            var npc = Main.npc.Where(n => n.active && n.type == type && n.life > 0 &&
-                (wantsDummy || n.netID == NPCID.BlueSlime) &&
-                Vector2.DistanceSquared(n.Center, origin) <= range * range)
-                .OrderBy(n => Vector2.DistanceSquared(n.Center, origin)).ThenBy(n => n.whoAmI).FirstOrDefault();
+            NPC? npc;
+            if (repeat)
+            {
+                var previous = goalTarget ?? (lastCombatTarget is { } saved && saved.Generation == Demo.ActorGeneration &&
+                    saved.Controller == Probe.ControllerToken ? saved.Target : null);
+                npc = previous is { } bound && Main.npc[bound.Slot] is { active: true, life: > 0 } old &&
+                    actor.WithinRange(old.Center, bound.Type == NPCID.TargetDummy ? 480 : 240) && MatchesTarget(bound, old) ? old : null;
+            }
+            else
+                npc = Main.npc.Where(n => n.active && n.life > 0 && actor.WithinRange(n.Center, range) &&
+                    (wantsDummy ? n.type == NPCID.TargetDummy : LocalCombat.IsHostile(n) &&
+                     (blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
+                      normalized.Contains("附近的怪") || normalized.Contains("这只怪") || normalized.Contains("敌怪") ||
+                      n.FullName.Length > 0 && text.Contains(n.FullName, StringComparison.OrdinalIgnoreCase))))
+                    .OrderBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).ThenBy(n => n.whoAmI).FirstOrDefault();
             if (npc == null)
             {
-                message = wantsDummy ? "没有发现已激活的固定傀儡。请让真人靠近傀儡，并让傀儡离 AI 不超过 480 像素。" :
-                    "AI 周围 240 像素内没有蓝史莱姆。";
+                message = repeat ? "[TPA] 上一次攻击目标已失效或超出范围，请重新指定。" : wantsDummy ?
+                    "[TPA] AI 周围 480 像素内没有已激活的傀儡。" : "[TPA] AI 周围没有找到你指定的敌怪。";
                 return false;
             }
-            target = new CombatTarget(npc.whoAmI, npc, type, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, npc.ai[0], npc.ai[1]);
+            target = new CombatTarget(npc.whoAmI, npc, npc.type, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, npc.ai[0], npc.ai[1]);
+        }
+        bool local = pickupRequested || woodAmount.HasValue || mining != null || target != null;
+        string hostSession = "";
+        if (!local && !TryHost(out hostSession))
+        {
+            message = "[TPA] 外部模型宿主离线。请启动 run-agent.ps1 -HostMode；本地跟随、拾取和采集仍可使用。";
+            return false;
         }
         var goal = new Goal(Guid.NewGuid().ToString("N"), text, ServerAgentMode, Demo.StopRevision + 1,
             WorldId, Demo.ActorGeneration, Probe.ControllerToken!, hostSession, target?.Slot, weapon);
@@ -325,9 +390,20 @@ public sealed class MultiplayerAgentBridge : ModSystem
             CancelGoal();
             Demo.RequestStop();
             woodCollection = new WoodCollection(goal.id, actor, requested, mining);
-            if (mining != null) miningPermission = null;
             activeGoal = goal;
-            message = $"[TPA {goal.id[..6]}] 开始收集 {requested} 个{mining?.Name ?? "木材"}。";
+            if (mining != null) lastMining = (mining, goal.actorGeneration, goal.controllerToken);
+            message = mining is { DepthTarget: > 0 } dig ? $"[TPA {goal.id[..6]}] 开始向下挖 {dig.DepthTarget} 层{dig.Name}。" :
+                $"[TPA {goal.id[..6]}] 开始收集 {requested} 个{mining?.Name ?? "木材"}。";
+            return true;
+        }
+        if (target != null && weapon is int combatWeapon)
+        {
+            StopGoal();
+            activeGoal = goal;
+            goalTarget = target;
+            lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
+            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat);
+            message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
             return true;
         }
         if (companion.Active || woodCollection != null || pickup != null)
@@ -339,6 +415,12 @@ public sealed class MultiplayerAgentBridge : ModSystem
             Mod.Logger.Info($"[TPA-MP] goal={goal.id}, npc={target.Slot}, type={target.Type}, weapon={weapon}, distance={Vector2.Distance(actor.Center, target.Npc.Center):F1}px");
         message = $"[TPA {goal.id[..6]}] 目标已提交，等待宿主接单。";
         return true;
+    }
+
+    internal void StopFromPlayer()
+    {
+        StopGoal();
+        companion.SuspendPursuit();
     }
 
     private void ActivateModelGoal(Goal goal, CombatTarget? target)
@@ -389,7 +471,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private static bool MatchesTarget(CombatTarget target, NPC npc) =>
         ReferenceEquals(npc, target.Npc) && npc.type == target.Type &&
         ReferenceEquals(npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, target.SpawnIdentity) &&
-        (target.Type == NPCID.BlueSlime ? npc.netID == NPCID.BlueSlime : npc.ai[0] == target.TileX && npc.ai[1] == target.TileY);
+        (target.Type != NPCID.TargetDummy || npc.ai[0] == target.TileX && npc.ai[1] == target.TileY);
 
     private NPC? ResolveTarget() => goalTarget is { } target && Main.npc[target.Slot] is { active: true } npc &&
         IsBoundTarget(npc) ? npc : null;
@@ -397,6 +479,11 @@ public sealed class MultiplayerAgentBridge : ModSystem
     internal void ObserveAttackHit(NPC npc, int attackSequence, int itemType, int damage, object hit)
     {
         companion.ObserveHit(Demo, Probe, npc, attackSequence, itemType, damage);
+        if (localCombat is { } combat && activeGoal is { } fight && Matches(fight) && IsBoundTarget(npc))
+        {
+            combat.ObserveHit(attackSequence, itemType, damage);
+            return;
+        }
         // Native hit hooks can report a killing blow after the NPC has gone inactive.
         if (activeGoal == null || !Matches(activeGoal) || goalHit != null || goalAttackAttempts == 0 || damage <= 0 ||
             attackSequence != goalAttackSequence || itemType != activeGoal.attackWeapon || !IsBoundTarget(npc)) return;
@@ -425,6 +512,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private void EndWoodCollection(string outcome, string reason)
     {
         if (woodCollection is not { } collection) return;
+        if (collection.ResumeMining is { } remainder && activeGoal is { } previous && MatchesIdentity(previous))
+            lastMining = (remainder, previous.actorGeneration, previous.controllerToken);
         woodCollection = null;
         ClearGoal();
         if (ReferenceEquals(Demo.Actor, collection.Actor) && NativeCombat.IsAuthoritativeActor(collection.Actor))
@@ -449,7 +538,6 @@ public sealed class MultiplayerAgentBridge : ModSystem
 
     internal void CancelGoal(string reason = "目标已替换或取消")
     {
-        miningPermission = null;
         companion.Clear();
         ClearPending();
         if (woodCollection != null) EndWoodCollection("cancelled", reason);
@@ -461,6 +549,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     {
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
+        localCombat = null;
         latestGoalId = null;
         goalTarget = null;
         goalHit = null;
@@ -471,9 +560,11 @@ public sealed class MultiplayerAgentBridge : ModSystem
     public override void OnWorldUnload()
     {
         CancelGoal("世界已退出");
+        companion.ClearDefense();
+        lastCombatTarget = null;
+        lastMining = null;
         lastWoodCollection = null;
         lastPickup = null;
-        miningPermission = null;
         conversation = null;
         nextChatAt = 0;
         hostLease.Clear();
@@ -511,9 +602,14 @@ public sealed class MultiplayerAgentBridge : ModSystem
         string detail = Text(root, ack ? "reason" : "summary");
         if (detail.Length > 500) detail = detail[..500];
         string message = ack && status == "accepted" ? "宿主已接单，正在处理。" :
-            ack ? $"目标未执行：{status}。{detail}" :
-            status == "succeeded" ? detail :
-            status == "finished" ? $"模型已结束，请以实际行动结果为准：{detail}" : $"目标结束：{status}。{detail}";
+            ack ? $"目标未执行。{detail}" : status switch
+            {
+                "succeeded" => detail,
+                "finished" => $"模型已结束，请以实际行动结果为准。{detail}",
+                "interrupted" => $"目标已中断。{detail}",
+                "unknown" => $"未能确认游戏是否执行动作。{detail}",
+                _ => $"目标未完成。{detail}"
+            };
         Probe.NotifyController($"[TPA {id[..Math.Min(id.Length, 6)]}] {message}");
         Mod.Logger.Info($"[TPA-MP] goal={id}, ack={ack}, status={status}");
     }
@@ -613,7 +709,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     }
 
     private bool OwnsRequest(Request request) => ActionsEnabled && request.agentMode == ServerAgentMode && activeGoal != null &&
-        woodCollection == null && pickup == null &&
+        woodCollection == null && pickup == null && localCombat == null && activeGoal.hostSession.Length != 0 &&
         Matches(activeGoal) && request.expectedStopRevision == Demo.StopRevision && request.worldSession == WorldId &&
         request.actorGeneration == Demo.ActorGeneration && request.controllerToken == Probe.ControllerToken &&
         request.goalId == activeGoal.id && request.hostSession == activeGoal.hostSession &&

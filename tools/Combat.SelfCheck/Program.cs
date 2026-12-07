@@ -137,6 +137,11 @@ internal static class Program
         Check("resource goal supports common Chinese number forms",
             WoodCollectionPolicy.Parse("采集二十三个木材") == 23 &&
             WoodCollectionPolicy.Parse("帮我收集十个木材") == 10);
+        Check("explicit delivery quantities parse Arabic and Chinese counts consistently",
+            WoodCollectionPolicy.ParseQuantity("2") == 2 && WoodCollectionPolicy.ParseQuantity("二") == 2 &&
+            WoodCollectionPolicy.ParseQuantity("两") == 2 && WoodCollectionPolicy.ParseQuantity("二十三") == 23 &&
+            WoodCollectionPolicy.ParseQuantity("零十") == 0 && WoodCollectionPolicy.ParseQuantity("十零") == 0 &&
+            WoodCollectionPolicy.ParseQuantity("999999999999") == 0);
         Check("ordinary short goals are unaffected",
             WoodCollectionPolicy.Parse("跟随我") == null && WoodCollectionPolicy.Parse("攻击蓝史莱姆") == null);
         Check("ambiguous or out-of-budget collection cannot fall through to a model goal",

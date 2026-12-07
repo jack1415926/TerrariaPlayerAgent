@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -7,12 +8,14 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class MultiplayerPickup(string id, Player actor, int slot)
 {
+    private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:拾取|捡起|捡|把)\s*(?:附近(?:的)?|地上(?:的)?)?(?<name>.+?)\s*(?:捡起来|捡起|起来)?$");
     private readonly Item target = Main.item[slot];
     private readonly int targetType = Main.item[slot].type;
     private readonly int requested = Main.item[slot].stack;
-    private readonly ulong deadline = Main.GameUpdateCount + 240;
+    private readonly ulong deadline = Main.GameUpdateCount + 480;
+    private readonly TerrainRoute route = new();
     private int received;
-    private float? waypoint;
+    private Vector2? waypoint;
     private int approaches;
     private string phase = "accepted", outcome = "running", reason = "";
 
@@ -40,25 +43,19 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
         if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.type != targetType)
             return Fail("指定掉落物已消失或被拾取，未确认 AI 入包。");
         if (Main.GameUpdateCount >= deadline) return Fail("拾取超时，未确认 AI 入包。");
-        if (!IsNearby(actor, target)) return Fail("指定掉落物超出视线或接近范围。");
+        if (!IsNearby(actor, target)) return Fail("指定掉落物超出接近范围。");
         if (!actor.ItemSpace(target).CanTakeItemToPersonalInventory) return Fail("背包没有可用空间。");
-        if (waypoint.HasValue && demo.NavigationFailed) return Fail("地形阻挡，无法走到指定掉落物。");
-
-        if (Math.Abs(target.Center.X - actor.Center.X) <= 10)
+        Vector2 feet = new(target.Center.X, target.position.Y + target.height);
+        if (waypoint == null || Vector2.DistanceSquared(waypoint.Value, feet) > 24 * 24)
         {
-            if (phase == "approaching" && demo.NavigationActive) demo.Stop();
-            waypoint = null;
-            phase = "waiting_for_pickup";
-            return null;
+            if (approaches >= 3) return Fail("掉落物多次移位，未确认 AI 入包。");
+            waypoint = feet;
+            approaches++;
         }
-
-        float x = target.Center.X - actor.width / 2f;
-        if (waypoint is float previous && demo.NavigationActive && Math.Abs(x - previous) <= 16) return null;
-        if (approaches >= 3) return Fail("掉落物多次移位，未确认 AI 入包。");
-        if (!demo.ExtendMoveTo(x, 90) && !demo.MoveTo(x, 90, out _)) return Fail("找不到可走的接近位置。");
-        waypoint = x;
-        approaches++;
-        phase = "approaching";
+        RouteProgress progress = route.Advance(demo, actor, feet, 10, 16);
+        if (progress == RouteProgress.Blocked) return Fail("地形阻挡，无法走到指定掉落物。");
+        if (progress == RouteProgress.Arrived && phase != "waiting_for_pickup") demo.Stop();
+        phase = progress == RouteProgress.Arrived ? "waiting_for_pickup" : "approaching";
         return null;
     }
 
@@ -76,28 +73,43 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
 
     internal object Snapshot() => new { id, slot, item = targetType, requested, received, phase, outcome, reason, approaches };
 
-    private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
-        actor.WithinRange(item.Center, 160) &&
-        Collision.CanHitLine(actor.position, actor.width, actor.height, item.position, item.width, item.height);
+    private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir && actor.WithinRange(item.Center, 160);
 
     internal static string DescribeNearby(Player actor)
     {
         var nearby = Enumerable.Range(0, Main.maxItems).Where(slot => IsNearby(actor, Main.item[slot]))
             .OrderBy(slot => Vector2.DistanceSquared(actor.Center, Main.item[slot].Center)).Take(8).ToArray();
-        return nearby.Length == 0 ? "[TPA] 附近没有可见掉落物。" : "[TPA] " +
+        return nearby.Length == 0 ? "[TPA] AI 周围 10 格内没有地面掉落物。" : "[TPA] " +
             string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}"));
     }
 
     internal static int Resolve(Player actor, string text)
     {
-        if (text == "把这把剑捡起来")
+        if (text.StartsWith("把", StringComparison.Ordinal) && !text.Contains("捡")) return -3;
+        Match match = Request.Match(text);
+        if (!match.Success) return -3;
+        string name = match.Groups["name"].Value.Trim();
+        if (name.Length > 2 && (name.StartsWith("这把", StringComparison.Ordinal) || name.StartsWith("这堆", StringComparison.Ordinal)))
+            name = name[2..];
+        if (name.StartsWith('#'))
+            return int.TryParse(name.AsSpan(1), out int slot) && slot >= 0 && slot < Main.maxItems &&
+                IsNearby(actor, Main.item[slot]) ? slot : -1;
+        var options = Enumerable.Range(0, Main.maxItems).Where(index =>
         {
-            var options = Enumerable.Range(0, Main.maxItems).Where(index => IsNearby(actor, Main.item[index]) &&
-                Main.item[index].type is MultiplayerAttackPolicy.WoodenSword or MultiplayerAttackPolicy.IronBroadsword
-                    or StartingKit.CopperShortsword).Take(2).ToArray();
-            return options.Length == 1 ? options[0] : -1;
-        }
-        return text.StartsWith("拾取 #", StringComparison.Ordinal) && int.TryParse(text.AsSpan(4), out int slot) &&
-            slot >= 0 && slot < Main.maxItems && IsNearby(actor, Main.item[slot]) ? slot : -1;
+            Item item = Main.item[index];
+            if (!IsNearby(actor, item)) return false;
+            return name switch
+            {
+                "这件东西" or "这个东西" or "掉落物" or "东西" => true,
+                "剑" or "这把剑" => item.Name.EndsWith("剑", StringComparison.Ordinal) ||
+                    item.type is MultiplayerAttackPolicy.WoodenSword or MultiplayerAttackPolicy.IronBroadsword or StartingKit.CopperShortsword,
+                _ => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                    item.AffixName().Equals(name, StringComparison.OrdinalIgnoreCase)
+            };
+        }).OrderBy(index => Vector2.DistanceSquared(actor.Center, Main.item[index].Center)).Take(2).ToArray();
+        if (options.Length < 2) return options.Length == 1 ? options[0] : -1;
+        float near = Vector2.Distance(actor.Center, Main.item[options[0]].Center);
+        float far = Vector2.Distance(actor.Center, Main.item[options[1]].Center);
+        return far - near >= 32 ? options[0] : -2;
     }
 }

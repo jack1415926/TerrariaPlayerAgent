@@ -6,6 +6,8 @@
 
 目标平台：Terraria / tModLoader
 
+本页记录总体目标和长期边界。当前开发范围见 [V1.0 规格](requirements-v1.0.md)，当前构建证据见 [集中实测清单](acceptance-checklist.md)。
+
 ## 1. 项目背景
 
 TerrariaPlayerAgent 旨在将基于大语言模型的 AI Agent 接入泰拉瑞亚，使 AI 成为具有独立游戏实体、行动能力、认知能力、自主性和交流能力的虚拟玩家，与真人共同进行游戏。
