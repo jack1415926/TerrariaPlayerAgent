@@ -18,7 +18,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
     private DateTime deadline;
     private string? firstResult, secondResult;
     private readonly List<object> events = new();
-    private MultiplayerAgentBridge Bridge => ModContent.GetInstance<MultiplayerAgentBridge>();
+    private MultiplayerTasks Tasks => ModContent.GetInstance<MultiplayerTasks>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     internal bool Running => testId != null;
@@ -26,11 +26,11 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
     internal string Start()
     {
         if (testId != null) throw new InvalidOperationException("A goal acceptance test is already running.");
-        if (Bridge.CurrentGoalId != null || !Bridge.QueueGoal(Probe.ControllerSlot,
+        if (Tasks.CurrentGoalId != null || !Tasks.QueueGoal(Probe.ControllerSlot,
                 "向右走三秒，然后停止。", out string message))
             throw new InvalidOperationException("Cannot start acceptance: prepare a living AI, controller and multiplayer host.");
         testId = Guid.NewGuid().ToString("N");
-        first = Bridge.CurrentGoalId;
+        first = Tasks.CurrentGoalId;
         second = null;
         controllerToken = Probe.ControllerToken;
         worldSession = ModContent.GetInstance<WorldSession>().Id;
@@ -57,11 +57,11 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         if (status != "accepted") { Finish(false, "Goal was not accepted: " + status); return; }
         if (id == first)
         {
-            if (Bridge.CurrentGoalId != first || second != null) { Finish(false, "First goal no longer owned by test."); return; }
+            if (Tasks.CurrentGoalId != first || second != null) { Finish(false, "First goal no longer owned by test."); return; }
             Mark("first_accepted");
-            if (!Bridge.QueueGoal(Probe.ControllerSlot, "改为向左走三秒，然后停止。", out string message))
+            if (!Tasks.QueueGoal(Probe.ControllerSlot, "改为向左走三秒，然后停止。", out string message))
             { Finish(false, message); return; }
-            second = Bridge.CurrentGoalId;
+            second = Tasks.CurrentGoalId;
             Mark("replacement_submitted");
         }
         else Mark("replacement_accepted");
@@ -78,12 +78,12 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         if (!stopped)
         {
             string? expected = second ?? first;
-            if (Bridge.CurrentGoalId != expected) { Finish(false, "Goal completed or was externally cancelled before test transition."); return; }
+            if (Tasks.CurrentGoalId != expected) { Finish(false, "Goal completed or was externally cancelled before test transition."); return; }
             if (second != null && (actor.controlLeft || actor.controlRight))
             {
                 if (!actor.controlLeft || actor.controlRight) { Finish(false, "Old rightward input resumed after replacement."); return; }
                 Mark("replacement_moving_left");
-                Bridge.StopGoal();
+                Tasks.StopGoal();
                 stopped = true;
                 stoppedTick = Main.GameUpdateCount;
                 Mark("stop_issued");
@@ -106,10 +106,12 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
     private void Finish(bool passed, string reason)
     {
         if (testId == null) return;
-        if (Bridge.CurrentGoalId != null && (Bridge.CurrentGoalId == first || Bridge.CurrentGoalId == second)) Bridge.StopGoal();
+        if (Tasks.CurrentGoalId != null && (Tasks.CurrentGoalId == first || Tasks.CurrentGoalId == second)) Tasks.StopGoal();
         string id = testId;
         testId = null;
-        string path = Path.Combine(Bridge.AcceptanceDirectory, $"acceptance-{id}.json");
+        string directory = ModContent.GetInstance<MultiplayerAgentBridge>().AcceptanceDirectory;
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, $"acceptance-{id}.json");
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(new {
             id, outcome = passed ? "passed" : "failed", reason, worldSession, generation,

@@ -83,17 +83,17 @@ internal static class Program
     {
         string? root = FindRepoRoot();
         if (root == null) return;
-        string bridge = File.ReadAllText(Path.Combine(root, "Common", "MultiplayerAgentBridge.cs"));
-        int queue = bridge.IndexOf("if (companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
-        int pending = bridge.IndexOf("if (pendingModel is { } next", StringComparison.Ordinal);
+        string tasks = File.ReadAllText(Path.Combine(root, "Common", "Multiplayer", "MultiplayerTasks.cs"));
+        int queue = tasks.IndexOf("if (goal.RecipeRequest != null || companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
+        int pending = tasks.IndexOf("if (pending is { } next)", StringComparison.Ordinal);
         int cleanup = pending < 0 ? -1 :
-            bridge.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);
-        int activate = bridge.IndexOf("ActivateModelGoal(next.goal", StringComparison.Ordinal);
+            tasks.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);
+        int activate = tasks.IndexOf("ActivateModelGoal(next.goal", StringComparison.Ordinal);
         Check("model submission preserves active local behavior until the model issues an action",
-            queue >= 0 && bridge[queue..].Contains("pendingModel = new PendingModel(goal", StringComparison.Ordinal));
+            queue >= 0 && tasks[queue..].Contains("pendingModel = new PendingModel(goal", StringComparison.Ordinal));
         Check("pre-takeover model cleanup cannot stop local input",
-            cleanup >= 0 && activate > cleanup && bridge[cleanup..activate].Contains("return new", StringComparison.Ordinal) &&
-            !bridge[cleanup..activate].Contains("Demo.Stop", StringComparison.Ordinal));
+            cleanup >= 0 && activate > cleanup && tasks[cleanup..activate].Contains("return new", StringComparison.Ordinal) &&
+            !tasks[cleanup..activate].Contains("Demo.Stop", StringComparison.Ordinal));
     }
 
     [SupportedOSPlatform("windows")]

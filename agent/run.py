@@ -16,6 +16,10 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_DIR = ROOT / ".local/tModLoader/TPA"
 REPORT_DIR = ROOT / ".local/test-results"
+WOODEN_SWORD_QUERY = "wooden-sword-recipe"
+WOODEN_SWORD_CRAFT = "wooden-sword-craft"
+WOODEN_SWORD_ACTIONS = (WOODEN_SWORD_QUERY, WOODEN_SWORD_CRAFT)
+RECIPE_COMMAND = re.compile(r"(recipe-query|recipe-craft) ([1-9][0-9]{0,9})(?: ([1-9][0-9]{0,2}))?")
 MULTIPLAYER_COMMAND = re.compile(r"(?:status|/tpa stop|/tpa (?:left|right)(?: [0-9]+(?:\.[0-9]+)?)?"
                                  r"|/tpa (?:approach|retreat)|/tpa select [0-9]{1,2}|/tpa attack (?:left|right)(?: 1)?)")
 MULTIPLAYER_TOOL = {
@@ -26,6 +30,9 @@ MULTIPLAYER_TOOL = {
             "或 /tpa select 槽位、/tpa approach、/tpa attack left 1、/tpa attack right 1、/tpa retreat。"
             "战斗任务从 inventory 选取与 attackWeapon 匹配的已有武器。approach 根据指定目标的当前位置靠近，"
             "蓝史莱姆任务命中后用 retreat 退避；固定傀儡命中后自动结束。wait_seconds 可省略，默认0。"
+            "recipe-query 物品ID 查询注册配方；模型制作必须提交 recipeAction 中的原样指令。"
+            "recipe-craft 物品ID [产量] 的产量为 1–200，省略时制作一次配方。"
+            "兼容 wooden-sword-recipe 和 wooden-sword-craft。以服务器返回的 skill 为结果。"
         ),
         "parameters": {
             "type": "object", "properties": {
@@ -41,6 +48,20 @@ MAX_COMBAT_ATTACKS = 3
 COMBAT_WEAPONS = {3507: "铜短剑", 4: "铁阔剑", 24: "木剑", 39: "木弓"}
 
 
+def recipe_command(command):
+    if command == WOODEN_SWORD_QUERY:
+        return "recipe-query", 24, None
+    if command == WOODEN_SWORD_CRAFT:
+        return "recipe-craft", 24, 1
+    match = RECIPE_COMMAND.fullmatch(command) if isinstance(command, str) else None
+    if match:
+        action, item_type, quantity = match.groups()
+        item_id = int(item_type)
+        if item_id <= 2_147_483_647 and (quantity is None or (action == "recipe-craft" and int(quantity) <= 200)):
+            return action, item_id, int(quantity) if quantity is not None else None
+    return None
+
+
 def validate_actions(arguments):
     if not isinstance(arguments, dict) or set(arguments) - {"commands", "wait_seconds"}:
         raise ValueError("Expected commands and optional wait_seconds.")
@@ -48,7 +69,7 @@ def validate_actions(arguments):
     if not isinstance(commands, list) or len(commands) != 1:
         raise ValueError("Choose exactly one multiplayer action per observation.")
     command = commands[0]
-    if not isinstance(command, str) or not MULTIPLAYER_COMMAND.fullmatch(command):
+    if not isinstance(command, str) or (recipe_command(command) is None and not MULTIPLAYER_COMMAND.fullmatch(command)):
         raise ValueError("Unsupported game command.")
     parts = command.split()
     if len(parts) == 3 and parts[1] in ("left", "right") and not 0 < float(parts[2]) <= 3:
@@ -194,7 +215,7 @@ def observation(result):
     compact = {key: state.get(key) for key in
                ("agentMode", "gameMenu", "netMode", "paused", "focused", "worldSession",
                 "tick", "stopRevision", "player", "actor", "controllerSlot", "controllerToken", "goalId", "hostSession",
-                "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection")}
+                "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection", "recipeAction")}
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -203,7 +224,7 @@ def observation(result):
 
 def multiplayer_model_state(state):
     actor = state.get("actor") or {}
-    return {"tick": state["tick"], "attackTarget": state.get("attackTarget"),
+    return {"tick": state["tick"], "recipeAction": state.get("recipeAction"), "attackTarget": state.get("attackTarget"),
             "attackTargetKind": state.get("attackTargetKind"), "attackWeapon": state.get("attackWeapon"),
             "attackHit": state.get("attackHit"), "actor": {
                 key: actor[key] for key in ("x", "y", "velocityX", "life", "dead", "item", "selectedSlot", "inventory",
@@ -438,6 +459,25 @@ def _execute_actions(commands, wait, control, actions):
         if command == "/tpa stop":
             control.revision = control.state["stopRevision"]
         entry["reply"] = reply["reply"]
+        recipe_request = recipe_command(command)
+        if recipe_request is not None:
+            action, item_type, quantity = recipe_request
+            skill = reply.get("skill")
+            if skill is None and reply.get("accepted") is False:
+                entry.update(status="rejected", reason=reply["reply"], end_tick=control.state["tick"], state=control.state)
+                return {"ok": False, "actions": actions, "state": control.state}
+            if not isinstance(skill, dict) or skill.get("itemType") != item_type:
+                raise OutcomeUnknown("服务器未返回可核对的配方或制作结果。")
+            if skill.get("completed") is True and action == "recipe-craft":
+                output = skill.get("output")
+                if (not isinstance(output, dict) or output.get("itemType") != item_type or
+                        type(output.get("quantity")) is not int or output["quantity"] <= 0 or
+                        (output["quantity"] != quantity if quantity is not None else skill.get("executions") != 1)):
+                    raise OutcomeUnknown("服务器未确认授权产量实际入包。")
+            completed = reply.get("accepted") is True and skill.get("completed") is True
+            entry.update(skill=skill, status="completed" if completed else "rejected",
+                         reason=None if completed else reply["reply"], end_tick=control.state["tick"], state=control.state)
+            return {"ok": completed, "actions": actions, "state": control.state}
         if not reply.get("accepted", False):
             entry.update(status="rejected", state=control.state)
             break
@@ -533,6 +573,7 @@ def run(args, report, expected=None):
     goal = args.goal
     report.update(goal=goal, initial_state=initial, turns=[], outcome="budget_exhausted")
     control = TaskControl(initial)
+    requested_recipe = recipe_command(initial["recipeAction"])
     combat_trial = control.target_slot is not None
     max_turns = min(args.max_turns, MAX_SLIME_TURNS if control.slime_trial else MAX_COMBAT_TURNS) if combat_trial else args.max_turns
     if combat_trial:
@@ -608,6 +649,14 @@ def run(args, report, expected=None):
                                   paused_reason=result.get("paused_reason"),
                                   resume=result.get("resume"), evidence=result.get("evidence"))
                     return
+                if requested_recipe is not None:
+                    skill_action = next((action for action in result.get("actions", [])
+                                         if recipe_command(action["command"]) == requested_recipe and "skill" in action), None)
+                    if skill_action is not None:
+                        completed = skill_action["status"] == "completed"
+                        report.update(outcome="goal_succeeded" if completed else "failed",
+                                      summary=skill_action["reply"], skill=skill_action["skill"])
+                        return
                 if combat_trial and control.target_hit is not None:
                     hit = control.target_hit
                     target = "蓝史莱姆" if control.slime_trial else "傀儡"

@@ -1,8 +1,8 @@
 using System;
-using System.IO;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -10,18 +10,14 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-// The default bridge is read-only; goal-bound actions require a separate opt-in.
-// Clients must never consume it; only the authoritative server answers.
-public sealed class MultiplayerAgentBridge : ModSystem
+public sealed class MultiplayerTasks : ModSystem
 {
-    public const string ServerAgentMode = "multiplayer_server";
-    private int pollTicks;
-    private string directory = "";
-    private WindowsAgentPipe? pipe;
-    private readonly AgentHostLease hostLease = new();
+    internal const string ServerAgentMode = "multiplayer_server";
+    internal AgentHostLease HostLease { get; } = new();
     private Goal? unreadGoal;
     private PendingModel? pendingModel;
     private Goal? activeGoal;
+    private RegisteredRecipes.CraftResult? committedCraft;
     private string? latestGoalId;
     private CombatTarget? goalTarget;
     private LocalCombat? localCombat;
@@ -35,37 +31,16 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private (SurfaceMining Area, int Generation, string Controller)? lastMining;
     private MultiplayerPickup? pickup;
     private object? lastPickup;
-    private Conversation? conversation;
-    private long nextChatAt, nextDangerAt;
-    private int dangerGeneration = -1;
-    private bool lowLifeReported;
     private object? lastWoodCollection;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
-    internal bool Enabled => Program.LaunchParameters.ContainsKey("-tpatest") ||
+    internal static bool Enabled => Program.LaunchParameters.ContainsKey("-tpatest") ||
         Environment.GetEnvironmentVariable("TPA_MP_READONLY_BRIDGE") == "1";
-    internal bool ActionsEnabled => Enabled && Environment.GetEnvironmentVariable("TPA_MP_AGENT") == "1";
+    internal static bool ActionsEnabled => Enabled && Environment.GetEnvironmentVariable("TPA_MP_AGENT") == "1";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    public override void OnModLoad()
+    internal void UpdateOwnershipAndCompanion()
     {
-        if (!Enabled) return;
-        directory = Path.Combine(Main.SavePath, "TPA");
-        Directory.CreateDirectory(directory);
-    }
-
-    public override void PostUpdateEverything()
-    {
-        if (directory.Length == 0) return;
-        if (Main.netMode != NetmodeID.Server || !OperatingSystem.IsWindows()) return;
-        if (pipe == null)
-        {
-            string name = WindowsAgentPipe.NameFor(directory);
-            pipe = new WindowsAgentPipe(name);
-            Mod.Logger.Info($"[TPA-MP] pipe={name}");
-        }
-        if (++pollTicks % 3 != 0) return;
-        pipe.Dispatch(ProcessRequest);
         if (pendingModel is { } pending && !MatchesPending(pending))
         {
             bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
@@ -93,7 +68,10 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
         bool foreground = activeGoal != null || ModContent.GetInstance<MultiplayerGoalAcceptance>().Running;
         if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !foreground)) companion.Update(Demo, Probe);
-        UpdateConversation();
+    }
+
+    internal void Advance()
+    {
         if (woodCollection is { } collection)
         {
             if (collection.Complete) EndWoodCollection("succeeded", collection.CompletionReason);
@@ -112,8 +90,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
     }
 
-    private string WorldId => ModContent.GetInstance<WorldSession>().Id;
-    internal string AcceptanceDirectory => directory;
+    internal static string WorldId => ModContent.GetInstance<WorldSession>().Id;
     internal string? CurrentGoalId => activeGoal?.id;
     internal string? CompanionStatus => ActionsEnabled ? companion.Status : null;
     internal string CompanionDefense => companion.DefenseDecision;
@@ -122,74 +99,10 @@ public sealed class MultiplayerAgentBridge : ModSystem
     internal string? PickupProgress => pickup?.Progress;
     internal void StopGoal() { Demo.RequestStop(); CancelGoal("收到停止或同行指令"); }
 
-    internal string QueueChat(int sender, string text)
-    {
-        if (!ActionsEnabled || !Probe.ControllerValid || Probe.ControllerSlot != sender ||
-            Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
-            return "[TPA] 对话仅对当前 AI 控制者开放。";
-        text = text.Trim();
-        if (text.Length is < 1 or > 300) return "[TPA] 对话长度为 1–300 字。";
-        string question = MultiplayerLocalGoals.Normalize(text);
-        if ((question is "你背包里有什么" or "背包" or "查看背包" ||
-            question.StartsWith("你有多少", StringComparison.Ordinal) || question.StartsWith("有多少", StringComparison.Ordinal)) &&
-            MultiplayerInventory.TryHandle(question, actor, Main.player[sender], Demo, StopGoal, out string inventory))
-            return inventory;
-        if (question is "你现在在做什么" or "你现在怎么样" or "状态")
-            return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。" +
-                (PickupProgress is { } pickingUp ? $"{pickingUp}。" : ResourceProgress is { } progress ? $"采集进度 {progress}。" :
-                    $"同行状态 {companion.Status}。");
-        if (!TryHost(out string hostSession)) return "[TPA] 对话宿主未联机。";
-        long now = Environment.TickCount64;
-        if (conversation != null || now < nextChatAt) return "[TPA] 请稍后再发一条对话。";
-        conversation = new Conversation(Guid.NewGuid().ToString("N"), text, WorldId, Demo.ActorGeneration,
-            Probe.ControllerToken!, hostSession, now + 20_000);
-        nextChatAt = now + 5000;
-        Mod.Logger.Info($"[TPA-MP] Conversation queued id={conversation.id}");
-        return "[TPA] 已收到对话。";
-    }
-
-    private bool MatchesConversationOwner(Conversation current) => Probe.ControllerValid &&
-        current.world == WorldId && current.generation == Demo.ActorGeneration &&
-        current.controller == Probe.ControllerToken && Demo.Actor is { } actor &&
-        NativeCombat.IsAuthoritativeActor(actor);
-
-    private bool MatchesConversation(Conversation current) => MatchesConversationOwner(current) &&
-        TryHost(out string host) && host == current.host;
-
-    private void UpdateConversation()
-    {
-        long now = Environment.TickCount64;
-        if (conversation is { } current)
-        {
-            if (!MatchesConversation(current))
-            {
-                conversation = null;
-                if (MatchesConversationOwner(current)) Probe.NotifyController("[TPA] 对话宿主已离线或会话已变化。");
-            }
-            else if (now >= current.deadline)
-            {
-                conversation = null;
-                Probe.NotifyController("[TPA] 对话超时。");
-            }
-        }
-        if (!ActionsEnabled || !Probe.ControllerValid || Demo.Actor is not { active: true, dead: false } player) return;
-        if (dangerGeneration != Demo.ActorGeneration)
-        {
-            dangerGeneration = Demo.ActorGeneration;
-            lowLifeReported = false;
-            nextDangerAt = 0;
-        }
-        if (player.statLife * 2 > player.statLifeMax2) lowLifeReported = false;
-        if (lowLifeReported || now < nextDangerAt || player.statLife * 4 > player.statLifeMax2) return;
-        lowLifeReported = true;
-        nextDangerAt = now + 10_000;
-        Probe.NotifyController($"[TPA] 我的生命只剩 {player.statLife}/{player.statLifeMax2}。");
-    }
-
     internal bool QueueGoal(int sender, string text, out string message)
     {
         message = "Goal entry requires play.ps1 -MultiplayerAgent.";
-        if (!ActionsEnabled || directory.Length == 0 || Main.netMode != NetmodeID.Server) return false;
+        if (!ActionsEnabled || Main.netMode != NetmodeID.Server) return false;
         message = "Only the current AI controller can submit a goal.";
         if (!Probe.ControllerValid || Probe.ControllerSlot != sender) return false;
         message = "Prepare a living AI and a goal of 1-500 characters.";
@@ -204,16 +117,34 @@ public sealed class MultiplayerAgentBridge : ModSystem
             message = MultiplayerPickup.DescribeNearby(actor);
             return true;
         }
-        if (normalized is "木剑配方" or "查询木剑配方" or "木剑怎么做")
+        if (CraftingRequest.TryParsePlayer(normalized, out var recipeRequest, out bool delegateToModel, out string recipeError))
         {
-            message = WoodenSwordRecipe.Describe(actor);
-            return true;
-        }
-        if (normalized is "制作木剑" or "做一把木剑" or "帮我制作木剑" or "做木剑" or "造一把木剑")
-        {
+            if (recipeRequest == null)
+            {
+                message = recipeError;
+                return false;
+            }
+            if (delegateToModel)
+            {
+                if (actor.dead)
+                {
+                    message = "[TPA] AI 已死亡，请重生后再下达模型目标。";
+                    return false;
+                }
+                return TryModelHost(out string session, out message) &&
+                    SubmitModelGoal(CreateGoal(text, session, recipeRequest: recipeRequest), null, out message);
+            }
+            if (recipeRequest.Action == CraftingRequest.Query)
+            {
+                message = RegisteredRecipes.Describe(RegisteredRecipes.Query(actor, recipeRequest.ItemType));
+                return true;
+            }
             long revision = Demo.StopRevision;
-            return WoodenSwordRecipe.TryCraft(actor, Demo, () => Probe.ControllerValid && Probe.ControllerSlot == sender &&
-                Demo.StopRevision == revision && NativeCombat.IsAuthoritativeActor(actor), StopGoal, out message);
+            var result = RegisteredRecipes.TryCraft(actor, Demo, recipeRequest.ItemType, recipeRequest.Quantity,
+                () => Probe.ControllerValid && Probe.ControllerSlot == sender &&
+                Demo.StopRevision == revision && NativeCombat.IsAuthoritativeActor(actor), StopGoal);
+            message = result.message;
+            return result.completed;
         }
         MultiplayerLocalGoal? localGoal = MultiplayerLocalGoals.Parse(text);
         if (localGoal == MultiplayerLocalGoal.Stop)
@@ -369,13 +300,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
         bool local = pickupRequested || woodAmount.HasValue || mining != null || target != null;
         string hostSession = "";
-        if (!local && !TryHost(out hostSession))
-        {
-            message = "[TPA] 外部模型宿主离线。请启动 run-agent.ps1 -HostMode；本地跟随、拾取和采集仍可使用。";
-            return false;
-        }
-        var goal = new Goal(Guid.NewGuid().ToString("N"), text, ServerAgentMode, Demo.StopRevision + 1,
-            WorldId, Demo.ActorGeneration, Probe.ControllerToken!, hostSession, target?.Slot, weapon);
+        if (!local && !TryModelHost(out hostSession, out message)) return false;
+        Goal goal = CreateGoal(text, hostSession, target, weapon);
         if (pickupSlot >= 0)
         {
             StopGoal();
@@ -406,13 +332,28 @@ public sealed class MultiplayerAgentBridge : ModSystem
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
             return true;
         }
-        if (companion.Active || woodCollection != null || pickup != null)
+        return SubmitModelGoal(goal, target, out message);
+    }
+
+    private Goal CreateGoal(string text, string host, CombatTarget? target = null, int? weapon = null,
+        CraftingRequest? recipeRequest = null) => new(Guid.NewGuid().ToString("N"), text, ServerAgentMode, Demo.StopRevision + 1,
+        WorldId, Demo.ActorGeneration, Probe.ControllerToken!, host, target?.Slot, weapon, recipeRequest);
+
+    private bool TryModelHost(out string host, out string message)
+    {
+        message = "[TPA] 外部模型宿主离线。请启动 run-agent.ps1 -HostMode；本地跟随、拾取、采集和制作仍可使用。";
+        return TryHost(out host);
+    }
+
+    private bool SubmitModelGoal(Goal goal, CombatTarget? target, out string message)
+    {
+        if (goal.RecipeRequest != null || companion.Active || woodCollection != null || pickup != null)
             pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         else
             ActivateModelGoal(goal, target);
         unreadGoal = goal;
         if (target != null)
-            Mod.Logger.Info($"[TPA-MP] goal={goal.id}, npc={target.Slot}, type={target.Type}, weapon={weapon}, distance={Vector2.Distance(actor.Center, target.Npc.Center):F1}px");
+            Mod.Logger.Info($"[TPA-MP] goal={goal.id}, npc={target.Slot}, type={target.Type}, weapon={goal.attackWeapon}, distance={Vector2.Distance(Demo.Actor!.Center, target.Npc.Center):F1}px");
         message = $"[TPA {goal.id[..6]}] 目标已提交，等待宿主接单。";
         return true;
     }
@@ -433,9 +374,9 @@ public sealed class MultiplayerAgentBridge : ModSystem
         latestGoalId = goal.id;
     }
 
-    private bool TryHost(out string hostSession)
+    internal bool TryHost(out string hostSession)
     {
-        hostSession = hostLease.Current(Environment.TickCount64) ?? "";
+        hostSession = HostLease.Current(Environment.TickCount64) ?? "";
         return hostSession.Length != 0;
     }
 
@@ -549,6 +490,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     {
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
+        committedCraft = null;
         localCombat = null;
         latestGoalId = null;
         goalTarget = null;
@@ -557,7 +499,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         goalAttackSequence = goalAttackAttempts = goalAttackDirection = 0;
     }
 
-    public override void OnWorldUnload()
+    internal void ClearWorldState()
     {
         CancelGoal("世界已退出");
         companion.ClearDefense();
@@ -565,27 +507,10 @@ public sealed class MultiplayerAgentBridge : ModSystem
         lastMining = null;
         lastWoodCollection = null;
         lastPickup = null;
-        conversation = null;
-        nextChatAt = 0;
-        hostLease.Clear();
-        ClosePipe();
     }
 
-    public override void Unload() => ClosePipe();
-
-    private void ClosePipe()
+    internal void ReportGoal(string id, string status, string detail, bool ack)
     {
-        if (OperatingSystem.IsWindows()) pipe?.Dispose();
-        pipe = null;
-    }
-
-    private static string Text(JsonElement root, string key) => root.ValueKind == JsonValueKind.Object &&
-        root.TryGetProperty(key, out var value) &&
-        value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
-
-    private void ReportGoal(JsonElement root, bool ack)
-    {
-        string id = Text(root, "goalId"), status = Text(root, "status");
         if (id == unreadGoal?.id) unreadGoal = null;
         ModContent.GetInstance<MultiplayerGoalAcceptance>().Observe(id, ack, status);
         bool isPending = pendingModel?.goal.id == id;
@@ -599,7 +524,6 @@ public sealed class MultiplayerAgentBridge : ModSystem
                 ClearGoal();
             }
         }
-        string detail = Text(root, ack ? "reason" : "summary");
         if (detail.Length > 500) detail = detail[..500];
         string message = ack && status == "accepted" ? "宿主已接单，正在处理。" :
             ack ? $"目标未执行。{detail}" : status switch
@@ -614,88 +538,46 @@ public sealed class MultiplayerAgentBridge : ModSystem
         Mod.Logger.Info($"[TPA-MP] goal={id}, ack={ack}, status={status}");
     }
 
-    private object ProcessRequest(JsonElement root)
+    internal object StatusSnapshot(Request request)
     {
-        var request = root.Deserialize<Request>() ?? throw new InvalidDataException("Empty request.");
-        string id = request.id;
-        if (!Guid.TryParse(id, out _) || request.command is not { Length: <= 700 } ||
-            request.agentMode != ServerAgentMode)
-            throw new InvalidDataException("Invalid multiplayer Agent request.");
+        PendingModel? pending = pendingModel is { } candidate && request.goalId == candidate.goal.id &&
+            request.hostSession == candidate.goal.hostSession && MatchesPending(candidate) ? candidate : null;
+        return new { id = request.id, ok = true, accepted = true, reply = "Snapshot", state = Snapshot(pending), hostOnline = TryHost(out _) };
+    }
 
-        string command = request.command.Trim();
-        if (command == "status")
-        {
-            PendingModel? pending = pendingModel is { } candidate && request.goalId == candidate.goal.id &&
-                request.hostSession == candidate.goal.hostSession && MatchesPending(candidate) ? candidate : null;
-            return new { id, ok = true, accepted = true, reply = "Snapshot", state = Snapshot(pending), hostOnline = TryHost(out _) };
-        }
-        if (!ActionsEnabled) throw new InvalidOperationException("Read-only mode; only status is allowed.");
-        if (command == "host-heartbeat")
-        {
-            bool accepted = hostLease.Renew(request.hostSession, Environment.TickCount64);
-            return new { id, ok = true, accepted,
-                reply = accepted ? "Heartbeat accepted." : "Another Agent host is online or the session is invalid." };
-        }
-        if (command == "host-disconnect")
-        {
-            hostLease.Disconnect(request.hostSession);
-            return new { id, ok = true, accepted = true };
-        }
-        if (command is "chat-poll" or "chat-result")
-        {
-            if (conversation is not { } current || current.host != request.hostSession ||
-                current.deadline <= Environment.TickCount64 || !MatchesConversation(current))
-                return new { id, ok = true, accepted = false };
-            if (command == "chat-poll")
-            {
-                if (current.claimed) return new { id, ok = true, accepted = false };
-                conversation = current with { claimed = true };
-                return new { id, ok = true, accepted = true, chat = new { current.id, current.text } };
-            }
-            if (!current.claimed || Text(root, "chatId") != current.id)
-                return new { id, ok = true, accepted = false };
-            conversation = null;
-            string summary = Text(root, "summary").Replace('\r', ' ').Replace('\n', ' ').Trim();
-            if (summary.Length > 300) summary = summary[..300];
-            Probe.NotifyController(summary.Length == 0 ? "[TPA] 对话暂时不可用。" : $"[TPA 对话] {summary}");
-            Mod.Logger.Info($"[TPA-MP] Conversation reply id={current.id}, hasText={summary.Length != 0}");
-            return new { id, ok = true, accepted = true };
-        }
-        if (command is "host-poll" or "goal-ack" or "goal-result")
-        {
-            if (!TryHost(out string current) || request.hostSession != current)
-                return new { id, ok = true, accepted = false, reply = "Agent host session is not active." };
-            if (command == "host-poll")
-            {
-                if (unreadGoal is not { } unread || unread.hostSession != current ||
-                    !(pendingModel is { } pending && unread.id == pending.goal.id ? MatchesPending(pending) : Matches(unread)))
-                    return new { id, ok = true, accepted = true, goal = (Goal?)null };
-                return new { id, ok = true, accepted = true, goal = unread };
-            }
-            if (!Guid.TryParse(request.goalId, out _)) throw new InvalidDataException("Invalid goal id.");
-            ReportGoal(root, command == "goal-ack");
-            return new { id, ok = true, accepted = true };
-        }
-        if (command == "test-goals" && activeGoal == null && pendingModel == null && !companion.Active &&
-            Probe.ControllerValid && request.controllerToken == Probe.ControllerToken && request.worldSession == WorldId &&
-            request.actorGeneration == Demo.ActorGeneration && request.expectedStopRevision == Demo.StopRevision)
-        {
-            string testId = ModContent.GetInstance<MultiplayerGoalAcceptance>().Start();
-            return new { id, ok = true, accepted = true, reply = "Acceptance started", testId };
-        }
-        if (pendingModel is { } next && request.goalId == next.goal.id && MatchesPending(next) &&
-            request.expectedStopRevision == next.goal.stopRevision && request.worldSession == next.goal.worldSession &&
-            request.actorGeneration == next.goal.actorGeneration && request.controllerToken == next.goal.controllerToken &&
-            request.hostSession == next.goal.hostSession)
+    internal Goal? PollGoal(string host) =>
+        unreadGoal is { } unread && unread.hostSession == host &&
+        (pendingModel is { } pending && unread.id == pending.goal.id ? MatchesPending(pending) : Matches(unread))
+            ? unread : null;
+
+    internal bool CanStartAcceptance(Request request) =>
+        activeGoal == null && pendingModel == null && !companion.Active &&
+        Probe.ControllerValid && request.controllerToken == Probe.ControllerToken && request.worldSession == WorldId &&
+        request.actorGeneration == Demo.ActorGeneration && request.expectedStopRevision == Demo.StopRevision;
+
+    internal object ExecuteAction(Request request, string command)
+    {
+        string id = request.id;
+        PendingModel? pending = pendingModel is { } candidate && MatchesPendingRequest(candidate, request) ? candidate : null;
+        if (CraftingRequest.TryParseCommand(command, out var recipeRequest))
+            return recipeRequest == null
+                ? new { id, ok = true, accepted = false, reply = "配方或制作参数无效。", state = Snapshot(pending) }
+                : ExecuteRecipeSkill(request, recipeRequest, pending);
+
+        if (pending is { } next)
         {
             // A failed model call still runs cleanup. Until the first action, that cleanup owns no inputs.
             if (command == "/tpa stop")
                 return new { id, ok = true, accepted = true, reply = "Model goal has not taken control.", state = Snapshot(next) };
+            if (next.goal.recipeAction != null)
+                return new { id, ok = true, accepted = false, reply = "该目标仅开放配方查询或已指定的制作。", state = Snapshot(next) };
             ActivateModelGoal(next.goal, next.target);
         }
         if (!OwnsRequest(request))
             return new { id, ok = true, accepted = false, interrupted = true,
                 reply = "Goal ownership expired; no action executed.", state = Snapshot() };
+        if (activeGoal?.recipeAction != null && command != "/tpa stop")
+            return new { id, ok = true, accepted = false, reply = "该目标仅开放配方查询或已指定的制作。", state = Snapshot() };
 
         try
         {
@@ -706,6 +588,46 @@ public sealed class MultiplayerAgentBridge : ModSystem
         {
             return new { id, ok = true, accepted = false, reply = ex.Message, state = Snapshot() };
         }
+    }
+
+    private bool MatchesPendingRequest(PendingModel pending, Request request) =>
+        ActionsEnabled && request.agentMode == ServerAgentMode && request.goalId == pending.goal.id && MatchesPending(pending) &&
+        request.expectedStopRevision == pending.goal.stopRevision && request.worldSession == pending.goal.worldSession &&
+        request.actorGeneration == pending.goal.actorGeneration && request.controllerToken == pending.goal.controllerToken &&
+        request.hostSession == pending.goal.hostSession;
+
+    private object ExecuteRecipeSkill(Request request, CraftingRequest recipeRequest, PendingModel? pending)
+    {
+        string id = request.id;
+        Goal? goal = pending?.goal ?? (OwnsRequest(request) ? activeGoal : null);
+        if (goal == null || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
+            return new { id, ok = true, accepted = false, interrupted = true,
+                reply = "Goal ownership expired; no action executed.", state = Snapshot() };
+
+        if (recipeRequest.Action == CraftingRequest.Query)
+        {
+            var query = RegisteredRecipes.Query(actor, recipeRequest.ItemType);
+            return new { id, ok = true, accepted = true, reply = RegisteredRecipes.Describe(query), skill = query, state = Snapshot(pending) };
+        }
+
+        if (goal.RecipeRequest != recipeRequest)
+        {
+            var denied = new RegisteredRecipes.CraftResult(recipeRequest.ItemType, false, false, "not_authorized",
+                "当前真人目标未授权制作该物品及产量。");
+            return new { id, ok = true, accepted = false, reply = denied.message, skill = denied, state = Snapshot(pending) };
+        }
+
+        // One inventory transaction per goal. Repeated requests return the original commit.
+        if (pending == null && committedCraft is { } previous)
+            return new { id, ok = true, accepted = true, reply = previous.message, skill = previous, state = Snapshot() };
+
+        var result = RegisteredRecipes.TryCraft(actor, Demo, recipeRequest.ItemType, recipeRequest.Quantity,
+            () => NativeCombat.IsAuthoritativeActor(actor) &&
+                (pending != null ? MatchesPendingRequest(pending, request) : OwnsRequest(request)),
+            pending == null ? null : () => ActivateModelGoal(pending.goal, pending.target));
+        if (result.completed) committedCraft = result;
+        return new { id, ok = true, accepted = result.accepted, reply = result.message, skill = result,
+            state = Snapshot(result.completed ? null : pending) };
     }
 
     private bool OwnsRequest(Request request) => ActionsEnabled && request.agentMode == ServerAgentMode && activeGoal != null &&
@@ -843,6 +765,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         controllerToken = Probe.ControllerToken,
         goalId = goal?.id,
         hostSession = goal?.hostSession,
+        recipeAction = goal?.recipeAction,
         attackTargetSlot = goal?.attackTargetSlot,
         attackTargetKind = target == null ? null : target.Type == NPCID.BlueSlime ? "slime" : "dummy",
         attackWeapon = goal?.attackWeapon,
@@ -858,13 +781,15 @@ public sealed class MultiplayerAgentBridge : ModSystem
         };
     }
 
-    private sealed record Request(string id, string command, long? expectedStopRevision = null,
+    internal sealed record Request(string id, string command, long? expectedStopRevision = null,
         string? agentMode = null, string? worldSession = null, int? actorGeneration = null,
         string? controllerToken = null, string? goalId = null, string? hostSession = null);
-    private sealed record Goal(string id, string text, string agentMode, long stopRevision, string worldSession,
-        int actorGeneration, string controllerToken, string hostSession, int? attackTargetSlot, int? attackWeapon);
+    internal sealed record Goal(string id, string text, string agentMode, long stopRevision, string worldSession,
+        int actorGeneration, string controllerToken, string hostSession, int? attackTargetSlot, int? attackWeapon,
+        [property: JsonIgnore] CraftingRequest? RecipeRequest)
+    {
+        public string? recipeAction => RecipeRequest?.Command;
+    }
     private sealed record PendingModel(Goal goal, CombatTarget? target, long baseRevision);
-    private sealed record Conversation(string id, string text, string world, int generation,
-        string controller, string host, long deadline, bool claimed = false);
     private sealed record CombatTarget(int Slot, NPC Npc, int Type, object? SpawnIdentity, float TileX, float TileY);
 }

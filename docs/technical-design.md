@@ -1,21 +1,24 @@
 # 当前技术设计与实现
 
-更新于 2026-12-07。本文描述当前职责，验收见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-10。本文描述当前职责，验收见 [集中清单](acceptance-checklist.md)。
 
-C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集和木剑制作。Python 宿主用于模型对话及未命中本地目标解析的短任务。模型动作由服务器校验任务身份，客户端显示镜像和反馈。
+C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集、配方查询和制作。Python 宿主处理模型对话、模型短任务和明确委托给模型的制作。服务器校验模型动作的任务身份，客户端显示镜像和反馈。
 
 ```mermaid
 flowchart LR
-    U[真人客户端] -->|目标命令| B[C# 服务器桥]
-    B <-->|模型请求与回执| P[Python 宿主]
+    U[真人客户端] -->|目标命令| T[服务端任务运行]
+    B[Windows 命名管道桥] <-->|模型请求与回执| P[Python 宿主]
     P <-->|HTTPS| L[模型 API]
-    B -->|本地任务与授权输入| A[服务器 AI Player]
+    B -->|已收到的模型请求| T
+    T -->|配方查询与制作| C[共享制作接口]
+    C -->|提交已验证的制作计划| A
+    T -->|本地任务与授权输入| A[服务器 AI Player]
     A <--> G[原生物理与伤害]
     A -->|状态快照| V[客户端镜像与平滑]
-    B -->|接单与结果反馈| U
+    T -->|接单与结果反馈| U
 ```
 
-`MultiplayerAgentBridge` 分派本地与模型目标，核对身份、期限和停止版本。模型动作通过 Windows 命名管道通信，宿主租约和单个在途请求分别限制宿主归属和网络并发。`MultiplayerGoalAcceptance` 仅用于显式替换／停止验收。详见 [多人协议](multiplayer-probe.md)。
+`MultiplayerTasks` 分派本地与模型目标，持有任务状态，核对身份和停止版本。真人目标和原生事件直接进入任务运行。`MultiplayerAgentBridge` 负责 Windows 命名管道、协议和模型对话。每 3 tick 在同一个服务器更新钩子内依次派发可用的管道请求、校验任务归属并更新同行／自卫、检查对话、推进采集／拾取／战斗。启用本地行动后，管道初始化和宿主在线状态均不构成本地任务接单或推进的前提。宿主租约只约束模型目标和模型对话。`MultiplayerGoalAcceptance` 仅用于显式替换／停止验收。详见 [多人协议](multiplayer-probe.md)。
 
 ## 多人角色与显示
 
@@ -34,13 +37,15 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | Common/LocalTerrain.cs、TerrainRoute.cs | 局部方块观察、可站立点和有界走／跳／下穿规划，执行时复查落点 |
 | Common/NativeMining.cs、SurfaceMining.cs、WoodCollection.cs | 服务器原生斧／镐输入、浅层候选和注册掉落匹配、有限重试、地面归因及入包增量 |
 | Commands/DemoCommand.cs | /tpa参数、单人限制、明确接受或拒绝；操作真人与受控AI分离；stop／remove清除主动输入 |
-| Common/WindowsAgentPipe.cs | 多人 Python 宿主通过同用户 Windows 命名管道收发请求；服务端在游戏线程处理命令。单人手动命令由 `DemoCommand` 处理 |
+| Common/Multiplayer/WindowsAgentPipe.cs、AgentHostLease.cs | 同用户 Windows 命名管道传输、请求期限与宿主租约 |
 | Common/MultiplayerProbe.cs、DisplaySync.cs | 真人 Player／Socket 控制归属，服务器命令／反馈包、客户端镜像、有界平滑和持有物显示；不复制怪物选敌逻辑 |
 | Common/LocalCombat.cs、MultiplayerCompanion.cs、NativeCombat.cs | 明确战斗目标、实时站位与自卫、同行跟随，原生刺击、挥砍及木弓射弹的归属和命中 |
 | Common/StartingInventory.cs、StartingKit.cs、HeldItemWire.cs、AvatarPoseWire.cs | 服务器按经典三件初始化一次，失败不发布 AI；客户端镜像选中物、挥砍姿势与死亡姿势，面板读取服务端生命和死亡状态 |
 | Common/NativePlayerInteractions.cs | 只对服务器权威 AI 放行原生 Buff 倒计时、到期清理和掉落入包；使用原生物品包同步地面变化 |
-| Common/MultiplayerAgentBridge.cs | 本地目标分派、目标身份、模型接管、租约、动作和结果校验 |
-| Common/MultiplayerInventory.cs、MultiplayerPickup.cs、WoodenSwordRecipe.cs | 库存查询和交付、指定掉落原生拾取、按注册配方提交工作台木剑制作 |
+| Common/Multiplayer/MultiplayerAgentBridge.cs | 命名管道及协议派发、宿主心跳及模型对话，协调同一服务器钩子内的任务更新 |
+| Common/Multiplayer/MultiplayerTasks.cs | 目标分派、模型接管、任务归属与停止、原生进度、动作与结果处理 |
+| Common/MultiplayerInventory.cs、MultiplayerPickup.cs | 库存查询和交付、指定掉落原生拾取 |
+| Common/Crafting/CraftingRequest.cs、RegisteredRecipes.cs | 物品与产量解析、注册配方查询、材料组分配、成品入包规划和库存事务 |
 | Common/MultiplayerProfile.cs | 世界档案、原生物品序列化、世界 GUID 与保存修订校验 |
 | Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 有界开发验收：真实接单后替换、移动开始后停止、观察60tick；不参与普通决策 |
 | Common/WorldSession.cs | 运行时世界会话标识，进世界生成、退出清空。持久化归属由世界档案核对 |
@@ -75,6 +80,8 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 单人原生 `PickTile` 前后记录坐标、工具、类型／存在性和 `broken`。多人起步装备使用 `StartingInventory`，已实测铜短剑、铜镐、铜斧各一件。拾取依赖原生物品预约与背包空间，地面剩余堆叠由原生网络包同步，服务器状态桥可核对入包。战斗换装只选择现有背包中符合任务要求的武器。
 
 多人木材和浅层采集共用服务器控制权及停止链路。C# 搜索合格方块，使用原生工具并按本任务实际入包计量。本地任务校验世界、角色代次、控制者和停止版本。宿主心跳约束模型任务。制作和存档见 [资源成长设计](v1-growth-design.md)。
+
+真人口令与模型工具共用 `RegisteredRecipes`。配方取自游戏注册表，制作先在临时库存规划全部扣料和入包，再复核权限及库存，提交 AI 的常规背包槽位。模型制作把物品 ID 与指定产量绑定到当前目标，每个目标最多提交一次。同一执行结果用于中文反馈和模型结构化结果。 [通用配方细节](v1-growth-design.md#通用配方与制作)
 
 ## Agent与开发入口
 

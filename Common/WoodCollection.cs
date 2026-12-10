@@ -278,6 +278,6 @@ public sealed class WoodDropProbe : GlobalItem
     public override void OnStack(Item destination, Item source, int numToTransfer)
     {
         if (Main.netMode == NetmodeID.Server)
-            ModContent.GetInstance<MultiplayerAgentBridge>().ObserveWoodStack(destination, source, numToTransfer);
+            ModContent.GetInstance<MultiplayerTasks>().ObserveWoodStack(destination, source, numToTransfer);
     }
 }

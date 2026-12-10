@@ -291,7 +291,7 @@ public sealed class NativeMining : ModSystem
     internal void ObserveDrop(Item item, Point source)
     {
         if (inChopCall || inSurfacePick && source.X == targetX && source.Y == targetY)
-            ModContent.GetInstance<MultiplayerAgentBridge>().ObserveWoodDrop(item, source);
+            ModContent.GetInstance<MultiplayerTasks>().ObserveWoodDrop(item, source);
     }
 
     private bool inSurfacePick;

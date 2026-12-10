@@ -529,13 +529,83 @@ class MultiplayerHostTests(unittest.TestCase):
 
     def test_multiplayer_whitelist_allows_only_one_bounded_action(self):
         for command in ('/tpa spawn', '/tpa equip wood', '/tpa attack right 2', '/tpa mine 1 2',
-                        '/tpa goto 100', '/tpa right 4', '/tpa right 0', '/tpa jump', '/tpa down', '/tpa select 50'):
+                        '/tpa goto 100', '/tpa right 4', '/tpa right 0', '/tpa jump', '/tpa down', '/tpa select 50',
+                        'wooden-sword-craft 2', 'iron-sword-craft', 'recipe-query 40 20',
+                        'recipe-craft 40 0', 'recipe-craft 40 201', 'recipe-craft 0'):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 agent.validate_actions({'commands': [command]})
         with self.assertRaises(ValueError):
             agent.validate_actions({'commands': ['/tpa left 0.5', '/tpa stop']})
-        for command in ('/tpa left 0.5', '/tpa stop', '/tpa approach', '/tpa attack right 1', '/tpa attack left'):
+        for command in ('/tpa left 0.5', '/tpa stop', '/tpa approach', '/tpa attack right 1', '/tpa attack left',
+                        agent.WOODEN_SWORD_QUERY, agent.WOODEN_SWORD_CRAFT, 'recipe-query 40', 'recipe-craft 40 20'):
             self.assertEqual(agent.validate_actions({'commands': [command]}), ([command], 0))
+
+    def test_model_wooden_sword_uses_server_result_and_keeps_its_goal_context(self):
+        query, craft = agent.WOODEN_SWORD_ACTIONS
+        self.post_goal(text='让模型制作木剑', recipeAction=craft)
+        self.game.state['recipeAction'] = craft
+        queried = dict(itemType=24, accepted=True, started=True, completed=True, code='queried',
+                       recipes=[dict(quantity=1)])
+        crafted = dict(itemType=24, accepted=True, started=True, completed=True, code='crafted',
+                       output=dict(itemType=24, quantity=1, inventorySlot=4),
+                       consumed=[dict(itemType=9, quantity=7)])
+
+        def request(command, expected_revision=None, context=None):
+            result = self.request(command, expected_revision, context)
+            if command == query:
+                result.update(skill=queried, reply='注册配方')
+            elif command == craft:
+                result.update(skill=crafted, reply='已制作木剑并入包。')
+            return result
+
+        report = {}
+        with patch.object(agent, 'game_request', side_effect=request), \
+                patch.object(agent, 'chat', side_effect=[self.action_reply(query), self.action_reply(craft)]) as model:
+            agent.host_tick(self.args, report, set())
+        result = self.wait_for('goal-result-g1.json')
+        self.assertEqual((result['status'], result['summary']), ('succeeded', '已制作木剑并入包。'))
+        tool_result = json.loads(model.call_args.args[0][-1]['content'])
+        self.assertEqual(tool_result['actions'][0]['skill'], queried)
+        self.assertEqual([command for command, _ in self.sent if command != 'status'], [query, craft])
+        self.assertTrue(all(identity.get('goalId') == 'g1' for _, identity in self.sent))
+
+    def test_model_wooden_sword_acceptance_is_not_completion(self):
+        craft = agent.WOODEN_SWORD_CRAFT
+        self.post_goal(text='让模型制作木剑', recipeAction=craft)
+        self.game.state['recipeAction'] = craft
+
+        def request(command, expected_revision=None, context=None):
+            result = self.request(command, expected_revision, context)
+            if command == craft:
+                result.update(skill=dict(itemType=24, accepted=True, started=True, completed=False,
+                                         code='missing_material'), reply='木材不足。')
+            return result
+
+        with patch.object(agent, 'game_request', side_effect=request), \
+                patch.object(agent, 'chat', return_value=self.action_reply(craft)):
+            agent.host_tick(self.args, {}, set())
+        result = self.wait_for('goal-result-g1.json')
+        self.assertEqual((result['status'], result['summary']), ('failed', '木材不足。'))
+
+    def test_model_batch_completion_requires_exact_item_and_quantity(self):
+        command = 'recipe-craft 40 20'
+        for quantity, expected in ((20, 'succeeded'), (5, 'unknown')):
+            with self.subTest(produced=quantity):
+                self.post_goal(text='让模型制作20支木箭', recipeAction=command)
+                self.game.state['recipeAction'] = command
+
+                def request(action, expected_revision=None, context=None):
+                    result = self.request(action, expected_revision, context)
+                    if action == command:
+                        result.update(skill=dict(itemType=40, accepted=True, started=True, completed=True, code='crafted',
+                                                 output=dict(itemType=40, quantity=quantity), executions=4),
+                                      reply='服务器制作结果')
+                    return result
+
+                with patch.object(agent, 'game_request', side_effect=request), \
+                        patch.object(agent, 'chat', return_value=self.action_reply(command)):
+                    agent.host_tick(self.args, {}, set())
+                self.assertEqual(self.wait_for('goal-result-g1.json')['status'], expected)
 
     def test_truncated_response_does_not_dispatch_or_claim_completion(self):
         self.post_goal()

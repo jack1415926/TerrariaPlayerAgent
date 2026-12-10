@@ -81,10 +81,10 @@ public sealed class NativePlayerInteractions : ModSystem
         int stack = item.stack;
         int type = item.type;
         var pickup = IsServerActor(player)
-            ? ModContent.GetInstance<MultiplayerAgentBridge>().TrackPickup(player, item, itemIndex) : null;
+            ? ModContent.GetInstance<MultiplayerTasks>().TrackPickup(player, item, itemIndex) : null;
         int beforePickup = pickup == null ? 0 : MultiplayerPickup.Count(player, type);
         var collection = IsServerActor(player)
-            ? ModContent.GetInstance<MultiplayerAgentBridge>().TrackWoodPickup(player, item, stack) : null;
+            ? ModContent.GetInstance<MultiplayerTasks>().TrackWoodPickup(player, item, stack) : null;
         int before = collection == null ? 0 : WoodCollection.Count(player, type);
         Item remainder = orig(player, slot, itemIndex, item);
         pickup?.Confirm(beforePickup, type, stack, remainder);

@@ -1,0 +1,376 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+using Terraria.ModLoader.Core;
+
+namespace TerrariaPlayerAgent.Common;
+
+internal static class RegisteredRecipes
+{
+    internal sealed record IngredientGroup(int id, string name, int[] itemTypes);
+    internal sealed record Ingredient(int itemType, string name, int quantity, int inventoryQuantity,
+        int matchingInventoryQuantity, IngredientGroup[] groups);
+    internal sealed record Station(int tileType, string? name);
+    internal sealed record RecipeDetails(int quantity, Ingredient[] ingredients, Station[] stations, string[] conditions,
+        string availability);
+    internal sealed record QueryResult(int itemType, string name, int totalRecipes, int disabledRecipes, RecipeDetails[] recipes)
+    {
+        public bool accepted => true;
+        public bool started => true;
+        public bool completed => true;
+        public string code => totalRecipes == 0 ? "no_recipe" : "queried";
+    }
+    internal sealed record MaterialUsed(int itemType, string name, int quantity);
+    internal sealed record Placement(int inventorySlot, int quantity, int prefix);
+    internal sealed record CraftOutput(int itemType, string name, int quantity, Placement[] placements)
+    {
+        public int inventorySlot => placements[0].inventorySlot;
+        public int prefix => placements[0].prefix;
+    }
+    internal sealed record CraftResult(int itemType, bool accepted, bool started, string code, string message,
+        CraftOutput? output = null, MaterialUsed[]? consumed = null, int executions = 0)
+    {
+        public bool completed => output != null;
+    }
+
+    private const int MainInventorySlots = 50;
+    private const int QueryLimit = 24;
+    private static readonly FieldInfo? CreationHooks = ItemHook("HookOnCreate");
+    private static readonly FieldInfo? CanStackHooks = ItemHook("HookCanStack");
+    private static readonly FieldInfo? OnStackHooks = ItemHook("HookOnStack");
+    private static readonly PropertyInfo? ConsumeHooks = typeof(Recipe).GetProperty("ConsumeIngredientHooks", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? CraftHooks = typeof(Recipe).GetProperty("OnCraftHooks", BindingFlags.Instance | BindingFlags.NonPublic);
+
+    private static FieldInfo? ItemHook(string name) => typeof(ItemLoader).GetField(name, BindingFlags.Static | BindingFlags.NonPublic);
+
+    private static Recipe[] RecipesFor(int itemType) => Main.recipe.Take(Recipe.numRecipes)
+        .Where(recipe => recipe != null && recipe.createItem.type == itemType).ToArray();
+
+    internal static QueryResult Query(Player actor, int itemType)
+    {
+        Recipe[] registered = RecipesFor(itemType);
+        Recipe[] enabled = registered.Where(recipe => !recipe.Disabled).ToArray();
+        Item[] inventory = actor.inventory.Take(MainInventorySlots).ToArray();
+        int[] stacks = inventory.Select(item => item.stack).ToArray();
+        Recipe[] visible = enabled.Take(QueryLimit).ToArray();
+        bool checkedStations = visible.Any(recipe => recipe.requiredTile.Count > 0) && RefreshStations(actor);
+
+        return new QueryResult(itemType, Lang.GetItemNameValue(itemType), enabled.Length, registered.Length - enabled.Length,
+            visible.Select(recipe => new RecipeDetails(recipe.createItem.stack,
+                recipe.requiredItem.Select(item => new Ingredient(item.type, item.Name, item.stack,
+                    inventory.Where(slot => slot.type == item.type).Sum(slot => slot.stack),
+                    inventory.Where(slot => MatchesIngredient(recipe, item, slot)).Sum(slot => slot.stack),
+                    recipe.acceptedGroups.Where(id => RecipeGroup.recipeGroups.TryGetValue(id, out var group) && group.ContainsItem(item.type))
+                        .Select(id => new IngredientGroup(id, RecipeGroup.recipeGroups[id].GetText(),
+                            RecipeGroup.recipeGroups[id].ValidItems.Order().ToArray())).ToArray())).ToArray(),
+                recipe.requiredTile.Select(tile => new Station(tile, StationName(tile))).ToArray(),
+                recipe.Conditions.Select(condition => condition.Description.Value).ToArray(),
+                UnsupportedReason(recipe) ?? StationRequirement(recipe, actor, checkedStations) ??
+                    (ReserveIngredients(recipe, inventory, stacks, 1, out _) == null ? "missing_material" : "requirements_met")))
+            .ToArray());
+    }
+
+    internal static string Describe(QueryResult result)
+    {
+        if (result.totalRecipes == 0) return $"[TPA] 没有启用的{result.name}配方。";
+
+        string DescribeRecipe(RecipeDetails recipe)
+        {
+            var materials = recipe.ingredients.Select(item =>
+                $"{item.name}×{item.quantity}（背包 {item.inventoryQuantity}" +
+                (item.groups.Length > 0
+                    ? $"，{string.Join(" / ", item.groups.Select(group => group.name))}共 {item.matchingInventoryQuantity}"
+                    : "") + "）");
+            var stations = recipe.stations.Select(station => $"制作站 #{station.tileType}" +
+                (station.name == null ? "" : $"（{station.name}）"));
+            var requirements = materials.Concat(stations).Concat(recipe.conditions);
+            string availability = recipe.availability switch
+            {
+                "requirements_met" => "",
+                "missing_material" => "，材料不足",
+                "missing_station" => "，缺少制作站",
+                "station_check_unavailable" => "，制作站待确认",
+                _ => "，服务器暂不支持此配方"
+            };
+            return $"{result.name}×{recipe.quantity}：{string.Join("、", requirements)}{availability}";
+        }
+
+        const int preview = 4;
+        return "[TPA] 已注册配方：" + string.Join("；", result.recipes.Take(preview).Select(DescribeRecipe)) +
+            (result.totalRecipes > preview ? $"；另有 {result.totalRecipes - preview} 条" : "") +
+            (result.disabledRecipes > 0 ? $"；禁用 {result.disabledRecipes} 条" : "") + "。";
+    }
+
+    internal static CraftResult TryCraft(Player actor, DemoPlayerSystem demo, int itemType, int? quantity,
+        Func<bool> ownsActor, Action? beforeCommit)
+    {
+        CraftResult Failure(string code, string message, bool accepted = true, bool started = true) =>
+            new(itemType, accepted, started, code, message);
+
+        const string notReady = "[TPA] 请等待 AI 停止使用物品，并确认它仍由你控制。";
+        if (!ownsActor() || actor.dead) return Failure("invalid_owner", notReady, false, false);
+        if (actor.itemAnimation > 0 || demo.AttackInputActive) return Failure("actor_busy", notReady, started: false);
+        if (Main.netMode != NetmodeID.Server || quantity is < 1 or > CraftingRequest.MaxQuantity)
+            return Failure("invalid_request", "[TPA] 无法执行该制作请求。", false, false);
+
+        Recipe[] recipes = RecipesFor(itemType).Where(recipe => !recipe.Disabled).ToArray();
+        string name = Lang.GetItemNameValue(itemType);
+        if (recipes.Length == 0) return Failure("no_recipe", $"[TPA] 没有启用的{name}配方。");
+
+        CraftResult? failure = null;
+        Item[]? inventoryAfter = null;
+        CraftResult? prepared = null;
+        try
+        {
+            bool checkedStations = recipes.Any(recipe => recipe.requiredTile.Count > 0) && RefreshStations(actor);
+            Item[] before = actor.inventory.Take(MainInventorySlots).ToArray();
+            int[] stacks = before.Select(item => item.stack).ToArray();
+            int[] types = before.Select(item => item.type).ToArray();
+            int[] prefixes = before.Select(item => item.prefix).ToArray();
+            int[] maxStacks = before.Select(item => item.maxStack).ToArray();
+
+            foreach (Recipe recipe in recipes)
+            {
+                int perExecution = recipe.createItem.stack;
+                if (UnsupportedReason(recipe) is { } unsupported)
+                {
+                    failure ??= Failure(unsupported, "[TPA] 配方含有服务器尚不能执行的条件、输出或自定义回调。");
+                    continue;
+                }
+                int requested = quantity ?? perExecution;
+                if (requested % perExecution != 0)
+                {
+                    failure ??= Failure("inexact_quantity", $"[TPA] 这条配方每次产出 {perExecution} 个，无法恰好制作 {requested} 个。");
+                    continue;
+                }
+                int executions = requested / perExecution;
+                if (requested > CraftingRequest.MaxQuantity || executions > CraftingRequest.MaxExecutions)
+                {
+                    failure = Failure("batch_limit",
+                        $"[TPA] 单次请求最多产出 {CraftingRequest.MaxQuantity} 个、执行 {CraftingRequest.MaxExecutions} 次配方。");
+                    continue;
+                }
+                if (StationRequirement(recipe, actor, checkedStations) is { } stationError)
+                {
+                    string stations = string.Join("、", recipe.requiredTile.Where(tile =>
+                            !checkedStations || tile < 0 || tile >= actor.adjTile.Length || !actor.adjTile[tile])
+                        .Select(tile => StationName(tile) ?? $"#{tile}"));
+                    failure = Failure(stationError, stationError == "missing_station"
+                        ? $"[TPA] 请让 AI 靠近制作站（{stations}）。" : "[TPA] 当前无法检查 AI 的制作站。");
+                    continue;
+                }
+
+                int[]? balance = ReserveIngredients(recipe, before, stacks, executions, out Item? missing);
+                if (balance == null)
+                {
+                    failure = Failure("missing_material",
+                        $"[TPA] AI 背包的{missing!.Name}或可用替代材料不足。本次需要 {(long)missing.stack * executions} 个。");
+                    continue;
+                }
+
+                var changes = (Item[])before.Clone();
+                for (int slot = 0; slot < MainInventorySlots; slot++)
+                {
+                    if (balance[slot] == stacks[slot]) continue;
+                    changes[slot] = balance[slot] == 0 ? new Item() : before[slot].Clone();
+                    changes[slot].stack = balance[slot];
+                }
+
+                if (!PlaceOutputs(recipe.createItem, executions, changes, out var placements))
+                {
+                    failure = Failure("inventory_full", "[TPA] AI 背包没有空位或可用堆叠容量容纳全部成品，材料未扣除。");
+                    continue;
+                }
+
+                var consumed = Enumerable.Range(0, MainInventorySlots).Where(slot => stacks[slot] > balance[slot])
+                    .GroupBy(slot => types[slot])
+                    .Select(group => new MaterialUsed(group.Key, before[group.First()].Name,
+                        group.Sum(slot => stacks[slot] - balance[slot]))).ToArray();
+                var output = new CraftOutput(itemType, name, requested, placements);
+                string message = $"[TPA] 已制作 {name}×{requested}（{executions} 次），消耗 {consumed.Sum(item => item.quantity)} 个材料" +
+                    $"（{string.Join("、", consumed.Select(item => $"{item.name}×{item.quantity}"))}），" +
+                    $"已放入 AI 背包槽位 {string.Join("、", placements.Select(place => place.inventorySlot))}。";
+
+                if (!ownsActor() || actor.dead || recipe.Disabled || Enumerable.Range(0, MainInventorySlots).Any(slot =>
+                    !ReferenceEquals(actor.inventory[slot], before[slot]) || actor.inventory[slot].stack != stacks[slot] ||
+                    actor.inventory[slot].type != types[slot] || actor.inventory[slot].prefix != prefixes[slot] ||
+                    actor.inventory[slot].maxStack != maxStacks[slot]))
+                    return Failure("precommit_changed", "[TPA] AI 身份、配方或库存已变化，制作取消。");
+
+                prepared = new(itemType, true, true, "crafted", message, output, consumed, executions);
+                beforeCommit?.Invoke();
+                inventoryAfter = changes;
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            demo.Mod.Logger.Error($"[TPA-MP] Craft preparation failed for item {itemType}: {ex}");
+            return Failure("preparation_failed", "[TPA] 准备制作失败，材料未扣除。");
+        }
+        if (inventoryAfter == null) return failure!;
+        Array.Copy(inventoryAfter, actor.inventory, MainInventorySlots);
+        demo.Mod.Logger.Info($"[TPA-MP] Crafted actor={actor.whoAmI}, item={itemType}, quantity={prepared!.output!.quantity}, executions={prepared.executions}");
+        return prepared;
+    }
+
+    private static string? UnsupportedReason(Recipe recipe)
+    {
+        Item output = recipe.createItem;
+        if (recipe.Conditions.Count != 0) return "unsupported_condition";
+        if (output.IsAir || output.maxStack <= 0 ||
+            recipe.requiredItem.Count is < 1 or > MainInventorySlots ||
+            recipe.requiredItem.Any(item => item.IsAir) ||
+            recipe.acceptedGroups.Any(id => !RecipeGroup.recipeGroups.ContainsKey(id)))
+            return "unsupported_recipe";
+        if (ConsumeHooks == null || CraftHooks == null ||
+            ConsumeHooks.GetValue(recipe) != null || CraftHooks.GetValue(recipe) != null ||
+            output.ModItem != null || HasExternalHook(CreationHooks, output))
+            return "unsupported_hook";
+        return output.maxStack > 1 && (HasExternalHook(CanStackHooks, output) || HasExternalHook(OnStackHooks, output))
+            ? "unsupported_hook" : null;
+    }
+
+    private static string? StationName(int tile) => tile == TileID.WorkBenches ? "工作台" :
+        tile >= 0 && tile < TileLoader.TileCount ? TileID.Search.GetName(tile) : null;
+
+    private static bool RefreshStations(Player actor)
+    {
+        var feet = actor.Bottom.ToTileCoordinates();
+        if (Main.netMode != NetmodeID.Server || actor.dead || Main.playerInventory || !WorldGen.InWorld(feet.X, feet.Y, 9))
+            return false;
+        actor.AdjTiles();
+        return true;
+    }
+
+    private static string? StationRequirement(Recipe recipe, Player actor, bool checkedStations) =>
+        recipe.requiredTile.Count == 0 ? null : !checkedStations ? "station_check_unavailable" :
+        recipe.requiredTile.Any(tile => tile < 0 || tile >= actor.adjTile.Length || !actor.adjTile[tile]) ? "missing_station" : null;
+
+    private static bool MatchesIngredient(Recipe recipe, Item ingredient, Item slot) =>
+        !slot.IsAir && (SameItem(ingredient, slot) ||
+            recipe.acceptedGroups.All(RecipeGroup.recipeGroups.ContainsKey) &&
+            recipe.AcceptedByItemGroups(slot.type, ingredient.type));
+
+    // This is the type and net-ID comparison used by the installed native crafting path.
+    private static bool SameItem(Item first, Item second) => first.type == second.type && first.netID == second.netID;
+
+    private static bool PlaceOutputs(Item template, int executions, Item[] inventory, out Placement[] placements)
+    {
+        placements = Array.Empty<Placement>();
+        int[] added = new int[inventory.Length];
+        for (int run = 0; run < executions; run++)
+        {
+            int remaining = template.stack;
+            while (remaining > 0)
+            {
+                Item output = template.Clone();
+                int produced = Math.Min(remaining, template.maxStack);
+                output.stack = produced;
+                output.Prefix(-1);
+                if (output.type != template.type || output.stack != produced || output.maxStack < produced)
+                    throw new InvalidOperationException("The native prefix changed the prepared output.");
+
+                for (int slot = 0; slot < inventory.Length && output.stack > 0; slot++)
+                {
+                    Item current = inventory[slot];
+                    if (current.IsAir || !SameItem(current, output) || current.stack >= current.maxStack ||
+                        current.prefix != output.prefix || current.ModItem != null ||
+                        HasExternalHook(CanStackHooks, current) || HasExternalHook(OnStackHooks, current)) continue;
+                    Item merged = current.Clone();
+                    if (!ItemLoader.TryStackItems(merged, output, out int transfer)) continue;
+                    inventory[slot] = merged;
+                    added[slot] += transfer;
+                }
+
+                if (output.stack > 0)
+                {
+                    int slot = Array.FindIndex(inventory, item => item.IsAir);
+                    if (slot < 0) return false;
+                    inventory[slot] = output;
+                    added[slot] += output.stack;
+                }
+                remaining -= produced;
+            }
+        }
+        placements = Enumerable.Range(0, inventory.Length).Where(slot => added[slot] > 0)
+            .Select(slot => new Placement(slot, added[slot], inventory[slot].prefix)).ToArray();
+        return true;
+    }
+
+    private static bool HasExternalHook(FieldInfo? field, Item item)
+    {
+        if (field?.GetValue(null) is not GlobalHookList<GlobalItem> hooks) return true;
+        foreach (var hook in hooks.Enumerate(item))
+        {
+            // The project's OnStack observer ignores items outside the world-drop array.
+            if (hook is not WoodDropProbe || field != OnStackHooks) return true;
+        }
+        return false;
+    }
+
+    private static int[]? ReserveIngredients(Recipe recipe, Item[] inventory, int[] stacks, int executions, out Item? missing)
+    {
+        int firstIngredient = 1, firstSlot = firstIngredient + recipe.requiredItem.Count, sink = firstSlot + inventory.Length;
+        int[] slotOrder = Enumerable.Range(0, inventory.Length).OrderBy(slot => stacks[slot]).ToArray();
+        var capacity = new long[sink + 1, sink + 1];
+        for (int slot = 0; slot < inventory.Length; slot++)
+            capacity[firstSlot + slot, sink] = Math.Max(0, stacks[slotOrder[slot]]);
+
+        for (int index = 0; index < recipe.requiredItem.Count; index++)
+        {
+            int ingredientNode = firstIngredient + index;
+            Item ingredient = recipe.requiredItem[index];
+            long need = (long)ingredient.stack * executions;
+            capacity[0, ingredientNode] = need;
+            for (int slot = 0; slot < inventory.Length; slot++)
+                if (MatchesIngredient(recipe, ingredient, inventory[slotOrder[slot]]))
+                    capacity[ingredientNode, firstSlot + slot] = need;
+        }
+
+        // Reverse edges let a later ingredient move an earlier reservation to another eligible slot.
+        var parents = new int[sink + 1];
+        var queue = new Queue<int>(sink + 1);
+        while (true)
+        {
+            Array.Fill(parents, -1);
+            parents[0] = 0;
+            queue.Clear();
+            queue.Enqueue(0);
+            while (parents[sink] < 0 && queue.TryDequeue(out int node))
+                for (int next = 1; next <= sink; next++)
+                {
+                    if (parents[next] >= 0 || capacity[node, next] <= 0) continue;
+                    parents[next] = node;
+                    queue.Enqueue(next);
+                }
+            if (parents[sink] < 0) break;
+
+            long transfer = long.MaxValue;
+            for (int node = sink; node != 0; node = parents[node])
+                transfer = Math.Min(transfer, capacity[parents[node], node]);
+            for (int node = sink; node != 0; node = parents[node])
+            {
+                int previous = parents[node];
+                capacity[previous, node] -= transfer;
+                capacity[node, previous] += transfer;
+            }
+        }
+
+        for (int i = 0; i < recipe.requiredItem.Count; i++)
+            if (capacity[0, firstIngredient + i] > 0)
+            {
+                missing = recipe.requiredItem[i];
+                return null;
+            }
+        missing = null;
+        var balance = new int[inventory.Length];
+        for (int slot = 0; slot < inventory.Length; slot++)
+            balance[slotOrder[slot]] = (int)capacity[firstSlot + slot, sink];
+        return balance;
+    }
+}

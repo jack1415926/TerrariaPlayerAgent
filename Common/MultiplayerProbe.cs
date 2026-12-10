@@ -158,7 +158,7 @@ public sealed class MultiplayerProbe : ModSystem
                 if (sequence <= receivedGoalSequence) return;
                 receivedGoalSequence = sequence;
             }
-            bool accepted = ModContent.GetInstance<MultiplayerAgentBridge>().QueueGoal(sender, text, out string message);
+            bool accepted = ModContent.GetInstance<MultiplayerTasks>().QueueGoal(sender, text, out string message);
             Mod.Logger.Info($"[TPA-MP] goal sender={sender}, accepted={accepted}, reply={message}");
             SendReply(sender, message);
             return;
@@ -173,10 +173,10 @@ public sealed class MultiplayerProbe : ModSystem
             if (action == "status")
             {
                 reply = Demo.Status(Main.player[sender]);
-                var bridge = ModContent.GetInstance<MultiplayerAgentBridge>();
-                if (Demo.Actor != null && bridge.CompanionStatus is { } status)
-                    reply += bridge.PickupProgress is { } pickup ? $" {pickup}。" :
-                        bridge.ResourceProgress is { } progress ? $" 采集进度：{progress}。" : $" 同行状态：{status}。";
+                var tasks = ModContent.GetInstance<MultiplayerTasks>();
+                if (Demo.Actor != null && tasks.CompanionStatus is { } status)
+                    reply += tasks.PickupProgress is { } pickup ? $" {pickup}。" :
+                        tasks.ResourceProgress is { } progress ? $" 采集进度：{progress}。" : $" 同行状态：{status}。";
             }
             else if (controller >= 0 && (!ControllerValid || controller != sender))
                 reply = "Only the player who spawned this probe can control it.";
@@ -192,7 +192,7 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (action == "remove")
             {
-                ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+                ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                 ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
                 Demo.Remove(); controller = -1; reply = "Probe removed.";
             }
@@ -206,7 +206,7 @@ public sealed class MultiplayerProbe : ModSystem
                     reply = "[TPA] 只有当前 AI 的生成者可以执行测试操作。";
                 else if (action == "test_respawn" && actor.dead)
                 {
-                    ModContent.GetInstance<MultiplayerAgentBridge>().StopGoal();
+                    ModContent.GetInstance<MultiplayerTasks>().StopGoal();
                     actor.respawnTimer = 0;
                     reply = "[TPA] 已请求 AI 立即重生。";
                 }
@@ -248,7 +248,7 @@ public sealed class MultiplayerProbe : ModSystem
                     reply = "The AI slot or identity changed; equip rejected.";
                 else
                 {
-                    ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+                    ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                     Demo.RequestStop();
                     reply = Demo.Equip(action == "equip_wood" ? "wood" : "iron") + " Test fixture only; not normal progression.";
                 }
@@ -276,7 +276,7 @@ public sealed class MultiplayerProbe : ModSystem
                         reply = "[TPA] 请等待木弓冷却。";
                     else
                     {
-                        ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+                        ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                         Demo.RequestStop();
                         bool bow = NativeCombat.IsWoodenBow(Demo.Actor!.HeldItem);
                         int ticks = bow ? 1 : value * 60;
@@ -289,7 +289,7 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (action == "stop")
             {
-                ModContent.GetInstance<MultiplayerAgentBridge>().StopFromPlayer();
+                ModContent.GetInstance<MultiplayerTasks>().StopFromPlayer();
                 reply = "Probe stopped; goal cancelled.";
             }
             else if (action == "team" && value is >= 0 and <= 5)
@@ -298,7 +298,7 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if ((action is "left" or "right") && value is >= 1 and <= 10)
             {
-                ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+                ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                 Demo.RequestStop();
                 Demo.Move(action == "left" ? -1 : 1, value * 60);
                 reply = $"Probe moving {action} for {value}s.";
@@ -385,7 +385,7 @@ public sealed class MultiplayerProbe : ModSystem
         if (!ControllerValid || Demo.Actor != null &&
             Netplay.Clients[Demo.Actor.whoAmI].State != 0)
         {
-            ModContent.GetInstance<MultiplayerAgentBridge>().CancelGoal();
+            ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
             ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
             Demo.Remove(); controller = -1; SendState();
         }
@@ -417,14 +417,14 @@ public sealed class MultiplayerProbe : ModSystem
                 Vector2.DistanceSquared(n.Center, actor.Center) < 800 * 800).Take(8)
             .Select(n => $"npc={n.whoAmI}/type={n.type},target={n.target},distance={Vector2.Distance(n.Center, actor.Center):F0}," +
                 $"touching={n.Hitbox.Intersects(actor.Hitbox)},noAggro={actor.npcTypeNoAggro[n.type]}"));
-        var bridge = ModContent.GetInstance<MultiplayerAgentBridge>();
+        var tasks = ModContent.GetInstance<MultiplayerTasks>();
         Vector2 offset = ControllerValid ? Main.player[controller].Bottom - actor.Bottom : Vector2.Zero;
         Mod.Logger.Info($"[TPA-Combat] tick={Main.GameUpdateCount},slot={actor.whoAmI},active={actor.active},dead={actor.dead},ghost={actor.ghost}," +
             $"life={actor.statLife},immune={actor.immune}/{actor.immuneTime},god={actor.creativeGodMode},aggro={actor.aggro}," +
             $"position={actor.position},velocity={actor.velocity},controllerOffset={offset},animation={actor.itemAnimation}," +
             $"left={actor.controlLeft},right={actor.controlRight},jump={actor.controlJump},down={actor.controlDown},use={actor.controlUseItem}," +
             $"generation={Demo.ActorGeneration},stopRevision={Demo.StopRevision}," +
-            $"companion={bridge.CompanionStatus},movement={bridge.CompanionMovement},defense={bridge.CompanionDefense}; {enemies}");
+            $"companion={tasks.CompanionStatus},movement={tasks.CompanionMovement},defense={tasks.CompanionDefense}; {enemies}");
     }
 
     // Called after native player updates, before drawing: the mirror is positioned for this frame.

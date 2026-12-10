@@ -274,7 +274,7 @@ public sealed class DemoPlayerSystem : ModSystem
             item = item.type, npc = npc.whoAmI, npcType = npc.type, damage, targetLifeAfter = npc.life,
             attackSequence = AttackSequence };
         RecordCombat(hit);
-        ModContent.GetInstance<MultiplayerAgentBridge>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
+        ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
     }
 
     internal void RecordProjectileHit(Projectile projectile, NPC npc, int damage)
@@ -289,7 +289,7 @@ public sealed class DemoPlayerSystem : ModSystem
             heldItemAtHit = Actor.HeldItem.type, npc = npc.whoAmI, npcType = npc.type,
             damage, targetLifeAfter = npc.life };
         RecordCombat(hit);
-        ModContent.GetInstance<MultiplayerAgentBridge>().ObserveAttackHit(npc, shot.AttackSequence, shot.ItemType, damage, hit);
+        ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, shot.AttackSequence, shot.ItemType, damage, hit);
     }
 
     internal void RecordAttackStart(int direction, int ticks)
