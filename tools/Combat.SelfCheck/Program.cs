@@ -84,7 +84,7 @@ internal static class Program
         string? root = FindRepoRoot();
         if (root == null) return;
         string tasks = File.ReadAllText(Path.Combine(root, "Common", "Multiplayer", "MultiplayerTasks.cs"));
-        int queue = tasks.IndexOf("if (goal.RecipeRequest != null || companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
+        int queue = tasks.IndexOf("if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
         int pending = tasks.IndexOf("if (pending is { } next)", StringComparison.Ordinal);
         int cleanup = pending < 0 ? -1 :
             tasks.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);

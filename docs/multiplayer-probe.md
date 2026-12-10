@@ -1,6 +1,6 @@
 # 多人虚拟 Player 的命令与协议
 
-更新于 2026-12-07。启动见 [运行说明](agent-setup.md)，复测见 [测试入口](testing.md)，结果见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-10。启动见 [运行说明](agent-setup.md)，复测见 [测试入口](testing.md)，结果见 [集中清单](acceptance-checklist.md)。
 
 ## 启动模式和真人命令
 
@@ -46,6 +46,7 @@
 | `host-poll` / `goal-ack` | 读取最新待接目标并回报接单或拒绝。服务器收到回执后清除待接项；宿主对同一目标 ID 去重 |
 | `status` / 动作 | 读状态或按现有身份校验下发动作。过期请求不进入游戏处理。发出请求后失去回包时，宿主报告结果未知，不自动重发 |
 | `recipe-query <物品ID>` / `recipe-craft <物品ID> [产量]` | 有效模型目标可查询注册配方。制作的物品和产量必须与真人授权一致，每个目标只提交一笔库存事务。响应的 `skill` 包含执行状态和服务端结果。原有木剑请求名称继续可用 |
+| `collect-wood <数量>` | 启动当前真人已授权的木材采集，数量须匹配 `woodAmount` 且在 1–200 内。同一有效目标重复请求返回当前进度或终态 |
 | `goal-result` | 宿主回报终态和反馈，本地详细报告仍保存到 `.local/test-results/goal-<id>.json` |
 
 只读 `status` 无需活动目标；写入动作必须通过当前目标身份检查。只读快照里 `player=null`，AI 移除后 `actor=null`，命令行 Probe 会明确报无 AI。旧版多人邮箱中的请求与目标不会被新版读取。
@@ -65,6 +66,20 @@
 ## 木材采集目标
 
 `/tpamp goal 帮我收集 10 个木材` 与浅层挖掘由服务器直接处理。宿主离线仍能接单，旧模型写入会被拒绝。`status` 可查看 `woodCollection` 及实际入包进度。停止、有效目标接管、AI 死亡和世界变化撤销本地任务；宿主心跳过期另取消其拥有的模型任务。详见 [资源成长设计](v1-growth-design.md)。
+
+`/tpamp goal 让模型收集10个木材` 在目标和快照中设置 `woodAmount=10`。发起 `collect-wood 10` 时须匹配世界、角色代次、控制者、宿主、目标 ID 和停止版本。目标排队和宿主接单期间，原动作继续执行。技能开始时接管一次。
+
+动作回包在 `skill` 提供进度，`status` 回包在 `state.woodSkill` 提供当前目标的进度。两处共用以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`resource` | 本次目标 ID，木材的物品 ID 为 9 |
+| `requested`、`acquired` | 授权数量、本次实际入包数。原生整堆拾取可以超过授权数量 |
+| `accepted`、`started` | 采集是否已受理、是否已开始。缺斧等启动前拒绝时均为 `false` |
+| `status`、`reason` | `running`、`succeeded`、`failed`、`cancelled` 或 `rejected`，以及服务端原因 |
+| `deadlineTick` | 采集开始后设定的 7,200 tick 服务端时限，启动前拒绝时为 `null` |
+
+宿主等待期间继续心跳，并在两次状态查询之间间隔 0.5 秒。只有同目标的 `succeeded` 且 `acquired >= requested` 才会报告成功。运行中的目标拒绝 `goal-result` 提前结单，终态回报只清理对应目标的归属。取消后可用 `state.woodSkillResult` 按 ID 对账最近一笔已开始的采集，旧请求的执行权已撤销。
 
 ## 客户端显示同步
 

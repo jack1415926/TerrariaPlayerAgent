@@ -11,11 +11,18 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class WoodCollection(string id, Player actor, int requested, SurfaceMining? miningArea = null)
 {
+    internal sealed record Result(string id, int resource, int requested, int acquired, string status, string reason, ulong? deadlineTick)
+    {
+        public bool accepted => started;
+        public bool started => status != "rejected";
+    }
+
+    internal const int MaxTicks = 7200;
     private enum Phase { Search, Approach, Chop, Pickup }
     private const int SearchRadius = 24; // tiles from the current actor
     private const int TaskRadius = SearchRadius * 2;
     private readonly float originX = actor.Center.X;
-    private readonly ulong deadline = Main.GameUpdateCount + 7200;
+    private readonly ulong deadline = Main.GameUpdateCount + MaxTicks;
     private readonly HashSet<Point> visited = new();
     private readonly HashSet<Point> retried = new();
     private readonly TerrainRoute route = new();
@@ -30,6 +37,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private int acquired, acquiredBeforeSwing;
 
     internal Player Actor => actor;
+    internal Result Outcome => new(id, ItemType, requested, acquired, status, reason, deadline);
     private int Depth => miningArea == null ? 0 : Math.Max(0, (int)((actor.Bottom.Y + 2) / 16) - miningArea.Center.Y);
     internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
     internal string Progress => miningArea is { DepthTarget: > 0 } dig ? $"{acquired} 个{dig.Name}，已下挖 {Depth}/{dig.DepthTarget} 层" :

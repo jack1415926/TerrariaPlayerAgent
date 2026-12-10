@@ -183,8 +183,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
                 return new { id, ok = true, accepted = true, goal = Tasks.PollGoal(current) };
             if (!Guid.TryParse(request.goalId, out _)) throw new InvalidDataException("Invalid goal id.");
             bool ack = command == "goal-ack";
-            Tasks.ReportGoal(request.goalId!, Text(root, "status"), Text(root, ack ? "reason" : "summary"), ack);
-            return new { id, ok = true, accepted = true };
+            bool accepted = Tasks.ReportGoal(request.goalId!, Text(root, "status"), Text(root, ack ? "reason" : "summary"), ack);
+            return new { id, ok = true, accepted };
         }
         if (command == "test-goals" && Tasks.CanStartAcceptance(request))
         {

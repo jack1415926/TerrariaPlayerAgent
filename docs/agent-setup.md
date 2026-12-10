@@ -1,6 +1,6 @@
 # 安装、构建与 Agent 运行
 
-更新于 2026-12-07。本文提供 Windows 新机准备、构建与启动。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
+更新于 2026-12-10。本文提供 Windows 新机准备、构建与启动。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
 
 ## Windows 新机准备与构建
 
@@ -37,7 +37,7 @@ GitHub 网络异常时使用本机实际代理；此项目的构建与启动脚�
 
 ## DeepSeek 配置
 
-使用模型对话或模型短目标时，复制模板并填写自己的 `TPA_API_KEY`。本地目标可跳过此节。
+使用模型对话或委托模型执行目标时，复制模板并填写自己的 `TPA_API_KEY`。只使用本地目标时可跳过此节。
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -65,7 +65,7 @@ notepad .env
 .\scripts\play.ps1 -MultiplayerAgent -TmlPath $tml
 ```
 
-通过「开服并游玩」进入独立测试世界。需要模型对话或模型短目标时，用下面的命令启动宿主。
+通过「开服并游玩」进入独立测试世界。需要模型对话或委托模型执行目标时，用下面的命令启动宿主。
 
 ```powershell
 .\scripts\run-agent.ps1 -HostMode -Background -MaxTurns 6
@@ -92,6 +92,17 @@ notepad .env
 手动武器、拾取和自动替换／停止的复测方式见 [测试入口](testing.md)。只读排查方式见 [调试说明](debugging.md)。
 
 单在途模型请求会限制线程积累；旧请求可能仍在服务端执行／计费，新目标有时要等它返回才能开始模型调用。取消旧输入与取消服务端请求是两件事。
+
+### 模型木材采集
+
+按上节使用 `-MultiplayerAgent` 启动游戏并运行模型宿主。用 `.\scripts\run-agent.ps1 -Probe` 确认 `hostOnline=true`，再让已生成的 AI 带一把可用斧头，靠近可达的森林树。
+un-agent.ps1 -Probe` 确认 `hostOnline=true`，再让已生成的 AI 带一把可用斧头，靠近可达的森林树。
+
+```text
+/tpamp goal 让模型收集10个木材
+```
+
+这条指令授权模型收集 10 个木材。宿主提交一次采集请求，随后持续查询服务端结果。中途可用 `/tpamp stop` 停止，已拾取的木材留在 AI 背包。用 `server.log` 和 `.local/test-results/goal-<目标ID>.json` 对照实际入包量与终止原因。宿主离线时可直接用 `/tpamp goal 收集10个木材`。 [实机用例](testing.md#模型木材采集待实机)
 
 ## 单人手动演示
 

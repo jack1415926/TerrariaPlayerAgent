@@ -531,13 +531,15 @@ class MultiplayerHostTests(unittest.TestCase):
         for command in ('/tpa spawn', '/tpa equip wood', '/tpa attack right 2', '/tpa mine 1 2',
                         '/tpa goto 100', '/tpa right 4', '/tpa right 0', '/tpa jump', '/tpa down', '/tpa select 50',
                         'wooden-sword-craft 2', 'iron-sword-craft', 'recipe-query 40 20',
-                        'recipe-craft 40 0', 'recipe-craft 40 201', 'recipe-craft 0'):
+                        'recipe-craft 40 0', 'recipe-craft 40 201', 'recipe-craft 0',
+                        'collect-wood 0', 'collect-wood 201', 'collect-wood 10 stone'):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 agent.validate_actions({'commands': [command]})
         with self.assertRaises(ValueError):
             agent.validate_actions({'commands': ['/tpa left 0.5', '/tpa stop']})
         for command in ('/tpa left 0.5', '/tpa stop', '/tpa approach', '/tpa attack right 1', '/tpa attack left',
-                        agent.WOODEN_SWORD_QUERY, agent.WOODEN_SWORD_CRAFT, 'recipe-query 40', 'recipe-craft 40 20'):
+                        agent.WOODEN_SWORD_QUERY, agent.WOODEN_SWORD_CRAFT, 'recipe-query 40', 'recipe-craft 40 20',
+                        'collect-wood 10'):
             self.assertEqual(agent.validate_actions({'commands': [command]}), ([command], 0))
 
     def test_model_wooden_sword_uses_server_result_and_keeps_its_goal_context(self):
@@ -606,6 +608,49 @@ class MultiplayerHostTests(unittest.TestCase):
                         patch.object(agent, 'chat', return_value=self.action_reply(command)):
                     agent.host_tick(self.args, {}, set())
                 self.assertEqual(self.wait_for('goal-result-g1.json')['status'], expected)
+
+    def test_model_collection_waits_for_matching_server_result_without_more_model_calls(self):
+        for status, quantity, expected in (('succeeded', 13, 'succeeded'), ('failed', 7, 'failed'),
+                                           ('cancelled', 4, 'interrupted'), ('succeeded', 7, 'unknown')):
+            with self.subTest(status=status, quantity=quantity):
+                self.game.state.update(woodAmount=10, goalId='g1', stopRevision=0, woodSkill=None, woodSkillResult=None)
+                self.sent.clear()
+                self.post_goal(text='让模型收集10个木材', woodAmount=10)
+                started = False
+                statuses = 0
+                progress = dict(id='g1', resource=9, requested=10, acquired=0, status='running', reason='',
+                                deadlineTick=self.game.state['tick'] + 7200, accepted=True, started=True)
+                terminal = {**progress, 'acquired': quantity, 'status': status, 'reason': '服务器终态'}
+
+                def request(command, expected_revision=None, context=None):
+                    nonlocal started, statuses
+                    result = self.request(command, expected_revision, context)
+                    if command == 'collect-wood 10':
+                        started = True
+                        result.update(skill=progress)
+                    elif command == 'status' and started:
+                        statuses += 1
+                        self.game.state['tick'] += 1000
+                        if statuses >= 4 and status == 'cancelled':
+                            self.game.state.update(goalId='replacement', stopRevision=1, woodSkill=None,
+                                                   woodSkillResult=terminal)
+                        else:
+                            # Finding and chopping trees can run far longer than one short action.
+                            self.game.state['woodSkill'] = {**progress, 'acquired': statuses} if statuses < 4 else terminal
+                        result['state'] = copy.deepcopy(self.game.state)
+                    return result
+
+                report = {}
+                with patch.object(agent, 'game_request', side_effect=request), patch.object(agent.time, 'sleep'), \
+                        patch.object(agent, 'chat', return_value=self.action_reply('collect-wood 10')) as model:
+                    agent.host_tick(self.args, report, set())
+                result = self.wait_for('goal-result-g1.json')
+                self.assertEqual(result['status'], expected)
+                self.assertEqual([command for command, _ in self.sent].count('collect-wood 10'), 1)
+                self.assertGreaterEqual(statuses, 4)
+                model.assert_called_once()
+                if expected != 'unknown':
+                    self.assertIn(f'{quantity}/10', result['summary'])
 
     def test_truncated_response_does_not_dispatch_or_claim_completion(self):
         self.post_goal()

@@ -6,6 +6,7 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class WoodCollectionPolicy
 {
+    internal const string ModelCommand = "collect-wood";
     internal const int MaxQuantity = 200;
     internal const string QuantityPattern = @"[0-9]+|[零一二两三四五六七八九十]{1,3}";
     private static readonly Regex Request = new(

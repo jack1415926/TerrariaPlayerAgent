@@ -20,6 +20,9 @@ WOODEN_SWORD_QUERY = "wooden-sword-recipe"
 WOODEN_SWORD_CRAFT = "wooden-sword-craft"
 WOODEN_SWORD_ACTIONS = (WOODEN_SWORD_QUERY, WOODEN_SWORD_CRAFT)
 RECIPE_COMMAND = re.compile(r"(recipe-query|recipe-craft) ([1-9][0-9]{0,9})(?: ([1-9][0-9]{0,2}))?")
+WOOD_COLLECTION_COMMAND = re.compile(r"collect-wood ([1-9][0-9]{0,2})")
+WOOD_COLLECTION_WAIT_SECONDS = 180
+WOOD_COLLECTION_POLL_SECONDS = 0.5
 MULTIPLAYER_COMMAND = re.compile(r"(?:status|/tpa stop|/tpa (?:left|right)(?: [0-9]+(?:\.[0-9]+)?)?"
                                  r"|/tpa (?:approach|retreat)|/tpa select [0-9]{1,2}|/tpa attack (?:left|right)(?: 1)?)")
 MULTIPLAYER_TOOL = {
@@ -33,6 +36,7 @@ MULTIPLAYER_TOOL = {
             "recipe-query 物品ID 查询注册配方；模型制作必须提交 recipeAction 中的原样指令。"
             "recipe-craft 物品ID [产量] 的产量为 1–200，省略时制作一次配方。"
             "兼容 wooden-sword-recipe 和 wooden-sword-craft。以服务器返回的 skill 为结果。"
+            "当前目标有 woodAmount 时，使用 collect-wood 加上相同数量，由服务器自行砍树和拾取。"
         ),
         "parameters": {
             "type": "object", "properties": {
@@ -62,6 +66,12 @@ def recipe_command(command):
     return None
 
 
+def wood_collection_quantity(command):
+    match = WOOD_COLLECTION_COMMAND.fullmatch(command) if isinstance(command, str) else None
+    quantity = int(match[1]) if match else 0
+    return quantity if 1 <= quantity <= 200 else None
+
+
 def validate_actions(arguments):
     if not isinstance(arguments, dict) or set(arguments) - {"commands", "wait_seconds"}:
         raise ValueError("Expected commands and optional wait_seconds.")
@@ -69,7 +79,8 @@ def validate_actions(arguments):
     if not isinstance(commands, list) or len(commands) != 1:
         raise ValueError("Choose exactly one multiplayer action per observation.")
     command = commands[0]
-    if not isinstance(command, str) or (recipe_command(command) is None and not MULTIPLAYER_COMMAND.fullmatch(command)):
+    if not isinstance(command, str) or (recipe_command(command) is None and wood_collection_quantity(command) is None
+                                       and not MULTIPLAYER_COMMAND.fullmatch(command)):
         raise ValueError("Unsupported game command.")
     parts = command.split()
     if len(parts) == 3 and parts[1] in ("left", "right") and not 0 < float(parts[2]) <= 3:
@@ -215,7 +226,8 @@ def observation(result):
     compact = {key: state.get(key) for key in
                ("agentMode", "gameMenu", "netMode", "paused", "focused", "worldSession",
                 "tick", "stopRevision", "player", "actor", "controllerSlot", "controllerToken", "goalId", "hostSession",
-                "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection", "recipeAction")}
+                "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection",
+                "recipeAction", "woodAmount", "woodSkill", "woodSkillResult")}
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -224,7 +236,8 @@ def observation(result):
 
 def multiplayer_model_state(state):
     actor = state.get("actor") or {}
-    return {"tick": state["tick"], "recipeAction": state.get("recipeAction"), "attackTarget": state.get("attackTarget"),
+    return {"tick": state["tick"], "recipeAction": state.get("recipeAction"), "woodAmount": state.get("woodAmount"),
+            "attackTarget": state.get("attackTarget"),
             "attackTargetKind": state.get("attackTargetKind"), "attackWeapon": state.get("attackWeapon"),
             "attackHit": state.get("attackHit"), "actor": {
                 key: actor[key] for key in ("x", "y", "velocityX", "life", "dead", "item", "selectedSlot", "inventory",
@@ -379,6 +392,49 @@ class TaskControl:
             time.sleep(0.1)
             self.observe()
 
+    def wait_for_wood(self, requested, progress):
+        goal_id = self.identity["goalId"]
+
+        def same_collection(result):
+            return (isinstance(result, dict) and result.get("id") == goal_id and result.get("resource") == 9
+                    and result.get("requested") == requested and type(result.get("acquired")) is int
+                    and result["acquired"] >= 0)
+
+        server_deadline = progress.get("deadlineTick") if isinstance(progress, dict) else None
+        last_tick = self.state["tick"]
+        progressed = time.monotonic()
+        deadline = progressed + WOOD_COLLECTION_WAIT_SECONDS
+        while True:
+            if not same_collection(progress):
+                raise OutcomeUnknown("服务器未返回本目标的木材采集进度。")
+            status = progress.get("status")
+            if status == "succeeded":
+                if progress["acquired"] < requested:
+                    raise OutcomeUnknown("服务器没有确认足量木材实际入包。")
+                return progress
+            if status in ("rejected", "failed", "cancelled"):
+                return progress
+            if status != "running" or type(server_deadline) is not int or progress.get("deadlineTick") != server_deadline:
+                raise OutcomeUnknown("服务器返回的木材采集状态或时限无效。")
+
+            tick = self.state["tick"]
+            now = time.monotonic()
+            if tick != last_tick:
+                last_tick, progressed = tick, now
+            if tick > server_deadline + 6 or now >= deadline:
+                raise OutcomeUnknown("等待木材采集终态超时。")
+            if now - progressed > TICK_STALL_SECONDS:
+                raise TickStalled("游戏更新已停滞，未能确认木材采集终态。")
+            time.sleep(WOOD_COLLECTION_POLL_SECONDS)
+            try:
+                self.observe()
+            except TaskInterrupted:
+                cancelled = self.state.get("woodSkillResult")
+                if same_collection(cancelled) and cancelled.get("status") == "cancelled":
+                    return cancelled
+                raise
+            progress = self.state.get("woodSkill")
+
 
 def chat_interruptibly(messages, control):
     # Only the network call runs in the daemon thread; game requests stay serialized here.
@@ -459,6 +515,17 @@ def _execute_actions(commands, wait, control, actions):
         if command == "/tpa stop":
             control.revision = control.state["stopRevision"]
         entry["reply"] = reply["reply"]
+        wood_quantity = wood_collection_quantity(command)
+        if wood_quantity is not None:
+            skill = reply.get("skill")
+            if skill is None and reply.get("accepted") is False:
+                entry.update(status="rejected", reason=reply["reply"], end_tick=control.state["tick"], state=control.state)
+                return {"ok": False, "actions": actions, "state": control.state}
+            skill = control.wait_for_wood(wood_quantity, skill)
+            status = skill["status"]
+            entry.update(skill=skill, status={"succeeded": "completed", "cancelled": "interrupted"}.get(status, "rejected"),
+                         reason=skill["reason"], end_tick=control.state["tick"], state=control.state)
+            return {"ok": status == "succeeded", "actions": actions, "state": control.state}
         recipe_request = recipe_command(command)
         if recipe_request is not None:
             action, item_type, quantity = recipe_request
@@ -656,6 +723,15 @@ def run(args, report, expected=None):
                         completed = skill_action["status"] == "completed"
                         report.update(outcome="goal_succeeded" if completed else "failed",
                                       summary=skill_action["reply"], skill=skill_action["skill"])
+                        return
+                if initial["woodAmount"] is not None:
+                    collected = next((action["skill"] for action in result.get("actions", [])
+                                      if wood_collection_quantity(action["command"]) == initial["woodAmount"]
+                                      and "skill" in action), None)
+                    if collected is not None:
+                        outcome = {"succeeded": "goal_succeeded", "cancelled": "interrupted"}.get(collected["status"], "failed")
+                        summary = f"本次实际收集 {collected['acquired']}/{collected['requested']} 个木材。{collected['reason']}"
+                        report.update(outcome=outcome, summary=summary, skill=collected)
                         return
                 if combat_trial and control.target_hit is not None:
                     hit = control.target_hit
