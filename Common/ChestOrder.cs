@@ -8,7 +8,7 @@ namespace TerrariaPlayerAgent.Common;
 internal sealed class ChestOrder(Player actor, WorldChest target, string action, int type, int quantity, long receipt)
 {
     private readonly TerrainRoute route = new();
-    private readonly ulong deadline = Main.GameUpdateCount + 1200;
+    private ulong deadline = Main.GameUpdateCount + 1200;
     private Vector2[]? approaches;
     private int approach;
     private ulong approachDeadline;
@@ -16,12 +16,23 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
     internal Player Actor => actor;
     internal long Receipt => receipt;
     internal bool IsTransfer => action != "view";
+    internal bool Expired => Main.GameUpdateCount >= deadline;
     internal string Activity => $"正在前往宝箱 ({target.Tile.X}, {target.Tile.Y})";
+
+    internal void ResetRoute()
+    {
+        route.Clear();
+        approaches = null;
+        approach = 0;
+        approachDeadline = 0;
+    }
+
+    internal void ExtendDeadline(ulong ticks) => deadline += ticks;
 
     internal (bool Success, string Reason)? Advance(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized()) return (false, "宝箱授权已失效");
-        if (Main.GameUpdateCount >= deadline) return (false, "宝箱交互超时");
+        if (Expired) return (false, "宝箱交互超时");
         if (CheckTarget() is { } failure) return (false, failure);
         if (!target.InReach(actor))
         {

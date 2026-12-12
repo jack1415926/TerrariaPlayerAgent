@@ -1,11 +1,11 @@
 # 安装、构建与 Agent 运行
 
-更新于 2026-12-10。本文提供 Windows 新机准备、构建与启动。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
+更新于 2026-12-13。本文提供 Windows 新机准备、构建与启动。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
 
 ## Windows 新机准备与构建
 
-- 安装 Git、PowerShell 7、.NET 8 SDK 和 Python 3.12。`global.json` 选择兼容的 8.0 SDK；Python 宿主使用标准库。
-- 实机需要 Steam 和 Terraria、tModLoader。项目启动脚本还启用 Cheat Sheet 与 HERO's Mod。最近实机基线是 tModLoader 2026.10.3.1（内置 Terraria 1.4.4.9），模组包版本见 `build.txt`。
+- 安装 Git、PowerShell 7 和 .NET 8 SDK。`global.json` 选择兼容的 8.0 SDK。运行模型宿主、外部探针或 Python 自检时安装 Python 3.12。
+- 实机需要 Steam、Terraria 和 tModLoader。正常开荒模式只加载项目模组，开发模式还启用 Cheat Sheet 与 HERO's Mod。候选构建和较早实机基线使用 tModLoader 2026.10.3.1（内置 Terraria 1.4.4.9）。模组包版本见 `build.txt`。
 - 角色和世界在 `.local/tModLoader/Players` 与 `Worlds`。接续旧测试世界时，在游戏关闭后复制测试角色及配对的 `.wld`／`.twld`，AI 档案保存在世界中。
 
 在 PowerShell 7 中克隆并构建。将示例目录换成实际包含 `tMLMod.targets` 与 `tModLoader.dll` 的安装目录。
@@ -57,7 +57,15 @@ notepad .env
 
 这些是当前启动器配置，不代表未来服务状态或计费承诺。网络使用当前进程配置；本机已有通过HTTP_PROXY／HTTPS_PROXY指向Clash的运行记录，不设置全局Git代理。
 
-`play.ps1` 将项目模组与两个辅助模组启用在独立配置中，AI 档案与测试世界一并保存。验收时记录实际使用的辅助开关。
+`play.ps1` 在独立配置中选择启用模组，AI 档案与测试世界一并保存。验收时记录实际启动模式与同一候选包的 SHA-256。
+
+## 正常开荒与集中验收
+
+```powershell
+.\scripts\play.ps1 -NormalPlay -TmlPath $tml
+```
+
+进入「开服并游玩」，使用独立本地测试档。首次建档用 `/tpamp spawn new`，已有档案用 `/tpamp spawn`。可直接用游戏内 `/tpamp goal` 执行成长、宝箱、施工和补给，并用 `/tpamp status` 和服务端日志取证。本地流程可以保持宿主离线。 [同一候选包的集中测试](testing.md#合作开荒与基础能力集中验收)
 
 ## 多人启动与固定傀儡 Demo
 
@@ -71,7 +79,7 @@ notepad .env
 .\scripts\run-agent.ps1 -HostMode -Background -MaxTurns 6
 ```
 
-`-Background` 在 `.local/test-results` 保存 stdout 和 stderr；`-Probe` 输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。
+`-Background` 在 `.local/test-results` 保存 stdout 和 stderr。`-Probe` 在管道连通时输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。当前独立 Windows 管道复验报 `WinError 2`。遇到同类错误先保留宿主和服务器日志，本地任务可继续走游戏内入口。 [最新验证记录](validation.md#角色成长与生存整备离线回归)
 
 联机局内点左上方的 **AI 面板** 或按 **O**，可生成 AI、停止、跟随、等候、叫回、查看状态和设置队伍。生成者默认可调整 AI 血量，点击 **测试死亡** 施加一次原生致死伤害，再点 **立即重生** 跳过倒计时。受击、死亡和重生仍由游戏处理，软核 AI 重生后保留背包。需要关闭这些按钮时，启动脚本传入 `-MultiplayerTestControls:$false`。
 

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -6,7 +7,7 @@ using Terraria.ID;
 namespace TerrariaPlayerAgent.Common;
 
 // Tracks one accepted combat instruction against the latest authoritative target state.
-internal sealed class LocalCombat(Player actor, NPC target, int weapon, string instruction, bool repeat)
+internal sealed class LocalCombat(Player actor, NPC target, int weapon, string instruction, bool repeat, bool flexible = false)
 {
     private readonly TerrainRoute route = new();
     private readonly Vector2 origin = actor.Bottom;
@@ -14,12 +15,14 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private readonly bool single = target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
         instruction.Contains("一次") || instruction.Contains("一箭") || IsRetreatOrder(instruction);
     private readonly bool retreat = IsRetreatOrder(instruction);
-    private readonly float minimumShotDistance = weapon == ItemID.WoodenBow &&
+    private readonly float minimumShotDistance = (weapon == ItemID.WoodenBow ||
+        actor.inventory.Take(50).Any(item => item.type == weapon && NativeCombat.IsAimed(item))) &&
         (instruction.Contains("远一点") || instruction.Contains("先退") || instruction.Contains("退远") ||
          instruction.Contains("拉开距离") || instruction.Contains("后退") && instruction.Contains("再"))
             ? Math.Abs(target.Center.X - actor.Center.X) + 32 : 0;
     private readonly int initialDirection = target.Center.X < actor.Center.X ? -1 : 1;
-    private int sequence, hitSequence, lastDamage, attacks;
+    private int selectedWeapon = weapon;
+    private int attackWeapon, sequence, hitSequence, lastDamage, attacks;
     private ulong confirmUntil, blockedSince;
     private int attackDirection;
     private bool positioned, equipped;
@@ -33,7 +36,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
     internal void ObserveHit(int attackSequence, int itemType, int damage)
     {
-        if (sequence == 0 || sequence != attackSequence || hitSequence == sequence || weapon != itemType || damage <= 0) return;
+        if (sequence == 0 || sequence != attackSequence || hitSequence == sequence || attackWeapon != itemType || damage <= 0) return;
         hitSequence = sequence;
         HitCount++;
         lastDamage = damage;
@@ -70,28 +73,30 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return target.life <= 0 && HitCount > 0 && !single ? HitSummary() + "目标已击败。" : Fail("目标已失效，无法继续攻击。");
         if (Math.Abs(actor.Bottom.X - origin.X) > 480 || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
-        if (minimumShotDistance > 144) return Fail("再退远会超出当前木弓的有效范围。");
+        if (minimumShotDistance > 144) return Fail("再退远会超出当前远程武器的有效范围。");
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
-        int craftedSlot = demo.CraftedSlot(actor, weapon);
-        if (actor.HeldItem.type != weapon || !NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ||
-            craftedSlot >= 0 && actor.selectedItem != craftedSlot)
+        if (sequence != hitSequence && now < confirmUntil) return null;
+        int craftedSlot = demo.CraftedSlot(actor, selectedWeapon);
+        int slot = flexible && minimumShotDistance == 0
+            ? SurvivalEquipment.WeaponSlot(actor, current)
+            : craftedSlot >= 0 && NativeCombat.CanAttack(actor, actor.inventory[craftedSlot]) ? craftedSlot :
+                Array.FindIndex(actor.inventory, 0, 50, item => item.type == selectedWeapon && NativeCombat.CanAttack(actor, item));
+        if (slot < 0) return Fail("没有满足弹药、魔力或使用条件的可用武器。");
+        if (actor.selectedItem != slot)
         {
-            int slot = craftedSlot >= 0 ? craftedSlot : Array.FindIndex(actor.inventory, 0, 50, item => item.type == weapon && NativeCombat.IsSupportedServerWeapon(item));
-            if (slot < 0 || !demo.SelectItem(slot)) return Fail("背包里没有可用的指定武器。");
+            if (!demo.SelectItem(slot)) return Fail("背包里没有可用的指定武器。");
             equipped = true;
             route.Clear();
         }
-
-        bool bow = NativeCombat.IsWoodenBow(actor.HeldItem);
-        if (bow && !NativeCombat.HasWoodenArrow(actor, actor.HeldItem)) return Fail("背包里没有可用木箭。");
-        if (sequence != hitSequence && now < confirmUntil) return null;
+        selectedWeapon = actor.HeldItem.type;
+        bool bow = NativeCombat.IsAimed(actor.HeldItem);
         if (single && attacks >= (bow ? 1 : 3)) return Fail("出招后没有确认命中指定目标。");
 
         float dx = current.Center.X - actor.Center.X;
         int direction = dx < 0 ? -1 : 1;
         if (minimumShotDistance > 0 && (actor.Bottom.X - origin.X) * -initialDirection >= 24 && Math.Abs(dx) >= minimumShotDistance)
             positioned = true;
-        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && CanStrike(actor, current, weapon, direction))
+        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && CanStrike(actor, current, selectedWeapon, direction))
         {
             route.Clear();
             blockedSince = 0;
@@ -101,8 +106,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 ReferenceEquals(Main.npc[current.whoAmI], current) &&
                 ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) &&
                 (minimumShotDistance == 0 || Math.Abs(current.Center.X - actor.Center.X) >= minimumShotDistance) &&
-                CanStrike(actor, current, weapon, direction));
+                CanStrike(actor, current, selectedWeapon, direction));
             sequence = demo.AttackSequence;
+            attackWeapon = selectedWeapon;
             attacks++;
             confirmUntil = now + (bow ? 55u : 12u);
             demo.RecordAttackStart(direction, 1);
@@ -127,14 +133,16 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
     internal static bool CanStrike(Player player, NPC npc, int weapon, int direction)
     {
-        return player.HeldItem.type == weapon && InStrikeRange(player, npc, weapon, direction);
+        return player.HeldItem.type == weapon && NativeCombat.CanAttack(player, player.HeldItem) &&
+            InStrikeRange(player, npc, weapon, direction);
     }
 
     internal static bool InStrikeRange(Player player, NPC npc, int weapon, int direction)
     {
         if (!npc.active || npc.life <= 0 || player.dead) return false;
         Vector2 offset = npc.Center - player.Center;
-        bool bow = weapon == ItemID.WoodenBow;
+        bool bow = weapon == ItemID.WoodenBow || player.inventory.Take(50)
+            .Any(item => item.type == weapon && NativeCombat.IsAimed(item));
         return (bow ? offset.X * direction > 4 && Math.Abs(offset.Y) <= 48 && offset.LengthSquared() <= 160 * 160 :
             offset.X * direction >= -2 && Math.Abs(offset.X) <= (weapon == ItemID.CopperShortsword ? 34f : 42f) &&
             Math.Abs(npc.Bottom.Y - player.Bottom.Y) <= 28) &&

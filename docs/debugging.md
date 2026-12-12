@@ -1,11 +1,11 @@
 # 构建与调试
 
-更新于 2026-12-07。安装与启动见 [运行说明](agent-setup.md)，验收动作见 [测试入口](testing.md)。
+更新于 2026-12-13。安装与启动见 [运行说明](agent-setup.md)，验收动作见 [测试入口](testing.md)。
 
 ## 多人 Demo 快速定位
 
-1. 确认通过 `scripts/play.ps1 -MultiplayerAgent` 启动，使用项目独立测试档，并让客户端与 Host & Play 服务器加载同一个模组包。实际打包产物在 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod`。
-2. 使用 `/tpamp status` 或 `./scripts/run-agent.ps1 -Probe` 确认 AI 已生成，核对世界会话、角色代次、槽位和生命。 `-Probe` 的 `hostOnline` 只表示 Python 宿主租约。
+1. 正常开荒通过 `scripts/play.ps1 -NormalPlay` 启动。辅助复现用 `-MultiplayerAgent`。使用项目独立测试档，两端加载同一模组包。产物在 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod`。 [候选包哈希](validation.md#角色成长与生存整备离线回归)
+2. 用 `/tpamp status` 确认 AI 已生成。外部管道连通时可用 `./scripts/run-agent.ps1 -Probe` 核对世界会话、角色代次、槽位和生命。`hostOnline` 表示 Python 宿主租约。
 3. 本地任务失败先查 `server.log` 的接单和终态。模型目标另外查 `.local/test-results/goal-<ID>.json`；对话或模型宿主离线时看 `host-*.stdout.log`、`host-*.stderr.log`。连续模型任务省略 `-MaxGoals 1`。
 4. 画面问题同时保留客户端和服务器日志。用 `/tpamp diag` 读取显示统计，或 `/tpamp combat` 开启 20 秒选敌、位置和姿势采样。
 
@@ -33,6 +33,8 @@ Get-Content -LiteralPath (Join-Path $logRoot 'client.log') -Tail 100
 | 角色停住或跳不上去 | 记录两次状态、左右及向下输入、坐标和 `TPA-Move` 的起跳、落点与失败原因。 |
 | 有挥砍但没打中 | 以 `item-hit` 或 `projectile-hit` 的武器、攻击序号和 NPC 槽位为准。傀儡须被真人激活。 |
 | 采集、拾取或制作数量不符 | 核对服务端终态、实际掉落、入包前后快照和 AI 身份；制作另看配方与 `Crafted` 事件。 |
+| 穿戴、用药或补给结果不符 | 先用「查看整备」核对实际槽、物品、冷却和适用条件。管道连通时，快照的 `survival`、`survivalUse` 和 `autonomousCraft` 可分别对照角色状态、消耗与效果、补给步骤。 |
+| 外部探针报 `WinError 2` | 保存探针报错和两端启动日志中的管道名。最新独立跨进程自检也有同类失败。本地任务用 `/tpamp status` 和 `server.log` 核对。 |
 | 反馈晚到或错误 | 按目标 ID 对照接单、停止版本、实际动作和终态，记录是否由模型接管。 |
 
 反馈时附 `git rev-parse --short HEAD`、`git status --short`、tModLoader 版本、辅助模组开关、命令、预期与实际、发生时间及相关日志。C# 调试可附加到测试用游戏进程；频繁进入更新函数的断点会暂停游戏。

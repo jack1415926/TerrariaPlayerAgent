@@ -104,11 +104,30 @@ public sealed class NativeCombat : ModSystem
     private static bool IsServerSwing(Player player) => Main.netMode == NetmodeID.Server && IsSwingWeapon(player.HeldItem);
 
     internal static bool IsSwingWeapon(Item item) =>
-        item.type is ItemID.WoodenSword or ItemID.IronBroadsword &&
+        item.ModItem == null && item.damage > 0 && item.DamageType.CountsAsClass(DamageClass.Melee) &&
+        item.pick == 0 && item.axe == 0 && item.hammer == 0 && !item.channel &&
         item.useStyle == ItemUseStyleID.Swing && !item.noMelee && item.shoot <= ProjectileID.None;
 
     internal static bool IsSupportedServerWeapon(Item item) =>
-        !item.IsAir && (item.type == ItemID.CopperShortsword || IsSwingWeapon(item) || IsWoodenBow(item));
+        !item.IsAir && (item.type == ItemID.CopperShortsword || IsSwingWeapon(item) || IsBow(item) || IsStaff(item));
+
+    internal static bool IsBow(Item item) => item.ModItem == null && item.damage > 0 && !item.channel &&
+        item.useAmmo == AmmoID.Arrow && item.shoot == ProjectileID.WoodenArrowFriendly &&
+        item.useStyle == ItemUseStyleID.Shoot && item.noMelee;
+
+    internal static bool IsStaff(Item item) =>
+        item.type is ItemID.AmethystStaff or ItemID.TopazStaff or ItemID.SapphireStaff or
+            ItemID.EmeraldStaff or ItemID.RubyStaff or ItemID.DiamondStaff or ItemID.AmberStaff &&
+        item.ModItem == null && item.mana > 0 && item.shoot > ProjectileID.None &&
+        item.useAmmo == AmmoID.None && item.useStyle == ItemUseStyleID.Shoot && !item.channel && item.noMelee;
+
+    internal static bool IsAimed(Item item) => IsBow(item) || IsStaff(item);
+
+    private static bool SupportedArrow(Item item) => item.type is ItemID.WoodenArrow or ItemID.FlamingArrow or ItemID.FrostburnArrow;
+
+    internal static bool CanAttack(Player player, Item item) => IsSupportedServerWeapon(item) &&
+        (!IsBow(item) || player.ChooseAmmo(item) is { stack: > 0, favorited: false } ammo && SupportedArrow(ammo)) &&
+        (!IsStaff(item) || player.CheckMana(item, pay: false, blockQuickMana: true));
 
     internal static bool IsWoodenBow(Item item) => item.type == ItemID.WoodenBow &&
         item.useAmmo == AmmoID.Arrow && item.shoot == ProjectileID.WoodenArrowFriendly &&
@@ -125,12 +144,12 @@ public sealed class NativeCombat : ModSystem
         player.HeldItem.type == ItemID.CopperShortsword;
 
     private static bool IsServerProjectileWeapon(Player player) => IsServerShortsword(player) ||
-        Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem) && HasWoodenArrow(player, player.HeldItem);
+        Main.netMode == NetmodeID.Server && IsAimed(player.HeldItem);
 
     private static void PlayInstruments(On_Player.orig_ItemCheck_PlayInstruments orig, Player player, Item item)
     {
         // The server-side swing enters owner-only code, where instrument input expects a local client.
-        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveServerTool(player)) &&
+        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveServerTool(player) || NativeSurvival.UsingGrowth(player)) &&
             IsAuthoritativeActor(player)) return;
         orig(player, item);
     }
@@ -138,10 +157,10 @@ public sealed class NativeCombat : ModSystem
     private static bool AllowedByRule(Player player, OwnerRule rule) => rule switch
     {
         OwnerRule.Melee => IsSinglePlayerMelee(player) || IsServerSwing(player) ||
-            NativeMining.Active(player),
+            NativeMining.Active(player) || NativeSurvival.UsingGrowth(player),
         OwnerRule.ServerSwing => HasServerSwingPose(player, player.HeldItem),
         // PickAmmo runs before this gate and may already have consumed the last arrow.
-        OwnerRule.Ranged => IsServerShortsword(player) || Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem),
+        OwnerRule.Ranged => IsServerProjectileWeapon(player),
         OwnerRule.Supported => IsSinglePlayerMelee(player) || IsServerSwing(player) ||
             IsServerProjectileWeapon(player) || NativeMining.Active(player),
         _ => true
@@ -159,7 +178,7 @@ public sealed class NativeCombat : ModSystem
             throw new InvalidOperationException($"TPA projectile aim missing in {il.Method.Name}; recheck the tML version.");
         cursor.Emit(OpCodes.Ldarg_0);
         cursor.EmitDelegate<Func<Vector2, Player, Vector2>>((mouse, player) =>
-            Main.netMode == NetmodeID.Server && (IsServerShortsword(player) || IsWoodenBow(player.HeldItem)) &&
+            Main.netMode == NetmodeID.Server && IsServerProjectileWeapon(player) &&
                 IsAuthoritativeActor(player)
                 ? ProjectileAim(player)
                 : mouse);
@@ -175,14 +194,14 @@ public sealed class NativeCombat : ModSystem
         {
             if (IsServerShortsword(player) && IsAuthoritativeActor(player))
                 nativeVelocity = new Vector2(player.direction * nativeVelocity.Length(), 0f);
-            else if (Main.netMode == NetmodeID.Server && IsWoodenBow(player.HeldItem) && IsAuthoritativeActor(player))
+            else if (Main.netMode == NetmodeID.Server && IsAimed(player.HeldItem) && IsAuthoritativeActor(player))
                 nativeVelocity = (ProjectileAim(player) - player.MountedCenter)
                     .SafeNormalize(new Vector2(player.direction, 0f)) * nativeVelocity.Length();
         });
     }
 
     private static Vector2 ProjectileAim(Player player) =>
-        (IsWoodenBow(player.HeldItem) ? ModContent.GetInstance<DemoPlayerSystem>().AttackAim : null) ??
+        (IsAimed(player.HeldItem) ? ModContent.GetInstance<DemoPlayerSystem>().AttackAim : null) ??
         player.MountedCenter + new Vector2(64f * player.direction, 0f);
 
     private delegate void SetProjectileVelocity(ref Vector2 velocity, Player player);
@@ -199,13 +218,16 @@ public sealed class NativeCombat : ModSystem
         projectileOwners.Remove(projectile);
         if (source is EntitySource_ItemUse { Entity: Player player } use &&
             (type == ProjectileID.CopperShortswordStab && use.Item.type == ItemID.CopperShortsword ||
-                type == ProjectileID.WoodenArrowFriendly && IsWoodenBow(use.Item) &&
-                source is EntitySource_ItemUse_WithAmmo { AmmoItemIdUsed: ItemID.WoodenArrow }) &&
+                IsBow(use.Item) && source is EntitySource_ItemUse_WithAmmo ammo &&
+                ammo.AmmoItemIdUsed is ItemID.WoodenArrow or ItemID.FlamingArrow or ItemID.FrostburnArrow &&
+                type is ProjectileID.WoodenArrowFriendly or ProjectileID.FireArrow or ProjectileID.FrostburnArrow ||
+                IsStaff(use.Item) && type == use.Item.shoot) &&
             projectile.owner == player.whoAmI && IsAuthoritativeActor(player))
         {
             var demo = ModContent.GetInstance<DemoPlayerSystem>();
             projectileOwners.Add(projectile, new WeaponShot(player, demo.ActorGeneration, demo.AttackSequence, use.Item.type));
-            if (use.Item.type == ItemID.WoodenBow) demo.RecordBowShot(projectile);
+            if (source is EntitySource_ItemUse_WithAmmo arrow && IsBow(use.Item))
+                demo.RecordBowShot(projectile, use.Item.type, arrow.AmmoItemIdUsed);
             // Vanilla only broadcasts creation for the local owner.
             NetMessage.SendData(MessageID.SyncProjectile, number: index);
         }

@@ -79,7 +79,11 @@ public sealed class MultiplayerProfile : ModSystem
                 ["selected"] = actor.selectedItem, ["life"] = Math.Max(1, actor.statLife),
                 ["maxLife"] = actor.statLifeMax, ["mana"] = actor.statMana, ["maxMana"] = actor.statManaMax,
                 ["lifeCrystals"] = actor.ConsumedLifeCrystals, ["lifeFruit"] = actor.ConsumedLifeFruit,
-                ["manaCrystals"] = actor.ConsumedManaCrystals
+                ["manaCrystals"] = actor.ConsumedManaCrystals,
+                ["potionDelay"] = actor.dead ? 0 : actor.potionDelay,
+                ["buffs"] = Enumerable.Range(0, actor.buffType.Length)
+                    .Where(i => !actor.dead && SaveBuff(actor.buffType[i]) && actor.buffTime[i] > 0)
+                    .Select(i => new TagCompound { ["id"] = actor.buffType[i], ["ticks"] = actor.buffTime[i] }).ToList()
             };
         }
         catch (Exception ex)
@@ -120,10 +124,28 @@ public sealed class MultiplayerProfile : ModSystem
         actor.statManaMax = actor.statManaMax2 = data.GetInt("maxMana");
         actor.statLife = actor.dead ? 0 : Math.Clamp(data.GetInt("life"), 1, actor.statLifeMax);
         actor.statMana = Math.Clamp(data.GetInt("mana"), 0, actor.statManaMax);
+        actor.potionDelay = actor.dead ? 0 : Math.Max(0, data.GetInt("potionDelay"));
+        Array.Clear(actor.buffType);
+        Array.Clear(actor.buffTime);
+        if (!actor.dead)
+        {
+            int index = 0;
+            foreach (TagCompound entry in data.GetList<TagCompound>("buffs"))
+            {
+                int id = entry.GetInt("id"), ticks = entry.GetInt("ticks");
+                if (index >= actor.buffType.Length) break;
+                if (!SaveBuff(id) || ticks <= 0) continue;
+                actor.buffType[index] = id;
+                actor.buffTime[index++] = ticks;
+            }
+        }
         var craftedSlots = data.GetList<int>("craftedSlots");
         if (craftedSlots.Any(slot => slot is < 0 or >= 50 || !NativeCombat.IsSupportedServerWeapon(actor.inventory[slot])))
             throw new InvalidOperationException("Invalid crafted equipment slot.");
     }
+
+    private static bool SaveBuff(int id) => id > 0 && id < BuffID.Count &&
+        (!Main.buffNoSave[id] || id is BuffID.PotionSickness or BuffID.ManaSickness);
 
     public override void SaveWorldData(TagCompound tag)
     {

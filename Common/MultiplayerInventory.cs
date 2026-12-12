@@ -46,6 +46,8 @@ internal static class MultiplayerInventory
             "铜矿" => ItemID.CopperOre, "锡矿" => ItemID.TinOre, _ => 0
         };
         if (name.StartsWith('#')) int.TryParse(name.AsSpan(1), out type);
+        else if (type == 0 && match.Groups["select"].Success && CraftingRequest.ResolveItem(name) is [int resolved])
+            type = resolved;
         bool query = match.Groups["query"].Success;
         var candidates = Enumerable.Range(0, 50);
         candidates = candidates.Concat(Enumerable.Range(54, 4));

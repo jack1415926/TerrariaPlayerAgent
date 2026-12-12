@@ -34,7 +34,7 @@ internal static class CraftPlan
     }
 
     internal static Step[]? Build(Player actor, int type, int count, Offer[] offers, Func<int, bool> hasStation,
-        bool gather, Point? deploy, out string reason, out HashSet<int> needed)
+        bool gather, Point? deploy, out string reason, out HashSet<int> needed, bool replenish = false)
     {
         var initial = new Budget { Offers = offers.Select(o => o.Count).ToArray() };
         foreach (Item item in actor.inventory.Take(WorldChest.InventorySlots).Where(WorldChest.Available))
@@ -179,11 +179,14 @@ internal static class CraftPlan
             return null;
         }
 
-        Recipe[] root = Candidates(type);
-        if (root.Length == 0) gap = "没有可执行的启用配方，可能需要尚未支持的环境、自定义回调或多个同时邻接的站点";
-        else if (!root.Any(r => count % r.createItem.stack == 0 && count / r.createItem.stack <= CraftingRequest.MaxExecutions))
-            gap = $"无法按注册配方精确产出 {count} 个，请按这些每批产量重新下令：{string.Join("、", root.Select(r => r.createItem.stack).Distinct())}";
-        Budget? result = Produce(type, count, initial, 0, true);
+        if (!replenish)
+        {
+            Recipe[] root = Candidates(type);
+            if (root.Length == 0) gap = "没有可执行的启用配方，可能需要尚未支持的环境、自定义回调或多个同时邻接的站点";
+            else if (!root.Any(r => count % r.createItem.stack == 0 && count / r.createItem.stack <= CraftingRequest.MaxExecutions))
+                gap = $"无法按注册配方精确产出 {count} 个，请按这些每批产量重新下令：{string.Join("、", root.Select(r => r.createItem.stack).Distinct())}";
+        }
+        Budget? result = replenish ? Acquire(type, count, initial, 0) : Produce(type, count, initial, 0, true);
         needed = shortages;
         reason = remaining <= 0 && result == null ? "达到配方规划搜索上限，需要更明确的材料或制作站" : gap;
         return result?.Steps.ToArray();

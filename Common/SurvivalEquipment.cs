@@ -1,0 +1,116 @@
+using System;
+using System.Linq;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace TerrariaPlayerAgent.Common;
+
+internal static class SurvivalEquipment
+{
+    internal static bool Handheld(Item item) => item.maxStack == 1 &&
+        (item.damage > 0 || item.pick > 0 || item.axe > 0 || item.hammer > 0);
+    internal static bool Wearable(Item item) => item.maxStack == 1 && !item.vanity &&
+        (item.headSlot >= 0 || item.bodySlot >= 0 || item.legSlot >= 0 || item.accessory);
+    internal static bool Equippable(Item item) => Handheld(item) || Wearable(item);
+
+    internal static bool Legal(Player actor, Item item, int slot)
+    {
+        if (!Wearable(item) || !actor.IsItemSlotUnlockedAndUsable(slot) ||
+            item.expertOnly && !Main.expertMode || item.master && !Main.masterMode) return false;
+        if (slot < 3) return slot switch
+        {
+            0 => item.headSlot >= 0, 1 => item.bodySlot >= 0, 2 => item.legSlot >= 0, _ => false
+        };
+        return slot < 10 && item.accessory && ItemLoader.CanEquipAccessory(actor, item, slot, false) &&
+            Enumerable.Range(3, 7).Where(i => i != slot && !actor.armor[i].IsAir)
+                .All(i => actor.armor[i].type != item.type &&
+                    (actor.armor[i].wingSlot <= 0 || item.wingSlot <= 0) &&
+                    ItemLoader.CanAccessoryBeEquippedWith(actor, actor.armor[i], item));
+    }
+
+    internal static int Destination(Player actor, Item item, int? requested = null) =>
+        Enumerable.Range(0, 10).Where(i => (!requested.HasValue || requested == i) &&
+            !actor.armor[i].favorited && Legal(actor, item, i))
+        .OrderBy(i => actor.armor[i].IsAir ? 0 : 1).DefaultIfEmpty(-1).First();
+
+    internal static bool TryWear(Player actor, int source, int slot, Item item)
+    {
+        if (source is < 0 or >= 50 || item.stack != 1 || !WorldChest.Available(item) ||
+            !ReferenceEquals(actor.inventory[source], item) || slot is < 0 or >= 10 || actor.armor[slot].favorited ||
+            !Legal(actor, item, slot)) return false;
+        (actor.inventory[source], actor.armor[slot]) = (actor.armor[slot], item);
+        return true;
+    }
+
+    internal static bool TryRemove(Player actor, int slot)
+    {
+        if (slot is < 0 or >= 10 || !WorldChest.Available(actor.armor[slot])) return false;
+        int empty = Array.FindIndex(actor.inventory, 0, 50, item => item.IsAir);
+        if (empty < 0) return false;
+        (actor.inventory[empty], actor.armor[slot]) = (actor.armor[slot], actor.inventory[empty]);
+        return true;
+    }
+
+    internal static int ArmorUpgrade(Player actor)
+    {
+        // Preserve ongoing set bonuses. Handle clear upgrades and empty slots while idle.
+        if (!string.IsNullOrEmpty(actor.setBonus)) return -1;
+        return Enumerable.Range(0, 50).FirstOrDefault(i =>
+        {
+            Item item = actor.inventory[i];
+            if (!WorldChest.Available(item) || item.ModItem != null || item.accessory || !Wearable(item)) return false;
+            int slot = Destination(actor, item);
+            return slot is >= 0 and < 3 && item.defense > actor.armor[slot].defense;
+        }, -1);
+    }
+
+    internal static int AccessoryUpgrade(Player actor, bool travel) =>
+        Enumerable.Range(0, 50).Where(i =>
+        {
+            Item item = actor.inventory[i];
+            if (!WorldChest.Available(item) || !item.accessory || item.ModItem != null) return false;
+            int target = Destination(actor, item);
+            if (target < 0 || !actor.armor[target].IsAir) return false;
+            return travel ? item.type is ItemID.HermesBoots or ItemID.CloudinaBottle or ItemID.Aglet :
+                item.type is ItemID.BandofRegeneration or ItemID.Shackle;
+        }).DefaultIfEmpty(-1).First();
+
+    internal static int WeaponSlot(Player actor, NPC target, bool conserveArrows = false)
+    {
+        int direction = target.Center.X < actor.Center.X ? -1 : 1;
+        return Enumerable.Range(0, 50).Where(i =>
+        {
+            Item item = actor.inventory[i];
+            return NativeCombat.CanAttack(actor, item) && (!conserveArrows || !NativeCombat.IsBow(item) ||
+                actor.ChooseAmmo(item) is { } ammo && MultiplayerPickup.Count(actor, ammo.type) > 1);
+        })
+            .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i].type, direction))
+            .ThenByDescending(i => actor.selectedItem == i)
+            .ThenByDescending(i =>
+            {
+                Item item = actor.inventory[i];
+                float distance = Math.Abs(target.Center.X - actor.Center.X);
+                return 60f * actor.GetWeaponDamage(item) / Math.Max(1, item.useAnimation) +
+                    (NativeCombat.IsAimed(item) && distance > 50 ? 12 : 0) - item.mana * 0.4f -
+                    (NativeCombat.IsBow(item) && distance < 36 ? 8 : 0);
+            }).DefaultIfEmpty(-1).First();
+    }
+}
+
+internal sealed class EquipmentCheck(Player actor, int slot, Item expected)
+{
+    internal Player Actor => actor;
+    internal string? Reply { get; private set; }
+    internal bool Confirmed { get; private set; }
+
+    internal void Observe()
+    {
+        Confirmed = ReferenceEquals(actor.armor[slot], expected) &&
+            (expected.IsAir || SurvivalEquipment.Legal(actor, expected, slot));
+        Reply = Confirmed
+            ? $"已确认{(expected.IsAir ? "卸下" : "穿戴")}，装备槽 {slot}，更新后防御 {(int)actor.statDefense}" +
+                (string.IsNullOrWhiteSpace(actor.setBonus) ? "" : $"，套装效果 {actor.setBonus}")
+            : "装备变化已提交，原生角色更新后未确认目标槽和物品";
+    }
+}

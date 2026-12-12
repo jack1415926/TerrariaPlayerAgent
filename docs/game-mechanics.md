@@ -46,11 +46,11 @@ Wiki 查阅入口：[Copper Shortsword](https://terraria.wiki.gg/wiki/Copper_Sho
 
 每次只补当前功能用到的结论和来源；遇到误解或 bug 就更正对应条目，不增加重复核对流程。玩法规则、项目实现、已经实测的结果分别写清楚。
 
-攻击按原生机制选代表武器。当前覆盖铜短剑刺击、铁阔剑和木剑挥砍及木弓发射。其他枪械、魔法、召唤和鞭子待实际需求。 [原生剑类机制](https://terraria.wiki.gg/wiki/Sword)
+当前候选包覆盖铜短剑刺击、普通原版挥砍、受支持的直射弓箭和宝石法杖。较早 Host & Play 有铜短剑、木剑与木弓命中证据。当前火箭和宝石法杖已离线确认原生发射、资源扣除及射弹归属，游戏内命中仍待集中验收。枪械、召唤、鞭子和持续引导留待后续。 [当前实现](technical-design.md#角色成长与生存整备) · [最新验证](validation.md#角色成长与生存整备离线回归)
 
 ## 原生武器机制研究（批次5，2026-11-18）
 
-依据本机 tML 2026.08.3.0 程序集与 IL；未在游戏中执行。`useStyle`、`shoot`、`noMelee` 只用于辅助判断，不能单独证明两件武器走同一条命中链。
+本节保留 2026-11-18 批次的机制调查及当时证据，依据 tML 2026.08.3.0 程序集与 IL。`useStyle`、`shoot`、`noMelee` 用来辅助辨认命中路径。
 
 ### 共用主流程
 
@@ -60,12 +60,12 @@ Wiki 查阅入口：[Copper Shortsword](https://terraria.wiki.gg/wiki/Copper_Sho
 - `ItemCheck_GetMeleeHitbox` 在 `Main.dedServ` 时跳过按手持物品帧重算矩形，改用 `itemLocation`（由服务器侧 `ItemCheck_ApplyHoldStyle_Inner` 设置）作为基础；因此服务器近战命中框比本地客户端简化，必须实机确认。
 - 直接近战命中走 `ItemCheck_OwnerOnlyCode → ItemCheck_MeleeHitNPCs → ProcessHitAgainstNPC → NPC.StrikeNPC`；`ProcessHitAgainstNPC` 经 `CombinedHooks.OnPlayerHitNPCWithItem` 调用 `ItemLoader.OnHitNPC`、`NPCLoader.OnHitByItem`、`PlayerLoader.OnHitNPCWithItem`。IL 中这些调用没有额外的 `netMode` 早退；服务器模拟是否确实触发仍需实机。
 - 射弹武器走 `ItemCheck_Shoot → Projectile.NewProjectile`，owner 由传入的 player 槽位决定；服务器权威 Actor 可以拥有 projectile。射弹命中由 `GlobalNPC.OnHitByProjectile`（服务端、按 owner）观察，不依赖客户端 `ModPlayer.OnHitNPCWithProj`。
-- 瞄准：本地客户端主要使用 `Main.mouseX/Y`、`itemRotation` 和 `fullRotation`；专用服务器没有真实鼠标，`useStyle` 位置计算又会被 `dedServ` 跳过。当前 AI 只支持水平左右方向，不提供完整二维瞄准。
+- 瞄准：本地客户端主要使用 `Main.mouseX/Y`、`itemRotation` 和 `fullRotation`；专用服务器没有真实鼠标，`useStyle` 位置计算又会被 `dedServ` 跳过。该批次的 AI 输入为水平左右，后续本地目标已对受支持射弹提供目标方向。
 - 资源：弓箭的 `useAmmo` 路径在 `ItemCheck_Shoot` 中经 `PickAmmo` 选弹并消耗；魔法武器的魔力检查／消耗在原生物品使用流程内；召唤、鞭子和持续类武器还有各自的特殊分支。本批只研究，不统一抽象。
 
 ### 代表性机制
 
-| 类型 | 代表物品 | 原生物品使用路径 | 关键输入／资源 | 关键归属或客户端条件 | 当前 AI 支持 |
+| 类型 | 代表物品 | 原生物品使用路径 | 关键输入／资源 | 关键归属或客户端条件 | 该批次证据 |
 | --- | --- | --- | --- | --- | --- |
 | 普通挥砍 | Iron Broadsword（4） | `ItemCheck_Inner → ItemCheck_OwnerOnlyCode → ItemCheck_MeleeHitNPCs → ProcessHitAgainstNPC → NPC.StrikeNPC` | `controlUseItem`；无弹药；原生冷却 | `Main.myPlayer` 两处门控；dedServ 近战框使用 `itemLocation` | Host & Play 已验证（隔离测试物资） |
 | 短剑刺击 | Copper Shortsword（3507） | `ItemCheck_Inner → ItemCheck_OwnerOnlyCode → ItemCheck_Shoot → CopperShortswordStab(938)` | `useStyle=13`、`shoot=938`、`noMelee=1`；无弹药；原生冷却 | `ItemCheck_Shoot` 非本地早退；服务器射弹 owner | Host & Play 已验证 |

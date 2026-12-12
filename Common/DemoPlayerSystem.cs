@@ -320,13 +320,13 @@ public sealed class DemoPlayerSystem : ModSystem
             crafted = CraftedSlot(Actor, Actor.HeldItem.type) == Actor.selectedItem, direction, ticks, attackSequence = AttackSequence });
     }
 
-    internal void RecordBowShot(Projectile projectile)
+    internal void RecordBowShot(Projectile projectile, int weapon, int ammo)
     {
         if (Actor == null) return;
         RecordCombat(new { kind = "bow-shot", tick = Main.GameUpdateCount, attackSequence = AttackSequence,
-            item = ItemID.WoodenBow, ammo = ItemID.WoodenArrow, projectile = projectile.type,
+            item = weapon, ammo, projectile = projectile.type,
             projectileOwner = projectile.owner, ammoBefore = bowAmmoAtPress,
-            ammoAfter = MultiplayerPickup.Count(Actor, ItemID.WoodenArrow) });
+            ammoAfter = MultiplayerPickup.Count(Actor, ammo) });
     }
 
     internal void RecordHurt(Player.HurtInfo info)
@@ -421,6 +421,8 @@ public sealed class DemoPlayerSystem : ModSystem
             Stop();
             return;
         }
+        if (Main.netMode == NetmodeID.Server &&
+            ModContent.GetInstance<MultiplayerTasks>().PrepareSurvivalInput(Actor)) return;
         if (navigation.Active)
         {
             if (moveTicks == 0)
@@ -445,8 +447,8 @@ public sealed class DemoPlayerSystem : ModSystem
         Actor.controlDown = dropTicks > 0;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
         if (attackTicks > 0 && (Actor.HeldItem.type != attackItem || attackReady?.Invoke() == false ||
-            NativeCombat.IsWoodenBow(Actor.HeldItem) &&
-                (Actor.itemTime != 0 || Actor.itemAnimation != 0 || !NativeCombat.HasWoodenArrow(Actor, Actor.HeldItem))))
+            NativeCombat.IsAimed(Actor.HeldItem) &&
+                (Actor.itemTime != 0 || Actor.itemAnimation != 0 || !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
         {
             RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem,
                 tick = Main.GameUpdateCount, reason = "attack_conditions_changed" });
@@ -455,8 +457,8 @@ public sealed class DemoPlayerSystem : ModSystem
         if (attackTicks > 0)
         {
             Actor.direction = attackDirection;
-            if (NativeCombat.IsWoodenBow(Actor.HeldItem))
-                bowAmmoAtPress = MultiplayerPickup.Count(Actor, ItemID.WoodenArrow);
+            if (NativeCombat.IsBow(Actor.HeldItem) && Actor.ChooseAmmo(Actor.HeldItem) is { } ammo)
+                bowAmmoAtPress = MultiplayerPickup.Count(Actor, ammo.type);
             Actor.controlUseItem = true;
             // A new press between swings preserves vanilla non-auto-reuse swords.
             if (Actor.itemAnimation == 0) Actor.releaseUseItem = true;

@@ -14,7 +14,7 @@ internal sealed class ConstructionOrder
     private readonly WorldConstruction.Cell[] before;
     private readonly WorldChest? chest;
     private readonly TerrainRoute route = new();
-    private readonly ulong deadline = Main.GameUpdateCount + 1500;
+    private ulong deadline = Main.GameUpdateCount + 1500;
     private readonly List<(int Type, int Count)> drops = [];
     private Vector2[]? approaches;
     private int approach;
@@ -35,10 +35,21 @@ internal sealed class ConstructionOrder
     internal Player Actor { get; }
     internal ConstructionRequest Request { get; }
     internal ulong NextEdit { get; private set; }
+    internal bool Expired => Main.GameUpdateCount >= deadline;
     internal string Activity => $"正在施工 ({Request.Target.X}, {Request.Target.Y})";
     private bool UsingTool => Request.Action is ConstructionAction.RemoveTile or ConstructionAction.RemoveWall;
     private bool Placing => Request.Action is ConstructionAction.PlaceTile or ConstructionAction.PlaceWall;
     private bool UsesItem => UsingTool || Placing;
+
+    internal void ResetRoute()
+    {
+        route.Clear();
+        approaches = null;
+        approach = 0;
+        approachDeadline = 0;
+    }
+
+    internal void ExtendDeadline(ulong ticks) => deadline += ticks;
 
     internal static ConstructionOrder? Prepare(string id, Player actor, ConstructionRequest request, ulong nextEdit, out string? reason)
     {
@@ -84,7 +95,7 @@ internal sealed class ConstructionOrder
     internal WorldConstruction.Edit? Advance(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized()) return new("cancelled", "施工授权已失效");
-        if (Main.GameUpdateCount >= deadline) return new("failed", "施工超时，未确认所请求的世界变化");
+        if (Expired) return new("failed", "施工超时，未确认所请求的世界变化");
         if (Actor.noBuilding) return new("failed", "角色当前禁止施工");
         if (!WorldConstruction.Cells(area).Select(WorldConstruction.Read).SequenceEqual(before) ||
             chest != null && WorldChest.Read(area.Location) != chest)

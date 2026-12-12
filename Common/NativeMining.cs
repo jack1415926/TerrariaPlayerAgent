@@ -62,7 +62,8 @@ public sealed class NativeMining : ModSystem
             !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
             throw new InvalidOperationException("TPA mining owner branch missing; recheck tML version.");
         cursor.Emit(OpCodes.Ldarg_0);
-        cursor.EmitDelegate<Func<int, Player, int>>((owner, player) => Active(player) ? player.whoAmI : owner);
+        cursor.EmitDelegate<Func<int, Player, int>>((owner, player) =>
+            Active(player) || NativeSurvival.UsingGrowth(player) ? player.whoAmI : owner);
     }
 
     private static bool InBounds(int x, int y) => x > 0 && y > 0 && x < Main.maxTilesX - 1 && y < Main.maxTilesY - 1;

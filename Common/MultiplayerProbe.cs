@@ -327,6 +327,9 @@ public sealed class MultiplayerProbe : ModSystem
             bool testControls = reader.ReadBoolean();
             AvatarPoseWire pose = AvatarPoseWire.Read(reader);
             string activity = reader.ReadString();
+            int mana = reader.ReadInt32(), maxMana = reader.ReadInt32();
+            HeldItemWire[] equipment = new HeldItemWire[10];
+            for (int i = 0; i < equipment.Length; i++) equipment[i] = HeldItemWire.Read(reader);
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
             if (mirrorSlot != slot) ClearMirror();
             if (mirror == null)
@@ -374,6 +377,17 @@ public sealed class MultiplayerProbe : ModSystem
                 mirror.immuneAlpha = 0;
             }
             ApplyHeldItem(held);
+            mirror.statMana = mana;
+            mirror.statManaMax2 = maxMana;
+            for (int i = 0; i < equipment.Length; i++)
+            {
+                HeldItemWire entry = equipment[i];
+                Item item = mirror.armor[i];
+                if (entry.Slot != i || entry.Type < ItemID.None || entry.Type >= ItemLoader.ItemCount ||
+                    item.type == entry.Type && item.prefix == entry.Prefix) continue;
+                item.SetDefaults(entry.Type);
+                if (entry.Prefix != 0) item.Prefix(entry.Prefix);
+            }
             // Feed the native remote-player animation without setting use input or running another update.
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
             ApplyMirrorAnimation();
@@ -555,6 +569,13 @@ public sealed class MultiplayerProbe : ModSystem
             packet.Write(TestControlsEnabled);
             CapturePose(actor, held).Write(packet);
             packet.Write(ModContent.GetInstance<MultiplayerTasks>().Activity);
+            packet.Write(actor.statMana);
+            packet.Write(actor.statManaMax2);
+            for (int i = 0; i < 10; i++)
+            {
+                Item worn = actor.armor[i];
+                new HeldItemWire(i, worn.type, worn.prefix, worn.stack).Write(packet);
+            }
         }
         else hasSentPosition = false;
         packet.Send();

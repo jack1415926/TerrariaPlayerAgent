@@ -100,7 +100,7 @@ internal sealed class MultiplayerCompanion
         }
         int weapon = actor.inventory[slot].type;
         int direction = threat.Center.X < actor.Center.X ? -1 : 1;
-        bool bow = weapon == ItemID.WoodenBow;
+        bool bow = NativeCombat.IsAimed(actor.inventory[slot]);
         var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         if (!LocalCombat.InStrikeRange(actor, threat, weapon, direction))
         {
@@ -269,28 +269,9 @@ internal sealed class MultiplayerCompanion
         else Finish(demo, probe, "找不到可走的位置，AI 已停下等候。");
     }
 
-    private static int? DefenseSlot(Player actor, NPC threat)
-    {
-        int? fallback = null;
-        int direction = threat.Center.X < actor.Center.X ? -1 : 1;
-        for (int i = -1; i < 50; i++)
-        {
-            int slot = i < 0 ? actor.selectedItem : i;
-            if (slot is < 0 or >= 50) continue;
-            Item item = actor.inventory[slot];
-            if (!NativeCombat.IsSupportedServerWeapon(item)) continue;
-            if (NativeCombat.IsWoodenBow(item))
-            {
-                if (!NativeCombat.HasWoodenArrow(actor, item)) continue;
-                if (!Urgent(actor, threat) &&
-                    Vector2.Dot(threat.velocity, threat.Center - actor.Center) >= 0 &&
-                    MultiplayerPickup.Count(actor, ItemID.WoodenArrow) <= 1) continue;
-            }
-            if (LocalCombat.InStrikeRange(actor, threat, item.type, direction)) return slot;
-            fallback ??= slot;
-        }
-        return fallback;
-    }
+    private static int? DefenseSlot(Player actor, NPC threat) =>
+        SurvivalEquipment.WeaponSlot(actor, threat, conserveArrows: !Urgent(actor, threat) &&
+            Vector2.Dot(threat.velocity, threat.Center - actor.Center) >= 0) is int slot and >= 0 ? slot : null;
 
     private static bool Eligible(Player actor, NPC npc) =>
         LocalCombat.IsHostile(npc) && actor.WithinRange(npc.Center, 160) &&

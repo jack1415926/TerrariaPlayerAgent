@@ -23,8 +23,8 @@ public sealed class FacilityMemory : ModSystem
     internal static bool Station(int type) => type is TileID.WorkBenches or TileID.Furnaces or TileID.Anvils or
         TileID.Tables or TileID.Chairs or TileID.Bottles or TileID.HeavyWorkBench or TileID.Sawmill or TileID.Loom;
 
-    internal static bool Near(Player actor, Point tile) => Math.Abs(actor.Center.X - tile.X * 16f) <= 48 * 16 &&
-        Math.Abs(actor.Center.Y - tile.Y * 16f) <= 20 * 16;
+    internal static bool Near(Vector2 origin, Point tile) => Math.Abs(origin.X - tile.X * 16f) <= 48 * 16 &&
+        Math.Abs(origin.Y - tile.Y * 16f) <= 20 * 16;
 
     internal void Observe(WorldChest chest, bool readStock = false)
     {

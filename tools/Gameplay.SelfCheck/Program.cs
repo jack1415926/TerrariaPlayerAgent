@@ -80,10 +80,11 @@ static void Run()
     Environment.SetEnvironmentVariable("TPA_MP_READONLY_BRIDGE","1");
     Environment.SetEnvironmentVariable("TPA_MP_AGENT","1");
     ((Terraria.ModLoader.ModSystem)New("NativeCombat")).Load();
+    ((Terraria.ModLoader.ModSystem)New("NativeSurvival")).Load();
     ((Terraria.ModLoader.ModSystem)mining).Load();
     ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
 
-    foreach (var loader in new[]{"TileLoader","WallLoader","ItemLoader","PlayerLoader"})
+    foreach (var loader in new[]{"TileLoader","WallLoader","ItemLoader","PlayerLoader","BuffLoader","ProjectileLoader"})
     {
         var loaderType=typeof(Terraria.ModLoader.Mod).Assembly.GetType("Terraria.ModLoader."+loader)!;
         foreach (var field in loaderType.GetFields(all))
@@ -1002,6 +1003,377 @@ static void Run()
     Check(Auto().GetProperty("status").GetString() == "succeeded" && Stock(ItemID.Wood) == 0 &&
         actor.HeldItem.type == ItemID.WoodenSword && Auto().GetProperty("completed").GetArrayLength() == 2,
         "actual native pickup settles the wood subtask before the parent crafts and equips");
+
+    actor.inventory[1] = new Item(ItemID.Wood) { stack = 7 };
+    int previousSwords = Swords();
+    long revisionBeforeQuestion = (long)Property(demo, "StopRevision")!;
+    Order("木剑怎么做？");
+    Check(Goal("制作木剑？", out _) is false && Goal("让模型制作木剑?", out _) is false &&
+        Swords() == previousSwords && Stock(ItemID.Wood) == 7 &&
+        (long)Property(demo, "StopRevision")! == revisionBeforeQuestion,
+        "plain and delegated crafting questions leave inventory and task authority unchanged");
+
+    actor.position = new Vector2(24 * 16, 41 * 16 - actor.height);
+    actor.statLife = 5;
+    actor.inventory[0] = new Item(ItemID.WoodenSword);
+    actor.selectedItem = 0;
+    Terraria.Main.npc[1] = threat;
+    threat.active = true;
+    threat.position = new Vector2(actor.position.X + 28, actor.position.Y + 12);
+    threat.velocity = new Vector2(-3, 0);
+    Order("在 22 40 放置木材");
+    Step();
+    Check(Activity().Contains("暂停") && !Has(22, 40, TileID.WoodBlock) &&
+        Stock(ItemID.Wood) == 7 && actor.controlUseItem && actor.HeldItem.type == ItemID.WoodenSword,
+        "construction yields to imminent defense before touching the world or materials");
+    threat.active = false;
+    Step(89);
+    Check(!Has(22, 40, TileID.WoodBlock), "construction waits for the safe window");
+    Step();
+    Check(Has(22, 40, TileID.WoodBlock) && Stock(ItemID.Wood) == 6 && BuildStatus() == "succeeded",
+        "construction resumes the same edit once after the safe window");
+
+    actor.position = new Vector2(37 * 16, 87 * 16 - actor.height);
+    Order("附近有哪些宝箱");
+    Order("授权从工料箱取最多七个木材");
+    Order("授权从石料箱取最多两个石块");
+    woodBox.item[0].TurnToAir();
+    int oldX = woodBox.x, oldY = woodBox.y;
+    WorldGen.KillTile(oldX, oldY);
+    Check(Chest.FindChest(oldX, oldY) == -1, "old shared chest is removed by the game");
+    Chest rebuiltBox = Terraria.Main.chest[NewBox(oldX, "重建箱", ItemID.Wood, 9)];
+    Order("附近有哪些宝箱");
+    Check(Goal($"share refresh {rebuiltBox.x} {rebuiltBox.y}", out _) is false &&
+        Goal("授权从重建箱取最多七个木材", out var newGrant) is true && newGrant.Contains("已授权") &&
+        Goal("共享授权", out var remainingGrants) is true && remainingGrants.Contains("石料箱"),
+        "replacement chest needs and can receive its own grant without revoking other chests");
+
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    actor.position = new Vector2(38 * 16, 87 * 16 - actor.height);
+    Order("自主制作一把木剑");
+    Step();
+    Check(Auto().GetProperty("activity").GetString()!.Contains("复查共享箱"), "shared chest visit starts before danger");
+    threat.active = true;
+    threat.velocity = Vector2.Zero;
+    threat.position = new Vector2(actor.position.X + 10, actor.position.Y + 4);
+    Step();
+    Step(1200);
+    Check(Activity().Contains("暂停") && rebuiltBox.item[0].stack == 9, "paused shared visit makes no transfer");
+    threat.active = false;
+    Step(90);
+    for (int i = 0; i < 12 && Property(tasks, "CurrentGoalId") != null; i++) Step(36);
+    Check(Auto().GetProperty("status").GetString() == "succeeded" && rebuiltBox.item[0].stack == 2 &&
+        Swords() == 1 && Stock(ItemID.Wood) == 0, "shared visit keeps its time budget through danger and settles once");
+    Check(Goal("授权从重建箱取最多七个木材", out var repeatedGrant) is true && repeatedGrant.Contains("剩余额度 0"),
+        "retries of a grant for the same live chest do not refill a spent allowance");
+
+    actor.inventory[4] = new Item(ItemID.Wood) { stack = 2 };
+    threat.active = true;
+    Order("把两个木材存回重建箱");
+    Step();
+    Check(Activity().Contains("暂停") && rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 2,
+        "standalone chest transfer also yields before editing inventory");
+    Order("停止");
+    threat.active = false;
+    Step(100);
+    Check(rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 2,
+        "stop revokes a paused chest transfer before the safe window");
+
+    Order("撤销共享授权");
+    Order("授权从重建箱取最多两个木材");
+    actor.inventory[4].stack = 5;
+    owner.chest = Chest.FindChest(rebuiltBox.x, rebuiltBox.y);
+    DriveAuto("自主制作一把木剑", "failed");
+    Check(Auto().GetProperty("reason").GetString()!.Contains("真人正在操作该宝箱") &&
+        rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 5 && Swords() == 1,
+        "a failed shared visit preserves its reason and commits no additional craft");
+    owner.chest = -1;
+
+    Order("撤销共享授权");
+    Terraria.Main.maxTilesX = Terraria.Main.maxTilesY = 256;
+    Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] {(ushort)256, (ushort)256}, null)!;
+    object facilities = asm.GetType("TerrariaPlayerAgent.Common.FacilityMemory")!.GetProperty("Current", all)!.GetValue(null)!;
+    Call(facilities, "ClearWorld");
+    for (int x = 10; x <= 120; x++) ConstructionTile(x, 87, TileID.Stone);
+    Check(WorldGen.PlaceObject(84, 86, TileID.Furnaces, mute: true) &&
+        WorldGen.PlaceObject(16, 86, TileID.Anvils, mute: true), "native fixture installs distant stations");
+    Call(facilities, "ObserveStation", new Point(83, 85));
+    Call(facilities, "ObserveStation", new Point(16, 86));
+    actor.position = new Vector2(50 * 16, 87 * 16 - actor.height);
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    actor.inventory[0] = new Item(ItemID.IronOre) { stack = 24 };
+    Order($"autocraft {ItemID.IronBroadsword} 1 equip");
+    Step();
+    actor.position = new Vector2(87 * 16, 87 * 16 - actor.height);
+    Step(36);
+    Step(36);
+    Check(Stock(ItemID.IronBar) == 8 && Property(tasks, "CurrentGoalId") != null && actor.controlLeft,
+        "moving to the furnace keeps the remembered anvil in the original task range");
+    actor.position = new Vector2(19 * 16, 87 * 16 - actor.height);
+    for (int i = 0; i < 12 && Property(tasks, "CurrentGoalId") != null; i++) Step(36);
+    Check(Auto().GetProperty("status").GetString() == "succeeded" && Stock(ItemID.IronBar) == 0 &&
+        actor.HeldItem.type == ItemID.IronBroadsword, "separated workstations complete one craft and equip order");
+
+    foreach (int type in new[] { ItemID.LesserHealingPotion, ItemID.LesserManaPotion, ItemID.IronskinPotion, ItemID.Apple,
+        ItemID.LifeCrystal, ItemID.ManaCrystal, ItemID.LifeFruit, ItemID.WoodHelmet, ItemID.WoodBreastplate, ItemID.WoodGreaves,
+        ItemID.Shackle, ItemID.AmethystStaff, ItemID.FlamingArrow })
+    {
+        ContentSamples.ItemsByType.TryAdd(type, new Item(type));
+        ContentSamples.ItemPersistentIdsByNetIds.TryAdd(type, $"Fixture/{type}");
+    }
+    actor.statLifeMax = actor.statLifeMax2 = 100;
+    actor.statManaMax = actor.statManaMax2 = 20;
+    actor.statLife = 42;
+    actor.statMana = 0;
+    actor.potionDelay = 0;
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    actor.inventory[0] = new Item(ItemID.WoodenSword);
+    actor.inventory[1] = new Item(ItemID.LesserHealingPotion) { stack = 2 };
+    actor.selectedItem = 0;
+    void FinishItemUse()
+    {
+        actor.itemAnimation = actor.itemTime = actor.reuseDelay = 0;
+        Step();
+    }
+    void PressItemUse()
+    {
+        Step();
+        Check(actor.controlUseItem, "authorized survival order produces native use input");
+        Call(actor, "ItemCheck_Inner");
+    }
+    int humanLife = owner.statLife, humanMana = owner.statMana;
+    Check(Goal($"use {ItemID.LesserHealingPotion}?", out _) is false, "consumable question is read-only");
+    Order($"use {ItemID.LesserHealingPotion}");
+    PressItemUse();
+    Check(actor.statLife == 92 && actor.inventory[1].stack == 1 && actor.potionDelay > 0 &&
+        actor.HasBuff(BuffID.PotionSickness), "native potion heals, consumes one and starts potion sickness");
+    FinishItemUse();
+    Check(actor.selectedItem == 0 && Goal($"use {ItemID.LesserHealingPotion}", out _) is false,
+        "healing restores selection and respects potion cooldown");
+
+    actor.statManaMax2 = 100;
+    actor.inventory[2] = new Item(ItemID.LesserManaPotion) { stack = 2 };
+    Order($"use {ItemID.LesserManaPotion}");
+    PressItemUse();
+    Check(actor.statMana > 0 && actor.inventory[2].stack == 1 && actor.HasBuff(BuffID.ManaSickness),
+        "native mana potion consumes one and applies mana sickness");
+    FinishItemUse();
+    actor.inventory[3] = new Item(ItemID.IronskinPotion);
+    Order($"use {ItemID.IronskinPotion}");
+    PressItemUse();
+    Check(actor.inventory[3].IsAir && actor.HasBuff(BuffID.Ironskin), "native buff potion applies its registered buff");
+    FinishItemUse();
+    int ironSkinSlot = actor.FindBuffIndex(BuffID.Ironskin);
+    int ironSkinTicks = actor.buffTime[ironSkinSlot];
+    Call(actor, "UpdateBuffs", actor.whoAmI);
+    Check(actor.buffTime[ironSkinSlot] == ironSkinTicks - 1, "virtual player's buff duration advances through native tick logic");
+    actor.inventory[3] = new Item(ItemID.Apple);
+    Order($"use {ItemID.Apple}");
+    PressItemUse();
+    Check(actor.inventory[3].IsAir && actor.HasBuff(ContentSamples.ItemsByType[ItemID.Apple].buffType), "native food consumes and applies fed state");
+    FinishItemUse();
+
+    actor.ConsumedLifeCrystals = actor.ConsumedManaCrystals = actor.ConsumedLifeFruit = 0;
+    actor.inventory[3] = new Item(ItemID.LifeFruit);
+    Check(Goal($"use {ItemID.LifeFruit}", out _) is false && actor.inventory[3].type == ItemID.LifeFruit,
+        "life fruit keeps the native life crystal prerequisite");
+    actor.inventory[3] = new Item(ItemID.LifeCrystal);
+    Order($"use {ItemID.LifeCrystal}");
+    PressItemUse();
+    Check(actor.inventory[3].IsAir && actor.ConsumedLifeCrystals == 1 && actor.statLifeMax == 120 &&
+        owner.statLife == humanLife, "native life crystal consumes once and only changes the AI's growth");
+    FinishItemUse();
+    actor.inventory[3] = new Item(ItemID.ManaCrystal);
+    Order($"use {ItemID.ManaCrystal}");
+    PressItemUse();
+    Check(actor.inventory[3].IsAir && actor.ConsumedManaCrystals == 1 && actor.statManaMax == 40 &&
+        owner.statMana == humanMana, "native mana crystal consumes once and only changes the AI's growth");
+    FinishItemUse();
+
+    actor.inventory[3] = new Item(ItemID.LesserHealingPotion) { stack = 2 };
+    actor.potionDelay = 0;
+    actor.DelBuff(actor.FindBuffIndex(BuffID.PotionSickness));
+    actor.statLife = 110; actor.statLifeMax2 = actor.statLifeMax;
+    Step(65);
+    Check(!actor.controlUseItem && actor.inventory[3].stack == 2, "automatic recovery saves potions for a meaningful deficit");
+    actor.statLife = 22;
+    actor.inventory[1].favorited = true;
+    actor.position = new Vector2(64 * 16, 87 * 16 - actor.height);
+    actor.inventory[4] = new Item(ItemID.Wood) { stack = 3 };
+    Order("在 62 86 放置木材");
+    Step(13);
+    Check(actor.controlUseItem && actor.HeldItem == actor.inventory[3] && !Has(62, 86, TileID.WoodBlock),
+        "emergency healing takes precedence over authorized construction and skips protected stock");
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.statLife == 72 && actor.inventory[3].stack == 1 && actor.inventory[1].stack == 1,
+        "automatic recovery commits exactly one native potion");
+    FinishItemUse();
+    Step(90);
+    Check(Has(62, 86, TileID.WoodBlock) && actor.inventory[4].stack == 2,
+        "construction resumes after emergency recovery");
+    actor.inventory[6] = new Item(ItemID.LesserManaPotion);
+    actor.statMana = 0;
+    Order($"use {ItemID.LesserManaPotion}");
+    Order("停止");
+    Step();
+    Check(!actor.controlUseItem && actor.inventory[6].type == ItemID.LesserManaPotion && actor.statMana == 0,
+        "stop cancels an unpressed consumable order");
+
+    for (int i = 0; i < 10; i++) actor.armor[i] = new Item();
+    var helmet = new Item(ItemID.WoodHelmet);
+    var ward = new Item(ItemID.Shackle);
+    ward.Prefix(PrefixID.Warding);
+    actor.inventory[7] = helmet;
+    actor.inventory[8] = ward;
+    void ApplyNativeEquipment()
+    {
+        Call(actor, "ResetEffects");
+        Call(actor, "UpdateEquips", actor.whoAmI);
+        Call(actor, "UpdateArmorSets", actor.whoAmI);
+        Step();
+    }
+    Check(Goal("gear equip 7 1", out _) is false, "helmet cannot occupy the chest slot");
+    Order("gear equip 7 0");
+    ApplyNativeEquipment();
+    Check(ReferenceEquals(actor.armor[0], helmet) && (int)actor.statDefense >= helmet.defense &&
+        ((string)Call(tasks, "DescribeActivity")!).Contains("已确认穿戴"),
+        "native character update verifies the equipped helmet and its defense");
+    var ironHelmet = new Item(ItemID.IronHelmet);
+    actor.inventory[7] = ironHelmet;
+    Order("gear equip 7 0");
+    ApplyNativeEquipment();
+    Check(ReferenceEquals(actor.armor[0], ironHelmet) && ReferenceEquals(actor.inventory[7], helmet),
+        "replacing armor returns the actual previous item to the source slot");
+    Order("gear equip 8 3");
+    ApplyNativeEquipment();
+    Check(ReferenceEquals(actor.armor[3], ward) && ward.prefix == PrefixID.Warding &&
+        (int)actor.statDefense >= ironHelmet.defense + ward.defense + 4,
+        "native accessory update applies the actual Warding item and its prefix bonus");
+    actor.inventory[9] = new Item(ItemID.Shackle);
+    Check(Goal("gear equip 9 4", out _) is false && Goal("gear equip 9 8", out _) is false,
+        "duplicate accessories and locked slots cannot be equipped");
+    for (int i = 0; i < 50; i++)
+        if (actor.inventory[i].IsAir) actor.inventory[i] = new Item(ItemID.Wood);
+    Check(Goal("gear remove 3", out _) is false && ReferenceEquals(actor.armor[3], ward),
+        "full ordinary inventory prevents unequipping without loss");
+    actor.inventory[49].TurnToAir();
+    Order("gear remove 3");
+    ApplyNativeEquipment();
+    Check(actor.armor[3].IsAir && ReferenceEquals(actor.inventory[49], ward) &&
+        (int)actor.statDefense < ironHelmet.defense + ward.defense + 4, "unequip preserves the exact accessory and removes the effect");
+
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    actor.inventory[0] = new Item(ItemID.WoodenSword);
+    actor.inventory[1] = new Item(ItemID.Wood) { stack = 40 };
+    Check(WorldGen.PlaceObject(65, 86, TileID.WorkBenches, mute: true), "survival fixture installs a native workbench");
+    Order($"autocraft {ItemID.WoodBreastplate} 1 equip");
+    for (int i = 0; i < 10 && Property(tasks, "CurrentGoalId") != null; i++) { Step(15); ApplyNativeEquipment(); }
+    Check(Auto().GetProperty("status").GetString() == "succeeded" &&
+        actor.armor[1].type == ItemID.WoodBreastplate && Stock(ItemID.WoodBreastplate) == 0,
+        "registered crafting equips the exact newly made armor after native refresh");
+
+    Chest aid = Terraria.Main.chest[NewBox(59, "整备箱", ItemID.LesserHealingPotion, 5)];
+    actor.position = new Vector2(57 * 16, 87 * 16 - actor.height);
+    actor.inventory[2] = new Item(ItemID.LesserHealingPotion);
+    Order("附近有哪些宝箱");
+    Check(Goal("附近有哪些宝箱", out var restockList) is true && restockList.Contains("整备箱"),
+        "restock fixture discovers the supply chest from a clear standing position");
+    DriveAuto($"restock {ItemID.LesserHealingPotion} 3", "failed");
+    Check(aid.item[0].stack == 5, "restocking cannot infer permission from a visible chest");
+    Order($"share take {aid.x} {aid.y} {ItemID.LesserHealingPotion} 2");
+    DriveAuto($"restock {ItemID.LesserHealingPotion} 3");
+    Check(aid.item[0].stack == 3 && Stock(ItemID.LesserHealingPotion) == 3,
+        "authorized restock takes only the deficit and counts owned reserves");
+    DriveAuto($"restock {ItemID.LesserHealingPotion} 3");
+    Check(aid.item[0].stack == 3 && Auto().GetProperty("completed").GetArrayLength() == 0,
+        "restocking twice to the same target spends nothing after the first order");
+    actor.position = new Vector2(65 * 16, 87 * 16 - actor.height);
+    actor.inventory[3] = new Item(ItemID.StoneBlock) { stack = 5 };
+    DriveAuto($"restock {ItemID.WoodenArrow} 30");
+    Check(Stock(ItemID.WoodenArrow) >= 30 && Auto().GetProperty("completed").GetArrayLength() == 1,
+        "one bounded restock uses the registered arrow recipe when there is no shared ammo");
+
+    actor.inventory[5] = new Item(ItemID.WoodenBow);
+    actor.inventory[6] = new Item(ItemID.FlamingArrow) { stack = 3 };
+    actor.inventory[7] = new Item(ItemID.AmethystStaff);
+    for (int i = 54; i <= 57; i++) actor.inventory[i] = new Item();
+    Order("gear ammo 6 54");
+    var combatType = asm.GetType("TerrariaPlayerAgent.Common.NativeCombat")!;
+    bool CanAttack(Item item) => (bool)combatType.GetMethod("CanAttack", all)!.Invoke(null, new object[] { actor, item })!;
+    Check(actor.ChooseAmmo(actor.inventory[5]).type == ItemID.FlamingArrow && CanAttack(actor.inventory[5]),
+        "bow resource check follows native ammo slot precedence and admits flaming arrows");
+    actor.inventory[54].favorited = true;
+    actor.statMana = 0;
+    Check(!CanAttack(actor.inventory[5]) && !CanAttack(actor.inventory[7]) && CanAttack(actor.inventory[0]),
+        "protected native ammo and empty mana leave melee as the viable fallback");
+    actor.inventory[54].favorited = false;
+    actor.statMana = actor.statManaMax2 = 40;
+    Check(CanAttack(actor.inventory[7]), "staff is eligible again after actual mana is available");
+
+    for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
+    Call(demo, "SelectItem", 5);
+    Call(demo, "Attack", 1, 1, actor.Center + new Vector2(120, 0), null);
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    var findShot = combatType.GetMethod("FindWeaponShot", all)!;
+    Check(actor.inventory[54].stack == 2 && Terraria.Main.projectile.Any(p =>
+        p.active && p.owner == actor.whoAmI && p.type == ProjectileID.FireArrow && findShot.Invoke(null, new object[] {p}) != null),
+        "native bow shot consumes the priority flaming arrow and spawns its projectile");
+    FinishItemUse();
+    Call(demo, "SelectItem", 7);
+    int manaBeforeShot = actor.statMana;
+    Call(demo, "Attack", 1, 1, actor.Center + new Vector2(120, 0), null);
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.statMana < manaBeforeShot && Terraria.Main.projectile.Any(p =>
+        p.active && p.owner == actor.whoAmI && p.type == actor.HeldItem.shoot && findShot.Invoke(null, new object[] {p}) != null),
+        "native gem staff pays its actual mana cost and spawns its projectile");
+    FinishItemUse();
+
+    actor.statMana = 0;
+    if (actor.FindBuffIndex(BuffID.ManaSickness) is int manaSickness and >= 0) actor.DelBuff(manaSickness);
+    actor.inventory[8] = new Item(ItemID.LesserManaPotion);
+    threat.active = true;
+    threat.position = new Vector2(actor.position.X + 20, actor.position.Y + 8);
+    threat.velocity = new Vector2(-3, 0);
+    Step(65);
+    Check(actor.controlUseItem && actor.HeldItem.type == ItemID.LesserManaPotion,
+        "threatened staff user recovers mana before attempting another attack");
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.statMana > 0 && actor.inventory[8].IsAir && actor.HasBuff(BuffID.ManaSickness),
+        "automatic mana recovery uses the normal potion and sickness");
+    threat.active = false;
+    FinishItemUse();
+
+    var characterSave = new Terraria.ModLoader.IO.TagCompound();
+    Call(profile, "SaveWorldData", characterSave);
+    using var characterBytes = new MemoryStream();
+    Terraria.ModLoader.IO.TagIO.ToStream(characterSave, characterBytes, false);
+    characterBytes.Position = 0;
+    var characterCopy = new Player();
+    Call(profile, "Restore", characterCopy, Terraria.ModLoader.IO.TagIO.FromStream(characterBytes, false).GetCompound("profile"));
+    Check(characterCopy.ConsumedLifeCrystals == 1 && characterCopy.ConsumedManaCrystals == 1 &&
+        characterCopy.statLifeMax == 120 && characterCopy.statManaMax == 40 &&
+        characterCopy.armor[1].type == ItemID.WoodBreastplate && characterCopy.inventory[54].type == ItemID.FlamingArrow &&
+        characterCopy.potionDelay == actor.potionDelay && characterCopy.HasBuff(BuffID.ManaSickness) &&
+        owner.ConsumedLifeCrystals == 0 && owner.ConsumedManaCrystals == 0,
+        "native growth, armor and ammunition survive the existing isolated tag checkpoint");
+
+    actor.inventory[8] = new Item(ItemID.LifeCrystal);
+    Order($"use {ItemID.LifeCrystal}");
+    Field(probe, "controllerToken", "fixture replacement");
+    Step();
+    Check(!actor.controlUseItem && actor.ConsumedLifeCrystals == 1 && actor.inventory[8].type == ItemID.LifeCrystal,
+        "changing controllers invalidates a queued permanent growth use");
+    Field(probe, "controllerToken", "fixture");
+    actor.dead = true;
+    actor.respawnTimer = 27;
+    var deathSave = new Terraria.ModLoader.IO.TagCompound();
+    Call(profile, "SaveWorldData", deathSave);
+    Call(profile, "Restore", characterCopy, deathSave.GetCompound("profile"));
+    Check(characterCopy.dead && characterCopy.respawnTimer == 27 && characterCopy.ConsumedLifeCrystals == 1 &&
+        characterCopy.ConsumedManaCrystals == 1 && characterCopy.armor[1].type == ItemID.WoodBreastplate,
+        "death checkpoint keeps grown stats and equipped items for the restored player");
 }
 
 static void Check(bool passed, string label)

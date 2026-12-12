@@ -49,6 +49,8 @@ public sealed partial class MultiplayerTasks : ModSystem
     private MultiplayerPickup? pickup;
     private object? lastPickup;
     private object? lastWoodCollection;
+    private ulong? workPausedAt;
+    private ulong safeAfter;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     internal static bool Enabled => Program.LaunchParameters.ContainsKey("-tpatest") ||
@@ -98,10 +100,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             targetLost = true;
             Demo.Stop();
         }
+        bool usingSurvival = UpdateSurvival();
         if (woodCollection is { Expired: false } collection &&
             (!collection.Complete || (craftAndEquip != null || autonomous != null) && collection.Paused))
         {
-            bool danger = MultiplayerCompanion.InDanger(collection.Actor);
+            bool danger = usingSurvival || MultiplayerCompanion.InDanger(collection.Actor) || NativeSurvival.EnvironmentalDanger(collection.Actor);
             if (collection.Paused)
             {
                 if (collection.ReadyToResume(Demo, danger) && collection.Resume() is { } failure)
@@ -117,26 +120,48 @@ public sealed partial class MultiplayerTasks : ModSystem
             EndPickup("近敌逼近，已中断工作，请在安全后重新下令");
         if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
             EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
-        if (autonomous is { } craftTask && woodCollection == null && MultiplayerCompanion.InDanger(craftTask.Actor))
-        {
-            if (Main.GameUpdateCount >= safeAfter) craftTask.Pause(Demo);
-            safeAfter = Main.GameUpdateCount + 90;
-        }
+        UpdateWorkSafety(usingSurvival);
+        if (usingSurvival) return;
         bool harvestPaused = woodCollection is { Paused: true };
-        bool craftPaused = autonomous != null && safeAfter > Main.GameUpdateCount;
-        bool foreground = activeGoal != null && !harvestPaused && !craftPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
+        bool workPaused = workPausedAt.HasValue;
+        bool foreground = activeGoal != null && !harvestPaused && !workPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
         if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !foreground && (!HoldFire || protectedNpc.HasValue),
-            urgentOnly: harvestPaused || craftPaused))
+            urgentOnly: harvestPaused || workPaused))
             companion.Update(Demo, Probe);
+    }
+
+    private void UpdateWorkSafety(bool usingSurvival)
+    {
+        Player? worker = chestOrder?.Actor ?? construction?.Actor ?? (woodCollection == null ? autonomous?.Actor : null);
+        if (worker == null) return;
+        ulong now = Main.GameUpdateCount;
+        if (usingSurvival || MultiplayerCompanion.InDanger(worker) || NativeSurvival.EnvironmentalDanger(worker))
+        {
+            if (!workPausedAt.HasValue)
+            {
+                workPausedAt = now;
+                chestOrder?.ResetRoute();
+                construction?.ResetRoute();
+                autonomous?.Pause();
+                if (!usingSurvival) Demo.Stop();
+            }
+            safeAfter = now + 90;
+            return;
+        }
+        if (workPausedAt is not ulong pausedAt || now < safeAfter ||
+            Demo.AttackInputActive || Demo.MovementInputActive || worker.itemAnimation > 0 || worker.itemTime > 0) return;
+        autonomous?.Resume(now - pausedAt);
+        workPausedAt = null;
     }
 
     internal void Advance()
     {
         if (autonomous is { Expired: true }) EndAutonomous("failed", "达到自主制作总时限");
+        if (survivalUse != null) return;
         AdvanceAutonomous();
         AdvanceConstruction();
-        if (chestOrder is { } chest && activeGoal is { } chestGoal)
+        if (chestOrder is { } chest && activeGoal is { } chestGoal && (!workPausedAt.HasValue || chest.Expired))
         {
             (bool Success, string Reason)? result;
             try
@@ -196,7 +221,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when pickup != null => pickup.Progress,
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
                 _ when craftAndEquip != null => craftAndEquip.Activity,
-                _ when autonomous != null => safeAfter > Main.GameUpdateCount ? "自主制作暂停避险" : autonomous.Activity,
+                _ when autonomous != null => autonomous.Activity,
                 _ when chestOrder != null => chestOrder.Activity,
                 _ when construction != null => construction.Activity,
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
@@ -206,6 +231,8 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ => companion.Status
             };
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
+            if (workPausedAt.HasValue) activity += " · 暂停避险";
+            if (survivalUse != null) activity += " · 使用消耗品";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
             if (pendingModel != null) activity += " · 新委托待接管";
@@ -236,6 +263,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (QueueSurvival(text, normalized, sender, actor, out string survivalReply) is bool acceptedSurvival)
+        {
+            message = survivalReply;
+            return acceptedSurvival;
+        }
         if (QueueAutonomous(text, normalized, sender, actor, out string autonomousReply) is bool acceptedAutonomous)
         {
             message = autonomousReply;
@@ -320,6 +352,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (recipeRequest == null)
             {
                 message = recipeError;
+                return false;
+            }
+            if (recipeRequest.Action == CraftingRequest.Craft && (text.Contains('?') || text.Contains('？')))
+            {
+                message = "[TPA] 请用明确指令下达制作目标。";
                 return false;
             }
             if (delegateToModel)
@@ -475,6 +512,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         CombatTarget? target = null;
         int? weapon = null;
+        bool flexibleWeapon = false;
         bool wantsDummy = text.Contains("傀儡") || text.Contains("假人");
         bool wantsSlime = text.Contains("史莱姆");
         bool repeat = normalized is "再次攻击" or "再攻击一次" or "再打一次" or "再射一次" or "继续攻击" or "继续打" or "攻击";
@@ -497,26 +535,6 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (wantsDummy && wantsSlime)
             {
                 message = "每个战斗目标只能指定一个傀儡或一只蓝史莱姆。";
-                return false;
-            }
-            int equipped = NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ? actor.HeldItem.type :
-                actor.inventory.Take(50).FirstOrDefault(item => NativeCombat.IsSupportedServerWeapon(item) &&
-                    (!NativeCombat.IsWoodenBow(item) || NativeCombat.HasWoodenArrow(actor, item)))?.type ?? ItemID.None;
-            weapon = MultiplayerAttackPolicy.ResolveGoalWeapon(text, equipped);
-            if (weapon == 0)
-            {
-                message = "请指定铜短剑、木剑、铁阔剑或木弓，或持有其中一件后再下令。";
-                return false;
-            }
-            if (!actor.inventory.Take(50).Any(item => item.type == weapon && NativeCombat.IsSupportedServerWeapon(item)))
-            {
-                message = $"AI 背包里没有可用的{WeaponName(weapon.Value)}。";
-                return false;
-            }
-            if (weapon == ItemID.WoodenBow && !actor.inventory.Take(50)
-                .Any(item => NativeCombat.IsWoodenBow(item) && NativeCombat.HasWoodenArrow(actor, item)))
-            {
-                message = "木弓任务需要 AI 背包中有原生优先选中的木箭。";
                 return false;
             }
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
@@ -547,6 +565,28 @@ public sealed partial class MultiplayerTasks : ModSystem
                 message = $"[TPA] {FireRestriction}，请先说「允许攻击」。";
                 return false;
             }
+            int specified = MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.None);
+            if (specified == 0)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(normalized,
+                    @"^(?:使用|用)\s*(?<item>[^，,。；;]+?)\s*攻击");
+                if (match.Success && CraftingRequest.ResolveItem(match.Groups["item"].Value.Trim()) is [int type])
+                    specified = type;
+                else if (MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.WoodenSword) == 0)
+                {
+                    message = "请指定一件受支持武器，例如「用 #物品ID 攻击蓝史莱姆一次」。";
+                    return false;
+                }
+            }
+            flexibleWeapon = specified == 0;
+            int slot = flexibleWeapon ? SurvivalEquipment.WeaponSlot(actor, npc) : Array.FindIndex(actor.inventory, 0, 50,
+                item => item.type == specified && NativeCombat.CanAttack(actor, item));
+            if (slot < 0)
+            {
+                message = "[TPA] 没有满足弹药、魔力或使用条件的可用武器。";
+                return false;
+            }
+            weapon = actor.inventory[slot].type;
             target = new CombatTarget(npc.whoAmI, npc, npc.type, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, npc.ai[0], npc.ai[1]);
         }
         bool local = pickupRequested || woodAmount.HasValue || mining != null || target != null;
@@ -575,7 +615,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             activeGoal = goal;
             goalTarget = target;
             lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
-            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat);
+            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon);
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
             return true;
         }
@@ -678,7 +718,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         ItemID.CopperShortsword => "铜短剑",
         ItemID.WoodenSword => "木剑",
         ItemID.WoodenBow => "木弓",
-        _ => "铁阔剑"
+        ItemID.IronBroadsword => "铁阔剑",
+        _ => Lang.GetItemNameValue(type)
     };
 
     private bool IsBoundTarget(NPC npc) => !targetLost && goalTarget is { } target &&
@@ -789,6 +830,9 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void CancelGoal(string reason = "目标已替换或取消")
     {
+        survivalUse?.RestoreSelection();
+        survivalUse = null;
+        equipmentCheck = null;
         companion.Clear();
         ClearPending();
         if (autonomous != null) EndAutonomous("cancelled", reason);
@@ -804,6 +848,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
+        workPausedAt = null;
         committedCraft = null;
         craftAndEquip = null;
         localCombat = null;
@@ -831,6 +876,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         ClearChestState();
         ClearGrants();
         lastAutonomous = null;
+        lastSurvivalUse = null;
+        nextSurvivalCheck = 0;
     }
 
     internal bool ReportGoal(string id, string status, string detail, bool ack)
@@ -1234,6 +1281,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         attackHit = pending == null ? goalHit : null,
         attackTarget = ObserveTarget(npc),
         activity = Activity,
+        survivalUse = lastSurvivalUse,
+        survival = SurvivalState(Demo.Actor),
         companionStatus = CompanionStatus,
         companionMovement = CompanionMovement,
         companionDefense = CompanionDefense,

@@ -19,7 +19,6 @@ public sealed partial class MultiplayerTasks
     private (string World, int Generation, string? Owner) shareScope;
     private AutonomousCraft? autonomous;
     private object? lastAutonomous;
-    private ulong safeAfter;
 
     private void CheckShareScope()
     {
@@ -40,8 +39,9 @@ public sealed partial class MultiplayerTasks
         message = "[TPA] 需要存活的控制者和 AI。";
         bool sharing = normalized is "撤销共享授权" or "共享授权" || normalized.StartsWith("授权从") || normalized.StartsWith("share ");
         bool craft = normalized.StartsWith("自主制作") || normalized.StartsWith("autocraft ");
+        bool replenish = normalized.StartsWith("补给 ", StringComparison.Ordinal) || normalized.StartsWith("restock ", StringComparison.Ordinal);
         bool recognition = normalized is "已知设施" or "设施记忆" || normalized.StartsWith("记忆库存 ");
-        if (!sharing && !craft && !recognition) return null;
+        if (!sharing && !craft && !recognition && !replenish) return null;
         if (!CanOrderChest(sender, actor)) return false;
         CheckShareScope();
         if (recognition)
@@ -71,7 +71,21 @@ public sealed partial class MultiplayerTasks
         int type, count, x, y;
         bool equip;
         Point? bench = null;
-        if (normalized.StartsWith("autocraft ", StringComparison.Ordinal))
+        if (replenish)
+        {
+            message = "[TPA] 可说「补给 木箭 30」或「补给 次级治疗药水 3」，数量是希望达到的库存。";
+            int split = normalized.LastIndexOf(' ');
+            int start = normalized.IndexOf(' ') + 1;
+            if (split <= start || !int.TryParse(normalized[(split + 1)..], out count) ||
+                CraftingRequest.ResolveItem(normalized[start..split].Trim()) is not [int supplyType]) return false;
+            var supply = new Item(supplyType);
+            if (supply.ModItem != null || NativeSurvival.Growth(supplyType) ||
+                supply.ammo != AmmoID.Arrow && (!supply.consumable || supply.healLife <= 0 && supply.healMana <= 0))
+                return false;
+            type = supplyType;
+            equip = false;
+        }
+        else if (normalized.StartsWith("autocraft ", StringComparison.Ordinal))
         {
             string[] args = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (args.Length < 3 || !int.TryParse(args[1], out type) || !int.TryParse(args[2], out count)) return false;
@@ -102,13 +116,13 @@ public sealed partial class MultiplayerTasks
         }
         if (type <= 0 || type >= Terraria.ModLoader.ItemLoader.ItemCount || count is < 1 or > CraftingRequest.MaxQuantity)
             return false;
-        if (equip && (count != 1 || !ContentSamples.ItemsByType.TryGetValue(type, out Item? sample) || sample.maxStack != 1 ||
-            sample.damage <= 0 && sample.pick <= 0 && sample.axe <= 0 && sample.hammer <= 0))
+        if (equip && (count != 1 || !ContentSamples.ItemsByType.TryGetValue(type, out Item? sample) ||
+            !SurvivalEquipment.Equippable(sample)))
         {
-            message = "[TPA] 换装支持制作并选中一件可手持的武器或工具。";
+            message = "[TPA] 换装支持一件武器、工具、功能护甲或饰品。";
             return false;
         }
-        if (bench is Point p && (!WorldGen.InWorld(p.X, p.Y, 4) || !FacilityMemory.Near(actor, p)))
+        if (bench is Point p && (!WorldGen.InWorld(p.X, p.Y, 4) || !FacilityMemory.Near(actor.Center, p)))
         {
             message = "[TPA] 授权的工作台格超出附近施工范围。";
             return false;
@@ -121,11 +135,10 @@ public sealed partial class MultiplayerTasks
         var goal = CreateGoal(text, "");
         StopGoal();
         activeGoal = goal;
-        autonomous = new(goal.id, actor, type, count, equip, bench);
+        autonomous = new(goal.id, actor, type, count, equip, bench, replenish);
         lastAutonomous = null;
         lastHarvest = null;
-        safeAfter = 0;
-        message = $"[TPA {goal.id[..6]}] 已接自主制作指令。{autonomous.Activity}。";
+        message = $"[TPA {goal.id[..6]}] 已接单。{autonomous.Activity}。";
         return true;
     }
 
@@ -140,6 +153,12 @@ public sealed partial class MultiplayerTasks
             message = "[TPA] 已撤销本会话所有共享授权。";
             return true;
         }
+        shared.RemoveAll(grant =>
+        {
+            if (WorldChest.Read(grant.Target.Tile) == grant.Target) return false;
+            grant.Revoke();
+            return true;
+        });
         if (command is "共享授权" or "share list")
         {
             message = shared.Count == 0 ? "[TPA] 当前无共享授权。" : "[TPA] " +
@@ -185,7 +204,7 @@ public sealed partial class MultiplayerTasks
             if (amount <= 0) return false;
         }
         if (target == null || WorldChest.Read(target.Tile) != target || amount > 999999) return false;
-        var previous = shared.FirstOrDefault(g => g.Target.Tile == target.Tile && g.Type == item);
+        var previous = shared.FirstOrDefault(g => g.Target == target && g.Type == item);
         // Identical grant retries do not refill an allowance. Explicit revocation starts a new grant.
         if (previous != null)
         {
@@ -205,7 +224,7 @@ public sealed partial class MultiplayerTasks
         try
         {
             if (task.Expired) { EndAutonomous("failed", "达到自主制作总时限"); return; }
-            if (safeAfter > Main.GameUpdateCount || Demo.AttackInputActive) return;
+            if (workPausedAt.HasValue || Demo.AttackInputActive) return;
             if (task.Advance(Demo, () => autonomous == task && Matches(goal) && CanControlWorker(task.Actor) &&
                 Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, shared.ToArray(),
                 n => BeginCollection(Guid.NewGuid().ToString("N"), task.Actor, n)) is { } terminal)

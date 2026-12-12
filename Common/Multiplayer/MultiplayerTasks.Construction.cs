@@ -39,6 +39,7 @@ public sealed partial class MultiplayerTasks
     private void AdvanceConstruction()
     {
         if (construction is not { } task || activeGoal is not { } goal) return;
+        if (workPausedAt.HasValue && !task.Expired) return;
         bool Authorized() => construction == task && Matches(goal) && CanControlWorker(task.Actor) &&
             Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead;
         WorldConstruction.Edit? result;

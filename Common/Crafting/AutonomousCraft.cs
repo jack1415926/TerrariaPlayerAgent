@@ -7,11 +7,12 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy)
+internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false)
 {
     private readonly ulong deadline = Main.GameUpdateCount + 12600;
+    private readonly Vector2 origin = actor.Center;
     private readonly List<object> committed = new();
-    private readonly HashSet<(Point, int)> avoided = new();
+    private readonly Dictionary<(Point Tile, int Type), string> failedVisits = new();
     private readonly HashSet<Point> surveyed = new();
     private readonly HashSet<Point> blockedStations = new();
     private readonly TerrainRoute route = new();
@@ -26,11 +27,12 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private Item? output;
     private int outputPrefix, outputSlot;
     private RegisteredRecipes.CraftResult? final;
+    private EquipmentCheck? worn;
 
     internal Player Actor => actor;
     internal bool Expired => Main.GameUpdateCount >= deadline;
     internal bool HasProgress => committed.Count != 0;
-    internal string Activity => $"自主制作 {Lang.GetItemNameValue(type)}×{count} · " +
+    internal string Activity => $"{(replenish ? "整备补给" : "自主制作")} {Lang.GetItemNameValue(type)}×{count} · " +
         (gathering ? "采集木材" : refresh ? "复查共享箱" : step?.Action.ToString() ?? "规划");
 
     internal void RecordHarvest(WoodCollection.Result result)
@@ -41,10 +43,26 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         step = null;
     }
 
-    internal void Pause(DemoPlayerSystem demo)
+    internal void Pause()
     {
         route.Clear();
-        demo.Stop();
+        approaches = null;
+        approach = 0;
+        approachDeadline = 0;
+        chest?.ResetRoute();
+        placement?.ResetRoute();
+        equipped = false;
+    }
+
+    internal void Resume(ulong pausedTicks)
+    {
+        chest?.ExtendDeadline(pausedTicks);
+        placement?.ExtendDeadline(pausedTicks);
+    }
+
+    internal void ObserveEquipment(Player player)
+    {
+        if (worn is { Reply: null } check && ReferenceEquals(player, actor)) check.Observe();
     }
 
     internal (string Status, string Reason)? Advance(DemoPlayerSystem demo, Func<bool> owns, SharedChest[] grants,
@@ -55,13 +73,25 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         if (final != null)
         {
             if (!equip) return ("succeeded", final.message);
+            if (actor.itemAnimation > 0 || actor.itemTime > 0) return null;
+            if (worn is { } check)
+                return check.Reply == null ? null : (check.Confirmed ? "succeeded" : "partial", check.Reply);
             if (equipped)
                 return actor.selectedItem == outputSlot && ReferenceEquals(actor.HeldItem, output) &&
                     actor.HeldItem.type == type && actor.HeldItem.stack == 1 && actor.HeldItem.prefix == outputPrefix
                     ? ("succeeded", $"已制作并装备 {actor.HeldItem.AffixName()}") : ("partial", "成品已制作，未确认实际装备");
             outputSlot = Array.IndexOf(actor.inventory, output, 0, WorldChest.InventorySlots);
-            if (outputSlot < 0 || output!.type != type || output.stack != 1 || output.prefix != outputPrefix ||
-                !demo.SelectItem(outputSlot)) return ("partial", "成品已制作，未找到原成品实例");
+            if (outputSlot < 0 || output!.type != type || output.stack != 1 || output.prefix != outputPrefix)
+                return ("partial", "成品已制作，未找到原成品实例");
+            if (SurvivalEquipment.Wearable(output))
+            {
+                int target = SurvivalEquipment.Destination(actor, output);
+                if (target < 0 || !SurvivalEquipment.TryWear(actor, outputSlot, target, output))
+                    return ("partial", "成品已制作，缺少可用装备槽");
+                worn = new(actor, target, output);
+                return null;
+            }
+            if (!demo.SelectItem(outputSlot)) return ("partial", "成品已制作，未能选中新成品");
             equipped = true;
             return null;
         }
@@ -77,10 +107,8 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 access.Spend(step!.Count);
                 committed.Add(new { action = "take", item = step.Type, count = step.Count, x = step.Target.X, y = step.Target.Y });
             }
-            else if (!refresh && (result.Value.Reason.Contains("容量") ||
-                !result.Value.Reason.Contains("数量不足")))
-                avoided.Add((access.Target.Tile, access.Type));
-            if (refresh && !result.Value.Success) avoided.Add((access.Target.Tile, access.Type));
+            else if (!result.Value.Success && (refresh || !result.Value.Reason.Contains("数量不足")))
+                failedVisits[(access.Target.Tile, access.Type)] = result.Value.Reason;
             surveyed.Add(access.Target.Tile);
             chest = null;
             grant = null;
@@ -103,21 +131,28 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         var memory = FacilityMemory.Current;
         if (step == null)
         {
+            int reserve = replenish && new Item(type).ammo > 0 ? actor.inventory.Skip(54).Take(4)
+                .Where(item => item.type == type && WorldChest.Available(item)).Sum(item => item.stack) : 0;
+            if (replenish)
+            {
+                int total = reserve + actor.inventory.Take(50).Where(item =>
+                    item.type == type && WorldChest.Available(item)).Sum(item => item.stack);
+                if (total >= count) return ("succeeded", $"已有 {total} 个可用 {Lang.GetItemNameValue(type)}，达到整备目标 {count}");
+            }
             if (++decisions > 48) return ("failed", "达到执行重规划上限");
             memory.Survey(actor);
             bool adjacency = RegisteredRecipes.RefreshStations(actor);
-            bool HasStation(int station) => Adjacent(station, adjacency) ||
-                memory.Known.Any(e => e.Type == station && FacilityMemory.Near(actor, e.Tile) && !blockedStations.Contains(e.Tile));
-            var nearbyGrants = grants.Where(g => g.Active && g.Remaining > 0 && FacilityMemory.Near(actor, g.Target.Tile) &&
-                !avoided.Contains((g.Target.Tile, g.Type))).OrderBy(g => Vector2.DistanceSquared(actor.Center, g.Target.Tile.ToWorldCoordinates())).ToArray();
+            bool HasStation(int station) => Adjacent(station, adjacency) || Stations(station).Any();
+            var nearbyGrants = grants.Where(g => g.Active && g.Remaining > 0 && WithinFacilityRange(g.Target.Tile) &&
+                !failedVisits.ContainsKey((g.Target.Tile, g.Type))).OrderBy(g => Vector2.DistanceSquared(actor.Center, g.Target.Tile.ToWorldCoordinates())).ToArray();
             var known = memory.Known.ToDictionary(e => e.Tile);
             var offers = nearbyGrants.Select(g => new CraftPlan.Offer(g.Target.Tile, g.Type, Math.Min(g.Remaining,
                 known.GetValueOrDefault(g.Target.Tile)?.Stock?.Where(s => s.Type == g.Type && !s.Protected).Sum(s => s.Count) ?? 0)))
                 .Where(o => o.Count > 0).ToArray();
             Point? bench = !deployed && deploy is Point candidate && WorldConstruction.CanPlanBench(actor, candidate)
                 ? candidate : null;
-            var plan = CraftPlan.Build(actor, type, count, offers, HasStation,
-                !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed);
+            var plan = CraftPlan.Build(actor, type, count - reserve, offers, HasStation,
+                !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish);
             var uncheckedBox = nearbyGrants.FirstOrDefault(g => !surveyed.Contains(g.Target.Tile) &&
                 (plan == null || plan.Any(s => s.Action == CraftPlan.Kind.Wood) ? needed.Contains(g.Type) :
                     plan.Any(s => s.Action == CraftPlan.Kind.Take && s.Type == g.Type && s.Target == g.Target.Tile)));
@@ -128,8 +163,15 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 chest = new ChestOrder(actor, grant.Target, "view", grant.Type, 0, 0);
                 return null;
             }
-            if (plan == null) return ("failed", deploy != null && !deployed && bench == null &&
-                gap.Contains("工作台") ? $"{gap}，授权格目前无法安放工作台" : gap);
+            if (plan == null)
+            {
+                if (deploy != null && !deployed && bench == null && gap.Contains("工作台"))
+                    gap += "，授权格目前无法安放工作台";
+                var visit = failedVisits.FirstOrDefault(entry => needed.Contains(entry.Key.Type));
+                if (visit.Value != null)
+                    gap += $"。共享箱 ({visit.Key.Tile.X}, {visit.Key.Tile.Y}) 未完成交互，{visit.Value}";
+                return ("failed", gap);
+            }
             step = plan[0];
             switch (step.Action)
             {
@@ -185,8 +227,11 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private bool Adjacent(int station, bool checkedStations) =>
         checkedStations && station >= 0 && station < actor.adjTile.Length && actor.adjTile[station];
 
+    private bool WithinFacilityRange(Point tile) =>
+        FacilityMemory.Near(origin, tile) || FacilityMemory.Near(actor.Center, tile);
+
     private IEnumerable<FacilityMemory.Entry> Stations(int station) =>
-        FacilityMemory.Current.Known.Where(e => e.Type == station && FacilityMemory.Near(actor, e.Tile) &&
+        FacilityMemory.Current.Known.Where(e => e.Type == station && WithinFacilityRange(e.Tile) &&
             !blockedStations.Contains(e.Tile));
 
     private bool Approach(DemoPlayerSystem demo, int station)
@@ -199,7 +244,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         {
             var entry = approaches[approach];
             if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 300;
-            if (WorldConstruction.Visible(actor, actor.position, entry.Tile) && FacilityMemory.Near(actor, entry.Tile))
+            if (FacilityMemory.Near(actor.Center, entry.Tile) && WorldConstruction.Visible(actor, actor.position, entry.Tile))
             {
                 Tile tile = Main.tile[entry.Tile.X, entry.Tile.Y];
                 if (!tile.HasTile || tile.IsActuated || tile.TileType != station)
@@ -230,5 +275,5 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     }
 
     internal object Snapshot(string status = "running", string reason = "") =>
-        new { id, type, count, equip, status, reason, activity = Activity, completed = committed.ToArray(), final };
+        new { id, type, count, equip, replenish, status, reason, activity = Activity, completed = committed.ToArray(), final };
 }
