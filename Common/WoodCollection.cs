@@ -18,6 +18,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     }
 
     internal const int MaxTicks = 7200;
+    private const int ClearTicks = 90;
     private enum Phase { Search, Approach, Chop, Pickup }
     private const int SearchRadius = 24; // tiles from the current actor
     private const int TaskRadius = SearchRadius * 2;
@@ -33,16 +34,19 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private Phase phase;
     private Point tree;
     private ulong pickupDeadline;
+    private ulong? pausedAt, clearSince;
     private string status = "running", reason = "", lastFailure = "";
     private int acquired, acquiredBeforeSwing;
 
     internal Player Actor => actor;
     internal Point Origin { get; } = miningArea?.Center ?? actor.Bottom.ToTileCoordinates();
     internal bool Delegated { get; init; }
+    internal bool Paused => pausedAt.HasValue;
+    internal bool Expired => Main.GameUpdateCount >= deadline;
     internal int Remaining => Math.Max(1, requested - acquired);
     internal Result Outcome => new(id, ItemType, requested, acquired, status, reason, deadline);
     private int Depth => miningArea == null ? 0 : Math.Max(0, (int)((actor.Bottom.Y + 2) / 16) - miningArea.Center.Y);
-    internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
+    internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? !Paused && acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
     internal string Progress => miningArea is { DepthTarget: > 0 } dig ? $"{acquired} 个{dig.Name}，已下挖 {Depth}/{dig.DepthTarget} 层" :
         $"{acquired}/{requested} {miningArea?.Name ?? "木材"}";
     internal string CompletionReason => miningArea is { DepthTarget: > 0 } ? "已达到指定挖掘深度" : "已达到实际拾取数量";
@@ -60,12 +64,63 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     private bool ValidTarget(int x, int y) => miningArea?.Allows(x, y) ?? NativeMining.IsForestTree(x, y);
 
+    internal void Pause(DemoPlayerSystem demo, NativeMining mining)
+    {
+        // Recheck unfinished work from the current position. Keep completed swings and their tracked drops.
+        if (phase == Phase.Approach || phase == Phase.Chop && mining.Ticks > 0 &&
+            drops.Count == 0 && acquired == acquiredBeforeSwing)
+        {
+            visited.Remove(tree);
+            phase = Phase.Search;
+        }
+        route.Clear();
+        demo.Stop();
+        pausedAt = Main.GameUpdateCount;
+        clearSince = null;
+        status = "paused";
+        reason = "近敌逼近，暂缓采集";
+        Record(new { kind = "paused", tick = Main.GameUpdateCount, acquired });
+    }
+
+    internal bool ReadyToResume(DemoPlayerSystem demo, bool danger)
+    {
+        if (danger)
+        {
+            clearSince = null;
+            return false;
+        }
+        clearSince ??= Main.GameUpdateCount;
+        return Main.GameUpdateCount - clearSince.Value >= ClearTicks &&
+            !demo.AttackInputActive && !demo.MovementInputActive && actor.itemAnimation == 0 && actor.itemTime == 0;
+    }
+
+    internal string? Resume()
+    {
+        if (WorkFailure() is { } failure) return failure;
+        if ((miningArea == null ? AxeSlot(actor) : PickaxeSlot(actor)) < 0)
+            return miningArea == null ? "背包没有可用斧头" : "背包没有可用镐";
+
+        // Keep the remaining pickup time, subject to the original overall task deadline.
+        if (phase == Phase.Pickup) pickupDeadline += Main.GameUpdateCount - pausedAt!.Value;
+        pausedAt = clearSince = null;
+        status = "running";
+        reason = "";
+        Record(new { kind = "resumed", tick = Main.GameUpdateCount, acquired });
+        return null;
+    }
+
+    private string? WorkFailure()
+    {
+        if (actor.noBuilding) return "当前位置禁止使用采集工具";
+        if (!actor.ItemSpace(sample).CanTakeItemToPersonalInventory) return "背包没有目标资源的容量";
+        return null;
+    }
+
     internal string? Advance(DemoPlayerSystem demo, NativeMining mining)
     {
-        if (Main.GameUpdateCount >= deadline) return "任务超时";
-        if (actor.noBuilding) return "当前位置禁止使用采集工具";
-        if (Complete) return null;
-        if (!actor.ItemSpace(sample).CanTakeItemToPersonalInventory) return "背包没有目标资源的容量";
+        if (Expired) return Paused ? "避险期间已达到任务时限" : "任务超时";
+        if (Paused || Complete) return null;
+        if (WorkFailure() is { } failure) return failure;
         if (phase == Phase.Pickup)
         {
             GatherDrops(demo);

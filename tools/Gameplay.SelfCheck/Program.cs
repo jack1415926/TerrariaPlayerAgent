@@ -127,8 +127,10 @@ static void Run()
         if (Goal(command, out var message) is not true)
             throw new Exception(command + " was refused: " + message);
     }
-    void Step()
+    var gameTick = typeof(Terraria.Main).GetField("_gameUpdateCount", all)!;
+    void Step(uint ticks = 1)
     {
+        gameTick.SetValue(null, Terraria.Main.GameUpdateCount + ticks);
         Call(tasks, "UpdateOwnershipAndCompanion");
         Call(tasks, "Advance");
         Call(demo, "PreUpdatePlayers");
@@ -206,14 +208,19 @@ static void Run()
     Order("停止");
     Order("继续采集");
     Check(Activity().Contains("木材"), "resume cannot select an older mining order");
+    var harvestId = Property(tasks, "CurrentGoalId");
     actor.statLife = 5;
     Step();
-    Check(Property(tasks, "CurrentGoalId") == null && actor.controlUseItem &&
+    Check(harvestId != null && Equals(Property(tasks, "CurrentGoalId"), harvestId) &&
+        Activity().Contains("暂停") && actor.controlUseItem &&
         actor.HeldItem.type == ItemID.WoodenSword && (int)Property(mining, "Ticks")! == 0,
-        "imminent threat interrupts work before another tool press");
-    threat.active = false;
+        "imminent threat pauses the same harvest before another tool press");
+    Order("停止");
     Step();
-    Check(!actor.controlUseItem && Property(tasks, "CurrentGoalId") == null, "interrupted job stays closed");
+    Check(actor.controlUseItem && Property(tasks, "CurrentGoalId") == null, "stop cancels paused work and still allows defense");
+    threat.active = false;
+    Step(100);
+    Check(!actor.controlUseItem && Property(tasks, "CurrentGoalId") == null, "cancelled harvest stays closed after danger clears");
     actor.position.X += 96;
     Check(Goal("继续采集", out _) is false, "resume cannot silently relocate a harvest");
     actor.position.X -= 96;
@@ -227,6 +234,21 @@ static void Run()
     Step();
     Check((int)Property(mining, "Ticks")! > 0 && actor.HeldItem.type == ItemID.CopperAxe,
         "work proceeds without an imminent threat");
+    var harvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    var start = JsonSerializer.SerializeToElement(Property(harvest, "Outcome"));
+    var trunk = (Point)harvest.GetType().GetField("tree", all)!.GetValue(harvest)!;
+    const int dropIndex = 3;
+    var drop = new Item(ItemID.Wood) { stack = 4, active = true };
+    Terraria.Main.item[dropIndex] = drop;
+    Call(tasks, "ObserveWoodDrop", drop, trunk);
+    for (int y = 36; y <= 40; y++)
+    {
+        Tile harvested = Terraria.Main.tile[30, y];
+        harvested.HasTile = false;
+        Tile next = Terraria.Main.tile[31, y];
+        next.HasTile = true;
+        next.TileType = TileID.Trees;
+    }
     actor.itemAnimation = actor.itemTime = 2;
     threat.active = true;
     Step();
@@ -235,11 +257,71 @@ static void Run()
     actor.itemAnimation = actor.itemTime = 0;
     Step();
     Check(actor.controlUseItem && actor.HeldItem.type == ItemID.WoodenSword, "defense follows cooldown");
+    Check(ReferenceEquals(Call(tasks, "TrackWoodPickup", actor, drop, drop.stack), harvest),
+        "the paused harvest still tracks its own drop");
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, drop);
+    Terraria.Main.item[dropIndex] = new Item();
     threat.active = false;
-    Order("停止");
+    Step();
+    Step(60);
+    threat.active = true;
+    Step();
+    threat.active = false;
+    Step();
+    Step(89);
+    Check(Activity().Contains("暂停") && (int)Property(mining, "Ticks")! == 0, "returning threat resets the safety window");
+    Step();
+    Step();
+    Step();
+    var resumed = JsonSerializer.SerializeToElement(Property(harvest, "Outcome"));
+    Check(resumed.GetProperty("status").GetString() == "running" &&
+        resumed.GetProperty("id").GetString() == start.GetProperty("id").GetString() &&
+        resumed.GetProperty("deadlineTick").GetUInt64() == start.GetProperty("deadlineTick").GetUInt64() &&
+        resumed.GetProperty("acquired").GetInt32() == 4 && actor.inventory[1].stack == 21 &&
+        (int)Property(mining, "Ticks")! > 0,
+        "same job resumes on remaining resources with exactly the native pickup and original deadline");
+    actor.inventory[1].stack = 17;
+
+    threat.active = true;
+    Step();
+    Order("跟随我");
+    threat.active = false;
+    Step(100);
+    Check(Activity().Contains("跟随") && (int)Property(mining, "Ticks")! == 0, "a replacement order retires paused work");
+
+    Order("收集10个木材");
+    threat.active = true;
+    Step();
+    threat.active = false;
+    actor.inventory[3] = new Item();
+    Step();
+    Step(90);
+    Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("没有可用斧头"),
+        "missing tool prevents resuming");
+    actor.inventory[3] = new Item(ItemID.CopperAxe);
+
+    Order("收集10个木材");
+    threat.active = true;
+    Step();
+    Step(7200);
+    Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("避险期间已达到任务时限"),
+        "persistent danger ends the harvest on its original budget");
+
+    Order("让模型收集10个木材");
+    var woodGoal = Poll();
+    Check(Accepted(Pipe("collect-wood 10", woodGoal)), "authorized model harvest takes control");
+    Step();
+    Check(Activity().Contains("暂停"), "authorized model harvest pauses");
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    Check(Accepted(Pipe("host-heartbeat")), "host reconnects with a new lease");
+    threat.active = false;
+    Step(100);
+    Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("租约失效") &&
+        !Accepted(Pipe("collect-wood 10", woodGoal)), "revoked authorization cannot resume paused work");
+
     for (int y = 36; y <= 40; y++)
     {
-        Tile tree = Terraria.Main.tile[30, y];
+        Tile tree = Terraria.Main.tile[31, y];
         tree.HasTile = false;
     }
     actor.inventory[54] = new Item(ItemID.WoodenArrow);

@@ -702,8 +702,9 @@ class MultiplayerHostTests(unittest.TestCase):
                             self.game.state.update(goalId='replacement', stopRevision=1, woodSkill=None,
                                                    woodSkillResult=terminal)
                         else:
-                            # Finding and chopping trees can run far longer than one short action.
-                            self.game.state['woodSkill'] = {**progress, 'acquired': statuses} if statuses < 4 else terminal
+                            self.game.state['woodSkill'] = {
+                                **progress, 'acquired': statuses, 'status': 'paused' if statuses == 2 else 'running',
+                            } if statuses < 4 else terminal
                         result['state'] = copy.deepcopy(self.game.state)
                     return result
 

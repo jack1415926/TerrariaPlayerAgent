@@ -73,7 +73,7 @@ internal sealed class MultiplayerCompanion
         DefenseDecision = "inactive";
     }
 
-    internal bool TryDefend(DemoPlayerSystem demo, MultiplayerProbe probe, bool enabled)
+    internal bool TryDefend(DemoPlayerSystem demo, MultiplayerProbe probe, bool enabled, bool urgentOnly)
     {
         if (!probe.ControllerValid || demo.Actor is not { dead: false } actor || !NativeCombat.IsAuthoritativeActor(actor))
         {
@@ -85,7 +85,7 @@ internal sealed class MultiplayerCompanion
             platformDropUntil.HasValue || demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
             return false;
 
-        NPC? threat = FindThreat(actor);
+        NPC? threat = FindThreat(actor, urgentOnly);
         if (threat == null)
         {
             DefenseDecision = "no_eligible_threat";
@@ -310,7 +310,8 @@ internal sealed class MultiplayerCompanion
 
     internal static bool InDanger(Player actor) => Main.npc.Any(n => Eligible(actor, n) && Urgent(actor, n));
 
-    private NPC? FindThreat(Player actor) => Main.npc.Where(n => n.netID != ProtectedNpc && Eligible(actor, n))
+    private NPC? FindThreat(Player actor, bool urgentOnly) =>
+        Main.npc.Where(n => n.netID != ProtectedNpc && Eligible(actor, n) && (!urgentOnly || Urgent(actor, n)))
         .OrderByDescending(n => Urgent(actor, n))
         .ThenBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).FirstOrDefault();
 

@@ -414,7 +414,7 @@ class TaskControl:
                 return progress
             if status in ("rejected", "failed", "cancelled"):
                 return progress
-            if status != "running" or type(server_deadline) is not int or progress.get("deadlineTick") != server_deadline:
+            if status not in ("running", "paused") or type(server_deadline) is not int or progress.get("deadlineTick") != server_deadline:
                 raise OutcomeUnknown("服务器返回的木材采集状态或时限无效。")
 
             tick = self.state["tick"]
