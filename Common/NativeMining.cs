@@ -84,7 +84,10 @@ public sealed class NativeMining : ModSystem
     }
 
     private static bool InRange(Player player, int x, int y) => InBounds(x, y) &&
-        AtTarget(x, y, () => player.IsTargetTileInItemRange(player.HeldItem));
+        InItemRange(player, player.HeldItem, x, y);
+
+    internal static bool InItemRange(Player player, Item item, int x, int y) =>
+        AtTarget(x, y, () => player.IsTargetTileInItemRange(item));
 
     internal static bool SupportedAxe(Item item) => !item.IsAir && item.axe > 0 && item.pick == 0 &&
         item.hammer == 0 && item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing;

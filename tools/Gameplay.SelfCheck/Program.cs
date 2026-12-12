@@ -83,7 +83,7 @@ static void Run()
     ((Terraria.ModLoader.ModSystem)mining).Load();
     ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
 
-    foreach (var loader in new[]{"TileLoader","ItemLoader","PlayerLoader"})
+    foreach (var loader in new[]{"TileLoader","WallLoader","ItemLoader","PlayerLoader"})
     {
         var loaderType=typeof(Terraria.ModLoader.Mod).Assembly.GetType("Terraria.ModLoader."+loader)!;
         foreach (var field in loaderType.GetFields(all))
@@ -702,6 +702,171 @@ static void Run()
     Check(WoodTotal() == before && replacement.item.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == 11 &&
         Goal("查看背包", out var backpack) is true && !backpack.Contains("宝箱"),
         "explicit repeat authorizes a fresh transfer and backpack commands are unaffected");
+
+    Terraria.ObjectData.TileObjectData.Initialize();
+    typeof(Framing).GetMethod("Initialize", all)!.Invoke(null, null);
+    foreach (int type in new[] { TileID.Dirt, TileID.Stone, TileID.WoodBlock, TileID.ClosedDoor })
+        Terraria.Main.tileSolid[type] = true;
+    foreach (int type in new[] { TileID.WorkBenches, TileID.Tables, TileID.Chairs, TileID.ClosedDoor,
+        TileID.OpenDoor, TileID.Containers, TileID.Containers2, TileID.Furnaces, TileID.Anvils, TileID.Platforms, TileID.Torches })
+        Terraria.Main.tileFrameImportant[type] = true;
+    Terraria.Main.tileSolidTop[TileID.Platforms] = true;
+    Terraria.Main.tileSolidTop[TileID.WorkBenches] = true;
+    Terraria.Main.tileSolidTop[TileID.Tables] = true;
+    Terraria.Main.tileContainer[TileID.Containers] = true;
+    var buildPackets = new List<(int Type, int Number, int X, int Y, int Index)>();
+    On_NetMessage.SendData += (orig, type, client, ignore, text, number, n2, n3, n4, n5, n6, n7) =>
+    {
+        if (type is MessageID.TileSquare or MessageID.ChestUpdates)
+            buildPackets.Add((type, number, (int)n2, (int)n3, n5));
+        orig(type, client, ignore, text, number, n2, n3, n4, n5, n6, n7);
+    };
+    void ConstructionTile(int x, int y, ushort type)
+    {
+        var tile = Terraria.Main.tile[x, y];
+        tile.HasTile = true;
+        tile.TileType = type;
+    }
+    for (int x = 19; x <= 85; x++) ConstructionTile(x, 105, TileID.Stone);
+    void Stand(int x) => actor.position = new Vector2(x * 16, 105 * 16 - actor.height);
+    Stand(36);
+    actor.itemAnimation = actor.itemTime = 0;
+    for (int slot = 0; slot < 50; slot++) actor.inventory[slot] = new Item();
+    actor.inventory[3] = new Item(ItemID.Wood) { stack = 5 };
+    actor.inventory[4] = new Item(ItemID.CopperPickaxe);
+    actor.inventory[5] = new Item(ItemID.WoodWall) { stack = 3 };
+    actor.inventory[6] = new Item(ItemID.WoodenHammer);
+    JsonElement Construction() => Pipe("status").GetProperty("state").GetProperty("construction");
+    string BuildStatus() => Construction().GetProperty("status").GetString()!;
+    void Work(string command)
+    {
+        Order(command);
+        for (int i = 0; i < 16 && Property(tasks, "CurrentGoalId") != null; i++) Step(34);
+        if (BuildStatus() != "succeeded")
+            throw new InvalidOperationException($"{command}: {Construction()}, actor={actor.position}, {Player.tileRangeX}/{Player.tileRangeY}");
+    }
+    bool Has(int x, int y, int type) => Terraria.Main.tile[x, y] is { HasTile: true } t && t.TileType == type;
+    Work("在 39 104 放置木材");
+    Check(Has(39, 104, TileID.WoodBlock) && actor.inventory[3].stack == 4 &&
+        Construction().GetProperty("used").GetInt32() == 1 &&
+        buildPackets.Contains((MessageID.TileSquare, 38, 103, 3, 0)) &&
+        Goal("在 39 104 放置木材", out _) is false && actor.inventory[3].stack == 4,
+        "native block placement consumes exactly one and duplicate placement cannot debit again");
+    Check(Goal($"build place 38 104 {ItemID.StoneBlock}", out _) is false &&
+        Goal($"build place 99999 104 {ItemID.Wood}", out _) is false,
+        "construction rejects absent material and out-of-world coordinates");
+    Order($"build place 38 100 {ItemID.Wood}");
+    Step(34);
+    Check(BuildStatus() == "failed" && actor.inventory[3].stack == 4 && !Terraria.Main.tile[38, 100].HasTile,
+        "unsupported placement produces no foreground or debit");
+    Work("拆除 39 104 的方块");
+    Check(!Terraria.Main.tile[39, 104].HasTile && actor.inventory[3].stack == 4 &&
+        Construction().GetProperty("used").GetInt32() == 0 &&
+        Construction().GetProperty("drops").EnumerateArray().Any(d => d.GetProperty("type").GetInt32() == ItemID.Wood &&
+            d.GetProperty("count").GetInt32() == 1),
+        "exact native pick removes the tile and observes its native wood drop without consuming material");
+    actor.inventory[6].favorited = true;
+    Work("在 39 104 放置背景墙木墙");
+    Check(Terraria.Main.tile[39, 104].WallType == WallID.Wood && actor.inventory[5].stack == 2 &&
+        Goal("拆除 39 104 的背景墙", out _) is false, "wall placement uses the background layer and removal requires a usable hammer");
+    actor.inventory[6].favorited = false;
+    Work("拆除 39 104 的背景墙");
+    Check(Terraria.Main.tile[39, 104].WallType == WallID.None && !Terraria.Main.tile[39, 104].HasTile,
+        "native hammer removes the authorized background without changing foreground");
+
+    void PlaceFurniture(int x, int itemType, int type, int bottom = 104)
+    {
+        actor.inventory[7] = new Item(itemType);
+        var data = Terraria.ObjectData.TileObjectData.GetTileData(type, actor.inventory[7].placeStyle);
+        int y = bottom - data.Height + 1 + data.Origin.Y;
+        Work($"build place {x} {y} {itemType}");
+        var top = Terraria.ObjectData.TileObjectData.TopLeft(x, y);
+        Check(Enumerable.Range(0, data.Width).All(dx => Enumerable.Range(0, data.Height).All(dy => Has(top.X + dx, top.Y + dy, type))) &&
+            actor.inventory[7].IsAir, $"native furniture {type} footprint confirmed with one item consumed");
+    }
+    PlaceFurniture(41, ItemID.WorkBench, TileID.WorkBenches);
+    Stand(19);
+    PlaceFurniture(22, ItemID.WoodenTable, TileID.Tables);
+    Stand(23);
+    PlaceFurniture(26, ItemID.Furnace, TileID.Furnaces);
+    Stand(29);
+    PlaceFurniture(32, ItemID.IronAnvil, TileID.Anvils);
+    Stand(37);
+    PlaceFurniture(35, ItemID.WoodPlatform, TileID.Platforms);
+    PlaceFurniture(39, ItemID.Torch, TileID.Torches);
+    Stand(46);
+    PlaceFurniture(48, ItemID.WoodenChair, TileID.Chairs);
+    Stand(52);
+    PlaceFurniture(54, ItemID.Chest, TileID.Containers);
+    var placedChestIndex = Construction().GetProperty("chestIndex").GetInt32();
+    Chest placedChest = Terraria.Main.chest[placedChestIndex];
+    Check(Chest.FindChest(placedChest.x, placedChest.y) == placedChestIndex && placedChest.item.All(i => i.IsAir) &&
+        buildPackets.Contains((MessageID.ChestUpdates, 0, placedChest.x, placedChest.y + 1, placedChestIndex)),
+        "native chest registers the correct slots and emits a placement packet with the same index");
+    string RemoveChest = $"拆除 {placedChest.x} {placedChest.y} 的宝箱";
+    placedChest.item[0] = new Item(ItemID.Wood);
+    Check(Goal(RemoveChest, out _) is false && placedChest.item[0].type == ItemID.Wood, "construction refuses a nonempty chest");
+    placedChest.item[0].TurnToAir();
+    owner.chest = placedChestIndex;
+    Check(Goal(RemoveChest, out _) is false, "construction refuses a chest open by a real player");
+    owner.chest = -1;
+    Work(RemoveChest);
+    Check(Chest.FindChest(placedChest.x, placedChest.y) == -1 &&
+        buildPackets.Contains((MessageID.ChestUpdates, 1, placedChest.x, placedChest.y, placedChestIndex)),
+        "native empty chest removal clears its registry and emits the matching removal packet");
+
+    Stand(61);
+    ConstructionTile(64, 101, TileID.Stone);
+    PlaceFurniture(64, ItemID.WoodenDoor, TileID.ClosedDoor);
+    Work("打开 64 103 的门");
+    Check(Has(64, 103, TileID.OpenDoor), "door executes native open state transition");
+    Work("关闭 64 103 的门");
+    Check(Has(64, 103, TileID.ClosedDoor), "door executes native close state transition");
+    ConstructionTile(65, 103, TileID.Stone);
+    Order("打开 64 103 的门");
+    Step(34);
+    Check(BuildStatus() == "failed" && Has(64, 103, TileID.ClosedDoor) && Has(65, 103, TileID.Stone),
+        "a blocked door preserves both the door and its obstruction");
+
+    Stand(61);
+    Order($"build place 73 104 {ItemID.Wood}");
+    Step();
+    Check(Property(tasks, "CurrentGoalId") != null && !Terraria.Main.tile[73, 104].HasTile && actor.controlRight,
+        "distant construction first produces normal movement input");
+    Order("停止");
+    Stand(71);
+    Step();
+    Check(BuildStatus() == "cancelled" && !Terraria.Main.tile[73, 104].HasTile && actor.inventory[3].stack == 4,
+        "cancelling while moving prevents a late world edit and material debit");
+    Order($"build place 73 104 {ItemID.Wood}");
+    ConstructionTile(73, 104, TileID.Stone);
+    Step();
+    Check(BuildStatus() == "failed" && Has(73, 104, TileID.Stone) && actor.inventory[3].stack == 4,
+        "a foreground change after authorization cannot be overwritten or debited");
+    Order($"build place 75 104 {ItemID.Wood}");
+    Order("跟随我");
+    Step();
+    Check(BuildStatus() == "cancelled" && !Terraria.Main.tile[75, 104].HasTile && actor.inventory[3].stack == 4,
+        "replacement by a follow order revokes the previous construction edit");
+
+    actor.inventory[8] = new Item(ItemID.StoneBlock) { stack = 2 };
+    actor.inventory[9] = new Item(ItemID.DirtBlock) { stack = 2 };
+    Stand(77);
+    Order($"build place 77 104 {ItemID.StoneBlock}");
+    Step();
+    Check(Property(tasks, "CurrentGoalId") != null && !Terraria.Main.tile[77, 104].HasTile &&
+        actor.inventory[8].stack == 2 && (actor.controlLeft || actor.controlRight),
+        "the worker moves clear of its own placement instead of placing inside its body");
+    Stand(75);
+    Step(34);
+    Order($"build place 78 104 {ItemID.DirtBlock}");
+    Stand(80); // Use the side where the newly placed stone does not block the sightline.
+    Step();
+    Check(Has(77, 104, TileID.Stone) && actor.inventory[8].stack == 1 && !Terraria.Main.tile[78, 104].HasTile,
+        "a replacement construction order observes the previous material use interval");
+    Step(34);
+    Check(Has(78, 104, TileID.Dirt) && actor.inventory[9].stack == 1,
+        "stone and dirt use their own registered block types and one material per edit");
 }
 
 static void Check(bool passed, string label)

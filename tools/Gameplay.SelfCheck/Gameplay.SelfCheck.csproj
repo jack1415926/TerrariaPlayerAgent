@@ -8,6 +8,7 @@
   <ItemGroup>
     <Reference Include="tModLoader" HintPath="$(TML_PATH)/tModLoader.dll" />
     <Reference Include="FNA" HintPath="$(TML_PATH)/Libraries/FNA/1.0.0/FNA.dll" />
+    <Reference Include="TerrariaHooks" HintPath="$(TML_PATH)/Libraries/TerrariaHooks/0.0.0.0/TerrariaHooks.dll" />
   </ItemGroup>
   <Target Name="CheckGame" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(TML_PATH)/tModLoader.dll')" Text="Set TML_PATH to the local tModLoader installation." />

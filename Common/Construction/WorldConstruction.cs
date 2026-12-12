@@ -1,0 +1,316 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.ID;
+using Terraria.ModLoader;
+using Terraria.ObjectData;
+
+namespace TerrariaPlayerAgent.Common;
+
+internal static class WorldConstruction
+{
+    private static readonly Point[] Sides = [new(0, -1), new(0, 1), new(-1, 0), new(1, 0)];
+    internal readonly record struct Cell(bool Present, ushort Type, short FrameX, short FrameY, bool Actuated, int Shape, ushort Wall);
+    internal readonly record struct Edit(string Status, string Reason, bool Changed = false, int Used = 0, int ChestIndex = -1);
+
+    internal static bool IsChest(int tile) => tile is TileID.Containers or TileID.Containers2;
+    private static bool Furniture(int tile) => IsChest(tile) ||
+        tile is TileID.WorkBenches or TileID.Tables or TileID.Chairs or TileID.ClosedDoor or TileID.OpenDoor or
+            TileID.Furnaces or TileID.Anvils or TileID.Platforms or TileID.Torches;
+    private static bool PlainBlock(int tile) => tile >= 0 && tile < TileID.Count && Main.tileSolid[tile] &&
+        !Main.tileFrameImportant[tile] && !TileID.Sets.Falling[tile] && !Main.tileAxe[tile] && !Main.tileHammer[tile];
+
+    internal static Cell Read(Point p)
+    {
+        Tile tile = Main.tile[p.X, p.Y];
+        bool framed = tile.HasTile && Main.tileFrameImportant[tile.TileType];
+        return new(tile.HasTile, tile.HasTile ? tile.TileType : (ushort)0,
+            framed ? tile.TileFrameX : (short)0, framed ? tile.TileFrameY : (short)0,
+            tile.IsActuated, tile.HasTile ? (int)tile.BlockType : 0, tile.WallType);
+    }
+
+    internal static Rectangle ExistingFootprint(Point p)
+    {
+        Tile tile = Main.tile[p.X, p.Y];
+        if (!tile.HasTile || TileObjectData.GetTileData(tile) is not { } data)
+            return new Rectangle(p.X, p.Y, 1, 1);
+        Point16 origin = TileObjectData.TopLeft(p.X, p.Y);
+        return new Rectangle(origin.X, origin.Y, data.Width, data.Height);
+    }
+
+    internal static IEnumerable<Point> Cells(Rectangle area)
+    {
+        for (int x = area.Left; x < area.Right; x++)
+        for (int y = area.Top; y < area.Bottom; y++)
+            yield return new Point(x, y);
+    }
+
+    internal static bool InBounds(Rectangle area) =>
+        WorldGen.InWorld(area.Left, area.Top, 3) && WorldGen.InWorld(area.Right - 1, area.Bottom - 1, 3);
+
+    internal static string? CheckTarget(ConstructionRequest request, Rectangle area)
+    {
+        Point p = request.Target;
+        Cell tile = Read(p);
+        switch (request.Action)
+        {
+            case ConstructionAction.PlaceTile:
+                return tile.Present ? "目标前景格已被占用" : null;
+            case ConstructionAction.PlaceWall:
+                return tile.Wall != 0 ? "目标已有背景墙" : tile.Present ? "目标前景挡住背景墙施工" : null;
+            case ConstructionAction.RemoveWall:
+                return tile.Wall == 0 ? "目标没有背景墙" : tile.Present ? "目标前景挡住背景墙" :
+                    !Player.CanPlayerSmashWall(p.X, p.Y) ? "原生规则要求从墙的可拆边缘开始" : null;
+            case ConstructionAction.OpenDoor:
+            case ConstructionAction.CloseDoor:
+                return !tile.Present || tile.Actuated ||
+                    tile.Type != (request.Action == ConstructionAction.OpenDoor ? TileID.ClosedDoor : TileID.OpenDoor)
+                    ? "目标没有处于所需开关状态的普通门" : null;
+        }
+
+        if (!tile.Present || tile.Actuated || (!PlainBlock(tile.Type) && !Furniture(tile.Type)))
+            return "目标没有受支持的前景方块或家具";
+        if (request.TargetKind == "宝箱" && !IsChest(tile.Type) ||
+            request.TargetKind is "方块" or "前景方块" && !PlainBlock(tile.Type) && tile.Type != TileID.Platforms ||
+            request.TargetKind == "家具" && (!Furniture(tile.Type) || IsChest(tile.Type)) ||
+            request.TargetKind == "门" && tile.Type is not (TileID.OpenDoor or TileID.ClosedDoor))
+            return "目标与明确授权的对象类型不符";
+        if (IsChest(tile.Type))
+        {
+            if (WorldChest.Read(area.Location) is not { } chest || chest.Locked || chest.Busy ||
+                chest.Storage.item.Any(item => !item.IsAir))
+                return "宝箱未注册、被锁、正在使用或仍有物品";
+        }
+        if (!WorldGen.CanKillTile(p.X, p.Y)) return "原生世界规则保护该目标或其承重关系";
+        // Removing this target may reframe adjoining furniture. Refuse when an attached object could also fall.
+        Rectangle neighbors = area;
+        neighbors.Inflate(1, 1);
+        if (Cells(neighbors).Any(q => !area.Contains(q) && Main.tile[q.X, q.Y] is { HasTile: true } adjacent &&
+            (TileID.Sets.Falling[adjacent.TileType] ||
+                Main.tileFrameImportant[adjacent.TileType] && adjacent.TileType != TileID.Platforms)))
+            return "相邻有家具或受重力影响的方块，无法保证只拆指定目标";
+        return null;
+    }
+
+    internal static bool CanUse(ConstructionRequest request, Item item)
+    {
+        if (item.IsAir || item.favorited) return false;
+        return request.Action switch
+        {
+            ConstructionAction.PlaceTile => item.type == request.ItemType && item.consumable &&
+                (PlainBlock(item.createTile) || Furniture(item.createTile) && item.createTile != TileID.OpenDoor),
+            ConstructionAction.PlaceWall => item.type == request.ItemType && item.consumable &&
+                item.createWall > 0 && item.createWall < WallID.Count,
+            ConstructionAction.RemoveTile => NativeMining.SupportedPickaxe(item),
+            ConstructionAction.RemoveWall => item.hammer > 0 && item.pick == 0 && item.axe == 0 &&
+                item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing,
+            _ => false
+        };
+    }
+
+    internal static bool InReach(Player actor, ConstructionRequest request, Item? item) =>
+        (item == null ? actor.IsInTileInteractionRange(request.Target.X, request.Target.Y, TileReachCheckSettings.Simple) :
+            NativeMining.InItemRange(actor, item, request.Target.X, request.Target.Y)) &&
+        Visible(actor, actor.position, request.Target);
+
+    internal static bool Visible(Player actor, Vector2 position, Point p)
+    {
+        Tile tile = Main.tile[p.X, p.Y];
+        if (!tile.HasTile || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])
+            return Collision.CanHit(position, actor.width, actor.height, p.ToWorldCoordinates(4, 4), 8, 8);
+        return Sides.Any(side => Main.tile[p.X + side.X, p.Y + side.Y] is var neighbor &&
+            (!neighbor.HasTile || neighbor.IsActuated || !Main.tileSolid[neighbor.TileType]) &&
+            Collision.CanHit(position, actor.width, actor.height,
+                p.ToWorldCoordinates(4, 4) + new Vector2(side.X * 12, side.Y * 12), 8, 8));
+    }
+
+    private static bool Occupied(Rectangle area)
+    {
+        Rectangle pixels = Pixels(area);
+        return Main.player.Any(p => p is { active: true, dead: false } && p.Hitbox.Intersects(pixels)) ||
+            Main.npc.Any(n => n is { active: true } && n.Hitbox.Intersects(pixels));
+    }
+
+    private static Rectangle Pixels(Rectangle area) => new(area.X * 16, area.Y * 16, area.Width * 16, area.Height * 16);
+
+    internal static bool WorkerOccupiesPlacement(Player actor, ConstructionRequest request, Item item)
+    {
+        if (request.Action == ConstructionAction.PlaceWall) return false;
+        Point p = request.Target;
+        Rectangle area = new(p.X, p.Y, 1, 1);
+        if (Furniture(item.createTile) && !FindObjectPlacement(actor, p, item, out _, out area)) return false;
+        return actor.Hitbox.Intersects(Pixels(area));
+    }
+
+    private static bool FindObjectPlacement(Player actor, Point p, Item item, out TileObject placement, out Rectangle area)
+    {
+        int direction = IsChest(item.createTile) || actor.Center.X <= p.X * 16 + 8 ? 1 : -1;
+        area = default;
+        if (!TileObject.CanPlace(p.X, p.Y, item.createTile, item.placeStyle, direction, out placement)) return false;
+        TileObjectData data = TileObjectData.GetTileData(item.createTile, item.placeStyle, placement.alternate);
+        area = new Rectangle(placement.xCoord, placement.yCoord, data.Width, data.Height);
+        return true;
+    }
+
+    private static bool Attached(Point p, bool wall) => Sides.Any(side =>
+        Main.tile[p.X + side.X, p.Y + side.Y] is var tile &&
+        (wall ? tile.HasTile || tile.WallType != WallID.None :
+            tile.HasTile && !tile.IsActuated && (Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])));
+
+    internal static Edit Place(Player actor, ConstructionRequest request, Item item, int slot, Func<bool> owns)
+    {
+        int x = request.Target.X, y = request.Target.Y;
+        bool wall = request.Action == ConstructionAction.PlaceWall;
+        int type = wall ? item.createWall : item.createTile;
+        bool chest = !wall && IsChest(type);
+        var area = new Rectangle(x, y, 1, 1);
+        bool multi = !wall && Furniture(type);
+        TileObject placement = default;
+        if (multi)
+        {
+            if (!FindObjectPlacement(actor, request.Target, item, out placement, out area))
+                return new("failed", "原生放置检查拒绝。请检查物体原点、支撑、空间和朝向");
+        }
+        else if (!Attached(request.Target, wall))
+            return new("failed", wall ? "背景墙需要连接相邻墙或方块" : "方块需要相邻支撑");
+
+        if (!InBounds(area) || !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
+            return new("failed", "施工范围超界或被方块、玩家或生物占用");
+        if (chest && Chest.FindEmptyChest(area.X, area.Y, type, item.placeStyle) < 0)
+            return new("failed", "无法分配原生宝箱槽位");
+        if (!(wall ? WallLoader.CanPlace(x, y, type) : TileLoader.CanPlace(x, y, type)))
+            return new("failed", "原生放置钩子拒绝此次施工");
+        int before = item.stack;
+        int style = item.placeStyle;
+        Item used = item.Clone();
+        if (!ItemLoader.ConsumeItem(item, actor))
+            return new("failed", "物品消耗规则拒绝此次施工");
+        if (!owns() || !ReferenceEquals(actor.inventory[slot], item) || item.stack != before ||
+            !CanUse(request, item) || item.placeStyle != style || (wall ? item.createWall : item.createTile) != type ||
+            !InReach(actor, request, item) || CheckTarget(request, area) != null ||
+            !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
+            return new("cancelled", "提交前授权、材料或施工范围已变化");
+        if (multi ? !FindObjectPlacement(actor, request.Target, item, out placement, out Rectangle latest) || latest != area :
+            !Attached(request.Target, wall))
+            return new("failed", "提交前支撑或放置原点已变化");
+
+        int index = -1;
+        string itemName = item.Name;
+        Exception? nativeFailure = null;
+        try
+        {
+            if (wall) WorldGen.PlaceWall(x, y, type, mute: true);
+            else if (chest) index = WorldGen.PlaceChest(x, y, (ushort)type, style: style);
+            else if (multi)
+            {
+                if (TileObject.Place(placement)) WorldGen.SquareTileFrame(x, y);
+            }
+            else WorldGen.PlaceTile(x, y, type, mute: true, forced: false, plr: actor.whoAmI, style: style);
+        }
+        catch (Exception exception)
+        {
+            nativeFailure = exception;
+        }
+
+        bool MatchesType(Point p) => wall ? Read(p).Wall == type : Read(p) is { Present: true } tile && tile.Type == type;
+        int placed = Cells(area).Count(MatchesType);
+        if (chest && index < 0) index = Chest.FindChest(area.X, area.Y);
+        if (placed == 0 && index < 0)
+        {
+            if (nativeFailure != null) throw new InvalidOperationException("Native placement failed without a matching edit.", nativeFailure);
+            return new("failed", "原生调用后没有观测到目标放置");
+        }
+
+        // Once the world changed, account for the single placement. Never remove a committed object to retry.
+        bool debited = ReferenceEquals(actor.inventory[slot], item) && item.stack == before;
+        bool registered = !chest || index >= 0 && WorldChest.Read(area.Location)?.Index == index;
+        if (debited)
+        {
+            if (--item.stack == 0) item.TurnToAir();
+            try
+            {
+                if (wall) WallLoader.PlaceInWorld(x, y, used);
+                else TileLoader.PlaceInWorld(x, y, used);
+            }
+            catch (Exception exception)
+            {
+                nativeFailure ??= exception;
+            }
+        }
+        try
+        {
+            if (chest && registered)
+                NetMessage.SendData(MessageID.ChestUpdates, number: type == TileID.Containers ? 0 : 4,
+                    number2: x, number3: y, number4: style, number5: index);
+            Sync(area);
+        }
+        catch (Exception exception)
+        {
+            nativeFailure ??= exception;
+        }
+        if (nativeFailure != null)
+            ModContent.GetInstance<MultiplayerTasks>().Mod.Logger.Error("[TPA] Exception during construction placement", nativeFailure);
+        bool confirmed = Cells(area).All(MatchesType) &&
+            (!multi || Cells(area).All(p => TileObjectData.GetTileStyle(Main.tile[p.X, p.Y]) == style));
+        return confirmed && registered && debited && nativeFailure == null
+            ? new("succeeded", $"已放置 {itemName}，消耗 1 个材料", true, 1, index)
+            : new("partial", "已发生世界变化，物体范围、容器注册、扣料或同步未完全确认", true, debited ? 1 : 0, index);
+    }
+
+    internal static Edit? Remove(Player actor, ConstructionRequest request, Rectangle area, Item tool, int chestIndex)
+    {
+        int x = request.Target.X, y = request.Target.Y;
+        bool wall = request.Action == ConstructionAction.RemoveWall;
+        Cell before = Read(request.Target);
+        if (wall) actor.PickWall(x, y, (int)(tool.hammer * 1.5f));
+        else actor.PickTile(x, y, tool.pick);
+        Cell after = Read(request.Target);
+        if (wall ? after.Wall != WallID.None : after.Present)
+        {
+            if (after == before) return null;
+            Sync(area);
+            return new("partial", "工具已改变目标，但目标尚未完整拆除", true);
+        }
+        bool complete = wall || Cells(area).All(p => !Read(p).Present);
+        if (chestIndex >= 0)
+        {
+            complete &= Main.chest[chestIndex] == null;
+            if (complete)
+                NetMessage.SendData(MessageID.ChestUpdates, number: before.Type == TileID.Containers ? 1 : 5,
+                    number2: area.X, number3: area.Y, number5: chestIndex);
+        }
+        Sync(area);
+        return complete ? new("succeeded", wall ? "已用锤子拆除目标背景墙" : "已用镐拆除指定对象", true)
+            : new("partial", "目标已发生变化，完整拆除或注销尚未确认", true);
+    }
+
+    internal static Edit OperateDoor(Player actor, ConstructionRequest request, Rectangle area)
+    {
+        Point p = request.Target;
+        bool open = request.Action == ConstructionAction.OpenDoor;
+        int direction = actor.Center.X <= p.X * 16 + 8 ? 1 : -1;
+        var swing = new Rectangle(area.X - 1, area.Y, 3, area.Height);
+        if (!InBounds(swing)) return new("failed", "门的活动范围越界");
+        if (open)
+        {
+            if (Occupied(new Rectangle(area.X + direction, area.Y, 1, area.Height)))
+                return new("failed", "门的开启方向被玩家或生物占用");
+            WorldGen.OpenDoor(p.X, p.Y, direction);
+        }
+        else WorldGen.CloseDoor(p.X, p.Y, forced: false);
+
+        if (!Cells(swing).Any(q => Read(q) is { Present: true } tile &&
+                tile.Type == (open ? TileID.OpenDoor : TileID.ClosedDoor)) ||
+            Cells(area).Any(q => Read(q) is { Present: true } tile && tile.Type == (open ? TileID.ClosedDoor : TileID.OpenDoor)))
+            return new("failed", "门受阻、锁定或没有发生所请求的状态变化");
+        Sync(swing);
+        return new("succeeded", open ? "已打开门" : "已关闭门", true);
+    }
+
+    // Send a server tile rectangle including adjoining frames. Containers also require a native index update.
+    private static void Sync(Rectangle area) => NetMessage.SendTileSquare(-1, area.X - 1, area.Y - 1,
+        area.Width + 2, area.Height + 2);
+}

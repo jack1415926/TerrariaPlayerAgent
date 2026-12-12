@@ -340,7 +340,10 @@ public sealed class WoodDropProbe : GlobalItem
     public override void OnSpawn(Item item, IEntitySource source)
     {
         if (Main.netMode == NetmodeID.Server && source is EntitySource_TileBreak tileBreak)
+        {
             ModContent.GetInstance<NativeMining>().ObserveDrop(item, tileBreak.TileCoords);
+            ModContent.GetInstance<MultiplayerTasks>().ObserveConstructionDrop(item, tileBreak.TileCoords);
+        }
     }
 
     public override void OnStack(Item destination, Item source, int numToTransfer)
