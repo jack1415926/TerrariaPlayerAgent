@@ -225,6 +225,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         string normalized = MultiplayerLocalGoals.Normalize(text);
         if (text == "chest" || text.StartsWith("chest ", StringComparison.Ordinal))
             return QueueChest(text, sender, actor, out message);
+        if (QueueNaturalChest(text, normalized, sender, actor, out string chestReply) is bool acceptedChest)
+        {
+            message = chestReply;
+            return acceptedChest;
+        }
         if (MultiplayerLocalGoals.IsCombatDiscussion(text))
         {
             message = "[TPA] 未执行动作。可明确下令「攻击蓝史莱姆一次」，或说「停手」禁止攻击。";

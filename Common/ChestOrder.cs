@@ -15,6 +15,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
 
     internal Player Actor => actor;
     internal long Receipt => receipt;
+    internal bool IsTransfer => action != "view";
     internal string Activity => $"正在前往宝箱 ({target.Tile.X}, {target.Tile.Y})";
 
     internal (bool Success, string Reason)? Advance(DemoPlayerSystem demo, Func<bool> authorized)

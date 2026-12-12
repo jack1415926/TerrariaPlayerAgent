@@ -83,7 +83,7 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
         return true;
     }
 
-    private static int[] ResolveItem(string name)
+    internal static int[] ResolveItem(string name)
     {
         if (int.TryParse(name.TrimStart('#'), out int id))
             return id > ItemID.None && id < ItemLoader.ItemCount ? new[] { id } : Array.Empty<int>();

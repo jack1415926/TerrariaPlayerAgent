@@ -672,6 +672,36 @@ static void Run()
     var refused = transfer.Invoke(null, [from, 1, to, 1, ItemID.Wood, 1, (Func<bool>)(() => false)]);
     Check(refused is string && from[0].stack == 3 && to[0].stack == 2,
         "authorization revoked at final commit leaves both staged inventories unchanged");
+
+    replacement.name = "补给箱";
+    replacement.item[0].stack = 11;
+    locked.name = "补给箱";
+    Check(Goal("附近有哪些宝箱？", out var list) is true && list.Contains("第1个") &&
+        Goal("从补给箱取八个木材", out var ambiguous) is false && ambiguous.Contains("多个"),
+        "natural chest discovery numbers targets and same-name transfer is refused");
+    Check(Goal("从第一个宝箱取八个木材？", out _) is false && replacement.item[0].stack == 11,
+        "a natural transfer question does not authorize moving items");
+    locked.name = "上锁的箱子";
+    Order("看看补给箱里有什么");
+    Step();
+    Check(((string)Call(tasks, "DescribeActivity")!).Contains("×11"), "natural inquiry can list all slots");
+    Order("看看补给箱里有多少木材");
+    Step();
+    Check(((string)Call(tasks, "DescribeActivity")!).Contains("可取 11"), "natural inquiry resolves the Chinese item name");
+    int WoodTotal() => actor.inventory.Take(50).Where(item => item.type == ItemID.Wood).Sum(item => item.stack);
+    int before = WoodTotal();
+    Order("从第一个宝箱取八个木材");
+    Step();
+    Order("把四个木材存回补给箱");
+    Step();
+    Check(WoodTotal() == before + 4 && replacement.item.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == 7 &&
+        Goal("把四个木材存回补给箱", out var replay) is true && replay.Contains("已存入 4") &&
+        Property(tasks, "CurrentGoalId") == null, "natural take and put commit once and duplicate text returns the receipt");
+    Order("再把四个木材存回补给箱");
+    Step();
+    Check(WoodTotal() == before && replacement.item.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == 11 &&
+        Goal("查看背包", out var backpack) is true && !backpack.Contains("宝箱"),
+        "explicit repeat authorizes a fresh transfer and backpack commands are unaffected");
 }
 
 static void Check(bool passed, string label)
