@@ -563,6 +563,115 @@ static void Run()
     Step();
     Check(Property(tasks, "CurrentGoalId") == null && Equipment().GetProperty("status").GetString() == "cancelled" &&
         Equipment().GetProperty("reason").GetString()!.Contains("死亡"), "death retires the entire combination task");
+
+    actor.dead = false;
+    actor.itemAnimation = actor.itemTime = 0;
+    owner.chest = -1;
+    for (int x = 20; x <= 70; x++)
+    {
+        var ground = Terraria.Main.tile[x, 72];
+        ground.TileType = TileID.Grass;
+        ground.HasTile = true;
+    }
+    Chest PlaceChest(int x, int index, int style = 0)
+    {
+        for (int dx = 0; dx < 2; dx++)
+        for (int dy = 0; dy < 2; dy++)
+        {
+            var tile = Terraria.Main.tile[x + dx, 70 + dy];
+            tile.HasTile = true;
+            tile.TileType = TileID.Containers;
+            tile.TileFrameX = (short)(style * 36 + dx * 18);
+            tile.TileFrameY = (short)(dy * 18);
+        }
+        var chest = new Chest { x = x, y = 70, name = index == 0 ? "fixture supplies" : "" };
+        Array.Fill(chest.item, new Item());
+        return Terraria.Main.chest[index] = chest;
+    }
+    var supplies = PlaceChest(44, 0);
+    var locked = PlaceChest(49, 1, style: 2);
+    supplies.item[0] = new Item(ItemID.Wood) { stack = 5 };
+    supplies.item[1] = new Item(ItemID.Wood) { stack = 6 };
+    supplies.item[2] = new Item(ItemID.Wood) { stack = 7, favorited = true };
+    supplies.item[3] = new Item(ItemID.WoodenSword) { prefix = PrefixID.Legendary };
+    for (int slot = 0; slot < 50; slot++) actor.inventory[slot] = new Item();
+    actor.inventory[0] = new Item(ItemID.Wood) { stack = 9996 };
+    actor.inventory[1] = new Item(ItemID.Wood) { stack = 2, favorited = true };
+    actor.position = new Vector2(33 * 16, 72 * 16 - actor.height);
+    Vector2 distant = actor.position;
+    string View(int type) => $"chest view 44 70 {type}";
+    string Take(int type, int count, int id) => $"chest take 44 70 {type} {count} {id}";
+    string Put(int type, int count, int id) => $"chest put 44 70 {type} {count} {id}";
+    Check(Goal(View(ItemID.Wood), out _) is false &&
+        Goal("chest list", out var found) is true && found.Contains("(44, 70)") && found.Contains("(49, 70)") && !found.Contains("可取"),
+        "chest discovery reports distinct targets without exposing contents");
+    Order(View(ItemID.Wood));
+    Step();
+    Check(Activity().Contains("正在前往宝箱") && actor.controlRight, "chest order advances native route before reading distant contents");
+    actor.position.X = 42 * 16;
+    Step();
+    Check(((string)Call(tasks, "DescribeActivity")!).Contains("可取 11"), "authorized inquiry excludes protected stacks from available count");
+    Order("chest view 49 70");
+    Step();
+    Check(Chest.IsLocked(locked.x, locked.y) && ((string)Call(tasks, "DescribeActivity")!).Contains("宝箱已锁定"),
+        "native locked chest access is refused");
+
+    Order(Take(ItemID.Wood, 8, 1));
+    Step();
+    Check(actor.inventory[0].stack == 9999 && actor.inventory[2].stack == 5 &&
+        supplies.item[0].IsAir && supplies.item[1].stack == 3 && supplies.item[2].stack == 7 && actor.inventory[1].stack == 2,
+        "take merges and splits multiple slots without touching favorites");
+    Check(Goal(Take(ItemID.Wood, 8, 1), out var receipt) is true && receipt.Contains("已取出 8") &&
+        Goal(Take(ItemID.Wood, 1, 1), out _) is false && supplies.item[1].stack == 3,
+        "duplicate requests replay the receipt and conflicting reuse cannot transfer");
+    Order(Take(ItemID.WoodenSword, 1, 2));
+    Step();
+    Order(Put(ItemID.WoodenSword, 1, 3));
+    Step();
+    Check(supplies.item[0].prefix == PrefixID.Legendary && actor.inventory.Take(50).All(i => i.type != ItemID.WoodenSword),
+        "take and deposit round-trip an item prefix");
+    Order(Put(ItemID.Wood, 4, 4));
+    Step();
+    Check(supplies.item[1].stack == 7 && actor.inventory[0].stack == 9995 && owner.inventory[0].stack == 100,
+        "deposit consistently debits only the AI inventory");
+
+    for (int slot = 4; slot < supplies.item.Length; slot++) supplies.item[slot] = new Item(ItemID.StoneBlock);
+    supplies.item[3] = new Item(ItemID.Wood) { stack = 9998 };
+    supplies.item[1].stack = 9999;
+    Order(Put(ItemID.Wood, 2, 5));
+    Step();
+    Check(supplies.item[3].stack == 9998 && actor.inventory[0].stack == 9995 &&
+        Goal(Put(ItemID.Wood, 2, 5), out receipt) is true && receipt.Contains("容量不足"),
+        "capacity failure cannot publish a partially merged deposit");
+
+    Order(Take(ItemID.Wood, 1, 6));
+    owner.chest = 0;
+    Step();
+    owner.chest = -1;
+    Check(supplies.item[1].stack == 9999 && Goal(Take(ItemID.Wood, 1, 6), out receipt) is true && receipt.Contains("真人"),
+        "native open-chest ownership blocks even a previously accepted order");
+
+    actor.position = distant;
+    Order(Take(ItemID.Wood, 1, 7));
+    Step();
+    Order("停止");
+    actor.position.X = 42 * 16;
+    Step();
+    Check(supplies.item[1].stack == 9999 && Goal(Take(ItemID.Wood, 1, 7), out receipt) is true && receipt.Contains("取消"),
+        "revoked chest authorization never commits after movement");
+    Order(Take(ItemID.Wood, 1, 8));
+    var replacement = PlaceChest(44, 0);
+    replacement.item[0] = new Item(ItemID.Wood) { stack = 12 };
+    Step();
+    Check(replacement.item[0].stack == 12 && Goal(Take(ItemID.Wood, 1, 8), out receipt) is true && receipt.Contains("移除或改变"),
+        "target replacement at the same coordinates cannot inherit the order");
+
+    var from = new[] { new Item(ItemID.Wood) { stack = 3 } };
+    var to = new[] { new Item(ItemID.Wood) { stack = 2 } };
+    var transfer = asm.GetType("TerrariaPlayerAgent.Common.WorldChest")!.GetMethod("Transfer", all)!;
+    var refused = transfer.Invoke(null, [from, 1, to, 1, ItemID.Wood, 1, (Func<bool>)(() => false)]);
+    Check(refused is string && from[0].stack == 3 && to[0].stack == 2,
+        "authorization revoked at final commit leaves both staged inventories unchanged");
 }
 
 static void Check(bool passed, string label)

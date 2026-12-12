@@ -10,7 +10,7 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-public sealed class MultiplayerTasks : ModSystem
+public sealed partial class MultiplayerTasks : ModSystem
 {
     internal const string ServerAgentMode = "multiplayer_server";
     internal AgentHostLease HostLease { get; } = new();
@@ -73,7 +73,7 @@ public sealed class MultiplayerTasks : ModSystem
         if (activeGoal is { } goal)
         {
             bool sameIdentity = Matches(goal);
-            bool workAuthorized = (craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
+            bool workAuthorized = (chestOrder?.Actor ?? craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
                 CanControlWorker(taskActor);
             bool hostLost = !HostValid(goal);
             if (!sameIdentity || !workAuthorized || hostLost)
@@ -82,7 +82,7 @@ public sealed class MultiplayerTasks : ModSystem
                     ClearGoal();
                 else
                 {
-                    bool reportedByTask = craftAndEquip != null || woodCollection != null || pickup != null;
+                    bool reportedByTask = chestOrder != null || craftAndEquip != null || woodCollection != null || pickup != null;
                     CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
                         !workAuthorized ? "任务授权或角色已失效" : "模型宿主已离线、租约失效或任务超时");
                     Demo.RequestStop();
@@ -125,6 +125,22 @@ public sealed class MultiplayerTasks : ModSystem
 
     internal void Advance()
     {
+        if (chestOrder is { } chest && activeGoal is { } chestGoal)
+        {
+            (bool Success, string Reason)? result;
+            try
+            {
+                result = chest.Advance(Demo, () => chestOrder == chest && Matches(chestGoal) && CanControlWorker(chest.Actor) &&
+                    Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead);
+            }
+            catch (Exception exception)
+            {
+                Mod.Logger.Error($"[TPA-MP] Chest order {chestGoal.id}", exception);
+                result = (false, "宝箱操作发生异常，未提交物品转移");
+            }
+            if (chestOrder == chest && result is { } terminal)
+                EndChest(terminal.Success ? "完成" : "失败", terminal.Reason);
+        }
         if (woodCollection != null && craftAndEquip is { Expired: true })
             EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
@@ -169,6 +185,7 @@ public sealed class MultiplayerTasks : ModSystem
                 _ when pickup != null => pickup.Progress,
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
                 _ when craftAndEquip != null => craftAndEquip.Activity,
+                _ when chestOrder != null => chestOrder.Activity,
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
@@ -206,6 +223,8 @@ public sealed class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (text == "chest" || text.StartsWith("chest ", StringComparison.Ordinal))
+            return QueueChest(text, sender, actor, out message);
         if (MultiplayerLocalGoals.IsCombatDiscussion(text))
         {
             message = "[TPA] 未执行动作。可明确下令「攻击蓝史莱姆一次」，或说「停手」禁止攻击。";
@@ -735,6 +754,7 @@ public sealed class MultiplayerTasks : ModSystem
     {
         companion.Clear();
         ClearPending();
+        if (chestOrder != null) EndChest("取消", reason);
         if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
         if (woodCollection != null) EndWoodCollection("cancelled", reason);
         if (pickup != null) EndPickup(reason, cancelled: true);
@@ -767,6 +787,7 @@ public sealed class MultiplayerTasks : ModSystem
         lastCraftAndEquip = null;
         modelWoodResult = null;
         lastPickup = null;
+        ClearChestState();
     }
 
     internal bool ReportGoal(string id, string status, string detail, bool ack)
