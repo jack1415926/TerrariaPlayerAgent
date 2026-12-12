@@ -100,7 +100,7 @@ internal sealed class TerrainRoute
     private static bool ClearBody(Player actor, Vector2 feet) =>
         !Collision.SolidCollision(feet - new Vector2(actor.width / 2f - 1, actor.height), actor.width - 2, actor.height - 1);
 
-    private static bool Standable(Player actor, Vector2 feet) =>
+    internal static bool Standable(Player actor, Vector2 feet) =>
         WorldGen.InWorld((int)(feet.X / 16), (int)(feet.Y / 16), 3) && ClearBody(actor, feet) &&
         Collision.SolidCollision(feet - new Vector2(actor.width / 2f - 1, 0), actor.width - 2, 2, true);
 

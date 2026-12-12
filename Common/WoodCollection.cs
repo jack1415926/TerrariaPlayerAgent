@@ -96,9 +96,12 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     internal string? Resume()
     {
-        if (WorkFailure() is { } failure) return failure;
-        if ((miningArea == null ? AxeSlot(actor) : PickaxeSlot(actor)) < 0)
-            return miningArea == null ? "背包没有可用斧头" : "背包没有可用镐";
+        if (!Complete)
+        {
+            if (WorkFailure() is { } failure) return failure;
+            if ((miningArea == null ? AxeSlot(actor) : PickaxeSlot(actor)) < 0)
+                return miningArea == null ? "背包没有可用斧头" : "背包没有可用镐";
+        }
 
         // Keep the remaining pickup time, subject to the original overall task deadline.
         if (phase == Phase.Pickup) pickupDeadline += Main.GameUpdateCount - pausedAt!.Value;

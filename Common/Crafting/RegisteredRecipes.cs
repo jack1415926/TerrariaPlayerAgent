@@ -37,6 +37,25 @@ internal static class RegisteredRecipes
         public bool completed => output != null;
     }
 
+    internal sealed record EquipmentPlan(Recipe Recipe, int? MaterialLimit)
+    {
+        internal int? StationTile => Recipe.requiredTile.Count == 0 ? null : Recipe.requiredTile[0];
+        internal string StationLabel => StationTile is int tile ? StationName(tile) ?? $"#{tile}" : "";
+
+        // Equipment planning currently admits a single ingredient, so no reservations overlap.
+        internal int Missing(Player actor)
+        {
+            Item ingredient = Recipe.requiredItem[0];
+            int available = actor.inventory.Take(MainInventorySlots)
+                .Where(slot => !slot.favorited && (MaterialLimit == null || slot.type == MaterialLimit) &&
+                    MatchesIngredient(Recipe, ingredient, slot)).Sum(slot => slot.stack);
+            return Math.Max(0, ingredient.stack - available);
+        }
+
+        internal string? CheckStation(Player actor) =>
+            StationRequirement(Recipe, actor, StationTile.HasValue && RefreshStations(actor));
+    }
+
     private const int MainInventorySlots = 50;
     private const int QueryLimit = 24;
     private static readonly FieldInfo? CreationHooks = ItemHook("HookOnCreate");
@@ -49,6 +68,17 @@ internal static class RegisteredRecipes
 
     private static Recipe[] RecipesFor(int itemType) => Main.recipe.Take(Recipe.numRecipes)
         .Where(recipe => recipe != null && recipe.createItem.type == itemType).ToArray();
+
+    internal static EquipmentPlan? PlanEquipment(Player actor, int itemType, int gatherableMaterial, int? materialLimit)
+    {
+        var sample = new Item(gatherableMaterial);
+        return RecipesFor(itemType)
+            .Where(recipe => !recipe.Disabled && recipe.createItem.stack == 1 && recipe.createItem.maxStack == 1 &&
+                recipe.requiredItem.Count == 1 && recipe.requiredTile.Count <= 1 &&
+                UnsupportedReason(recipe) == null && MatchesIngredient(recipe, recipe.requiredItem[0], sample))
+            .Select(recipe => new EquipmentPlan(recipe, materialLimit))
+            .MinBy(plan => plan.Missing(actor));
+    }
 
     internal static QueryResult Query(Player actor, int itemType)
     {
@@ -106,7 +136,7 @@ internal static class RegisteredRecipes
     }
 
     internal static CraftResult TryCraft(Player actor, DemoPlayerSystem demo, int itemType, int? quantity,
-        Func<bool> ownsActor, Action? beforeCommit)
+        Func<bool> ownsActor, Action? beforeCommit, EquipmentPlan? plan = null)
     {
         CraftResult Failure(string code, string message, bool accepted = true, bool started = true) =>
             new(itemType, accepted, started, code, message);
@@ -117,7 +147,8 @@ internal static class RegisteredRecipes
         if (Main.netMode != NetmodeID.Server || quantity is < 1 or > CraftingRequest.MaxQuantity)
             return Failure("invalid_request", "[TPA] 无法执行该制作请求。", false, false);
 
-        Recipe[] recipes = RecipesFor(itemType).Where(recipe => !recipe.Disabled).ToArray();
+        Recipe[] recipes = RecipesFor(itemType)
+            .Where(recipe => !recipe.Disabled && (plan == null || ReferenceEquals(recipe, plan.Recipe))).ToArray();
         string name = Lang.GetItemNameValue(itemType);
         if (recipes.Length == 0) return Failure("no_recipe", $"[TPA] 没有启用的{name}配方。");
 
@@ -164,7 +195,7 @@ internal static class RegisteredRecipes
                     continue;
                 }
 
-                int[]? balance = ReserveIngredients(recipe, before, stacks, executions, out Item? missing);
+                int[]? balance = ReserveIngredients(recipe, before, stacks, executions, out Item? missing, plan?.MaterialLimit);
                 if (balance == null)
                 {
                     failure = Failure("missing_material",
@@ -315,7 +346,8 @@ internal static class RegisteredRecipes
         return false;
     }
 
-    private static int[]? ReserveIngredients(Recipe recipe, Item[] inventory, int[] stacks, int executions, out Item? missing)
+    private static int[]? ReserveIngredients(Recipe recipe, Item[] inventory, int[] stacks, int executions, out Item? missing,
+        int? materialLimit = null)
     {
         int firstIngredient = 1, firstSlot = firstIngredient + recipe.requiredItem.Count, sink = firstSlot + inventory.Length;
         int[] slotOrder = Enumerable.Range(0, inventory.Length).OrderBy(slot => stacks[slot]).ToArray();
@@ -330,7 +362,8 @@ internal static class RegisteredRecipes
             long need = (long)ingredient.stack * executions;
             capacity[0, ingredientNode] = need;
             for (int slot = 0; slot < inventory.Length; slot++)
-                if (MatchesIngredient(recipe, ingredient, inventory[slotOrder[slot]]))
+                if ((materialLimit == null || inventory[slotOrder[slot]].type == materialLimit) &&
+                    MatchesIngredient(recipe, ingredient, inventory[slotOrder[slot]]))
                     capacity[ingredientNode, firstSlot + slot] = need;
         }
 

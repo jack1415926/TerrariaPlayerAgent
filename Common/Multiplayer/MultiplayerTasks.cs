@@ -30,6 +30,8 @@ public sealed class MultiplayerTasks : ModSystem
     private readonly MultiplayerCompanion companion = new();
     private WoodCollection? woodCollection;
     private WoodCollection.Result? modelWoodResult;
+    private CraftAndEquip? craftAndEquip;
+    private object? lastCraftAndEquip;
     private sealed record HarvestOrder(SurfaceMining? Area, int Remaining, Point Origin, int Generation,
         string Controller, ulong EndedAt);
     private HarvestOrder? lastHarvest;
@@ -71,18 +73,18 @@ public sealed class MultiplayerTasks : ModSystem
         if (activeGoal is { } goal)
         {
             bool sameIdentity = Matches(goal);
-            bool harvestAuthorized = woodCollection is not { } harvest || ActionsEnabled &&
-                ReferenceEquals(harvest.Actor, Demo.Actor) && NativeCombat.IsAuthoritativeActor(harvest.Actor);
+            bool workAuthorized = (craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
+                CanControlWorker(taskActor);
             bool hostLost = !HostValid(goal);
-            if (!sameIdentity || !harvestAuthorized || hostLost)
+            if (!sameIdentity || !workAuthorized || hostLost)
             {
                 if (modelWoodResult?.id == goal.id || committedCraft != null)
                     ClearGoal();
                 else
                 {
-                    bool reportedByTask = woodCollection != null || pickup != null;
+                    bool reportedByTask = craftAndEquip != null || woodCollection != null || pickup != null;
                     CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
-                        !harvestAuthorized ? "采集授权或角色已失效" : "模型宿主已离线、租约失效或任务超时");
+                        !workAuthorized ? "任务授权或角色已失效" : "模型宿主已离线、租约失效或任务超时");
                     Demo.RequestStop();
                     if (!reportedByTask) Probe.NotifyController(sameIdentity ? "目标已取消：宿主已离线、租约失效或任务超时。" :
                         "目标已取消：AI、控制者或世界已变化。");
@@ -94,7 +96,8 @@ public sealed class MultiplayerTasks : ModSystem
             targetLost = true;
             Demo.Stop();
         }
-        if (woodCollection is { Complete: false, Expired: false } collection)
+        if (woodCollection is { Expired: false } collection &&
+            (!collection.Complete || craftAndEquip != null && collection.Paused))
         {
             bool danger = MultiplayerCompanion.InDanger(collection.Actor);
             if (collection.Paused)
@@ -110,6 +113,8 @@ public sealed class MultiplayerTasks : ModSystem
         }
         if (pickup is { Received: 0 } && Demo.Actor is { dead: false } worker && MultiplayerCompanion.InDanger(worker))
             EndPickup("近敌逼近，已中断工作，请在安全后重新下令");
+        if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
+            EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
         bool harvestPaused = woodCollection is { Paused: true };
         bool foreground = activeGoal != null && !harvestPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
@@ -120,22 +125,29 @@ public sealed class MultiplayerTasks : ModSystem
 
     internal void Advance()
     {
+        if (woodCollection != null && craftAndEquip is { Expired: true })
+            EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
         {
-            if (collection.Complete) EndWoodCollection("succeeded", collection.CompletionReason);
+            if (collection.Complete && (craftAndEquip == null || !collection.Paused))
+                EndWoodCollection("succeeded", collection.CompletionReason);
             else if (collection.Advance(Demo, ModContent.GetInstance<NativeMining>()) is { } failure)
                 EndWoodCollection("failed", failure);
         }
+        else if (craftAndEquip is { } equipment && activeGoal is { } equipmentGoal &&
+            equipment.Advance(Demo, () => Matches(equipmentGoal) && CanControlWorker(equipment.Actor),
+                requested => BeginCollection(Guid.NewGuid().ToString("N"), equipment.Actor, requested)) is { } result)
+            EndCraftAndEquip(result.Status, result.Reason);
         if (pickup?.Advance(Demo) is { } pickupResult)
             EndPickup(pickupResult);
         if (localCombat is { } combat && activeGoal is { } fight &&
-            combat.Advance(Demo, ResolveTarget()) is { } result)
+            combat.Advance(Demo, ResolveTarget()) is { } combatResult)
         {
             Demo.Stop();
             ClearGoal();
-            Remember(result);
-            Probe.NotifyController($"[TPA {fight.id[..6]}] {result}");
-            Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={result}");
+            Remember(combatResult);
+            Probe.NotifyController($"[TPA {fight.id[..6]}] {combatResult}");
+            Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={combatResult}");
         }
     }
 
@@ -156,12 +168,14 @@ public sealed class MultiplayerTasks : ModSystem
                 { dead: true } => "等待重生",
                 _ when pickup != null => pickup.Progress,
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
+                _ when craftAndEquip != null => craftAndEquip.Activity,
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
                 _ when activeGoal != null => "模型任务进行中",
                 _ => companion.Status
             };
+            if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
             if (pendingModel != null) activity += " · 新委托待接管";
@@ -226,6 +240,28 @@ public sealed class MultiplayerTasks : ModSystem
         if (normalized == "附近掉落物")
         {
             message = MultiplayerPickup.DescribeNearby(actor);
+            return true;
+        }
+        if (CraftAndEquip.TryParse(text, out bool onlyWood))
+        {
+            if (text.Contains('?') || text.Contains('？'))
+            {
+                message = "[TPA] 请用明确指令下达制作目标。";
+                return false;
+            }
+            if (actor.dead)
+            {
+                message = "[TPA] AI 已死亡，请重生后再下令。";
+                return false;
+            }
+            Goal equipmentGoal = CreateGoal(text, "");
+            CancelGoal();
+            Demo.RequestStop();
+            activeGoal = equipmentGoal;
+            craftAndEquip = new(equipmentGoal.id, actor, ItemID.WoodenSword, ItemID.Wood, onlyWood);
+            lastCraftAndEquip = null;
+            lastHarvest = null;
+            message = $"[TPA {equipmentGoal.id[..6]}] 已接单，将准备材料、制作一把木剑并换上。";
             return true;
         }
         if (CraftingRequest.TryParsePlayer(normalized, out var recipeRequest, out bool delegateToModel, out string recipeError))
@@ -509,7 +545,8 @@ public sealed class MultiplayerTasks : ModSystem
 
     private bool SubmitModelGoal(Goal goal, CombatTarget? target, out string message)
     {
-        if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.HasOrder || woodCollection != null || pickup != null || localCombat != null)
+        if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.HasOrder ||
+            craftAndEquip != null || woodCollection != null || pickup != null || localCombat != null)
             pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         else
             ActivateModelGoal(goal, target);
@@ -523,7 +560,6 @@ public sealed class MultiplayerTasks : ModSystem
     private WoodCollection StartCollection(Goal goal, Player actor, int requested, SurfaceMining? mining = null,
         PendingModel? pending = null)
     {
-        var collection = new WoodCollection(goal.id, actor, requested, mining) { Delegated = pending != null };
         if (pending != null)
             ActivateModelGoal(goal, pending.target);
         else
@@ -532,9 +568,13 @@ public sealed class MultiplayerTasks : ModSystem
             Demo.RequestStop();
             activeGoal = goal;
         }
-        woodCollection = collection;
+        return BeginCollection(goal.id, actor, requested, mining, delegated: pending != null);
+    }
+
+    private WoodCollection BeginCollection(string id, Player actor, int requested, SurfaceMining? mining = null, bool delegated = false)
+    {
         lastHarvest = null;
-        return collection;
+        return woodCollection = new WoodCollection(id, actor, requested, mining) { Delegated = delegated };
     }
 
     internal string StopMessage => HoldFire ? $"[TPA] 已取消当前任务，仍然{FireRestriction}。" :
@@ -559,6 +599,8 @@ public sealed class MultiplayerTasks : ModSystem
     }
 
     private bool Matches(Goal goal) => MatchesIdentity(goal) && goal.stopRevision == Demo.StopRevision;
+
+    private static bool CanControlWorker(Player actor) => ActionsEnabled && NativeCombat.IsAuthoritativeActor(actor);
 
     private bool MatchesIdentity(Goal goal) => Probe.ControllerValid && Demo.Actor is { active: true, dead: false } &&
         goal.worldSession == WorldId && goal.actorGeneration == Demo.ActorGeneration &&
@@ -636,11 +678,20 @@ public sealed class MultiplayerTasks : ModSystem
     private void EndWoodCollection(string outcome, string reason)
     {
         if (woodCollection is not { } collection) return;
-        lastHarvest = !collection.Complete && activeGoal is { hostSession.Length: 0 } previous && MatchesIdentity(previous)
+        lastHarvest = craftAndEquip == null && !collection.Complete && activeGoal is { hostSession.Length: 0 } previous && MatchesIdentity(previous)
             ? new HarvestOrder(collection.ResumeMining, collection.Remaining, collection.Origin, previous.actorGeneration,
                 previous.controllerToken, Main.GameUpdateCount) : null;
         woodCollection = null;
         collection.Finish(outcome, reason);
+        if (!collection.Paused && ReferenceEquals(Demo.Actor, collection.Actor) && NativeCombat.IsAuthoritativeActor(collection.Actor))
+            Demo.Stop();
+        lastWoodCollection = collection.Snapshot();
+        Mod.Logger.Info($"[TPA-MP] WoodCollection {JsonSerializer.Serialize(lastWoodCollection)}");
+        if (craftAndEquip is { } equipment)
+        {
+            equipment.RecordHarvest(collection.Outcome);
+            return;
+        }
         if (activeGoal?.woodAmount != null)
         {
             modelWoodResult = collection.Outcome;
@@ -648,12 +699,23 @@ public sealed class MultiplayerTasks : ModSystem
         }
         if (outcome == "cancelled" || activeGoal?.woodAmount == null)
             ClearGoal();
-        if (!collection.Paused && ReferenceEquals(Demo.Actor, collection.Actor) && NativeCombat.IsAuthoritativeActor(collection.Actor))
-            Demo.Stop();
-        lastWoodCollection = collection.Snapshot();
-        Mod.Logger.Info($"[TPA-MP] WoodCollection {JsonSerializer.Serialize(lastWoodCollection)}");
         Remember($"已收集 {collection.Progress}。{reason}。");
         Probe.NotifyController($"[TPA] {lastResult}");
+    }
+
+    private void EndCraftAndEquip(string status, string reason)
+    {
+        if (craftAndEquip is not { } equipment) return;
+        if (status == "failed" && equipment.Crafted) status = "partial";
+        bool defending = woodCollection is { Paused: true };
+        EndWoodCollection("cancelled", reason);
+        if (!defending && ReferenceEquals(Demo.Actor, equipment.Actor) && NativeCombat.IsAuthoritativeActor(equipment.Actor))
+            Demo.Stop();
+        lastCraftAndEquip = equipment.Snapshot(status, reason);
+        ClearGoal();
+        Remember(equipment.DescribeResult(status, reason));
+        Probe.NotifyController($"[TPA] {lastResult}。");
+        Mod.Logger.Info($"[TPA-MP] CraftAndEquip {JsonSerializer.Serialize(lastCraftAndEquip)}");
     }
 
     private void EndPickup(string reason, bool cancelled = false)
@@ -673,6 +735,7 @@ public sealed class MultiplayerTasks : ModSystem
     {
         companion.Clear();
         ClearPending();
+        if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
         if (woodCollection != null) EndWoodCollection("cancelled", reason);
         if (pickup != null) EndPickup(reason, cancelled: true);
         ClearGoal();
@@ -683,6 +746,7 @@ public sealed class MultiplayerTasks : ModSystem
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
         committedCraft = null;
+        craftAndEquip = null;
         localCombat = null;
         goalTarget = null;
         goalHit = null;
@@ -700,6 +764,7 @@ public sealed class MultiplayerTasks : ModSystem
         lastResult = lastResultController = null;
         receivedResult = null;
         lastWoodCollection = null;
+        lastCraftAndEquip = null;
         modelWoodResult = null;
         lastPickup = null;
     }
@@ -1109,6 +1174,7 @@ public sealed class MultiplayerTasks : ModSystem
         companionMovement = CompanionMovement,
         companionDefense = CompanionDefense,
         woodCollection = woodCollection?.Snapshot() ?? lastWoodCollection,
+        craftAndEquip = craftAndEquip?.Snapshot() ?? lastCraftAndEquip,
         pickup = pickup?.Snapshot() ?? lastPickup,
         actorProfileId = ModContent.GetInstance<MultiplayerProfile>().ActorId,
         actor = ModContent.GetInstance<DemoPlayerSystem>().Snapshot()

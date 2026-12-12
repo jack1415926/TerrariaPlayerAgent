@@ -413,6 +413,156 @@ static void Run()
     data.Remove("craftedSlots");
     Call(profile, "Restore", restored, data);
     Check(!restored.dead && restored.respawnTimer == 0, "legacy profiles without new fields still load");
+
+    // Drive the normal goal entry and server phases on the native assembly fixture.
+    const string equipmentOrder = "给你自己做一把木剑并换上";
+    JsonElement Equipment() => Pipe("status").GetProperty("state").GetProperty("craftAndEquip");
+    int Swords() => actor.inventory.Count(item => item.type == ItemID.WoodenSword);
+    actor.dead = false;
+    threat.active = false;
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    bench.HasTile = false;
+    Vector2 workPosition = actor.position;
+    int benchX = (int)(actor.Center.X / 16) + 12;
+    Tile farBench = Terraria.Main.tile[benchX, 40];
+    farBench.TileType = TileID.WorkBenches;
+    farBench.HasTile = true;
+    actor.inventory[1] = new Item(ItemID.Wood) { stack = 8 };
+    Item oldSword = actor.inventory[0];
+    actor.selectedItem = 0;
+    int oldSwords = Swords();
+    Check(Goal(equipmentOrder + "？", out _) is false && Property(tasks, "CurrentGoalId") == null,
+        "a question does not authorize a combination task");
+    Order(equipmentOrder);
+    long equipmentRevision = (long)Property(demo, "StopRevision")!;
+    Step();
+    Step();
+    Check(actor.controlRight && actor.inventory[1].stack == 8 &&
+        Equipment().GetProperty("harvest").ValueKind == JsonValueKind.Null,
+        "enough materials skip harvesting and approach a visible distant station");
+    actor.position.X = benchX * 16 - 32; // Stand where the live route would be adjacent.
+    Step();
+    var recipeOutput = Equipment().GetProperty("craft").GetProperty("output");
+    int producedSlot = recipeOutput.GetProperty("inventorySlot").GetInt32();
+    var produced = actor.inventory[producedSlot];
+    Check(Swords() == oldSwords + 1 && actor.inventory[1].stack == 1 &&
+        ReferenceEquals(actor.HeldItem, oldSword) && (long)Property(demo, "StopRevision")! == equipmentRevision,
+        "the authorized recipe commits once under the parent revision before equipment");
+    (actor.inventory[producedSlot], actor.inventory[49]) = (actor.inventory[49], produced);
+    Step();
+    Step();
+    Step();
+    Check(Equipment().GetProperty("status").GetString() == "succeeded" && Swords() == oldSwords + 1 &&
+        actor.selectedItem == 49 && ReferenceEquals(actor.HeldItem, produced) &&
+        produced.prefix == recipeOutput.GetProperty("prefix").GetInt32() && owner.inventory[0].stack == 100,
+        "success requires the exact newly made instance after it moves slots");
+
+    actor.position = workPosition;
+    farBench.HasTile = false;
+    bench.HasTile = true;
+    actor.inventory[1].stack = 3;
+    for (int y = 36; y <= 40; y++)
+    {
+        Tile tree = Terraria.Main.tile[29, y];
+        tree.HasTile = true;
+        tree.TileType = TileID.Trees;
+    }
+    Order(equipmentOrder + "，用附近普通木材，不要动我的库存");
+    string equipmentId = (string)Property(tasks, "CurrentGoalId")!;
+    Step();
+    Step();
+    var child = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    var childStart = JsonSerializer.SerializeToElement(Property(child, "Outcome"));
+    Check(childStart.GetProperty("requested").GetInt32() == 4 && childStart.GetProperty("id").GetString() != equipmentId &&
+        (int)Property(mining, "Ticks")! > 0, "child harvest requests exactly the registered recipe deficit");
+    var childDrop = new Item(ItemID.Wood) { stack = 4, active = true };
+    Terraria.Main.item[dropIndex] = childDrop;
+    Call(tasks, "ObserveWoodDrop", childDrop, (Point)child.GetType().GetField("tree", all)!.GetValue(child)!);
+    threat.position.X = actor.position.X + 30;
+    threat.velocity = Vector2.Zero;
+    threat.active = true;
+    Step();
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, childDrop);
+    Terraria.Main.item[dropIndex] = new Item();
+    Step();
+    Check(Activity().Contains("采集暂停") && Equals(Property(tasks, "CurrentGoalId"), equipmentId) &&
+        Swords() == oldSwords + 1 && actor.inventory[1].stack == 7,
+        "danger pauses the child and parent even when the last drop enters inventory");
+    threat.active = false;
+    Step();
+    Step(90);
+    for (int i = 0; i < 4; i++) Step();
+    JsonElement collected = Equipment().GetProperty("harvest");
+    Check(Equipment().GetProperty("status").GetString() == "succeeded" && Swords() == oldSwords + 2 &&
+        collected.GetProperty("acquired").GetInt32() == 4 && actor.HeldItem.type == ItemID.WoodenSword,
+        "parent resumes, rechecks the actual balance, and completes once after harvest");
+
+    const int materialsSlot = 48;
+    actor.inventory[materialsSlot] = new Item(ItemID.Wood) { stack = 8 };
+    bench.HasTile = false;
+    farBench.HasTile = true;
+    for (int x = benchX - 4; x <= benchX + 4; x++)
+    {
+        Tile ground = Terraria.Main.tile[x, 41];
+        ground.HasTile = false;
+    }
+    Order(equipmentOrder);
+    Step();
+    Step();
+    Check(Equipment().GetProperty("status").GetString() == "failed" && actor.inventory[materialsSlot].stack == 8 &&
+        Equipment().GetProperty("reason").GetString()!.Contains("可达"), "unreachable station preserves materials");
+    farBench.HasTile = false;
+    bench.HasTile = true;
+    var emptySlots = Enumerable.Range(0, 50).Where(slot => actor.inventory[slot].IsAir).ToArray();
+    foreach (int slot in emptySlots) actor.inventory[slot] = new Item(ItemID.DirtBlock);
+    Order(equipmentOrder);
+    Step();
+    Step();
+    Check(Equipment().GetProperty("craft").GetProperty("code").GetString() == "inventory_full" &&
+        Swords() == oldSwords + 2 && actor.inventory[materialsSlot].stack == 8, "failed craft preserves inventory and does not equip an old copy");
+    foreach (int slot in emptySlots) actor.inventory[slot] = new Item();
+
+    Order(equipmentOrder);
+    Step();
+    Step();
+    int committedSlot = Equipment().GetProperty("craft").GetProperty("output").GetProperty("inventorySlot").GetInt32();
+    var committed = actor.inventory[committedSlot];
+    Order("跟随我");
+    Step();
+    Check(Activity().Contains("跟随") && Equipment().GetProperty("status").GetString() == "cancelled" &&
+        ReferenceEquals(actor.inventory[committedSlot], committed) && !ReferenceEquals(actor.HeldItem, committed) &&
+        actor.inventory[materialsSlot].stack == 1, "replacement after commit retains the new item and cancels equipment");
+
+    actor.inventory[materialsSlot].stack = 8;
+    Order(equipmentOrder);
+    Step();
+    Step();
+    int lostInstanceSlot = Equipment().GetProperty("craft").GetProperty("output").GetProperty("inventorySlot").GetInt32();
+    actor.inventory[lostInstanceSlot] = actor.inventory[lostInstanceSlot].Clone();
+    int swordsAfterCommit = Swords();
+    Step();
+    Step();
+    Check(Equipment().GetProperty("status").GetString() == "partial" && Swords() == swordsAfterCommit &&
+        actor.inventory[materialsSlot].stack == 1 && actor.selectedItem != lostInstanceSlot,
+        "unverifiable item identity reports partial completion without crafting again");
+
+    Order(equipmentOrder);
+    Step();
+    threat.active = true;
+    Step();
+    Order("停止");
+    threat.active = false;
+    Step(100);
+    Check(Property(tasks, "CurrentGoalId") == null && Equipment().GetProperty("status").GetString() == "cancelled" &&
+        !actor.controlUseItem && actor.inventory[materialsSlot].stack == 1, "stop cancels both the paused child and its parent");
+
+    Order(equipmentOrder);
+    Step();
+    actor.dead = true;
+    actor.respawnTimer = 200;
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null && Equipment().GetProperty("status").GetString() == "cancelled" &&
+        Equipment().GetProperty("reason").GetString()!.Contains("死亡"), "death retires the entire combination task");
 }
 
 static void Check(bool passed, string label)

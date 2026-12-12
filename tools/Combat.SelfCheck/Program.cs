@@ -107,13 +107,19 @@ internal static class Program
         string? root = FindRepoRoot();
         if (root == null) return;
         string tasks = File.ReadAllText(Path.Combine(root, "Common", "Multiplayer", "MultiplayerTasks.cs"));
-        int queue = tasks.IndexOf("if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.HasOrder || woodCollection != null || pickup != null || localCombat != null)", StringComparison.Ordinal);
+        int queue = tasks.IndexOf("private bool SubmitModelGoal(", StringComparison.Ordinal);
+        int queueAssignment = queue < 0 ? -1 : tasks.IndexOf("pendingModel = new PendingModel(goal", queue, StringComparison.Ordinal);
+        string queueCondition = queueAssignment < 0 ? "" : tasks[queue..queueAssignment];
         int pending = tasks.IndexOf("if (pending is { } next)", StringComparison.Ordinal);
         int cleanup = pending < 0 ? -1 :
             tasks.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);
         int activate = tasks.IndexOf("ActivateModelGoal(next.goal", StringComparison.Ordinal);
         Check("model submission preserves active local behavior until the model issues an action",
-            queue >= 0 && tasks[queue..].Contains("pendingModel = new PendingModel(goal", StringComparison.Ordinal));
+            queueCondition.Contains("companion.HasOrder", StringComparison.Ordinal) &&
+            queueCondition.Contains("craftAndEquip != null", StringComparison.Ordinal) &&
+            queueCondition.Contains("woodCollection != null", StringComparison.Ordinal) &&
+            queueCondition.Contains("pickup != null", StringComparison.Ordinal) &&
+            queueCondition.Contains("localCombat != null", StringComparison.Ordinal));
         Check("pre-takeover model cleanup cannot stop local input",
             cleanup >= 0 && activate > cleanup && tasks[cleanup..activate].Contains("return new", StringComparison.Ordinal) &&
             !tasks[cleanup..activate].Contains("Demo.Stop", StringComparison.Ordinal));
