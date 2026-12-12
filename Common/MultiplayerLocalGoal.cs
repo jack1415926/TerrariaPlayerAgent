@@ -1,8 +1,9 @@
 using System;
+using System.Text.RegularExpressions;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum MultiplayerLocalGoal { Follow, Wait, Return, Stop }
+internal enum MultiplayerLocalGoal { Follow, Wait, Return, Stop, HoldFire, AllowFire, Stay }
 
 internal static class MultiplayerLocalGoals
 {
@@ -21,9 +22,24 @@ internal static class MultiplayerLocalGoals
         "跟随" or "跟随我" or "跟我走" or "继续跟随" or "请跟随我" => MultiplayerLocalGoal.Follow,
         "等候" or "等一下" or "原地等候" or "原地等我" => MultiplayerLocalGoal.Wait,
         "回来" or "回来我身边" or "回到我身边" or "请回来" => MultiplayerLocalGoal.Return,
-        "stop" or "停止" or "停下" or "停一下" or "停手" or "别动" => MultiplayerLocalGoal.Stop,
+        "stop" or "停止" or "停下" or "停一下" or "取消任务" => MultiplayerLocalGoal.Stop,
+        "别动" or "不要移动" => MultiplayerLocalGoal.Stay,
+        "停手" or "禁止攻击" or "停止攻击" or "不要攻击" or "别打了" => MultiplayerLocalGoal.HoldFire,
+        "允许攻击" or "恢复自卫" => MultiplayerLocalGoal.AllowFire,
         _ => null
     };
+
+    // Questions, reported speech and conditions never grant a combat goal.
+    internal static bool IsCombatDiscussion(string text) =>
+        Regex.IsMatch(text, "攻击|打|射|命中|击中|消灭|击败|刺|杀|停手") &&
+        Regex.IsMatch(text, "[?？吗么“”「」『』‘’\"']|能否|能不能|可否|会不会|是否|可以不|如何|为什么|假如|如果|要是|一旦|等我|说|例如|比如|能不|能攻击|先别.*再|你会|可不可以|你能|能打|可以攻击|允许攻击.+");
+
+    internal static bool IsCeaseFire(string text) =>
+        Regex.IsMatch(text, @"^(?:请|请你|你)?\s*(?:先|暂时)?(?:不要|别|不准|禁止|停止|不用|别再|不要再)\s*(?:主动)?(?:攻击|打|射击|击杀|杀|消灭)[^，。；,;]*$");
+
+    internal static bool AmbiguousCombat(string text) =>
+        Regex.IsMatch(text, "攻击|打|射|命中|击中|消灭|击败|刺|杀") &&
+        Regex.IsMatch(text, "不|别|禁止|停止攻击|取消攻击|停手后|勿|严禁");
 
     internal static string? Unsupported(string text)
     {

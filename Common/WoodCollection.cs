@@ -37,6 +37,9 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private int acquired, acquiredBeforeSwing;
 
     internal Player Actor => actor;
+    internal Point Origin { get; } = miningArea?.Center ?? actor.Bottom.ToTileCoordinates();
+    internal bool Delegated { get; init; }
+    internal int Remaining => Math.Max(1, requested - acquired);
     internal Result Outcome => new(id, ItemType, requested, acquired, status, reason, deadline);
     private int Depth => miningArea == null ? 0 : Math.Max(0, (int)((actor.Bottom.Y + 2) / 16) - miningArea.Center.Y);
     internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
@@ -45,8 +48,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     internal string CompletionReason => miningArea is { DepthTarget: > 0 } ? "已达到指定挖掘深度" : "已达到实际拾取数量";
     internal SurfaceMining? ResumeMining => miningArea == null || Complete ? miningArea : miningArea with
     {
-        Quantity = Math.Max(1, requested - acquired),
-        DepthTarget = Math.Max(0, miningArea.DepthTarget - Depth)
+        Quantity = Remaining // Center and absolute depth limit stay anchored to the original order.
     };
     internal int ItemType => sample.type;
     internal static int AxeSlot(Player player) => Array.FindIndex(player.inventory, 0, 50, NativeMining.SupportedAxe);
@@ -270,7 +272,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     internal object Snapshot() => new
     {
-        id, resource = ItemType, source = "player", status, reason, requested, acquired, startingWood = startingInventory,
+        id, resource = ItemType, source = Delegated ? "model" : "player", status, reason, requested, acquired, startingInventory, startingWood = startingInventory,
         depth = Depth, requestedDepth = miningArea?.DepthTarget, phase = phase.ToString(), treesTried = visited.Count, events = events.ToArray()
     };
 }

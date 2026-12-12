@@ -24,6 +24,20 @@ internal static class Program
         CheckCollectionPolicy();
         CheckHostLease();
         CheckFollowMovement();
+        Check("a question, quote or condition does not authorize an attack",
+            MultiplayerLocalGoals.IsCombatDiscussion("你能攻击蓝史莱姆吗？") &&
+            MultiplayerLocalGoals.IsCombatDiscussion("他说“攻击蓝史莱姆”") &&
+            MultiplayerLocalGoals.IsCombatDiscussion("如果蓝史莱姆来了就攻击") &&
+            !MultiplayerLocalGoals.IsCombatDiscussion("用木剑攻击蓝史莱姆一次"));
+        Check("stop, stay, cease fire and permission are separate intents",
+            MultiplayerLocalGoals.Parse("停止") == MultiplayerLocalGoal.Stop &&
+            MultiplayerLocalGoals.Parse("别动") == MultiplayerLocalGoal.Stay &&
+            MultiplayerLocalGoals.Parse("停手") == MultiplayerLocalGoal.HoldFire &&
+            MultiplayerLocalGoals.IsCeaseFire("不要攻击蓝史莱姆") &&
+            MultiplayerLocalGoals.Parse("允许攻击") == MultiplayerLocalGoal.AllowFire);
+        Check("a negated weapon constraint is not positive authorization",
+            MultiplayerLocalGoals.AmbiguousCombat("不要用弓，攻击傀儡") &&
+            !MultiplayerLocalGoals.AmbiguousCombat("用铜短剑攻击傀儡"));
         CheckDeferredModelTakeover();
         Check("common local phrases stay local despite trailing punctuation",
             MultiplayerLocalGoals.Parse("跟随我，") == MultiplayerLocalGoal.Follow &&
@@ -50,8 +64,17 @@ internal static class Program
         lease.Disconnect(second);
         Check("heartbeat extends only the active host lease",
             lease.Current(5000) == first && lease.Renew(first, 6000) && lease.Current(20999) == first);
+        long generation = lease.Generation;
+        Check("same session renewal preserves a live generation",
+            lease.Renew(first, 20999) && lease.Generation == generation);
+        Check("a heartbeat on the expiry boundary cannot revive a prior generation",
+            lease.Renew(first, 35999) && lease.Generation != generation);
+        generation = lease.Generation;
+        lease.Disconnect(first);
+        Check("reconnect invalidates ownership even with identical session text",
+            lease.Renew(first, 36000) && lease.Generation != generation);
         Check("expired host can be replaced without replaying its ownership",
-            lease.Current(21000) == null && lease.Renew(second, 21001) && !lease.Renew(first, 21002));
+            lease.Current(51000) == null && lease.Renew(second, 51001) && !lease.Renew(first, 51002));
     }
 
     private static void CheckFollowMovement()
@@ -84,7 +107,7 @@ internal static class Program
         string? root = FindRepoRoot();
         if (root == null) return;
         string tasks = File.ReadAllText(Path.Combine(root, "Common", "Multiplayer", "MultiplayerTasks.cs"));
-        int queue = tasks.IndexOf("if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.Active || woodCollection != null || pickup != null)", StringComparison.Ordinal);
+        int queue = tasks.IndexOf("if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.HasOrder || woodCollection != null || pickup != null || localCombat != null)", StringComparison.Ordinal);
         int pending = tasks.IndexOf("if (pending is { } next)", StringComparison.Ordinal);
         int cleanup = pending < 0 ? -1 :
             tasks.IndexOf("if (command == \"/tpa stop\")", pending, StringComparison.Ordinal);

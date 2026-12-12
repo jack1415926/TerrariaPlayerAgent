@@ -72,9 +72,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return Fail("目标离开本次战斗范围。");
         if (minimumShotDistance > 144) return Fail("再退远会超出当前木弓的有效范围。");
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
-        if (actor.HeldItem.type != weapon || !NativeCombat.IsSupportedServerWeapon(actor.HeldItem))
+        int craftedSlot = demo.CraftedSlot(actor, weapon);
+        if (actor.HeldItem.type != weapon || !NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ||
+            craftedSlot >= 0 && actor.selectedItem != craftedSlot)
         {
-            int slot = Array.FindIndex(actor.inventory, 0, 50, item => item.type == weapon && NativeCombat.IsSupportedServerWeapon(item));
+            int slot = craftedSlot >= 0 ? craftedSlot : Array.FindIndex(actor.inventory, 0, 50, item => item.type == weapon && NativeCombat.IsSupportedServerWeapon(item));
             if (slot < 0 || !demo.SelectItem(slot)) return Fail("背包里没有可用的指定武器。");
             equipped = true;
             route.Clear();
@@ -125,7 +127,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
     internal static bool CanStrike(Player player, NPC npc, int weapon, int direction)
     {
-        if (!npc.active || npc.life <= 0 || player.dead || player.HeldItem.type != weapon) return false;
+        return player.HeldItem.type == weapon && InStrikeRange(player, npc, weapon, direction);
+    }
+
+    internal static bool InStrikeRange(Player player, NPC npc, int weapon, int direction)
+    {
+        if (!npc.active || npc.life <= 0 || player.dead) return false;
         Vector2 offset = npc.Center - player.Center;
         bool bow = weapon == ItemID.WoodenBow;
         return (bow ? offset.X * direction > 4 && Math.Abs(offset.Y) <= 48 && offset.LengthSquared() <= 160 * 160 :

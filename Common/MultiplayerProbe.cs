@@ -45,10 +45,12 @@ public sealed class MultiplayerProbe : ModSystem
     private AvatarPoseWire mirrorPose;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static double Now => Environment.TickCount64 / 1000.0;
-    private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") != "0";
+    private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
+        Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") != "0";
     internal bool HasActor => mirror != null;
     internal bool CanControlActor => mirror != null && mirrorController == Main.myPlayer;
     internal bool PanelTestControls => CanControlActor && mirrorTestControls;
+    internal string PanelActivity { get; private set; } = "";
     internal int PanelLife => mirrorLife;
     internal bool PanelDead => mirrorPose.Corpse.HasValue;
     internal int PanelMaxLife => mirrorMaxLife;
@@ -174,9 +176,7 @@ public sealed class MultiplayerProbe : ModSystem
             {
                 reply = Demo.Status(Main.player[sender]);
                 var tasks = ModContent.GetInstance<MultiplayerTasks>();
-                if (Demo.Actor != null && tasks.CompanionStatus is { } status)
-                    reply += tasks.PickupProgress is { } pickup ? $" {pickup}。" :
-                        tasks.ResourceProgress is { } progress ? $" 采集进度：{progress}。" : $" 同行状态：{status}。";
+                if (Demo.Actor != null) reply += $" {tasks.DescribeActivity()}。";
             }
             else if (controller >= 0 && (!ControllerValid || controller != sender))
                 reply = "Only the player who spawned this probe can control it.";
@@ -255,7 +255,9 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (action is "attack_left" or "attack_right")
             {
-                if (!MultiplayerAttackPolicy.TryDirection(action, out int direction))
+                if (ModContent.GetInstance<MultiplayerTasks>().HoldFire)
+                    reply = "[TPA] 当前已禁攻，请先说「允许攻击」。";
+                else if (!MultiplayerAttackPolicy.TryDirection(action, out int direction))
                     reply = "Invalid attack direction.";
                 else
                 {
@@ -290,7 +292,7 @@ public sealed class MultiplayerProbe : ModSystem
             else if (action == "stop")
             {
                 ModContent.GetInstance<MultiplayerTasks>().StopFromPlayer();
-                reply = "Probe stopped; goal cancelled.";
+                reply = ModContent.GetInstance<MultiplayerTasks>().StopMessage;
             }
             else if (action == "team" && value is >= 0 and <= 5)
             {
@@ -324,6 +326,7 @@ public sealed class MultiplayerProbe : ModSystem
             int maxLife = reader.ReadInt32(), respawnTicks = reader.ReadInt32();
             bool testControls = reader.ReadBoolean();
             AvatarPoseWire pose = AvatarPoseWire.Read(reader);
+            string activity = reader.ReadString();
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
             if (mirrorSlot != slot) ClearMirror();
             if (mirror == null)
@@ -351,6 +354,7 @@ public sealed class MultiplayerProbe : ModSystem
             mirrorMaxLife = maxLife;
             mirrorRespawnTicks = respawnTicks;
             mirrorTestControls = testControls;
+            PanelActivity = activity;
             mirrorServerAnimation = itemAnimation;
             mirrorServerAnimationMax = itemAnimationMax;
             mirrorAnimationReceivedAt = Main.GameUpdateCount;
@@ -382,7 +386,7 @@ public sealed class MultiplayerProbe : ModSystem
     {
         if (Main.netMode != NetmodeID.Server || controller < 0) return;
         // Yield if a real connection claims the unreserved slot. Never kick a client.
-        if (!ControllerValid || Demo.Actor != null &&
+        if (!ControllerValid || Demo.Actor == null ||
             Netplay.Clients[Demo.Actor.whoAmI].State != 0)
         {
             ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
@@ -550,6 +554,7 @@ public sealed class MultiplayerProbe : ModSystem
             packet.Write(actor.dead ? actor.respawnTimer : 0);
             packet.Write(TestControlsEnabled);
             CapturePose(actor, held).Write(packet);
+            packet.Write(ModContent.GetInstance<MultiplayerTasks>().Activity);
         }
         else hasSentPosition = false;
         packet.Send();
@@ -595,6 +600,7 @@ public sealed class MultiplayerProbe : ModSystem
         mirrorController = -1;
         mirrorLife = mirrorMaxLife = mirrorRespawnTicks = 0;
         mirrorTestControls = false;
+        PanelActivity = "";
         displayDiagnosticTicks = mirrorServerAnimation = mirrorServerAnimationMax = 0;
         mirrorAnimationReceivedAt = 0;
         mirrorPose = default;

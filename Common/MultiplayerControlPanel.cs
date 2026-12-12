@@ -59,8 +59,9 @@ public sealed class MultiplayerControlPanel : ModSystem
         private static readonly string[] Teams = { "无", "红", "绿", "蓝", "黄", "粉" };
         private readonly List<(UIPanel button, Func<bool> enabled)> buttons = new();
         private UIPanel box = null!, launcher = null!;
-        private UIText actorStatus = null!, teamStatus = null!, healthStatus = null!;
+        private UIText activity = null!, actorStatus = null!, teamStatus = null!, healthStatus = null!;
         private int health = 10;
+        private readonly List<UIElement> testControls = new();
         private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
 
         public override void OnInitialize()
@@ -70,17 +71,18 @@ public sealed class MultiplayerControlPanel : ModSystem
             box.Left.Set(24, 0);
             box.Top.Set(136, 0);
             box.Width.Set(366, 0);
-            box.Height.Set(307, 0);
+            box.Height.Set(232, 0);
             launcher = MakeButton("AI 面板", 24, 102, 110);
             launcher.OnLeftClick += (_, _) => Toggle();
             Append(launcher);
             Label("AI 控制面板", 12, 12);
             actorStatus = Label("", 12, 43);
             Button("关闭", 298, 7, 56, Toggle, () => true);
-            Button("生成", 12, 71, 80, () => Probe.Request("spawn"), () => !Probe.HasActor);
-            Button("停止", 99, 71, 80, () => Probe.Request("stop"), Owner);
-            Button("状态", 186, 71, 80, () => Probe.Request("status"), () => true);
-            Button("诊断", 273, 71, 81, () =>
+            Button("新建", 12, 71, 62, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
+            Button("恢复", 81, 71, 62, () => Probe.Request("spawn"), () => !Probe.HasActor);
+            Button("停止", 150, 71, 62, () => Probe.Request("stop"), Owner);
+            Button("状态", 219, 71, 62, () => Probe.Request("status"), () => true);
+            Button("诊断", 288, 71, 66, () =>
             {
                 Probe.StartDisplayDiagnostics();
                 Probe.Request("combat");
@@ -89,21 +91,26 @@ public sealed class MultiplayerControlPanel : ModSystem
             Button("等候", 128, 106, 109, () => Probe.RequestGoal("原地等候"), Alive);
             Button("回来", 244, 106, 110, () => Probe.RequestGoal("回来"), Alive);
 
-            teamStatus = Label("", 12, 143);
+            activity = Label("", 12, 143);
+            teamStatus = Label("", 12, 170);
             for (int i = 0; i < Teams.Length; i++)
             {
                 int team = i;
-                Button(Teams[i], 12 + 58 * i, 164, 52, () => Probe.Request("team", team), Owner);
+                Button(Teams[i], 12 + 58 * i, 191, 52, () => Probe.Request("team", team), Owner);
             }
 
-            healthStatus = Label("", 12, 204);
-            Button("−", 12, 225, 39, () => Adjust(-1), TestAlive);
-            Button("+", 57, 225, 39, () => Adjust(1), TestAlive);
-            Button("应用", 102, 225, 58, () => Probe.Request("test_health", health), TestAlive);
-            Button("10 HP", 166, 225, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
-            Button("满血", 228, 225, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
-            Button("测试死亡", 12, 263, 165, () => Probe.Request("test_death"), TestAlive);
-            Button("立即重生", 185, 263, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
+            int testStart = buttons.Count;
+            healthStatus = Label("", 12, 231);
+            Button("−", 12, 252, 39, () => Adjust(-1), TestAlive);
+            Button("+", 57, 252, 39, () => Adjust(1), TestAlive);
+            Button("应用", 102, 252, 58, () => Probe.Request("test_health", health), TestAlive);
+            Button("10 HP", 166, 252, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
+            Button("满血", 228, 252, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
+            Button("测试死亡", 12, 290, 165, () => Probe.Request("test_death"), TestAlive);
+            Button("立即重生", 185, 290, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
+            testControls.Add(healthStatus);
+            for (int i = testStart; i < buttons.Count; i++) testControls.Add(buttons[i].button);
+            foreach (var element in testControls) element.Remove();
         }
 
         private static bool Owner() => Probe.CanControlActor;
@@ -121,13 +128,22 @@ public sealed class MultiplayerControlPanel : ModSystem
             base.Update(gameTime);
             if (launcher.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             if (box.Parent == null) return;
+            if (Probe.PanelTestControls != (healthStatus.Parent != null))
+            {
+                box.Height.Set(Probe.PanelTestControls ? 334 : 232, 0);
+                foreach (var element in testControls)
+                    if (Probe.PanelTestControls) box.Append(element); else element.Remove();
+                box.Recalculate();
+            }
             if (box.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             actorStatus.SetText(!Probe.HasActor ? "尚未生成 AI" : Probe.PanelDead
                 ? $"已死亡 · 重生倒计时 {Math.Max(0, (Probe.PanelRespawnTicks + 59) / 60)} 秒"
                 : $"生命 {Probe.PanelLife}/{Probe.PanelMaxLife}" + (Owner() ? "" : " · 仅观察"));
+            string summary = Probe.HasActor ? Probe.PanelActivity : "首次请新建，已有档案请恢复";
+            activity.SetText(summary.Length <= 21 ? summary : summary[..20] + "…");
             teamStatus.SetText($"队伍  {(Probe.HasActor ? Teams[Math.Clamp(Probe.PanelTeam, 0, 5)] : "—")}");
             health = Math.Clamp(health, 1, Probe.HasActor ? Math.Max(1, Probe.PanelMaxLife) : 100);
-            healthStatus.SetText(Probe.PanelTestControls ? $"测试操作 · 设定 {health} HP" : "测试操作 · 需服务器启用");
+            if (Probe.PanelTestControls) healthStatus.SetText($"测试操作 · 设定 {health} HP");
             foreach (var (button, enabled) in buttons)
                 button.BackgroundColor = !enabled() ? DisabledColor : button.IsMouseHovering ? new Color(67, 94, 136) : ButtonColor;
         }

@@ -457,6 +457,73 @@ class MultiplayerHostTests(unittest.TestCase):
         goal.update(overrides)
         self.pending = goal
 
+    def test_retry_untransmitted_ack_does_not_skip_work(self):
+        self.post_goal()
+        seen = set()
+        with patch.object(agent, 'goal_ack', side_effect=agent.Unreachable("before send", executed=False)):
+            with self.assertRaises(agent.Unreachable):
+                agent.host_tick(self.args, {}, seen)
+        self.assertFalse(seen)
+        with patch.object(agent, 'run') as execute:
+            agent.host_tick(self.args, {}, seen)
+        execute.assert_called_once()
+        self.assertIn("goal-result-g1.json", self.replies)
+
+    def test_saved_reports_strip_private_connection_fields(self):
+        payload = {"turns": [{"state": self.game.state}]}
+        path = agent.REPORT_DIR / "privacy.json"
+        path.parent.mkdir(exist_ok=True)
+        agent._write_json(path, payload)
+        data = path.read_text(encoding="utf-8")
+        self.assertNotIn("connection-1", data)
+        self.assertNotIn("host-1", data)
+        self.assertIn("goalId", data)
+        self.assertEqual(self.game.state["controllerToken"], "connection-1")
+
+    def test_uncertain_ack_recovers_even_when_poll_is_empty(self):
+        self.post_goal()
+        def lost(*args):
+            self.pending = None
+            self.game.state['goalAcknowledged'] = True
+            raise agent.OutcomeUnknown("reply lost")
+        seen = set()
+        with patch.object(agent, 'goal_ack', side_effect=lost) as ack, patch.object(agent, 'run') as execute:
+            with self.assertRaises(agent.OutcomeUnknown):
+                agent.host_tick(self.args, {}, seen)
+            agent.host_tick(self.args, {}, seen)
+        ack.assert_called_once()
+        execute.assert_called_once()
+
+    def test_refused_ack_does_not_execute(self):
+        self.post_goal()
+        with patch.object(agent, 'goal_ack', return_value={'accepted': False}), patch.object(agent, 'run') as execute:
+            agent.host_tick(self.args, {}, set())
+        execute.assert_not_called()
+
+    def test_result_retry_only_resends_receipt(self):
+        self.post_goal()
+        report = {}
+        with patch.object(agent, 'run') as execute, patch.object(agent.time, 'sleep'), patch.object(
+                agent, 'goal_result', side_effect=[agent.OutcomeUnknown('lost'), {'recorded': True}]) as send:
+            agent.host_tick(self.args, report, set())
+        execute.assert_called_once()
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(report['goals'][0]['resultConfirmed'])
+
+    def test_timeout_after_craft_uses_existing_commit_without_repeating_write(self):
+        self.game.state.update(recipeAction="wooden-sword-craft")
+        control = agent.TaskControl(agent.observation({"state": self.game.state}))
+        def exchange(command, revision=None):
+            if command == "wooden-sword-craft":
+                self.game.state["craftResult"] = dict(itemType=24, completed=True, executions=1,
+                                                      output=dict(itemType=24, quantity=1), message="已制作")
+                raise agent.OutcomeUnknown("reply lost")
+            return {"state": self.game.state}
+        with patch.object(control, 'request', side_effect=exchange) as mock:
+            result = agent.execute_actions(["wooden-sword-craft"], 0, control)
+        self.assertTrue(result["ok"])
+        self.assertEqual([c.args[0] for c in mock.call_args_list], ["status", "wooden-sword-craft", "status"])
+
     def test_multiplayer_goal_executes_with_bound_identity(self):
         replies = [
             {'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [

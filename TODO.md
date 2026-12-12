@@ -1,6 +1,6 @@
 # 开发待办与验收边界
 
-更新于 2026-12-10。进度证据见 [集中实测清单](docs/acceptance-checklist.md)，操作步骤见 [测试入口](docs/testing.md)。
+更新于 2026-12-12。两轮审查的修复和验证范围见 [修复记录](docs/review-fixes.md)。下一步优先实测采木遇敌、停止后主动自卫、守位跟随和正常成长链。进度证据见 [集中实测清单](docs/acceptance-checklist.md)，操作步骤见 [测试入口](docs/testing.md)。
 
 ## 第一版目标
 

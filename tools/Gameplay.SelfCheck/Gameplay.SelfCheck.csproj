@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="tModLoader" HintPath="$(TML_PATH)/tModLoader.dll" />
+    <Reference Include="FNA" HintPath="$(TML_PATH)/Libraries/FNA/1.0.0/FNA.dll" />
+  </ItemGroup>
+  <Target Name="CheckGame" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(TML_PATH)/tModLoader.dll')" Text="Set TML_PATH to the local tModLoader installation." />
+  </Target>
+</Project>

@@ -227,7 +227,7 @@ def observation(result):
                ("agentMode", "gameMenu", "netMode", "paused", "focused", "worldSession",
                 "tick", "stopRevision", "player", "actor", "controllerSlot", "controllerToken", "goalId", "hostSession",
                 "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection",
-                "recipeAction", "woodAmount", "woodSkill", "woodSkillResult")}
+                "recipeAction", "woodAmount", "woodSkill", "woodSkillResult", "goalAcknowledged", "craftResult", "activity")}
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -510,7 +510,18 @@ def _execute_actions(commands, wait, control, actions):
                     previous.get("itemAnimation", 0) != 0):
                 entry.update(status="rejected", reason="攻击需要指定目标、已就绪的指定武器和剩余次数。", state=before)
                 break
-        reply = control.request(command, control.revision)
+        try:
+            reply = control.request(command, control.revision)
+        except OutcomeUnknown:
+            recipe = recipe_command(command)
+            if not recipe or recipe[0] != "recipe-craft":
+                raise
+            # Recover the server commit by identity. Never repeat the write on a timeout.
+            observed = control.observe()
+            commit = observed.get("craftResult")
+            if not commit or not commit.get("completed"):
+                raise
+            reply = {"accepted": True, "state": observed, "skill": commit, "reply": commit["message"]}
         control.update(reply)
         if command == "/tpa stop":
             control.revision = control.state["stopRevision"]
@@ -796,6 +807,7 @@ def probe(args, report):
         "worldSession": state.get("worldSession"),
         "stopRevision": state.get("stopRevision"),
         "tick": state.get("tick"),
+        "activity": state.get("activity"),
         "player": state.get("player"),
         "hostOnline": reply.get("hostOnline"),
         "actor": {key: actor.get(key) for key in
@@ -833,9 +845,18 @@ def mode_usage_error(args):
     return None
 
 
+def _report_data(value):
+    if isinstance(value, dict):
+        return {key: _report_data(item) for key, item in value.items()
+                if key not in ("controllerToken", "hostSession")}
+    if isinstance(value, list):
+        return [_report_data(item) for item in value]
+    return value
+
+
 def _write_json(path, payload):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps(_report_data(payload), ensure_ascii=False), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -858,13 +879,15 @@ def host_tick(args, report, seen):
     """Serve at most one posted goal; returns False when there is no pending server goal."""
     report.setdefault("goals", [])
     mode = "multiplayer_server"
-    goal = pipe_exchange("host-poll", context={"hostSession": args.host_session}).get("goal")
+    # Reconcile an uncertain acknowledgement even if the server already cleared unreadGoal.
+    goal = getattr(args, "uncertain_ack", None)
+    if goal is None:
+        goal = pipe_exchange("host-poll", context={"hostSession": args.host_session}).get("goal")
     if goal is None:
         return False
     if goal["id"] in seen:
         goal_ack(goal, "duplicate", "This goal id was already handled.")
         return True
-    seen.add(goal["id"])
     text = goal["text"].strip()
     if not text or len(text) > GOAL_TEXT_LIMIT:
         goal_ack(goal, "rejected", f"Goal text must be 1-{GOAL_TEXT_LIMIT} characters.")
@@ -872,11 +895,9 @@ def host_tick(args, report, seen):
     if goal.get("agentMode") != mode:
         goal_ack(goal, "rejected", "Goal does not belong to this Agent mode.")
         return True
-    try:
-        current = observation(mode_request(mode, context={"goalId": goal["id"], "hostSession": goal.get("hostSession")}))
-    except INTERRUPTIONS as exc:
-        goal_ack(goal, "rejected", f"The game did not answer: {exc}")
-        return True
+    # A failed read leaves the goal unclaimed for a later poll.
+    current = observation(mode_request(mode, context={"goalId": goal["id"], "hostSession": goal.get("hostSession")}))
+    args.uncertain_ack = None
     if current["gameMenu"] or current["netMode"] != SERVER_NET_MODE:
         goal_ack(goal, "rejected", "Enter a running world matching the Agent mode.")
         return True
@@ -896,9 +917,20 @@ def host_tick(args, report, seen):
     if goal.get("stopRevision") is not None and current["stopRevision"] != goal["stopRevision"]:
         goal_ack(goal, "stale", "A stop was issued after this goal was posted.")
         return True
-    goal_ack(goal, "accepted")
+    if not current.get("goalAcknowledged"):
+        try:
+            if not goal_ack(goal, "accepted").get("accepted"):
+                return True
+        except OutcomeUnknown:
+            args.uncertain_ack = goal
+            raise
+    # The server exposes only one unread goal and rejects superseded identities.
+    seen.clear()
+    seen.add(goal["id"])
     entry = {"id": goal["id"], "text": text}
     report["goals"].append(entry)
+    if len(report["goals"]) > 64:
+        del report["goals"][:-64]
     goal_report = {}
     # Bind the task to the snapshot just checked: a stop after this point must invalidate it.
     expected = {"stopRevision": current["stopRevision"], **identity}
@@ -930,7 +962,18 @@ def host_tick(args, report, seen):
     detail = goal_report.get("summary") or goal_report.get("error", "")
     if status == "failed" and goal_report.get("error"):
         detail = goal_report["error"]
-    goal_result(goal, status, detail, entry["turns"])
+    # A result receipt is safe to retry, unlike a game action.
+    for attempt in range(3):
+        try:
+            receipt = goal_result(goal, status, detail, entry["turns"])
+            entry["resultConfirmed"] = bool(receipt.get("accepted") or receipt.get("recorded"))
+            break
+        except (Unreachable, OutcomeUnknown) as exc:
+            if attempt == 2:
+                entry.update(resultConfirmed=False, resultError=str(exc))
+                print(f"Goal result delivery unconfirmed: {exc}", file=sys.stderr)
+            else:
+                time.sleep(0.2)
     return True
 
 
@@ -1011,13 +1054,17 @@ def host(args, report, idle_polls=None, max_goals=0):
     chat_thread = threading.Thread(target=converse, daemon=True)
     chat_thread.start()
     seen = set()
+    completed = 0
     idle = 0
     try:
         while True:
             try:
+                previous = report["goals"][-1] if report["goals"] else None
                 if host_tick(args, report, seen):
                     idle = 0
-                    if max_goals and len(report["goals"]) >= max_goals:
+                    if report["goals"] and report["goals"][-1] is not previous:
+                        completed += 1
+                    if max_goals and completed >= max_goals:
                         break
                     continue
             except INTERRUPTIONS:
@@ -1077,7 +1124,7 @@ def main():
     directory = REPORT_DIR
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"agent-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.json"
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_json(path, report)
     print(f"Report: {path}", flush=True)
     return exit_code
 

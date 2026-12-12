@@ -63,7 +63,7 @@ internal static class RegisteredRecipes
             visible.Select(recipe => new RecipeDetails(recipe.createItem.stack,
                 recipe.requiredItem.Select(item => new Ingredient(item.type, item.Name, item.stack,
                     inventory.Where(slot => slot.type == item.type).Sum(slot => slot.stack),
-                    inventory.Where(slot => MatchesIngredient(recipe, item, slot)).Sum(slot => slot.stack),
+                    inventory.Where(slot => !slot.favorited && MatchesIngredient(recipe, item, slot)).Sum(slot => slot.stack),
                     recipe.acceptedGroups.Where(id => RecipeGroup.recipeGroups.TryGetValue(id, out var group) && group.ContainsItem(item.type))
                         .Select(id => new IngredientGroup(id, RecipeGroup.recipeGroups[id].GetText(),
                             RecipeGroup.recipeGroups[id].ValidItems.Order().ToArray())).ToArray())).ToArray(),
@@ -168,7 +168,7 @@ internal static class RegisteredRecipes
                 if (balance == null)
                 {
                     failure = Failure("missing_material",
-                        $"[TPA] AI 背包的{missing!.Name}或可用替代材料不足。本次需要 {(long)missing.stack * executions} 个。");
+                        $"[TPA] AI 背包的{missing!.Name}或可用替代材料不足（不消耗收藏物品）。本次需要 {(long)missing.stack * executions} 个。");
                     continue;
                 }
 
@@ -214,6 +214,8 @@ internal static class RegisteredRecipes
         }
         if (inventoryAfter == null) return failure!;
         Array.Copy(inventoryAfter, actor.inventory, MainInventorySlots);
+        if (prepared!.output!.placements.Length == 1)
+            demo.TrackCraft(actor.inventory[prepared.output.inventorySlot]);
         demo.Mod.Logger.Info($"[TPA-MP] Crafted actor={actor.whoAmI}, item={itemType}, quantity={prepared!.output!.quantity}, executions={prepared.executions}");
         return prepared;
     }
@@ -319,7 +321,7 @@ internal static class RegisteredRecipes
         int[] slotOrder = Enumerable.Range(0, inventory.Length).OrderBy(slot => stacks[slot]).ToArray();
         var capacity = new long[sink + 1, sink + 1];
         for (int slot = 0; slot < inventory.Length; slot++)
-            capacity[firstSlot + slot, sink] = Math.Max(0, stacks[slotOrder[slot]]);
+            capacity[firstSlot + slot, sink] = inventory[slotOrder[slot]].favorited ? 0 : Math.Max(0, stacks[slotOrder[slot]]);
 
         for (int index = 0; index < recipe.requiredItem.Count; index++)
         {

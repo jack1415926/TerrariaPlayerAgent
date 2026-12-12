@@ -230,6 +230,25 @@ public sealed class DemoPlayerSystem : ModSystem
         return $"Equipped vanilla {Actor.HeldItem.Name} (item={type}, damage={Actor.HeldItem.damage}).";
     }
 
+    // Track the actual new instance, even when an older copy of its type is equipped.
+    private readonly Dictionary<int, (Item Item, int Prefix)> craftedWeapons = new();
+
+    internal void TrackCraft(Item item)
+    {
+        if (NativeCombat.IsSupportedServerWeapon(item))
+            craftedWeapons[item.type] = (item, item.prefix);
+    }
+
+    internal int CraftedSlot(Player actor, int type)
+    {
+        if (!craftedWeapons.TryGetValue(type, out var craft)) return -1;
+        int slot = Array.IndexOf(actor.inventory, craft.Item, 0, 50);
+        if (slot >= 0 && craft.Item.type == type && craft.Item.prefix == craft.Prefix && !craft.Item.IsAir)
+            return slot;
+        craftedWeapons.Remove(type);
+        return -1;
+    }
+
     internal bool SelectItem(int slot)
     {
         if (Actor == null || Actor.dead || slot < 0 || slot >= 50 || Actor.inventory[slot].IsAir) return false;
@@ -271,7 +290,8 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         hitCount++;
         var hit = new { kind = "item-hit", tick = Main.GameUpdateCount, attacker = Actor!.whoAmI,
-            item = item.type, npc = npc.whoAmI, npcType = npc.type, damage, targetLifeAfter = npc.life,
+            item = item.type, item.prefix, slot = Actor.selectedItem,
+            crafted = ReferenceEquals(item, Actor.HeldItem) && CraftedSlot(Actor, item.type) == Actor.selectedItem, npc = npc.whoAmI, npcType = npc.type, damage, targetLifeAfter = npc.life,
             attackSequence = AttackSequence };
         RecordCombat(hit);
         ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
@@ -292,11 +312,12 @@ public sealed class DemoPlayerSystem : ModSystem
         ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, shot.AttackSequence, shot.ItemType, damage, hit);
     }
 
-    internal void RecordAttackStart(int direction, int ticks)
+    internal void RecordAttackStart(int direction, int ticks, string source = "command")
     {
         if (Actor == null) return;
         RecordCombat(new { kind = "attack-input", tick = Main.GameUpdateCount, attacker = Actor.whoAmI,
-            item = Actor.HeldItem.type, direction, ticks, attackSequence = AttackSequence });
+            item = Actor.HeldItem.type, Actor.HeldItem.prefix, slot = Actor.selectedItem, source,
+            crafted = CraftedSlot(Actor, Actor.HeldItem.type) == Actor.selectedItem, direction, ticks, attackSequence = AttackSequence });
     }
 
     internal void RecordBowShot(Projectile projectile)
@@ -356,6 +377,7 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         RequestStop();
         ClearEnemies();
+        craftedWeapons.Clear();
         if (Actor == null)
             return;
         int slot = Actor.whoAmI;
@@ -382,6 +404,11 @@ public sealed class DemoPlayerSystem : ModSystem
         // Actor is only created by single-player or server Spawn; a client has no authoritative actor.
         if (!ReferenceEquals(Main.player[Actor.whoAmI], Actor))
         {
+            if (Main.netMode == NetmodeID.Server)
+            {
+                ModContent.GetInstance<MultiplayerTasks>().CancelGoal("角色槽位已改变");
+                ModContent.GetInstance<MultiplayerProfile>().Capture(Actor);
+            }
             Remove();
             return;
         }

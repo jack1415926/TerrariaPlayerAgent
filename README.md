@@ -13,6 +13,8 @@
 .\scripts\play.ps1 -MultiplayerAgent
 ```
 
+正常开荒可改用 `./scripts/play.ps1 -NormalPlay`。该模式只启用本项目，关闭测试装备、调血、立即重生和自动换令验收。开发模式仍沿用上述脚本参数。客户端与服务器须使用同一新版包。
+
 通过「开服并游玩」进入独立测试世界。让真人靠近激活一个和 AI 同层的固定傀儡。在游戏聊天输入以下命令。
 
 ```text
@@ -22,7 +24,9 @@
 
 服务器根据最新游戏位置靠近和攻击，确认原生命中后停手。需要时用 `/tpamp stop`。模型对话和普通模型短目标可按 [运行说明](docs/agent-setup.md#多人启动与固定傀儡-demo) 启动宿主。
 
-`spawn new` 建立第一份 AI 档案，以后用 `/tpamp spawn` 恢复，`/tpamp remove` 收起运行中的角色。测试模式详见 [多人命令](docs/multiplayer-probe.md)。
+`spawn new` 建立第一份 AI 档案，以后用 `/tpamp spawn` 恢复，`/tpamp remove` 收起运行中的角色。也可以在面板上点「新建」或「恢复」。死亡期间收起后，恢复时继续重生倒计时。
+
+**`/tpamp stop` 取消当前任务，队友仍会主动自卫。** 需要禁攻时用 `/tpamp goal 停手`，解除用 `/tpamp goal 允许攻击`。原地守位用「等候」，禁止主动移动用「别动」。工作遇险中断后不会自行续单。详见 [多人命令](docs/multiplayer-probe.md) 与 [审查修复记录](docs/review-fixes.md)。
 
 ## 当前范围
 

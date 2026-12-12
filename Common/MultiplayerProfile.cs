@@ -26,15 +26,20 @@ public sealed class MultiplayerProfile : ModSystem
             return "AI world profiles require a single local Host & Play controller.";
         if (checkpoint == null && actorId == Guid.Empty)
         {
-            if (!create) return "No AI profile found. In a new test world use /tpamp spawn new to create it explicitly.";
+            if (!create) return "尚无队友档案，请点击「新建」或输入 /tpamp spawn new。";
             string? failure = Initialize(actor);
             if (failure != null) return failure;
             actorId = Guid.NewGuid();
         }
         else
         {
-            if (create) return "An AI profile already exists. Use /tpamp spawn to restore it.";
-            try { Restore(actor, checkpoint ?? throw new InvalidOperationException("Missing checkpoint.")); }
+            if (create) return "已有队友档案，请点击「恢复」或输入 /tpamp spawn。";
+            try
+            {
+                Restore(actor, checkpoint ?? throw new InvalidOperationException("Missing checkpoint."));
+                foreach (int slot in checkpoint.GetList<int>("craftedSlots"))
+                    ModContent.GetInstance<DemoPlayerSystem>().TrackCraft(actor.inventory[slot]);
+            }
             catch (Exception ex)
             {
                 problem = "AI profile could not be restored. Check the world and mod-world backup pair.";
@@ -58,15 +63,19 @@ public sealed class MultiplayerProfile : ModSystem
         if (actor == null || actorId == Guid.Empty || problem != null) return;
         try
         {
+            var demo = ModContent.GetInstance<DemoPlayerSystem>();
             checkpoint = new TagCompound
             {
                 ["format"] = Format, ["actor"] = actorId.ToString("N"),
                 ["world"] = Main.ActiveWorldFileData.UniqueId.ToString("N"),
                 ["inventory"] = actor.inventory.Select(ItemIO.Save).ToList(),
+                ["craftedSlots"] = Enumerable.Range(0, 50).Where(slot => !actor.inventory[slot].IsAir &&
+                    demo.CraftedSlot(actor, actor.inventory[slot].type) == slot).ToList(),
                 ["armor"] = actor.armor.Select(ItemIO.Save).ToList(),
                 ["dye"] = actor.dye.Select(ItemIO.Save).ToList(),
                 ["miscEquips"] = actor.miscEquips.Select(ItemIO.Save).ToList(),
                 ["miscDyes"] = actor.miscDyes.Select(ItemIO.Save).ToList(),
+                ["respawnTicks"] = actor.dead ? Math.Max(1, actor.respawnTimer) : 0,
                 ["selected"] = actor.selectedItem, ["life"] = Math.Max(1, actor.statLife),
                 ["maxLife"] = actor.statLifeMax, ["mana"] = actor.statMana, ["maxMana"] = actor.statManaMax,
                 ["lifeCrystals"] = actor.ConsumedLifeCrystals, ["lifeFruit"] = actor.ConsumedLifeFruit,
@@ -93,14 +102,27 @@ public sealed class MultiplayerProfile : ModSystem
         actor.dye = Read("dye", actor.dye.Length);
         actor.miscEquips = Read("miscEquips", actor.miscEquips.Length);
         actor.miscDyes = Read("miscDyes", actor.miscDyes.Length);
-        actor.selectedItem = Math.Clamp(data.GetInt("selected"), 0, 49);
+        foreach (string key in new[] { "selected", "maxLife", "life", "maxMana", "mana",
+            "lifeCrystals", "lifeFruit", "manaCrystals" })
+            if (!data.ContainsKey(key)) throw new InvalidOperationException($"Missing profile field {key}.");
+        actor.selectedItem = data.GetInt("selected");
+        if (actor.selectedItem is < 0 or >= 50 || data.GetInt("maxLife") < 100 || data.GetInt("maxMana") < 20)
+            throw new InvalidOperationException("Invalid profile slot or base stats.");
+        // Legacy live checkpoints did not carry a death timer.
+        actor.respawnTimer = data.GetInt("respawnTicks");
+        actor.dead = actor.respawnTimer > 0;
+        if (actor.respawnTimer < 0)
+            throw new InvalidOperationException("Invalid profile respawn state.");
         actor.ConsumedLifeCrystals = data.GetInt("lifeCrystals");
         actor.ConsumedLifeFruit = data.GetInt("lifeFruit");
         actor.ConsumedManaCrystals = data.GetInt("manaCrystals");
-        actor.statLifeMax = actor.statLifeMax2 = Math.Max(100, data.GetInt("maxLife"));
-        actor.statManaMax = actor.statManaMax2 = Math.Max(20, data.GetInt("maxMana"));
-        actor.statLife = Math.Clamp(data.GetInt("life"), 1, actor.statLifeMax);
+        actor.statLifeMax = actor.statLifeMax2 = data.GetInt("maxLife");
+        actor.statManaMax = actor.statManaMax2 = data.GetInt("maxMana");
+        actor.statLife = actor.dead ? 0 : Math.Clamp(data.GetInt("life"), 1, actor.statLifeMax);
         actor.statMana = Math.Clamp(data.GetInt("mana"), 0, actor.statManaMax);
+        var craftedSlots = data.GetList<int>("craftedSlots");
+        if (craftedSlots.Any(slot => slot is < 0 or >= 50 || !NativeCombat.IsSupportedServerWeapon(actor.inventory[slot])))
+            throw new InvalidOperationException("Invalid crafted equipment slot.");
     }
 
     public override void SaveWorldData(TagCompound tag)
@@ -109,7 +131,7 @@ public sealed class MultiplayerProfile : ModSystem
         if (checkpoint == null && problem == null) return;
         var data = checkpoint == null ? new TagCompound() : (TagCompound)checkpoint.Clone();
         if (problem == null) data["revision"] = (long)Main.WorldFileMetadata.Revision;
-        else data["invalid"] = true;
+        else data["invalid"] = (byte)1;
         tag["profile"] = data;
         if (problem == null && Main.netMode == NetmodeID.Server)
             Mod.Logger.Info($"[TPA-MP] Profile serialized actor={ActorId}, revision={Main.WorldFileMetadata.Revision}");
@@ -120,7 +142,7 @@ public sealed class MultiplayerProfile : ModSystem
         try
         {
             checkpoint = tag.GetCompound("profile");
-            if (!checkpoint.GetBool("invalid") && checkpoint.GetInt("format") == Format &&
+            if (!checkpoint.ContainsKey("invalid") && checkpoint.GetInt("format") == Format &&
                 checkpoint.GetLong("revision") == Main.WorldFileMetadata.Revision &&
                 Guid.TryParse(checkpoint.GetString("actor"), out actorId) && actorId != Guid.Empty &&
                 Guid.TryParse(checkpoint.GetString("world"), out Guid world) && world == Main.ActiveWorldFileData.UniqueId)

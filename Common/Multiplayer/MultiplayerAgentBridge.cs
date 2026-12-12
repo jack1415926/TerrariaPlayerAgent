@@ -60,14 +60,12 @@ public sealed class MultiplayerAgentBridge : ModSystem
             MultiplayerInventory.TryHandle(question, actor, Main.player[sender], Demo, Tasks.StopGoal, out string inventory))
             return inventory;
         if (question is "你现在在做什么" or "你现在怎么样" or "状态")
-            return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。" +
-                (Tasks.PickupProgress is { } pickingUp ? $"{pickingUp}。" : Tasks.ResourceProgress is { } progress ? $"采集进度 {progress}。" :
-                    $"同行状态 {Tasks.CompanionStatus}。");
+            return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。{Tasks.DescribeActivity()}。";
         if (!Tasks.TryHost(out string hostSession)) return "[TPA] 对话宿主未联机。";
         long now = Environment.TickCount64;
         if (conversation != null || now < nextChatAt) return "[TPA] 请稍后再发一条对话。";
         conversation = new Conversation(Guid.NewGuid().ToString("N"), text, MultiplayerTasks.WorldId, Demo.ActorGeneration,
-            Probe.ControllerToken!, hostSession, now + 20_000);
+            Probe.ControllerToken!, hostSession, Tasks.HostLease.Generation, now + 20_000);
         nextChatAt = now + 5000;
         Mod.Logger.Info($"[TPA-MP] Conversation queued id={conversation.id}");
         return "[TPA] 已收到对话。";
@@ -79,7 +77,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         NativeCombat.IsAuthoritativeActor(actor);
 
     private bool MatchesConversation(Conversation current) => MatchesConversationOwner(current) &&
-        Tasks.TryHost(out string host) && host == current.host;
+        current.lease == Tasks.HostLease.Generation && Tasks.TryHost(out string host) && host == current.host;
 
     private void UpdateConversation()
     {
@@ -184,7 +182,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
             if (!Guid.TryParse(request.goalId, out _)) throw new InvalidDataException("Invalid goal id.");
             bool ack = command == "goal-ack";
             bool accepted = Tasks.ReportGoal(request.goalId!, Text(root, "status"), Text(root, ack ? "reason" : "summary"), ack);
-            return new { id, ok = true, accepted };
+            return new { id, ok = true, accepted, recorded = !ack && Tasks.AlreadyReported(request.goalId!) };
         }
         if (command == "test-goals" && Tasks.CanStartAcceptance(request))
         {
@@ -195,5 +193,5 @@ public sealed class MultiplayerAgentBridge : ModSystem
     }
 
     private sealed record Conversation(string id, string text, string world, int generation,
-        string controller, string host, long deadline, bool claimed = false);
+        string controller, string host, long lease, long deadline, bool claimed = false);
 }

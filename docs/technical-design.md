@@ -47,7 +47,7 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | Common/MultiplayerInventory.cs、MultiplayerPickup.cs | 库存查询和交付、指定掉落原生拾取 |
 | Common/Crafting/CraftingRequest.cs、RegisteredRecipes.cs | 物品与产量解析、注册配方查询、材料组分配、成品入包规划和库存事务 |
 | Common/MultiplayerProfile.cs | 世界档案、原生物品序列化、世界 GUID 与保存修订校验 |
-| Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 有界开发验收：真实接单后替换、移动开始后停止、观察60tick；不参与普通决策 |
+| Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 开发模式验证 A 实际右移后替换，B 发出左移输入后调用玩家停止并观察 60 tick。自卫干扰时需要换场复验 |
 | Common/WorldSession.cs | 运行时世界会话标识，进世界生成、退出清空。持久化归属由世界档案核对 |
 | Common/MultiplayerControlPanel.cs | 局内控制面板，沿用游戏联机包。设血、测试死亡和立即重生受服务端测试开关与生成者身份限制 |
 | agent/run.py、agent/prompts/ | 模型工具白名单、顺序等待、实际结果判定、取消、有限预算、报告与能力／目标提示；常驻宿主的心跳线程与目标身份绑定 |
@@ -61,7 +61,7 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 
 低矮障碍检查上移1–5格的空间并自动施加跳跃；持续无进展时最多两次恢复跳跃，仍失败给明确blockedReason。原生重力／碰撞决定实际能否通过，不保证高墙、低顶、平台和洞穴通行。
 
-停止清除主动输入并保留原生惯性。多人移除角色前捕获档案，世界保存写入 `.twld`；旧目标和运行时令牌随退出清除。软核死亡后原生倒计时重生，保留背包。单人手动演示角色随世界退出清理。
+停止清除旧任务输入并保留原生惯性及独立自卫。多人移除角色前捕获档案，世界保存写入 `.twld`。旧目标和运行时令牌随退出清除。软核死亡后原生倒计时重生，保留背包。档案保存剩余重生 tick 和最近自制装备所在槽，旧档缺少这些字段时按存活且无制作标记读取。单人手动演示角色随世界退出清理。
 
 ## 原生水平接近与活动边界
 

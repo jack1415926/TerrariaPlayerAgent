@@ -58,13 +58,23 @@
 .\scripts\test-multiplayer-goals.ps1
 ```
 
-脚本用真实目标接单和移动事件安排 A → B → stop，观察 60 tick 内旧输入是否恢复。运行期间保持人工输入空闲。报告在 `.local/test-results/acceptance-<id>.json`。失败先保留报告与服务端日志。
+用 `-MultiplayerAgent` 开发模式在没有敌怪的平地运行。脚本等待 A 向右产生实际位移才提交 B，在 B 左移输入后调用玩家停止，观察 60 tick。自卫仍然有效，干扰时换场重跑。报告在 `.local/test-results/acceptance-<id>.json`。失败先保留报告与服务端日志。
 
 ### 命名管道复验
 
 两端加载同一构建后运行 `.\scripts\run-agent.ps1 -Probe`，核对 `netMode=2`、`hostOnline`、世界会话和 AI 槽位。宿主离线时本地任务可接单；模型任务需要宿主心跳。真实心跳到期取消为可选复验，故障检查应包含宿主重启后拒绝旧动作并接收新任务。
 
 ## 仓库离线检查
+
+玩法、配方、档案和宿主回执回归使用实际游戏程序集。在仓库根目录执行以下命令。测试在内存中构造角色、地图与协议请求，不读写现有世界。需自行安装兼容的 tModLoader，缺少依赖时不能记为通过。
+
+```powershell
+$env:TML_PATH = 'F:\SteamLibrary\steamapps\common\tModLoader'
+dotnet build TerrariaPlayerAgent.csproj -p:BuildMod=false
+if ($LASTEXITCODE) { throw 'Build failed' }
+dotnet run --project tools/Gameplay.SelfCheck
+if ($LASTEXITCODE) { throw 'Gameplay checks failed' }
+```
 
 ### 按改动选测试
 

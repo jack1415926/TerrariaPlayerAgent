@@ -48,26 +48,34 @@ internal static class MultiplayerInventory
         if (name.StartsWith('#')) int.TryParse(name.AsSpan(1), out type);
         bool query = match.Groups["query"].Success;
         var candidates = Enumerable.Range(0, 50);
-        if (query) candidates = candidates.Concat(Enumerable.Range(54, 4));
+        candidates = candidates.Concat(Enumerable.Range(54, 4));
         var slots = candidates.Where(slot => !actor.inventory[slot].IsAir &&
             (type > 0 ? actor.inventory[slot].type == type :
                 string.Equals(actor.inventory[slot].Name, name, StringComparison.OrdinalIgnoreCase))).ToArray();
+        int total = slots.Sum(slot => actor.inventory[slot].stack);
+        int transferable = slots.Where(slot => slot < 50 && !actor.inventory[slot].favorited)
+            .Sum(slot => actor.inventory[slot].stack);
+        int[] regular = slots.Where(slot => slot < 50).ToArray();
         if (slots.Select(slot => actor.inventory[slot].type).Distinct().Count() > 1)
             reply = "[TPA] 物品名有歧义，请使用背包中显示的 #物品ID。";
         else if (query)
-            reply = $"[TPA] 当前背包有 {slots.Sum(slot => actor.inventory[slot].stack)} 个 {name}。";
+            reply = $"[TPA] 当前背包有 {total} 个 {name}，可交付 {transferable} 个。";
         else if (actor.dead)
             reply = "[TPA] AI 已死亡，重生后才能操作背包。";
         else if (slots.Length == 0)
             reply = $"[TPA] 背包里没有 {name}。";
+        else if (regular.Length == 0)
+            reply = $"[TPA] {name}×{total} 在弹药栏，只能操作普通背包物品。";
         else if (match.Groups["select"].Success)
         {
             if (actor.itemAnimation > 0) reply = "[TPA] 请等当前物品使用结束再换装。";
             else
             {
                 stop();
-                reply = demo.SelectItem(slots[0]) ?
-                    $"[TPA] 已选中第 {slots[0]} 槽的 {actor.HeldItem.AffixName()}。" : "[TPA] 选槽失败。";
+                int crafted = demo.CraftedSlot(actor, actor.inventory[regular[0]].type);
+                int selected = crafted >= 0 ? crafted : regular[0];
+                reply = demo.SelectItem(selected) ?
+                    $"[TPA] 已选中第 {selected} 槽的 {actor.HeldItem.AffixName()}。" : "[TPA] 选槽失败。";
             }
         }
         else if (controller.dead || !actor.WithinRange(controller.Center, 96))
@@ -75,7 +83,9 @@ internal static class MultiplayerInventory
         else if (actor.itemAnimation > 0)
             reply = "[TPA] 请等当前物品使用结束再交付。";
         else
-            reply = Drop(actor, controller, slots, count, stop, demo);
+            reply = transferable < count ?
+                $"[TPA] 可交付库存仅有 {transferable}，共持有 {total}（弹药栏和收藏品保留），未执行。" :
+                Drop(actor, controller, regular, count, stop, demo);
         return true;
     }
 

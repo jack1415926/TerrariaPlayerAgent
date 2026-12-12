@@ -1,0 +1,340 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Text.Json;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+
+// Run from the repository root after building the Debug mod DLL. No world or network is started.
+string tml = Path.GetFullPath(Environment.GetEnvironmentVariable("TML_PATH")!);
+var files = Directory.GetFiles(tml + "/Libraries", "*.dll", SearchOption.AllDirectories);
+AssemblyLoadContext.Default.Resolving += (_, name) =>
+{
+    string? path = files.FirstOrDefault(p => Path.GetFileNameWithoutExtension(p) == name.Name);
+    return path == null ? null : AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+};
+Run();
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static void Run()
+{
+    const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    Terraria.Program.SavePath = Path.GetFullPath(".local/test-mailbox");
+    Terraria.Main.dedServ = true;
+    Terraria.Main.netMode = NetmodeID.Server;
+    Terraria.Main.myPlayer = 255;
+    Terraria.Main.rand = new Terraria.Utilities.UnifiedRandom(1);
+    Terraria.Main.SceneMetrics = new SceneMetrics();
+    typeof(Lang).GetMethod("InitializeLegacyLocalization", all)!.Invoke(null, null);
+    Terraria.Main.maxTilesX = Terraria.Main.maxTilesY = 128;
+    Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] {(ushort)128, (ushort)128}, null)!;
+    Terraria.Main.tileAxe[TileID.Trees] = true;
+    Terraria.Main.tileSolid[TileID.Grass] = true;
+    for (int i = 0; i < Terraria.Main.item.Length; i++) Terraria.Main.item[i] = new Item();
+    for (int i = 0; i < Terraria.Main.player.Length; i++) Terraria.Main.player[i] = new Player {whoAmI = i};
+    for (int i = 0; i < 257; i++)
+    {
+        Terraria.NetMessage.buffer[i] ??= new MessageBuffer();
+        if (i < 256) Netplay.Clients[i] ??= new RemoteClient();
+    }
+    var owner = Terraria.Main.player[0]; owner.active = true;
+    var actor = Terraria.Main.player[254]; actor.active = true; actor.width = 20; actor.height = 42;
+    actor.position = new Vector2(30 * 16 - 38, 41 * 16 - 42);
+    actor.inventory[0].SetDefaults(ItemID.WoodenSword);
+    actor.inventory[2] = new Item(ItemID.CopperPickaxe);
+    actor.inventory[3] = new Item(ItemID.CopperAxe);
+    actor.inventory[1].SetDefaults(ItemID.Wood); actor.inventory[1].stack = 17;
+    owner.inventory[0].SetDefaults(ItemID.Wood); owner.inventory[0].stack = 100;
+
+    var asm = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("bin/Debug/net8.0/TerrariaPlayerAgent.dll"));
+    object New(string name) => Activator.CreateInstance(asm.GetType("TerrariaPlayerAgent.Common." + name)!)!;
+    object? Call(object target, string name, params object?[] args) => target.GetType().GetMethod(name, all)!.Invoke(target,args);
+    void Field(object target, string name, object? value) => target.GetType().GetField(name, all)!.SetValue(target,value);
+    var register = typeof(Terraria.ModLoader.ModContent).Assembly.GetType("Terraria.ModLoader.ContentInstance")!.GetMethod("Register", all)!;
+    var gameMod = Activator.CreateInstance(asm.GetType("TerrariaPlayerAgent.TerrariaPlayerAgentMod")!)!;
+    var loggerField = typeof(Terraria.ModLoader.Mod).GetField("<Logger>k__BackingField", all)!;
+    loggerField.SetValue(gameMod, loggerField.FieldType.Assembly.GetType("log4net.LogManager")!
+        .GetMethod("GetLogger", new[]{typeof(string)})!.Invoke(null,new object[]{"Gameplay.SelfCheck"}));
+    typeof(Terraria.ModLoader.Mod).GetField("netID", all)!.SetValue(gameMod,(short)1);
+    typeof(Terraria.ModLoader.Mod).Assembly.GetType("Terraria.ModLoader.ModNet")!.GetField("netMods", all)!
+        .SetValue(null, new[] { (Terraria.ModLoader.Mod)gameMod, (Terraria.ModLoader.Mod)gameMod });
+    var demo = New("DemoPlayerSystem"); var mining = New("NativeMining"); var tasks = New("MultiplayerTasks"); var bridge = New("MultiplayerAgentBridge");
+    var profile = New("MultiplayerProfile");
+    var world = New("WorldSession"); var probe = New("MultiplayerProbe");
+    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, New("MultiplayerGoalAcceptance")})
+    {
+        typeof(Terraria.ModLoader.ModType).GetField("<Mod>k__BackingField", all)!.SetValue(system,gameMod);
+        register.Invoke(null,new[]{system});
+    }
+    Field(demo, "<Actor>k__BackingField", actor); Field(demo,"<ActorGeneration>k__BackingField",1);
+    Netplay.Clients[0].State=10; Netplay.Clients[0].Socket=new Terraria.Net.Sockets.TcpSocket();
+    Field(probe,"controller",0); Field(probe,"controllerPlayer",owner);
+    Field(probe,"controllerSocket",Netplay.Clients[0].Socket); Field(probe,"controllerToken","fixture");
+    Call(world,"OnWorldLoad");
+    string host = Guid.NewGuid().ToString("N");
+
+    var lease = tasks.GetType().GetProperty("HostLease", all)!.GetValue(tasks)!;
+    Check((bool)Call(lease, "Renew", host, Environment.TickCount64)!, "native fixture host lease accepted");
+
+    Environment.SetEnvironmentVariable("TPA_MP_READONLY_BRIDGE","1");
+    Environment.SetEnvironmentVariable("TPA_MP_AGENT","1");
+    ((Terraria.ModLoader.ModSystem)New("NativeCombat")).Load();
+    ((Terraria.ModLoader.ModSystem)mining).Load();
+    ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
+
+    foreach (var loader in new[]{"TileLoader","ItemLoader","PlayerLoader"})
+    {
+        var loaderType=typeof(Terraria.ModLoader.Mod).Assembly.GetType("Terraria.ModLoader."+loader)!;
+        foreach (var field in loaderType.GetFields(all))
+            if (field.IsStatic && !field.IsInitOnly && field.FieldType.IsArray && field.Name.StartsWith("Hook") &&
+                field.GetValue(null)==null)
+                field.SetValue(null, Array.CreateInstance(field.FieldType.GetElementType()!,0));
+    }
+    var itemLoader = typeof(Terraria.ModLoader.ItemLoader);
+    var dropHook = (Terraria.ModLoader.GlobalItem)New("WoodDropProbe");
+    typeof(Terraria.ModLoader.GlobalType<Terraria.ModLoader.GlobalItem>).GetProperty("PerEntityIndex", all)!.SetValue(dropHook, (short)-1);
+    foreach (string hookName in new[] {"HookOnSpawn", "HookOnStack"})
+    {
+        var hook = itemLoader.GetField(hookName, all)!.GetValue(null)!;
+        var perType = new Terraria.ModLoader.GlobalItem[Terraria.ModLoader.ItemLoader.ItemCount][];
+        Array.Fill(perType, Array.Empty<Terraria.ModLoader.GlobalItem>());
+        perType[ItemID.Wood] = perType[ItemID.StoneBlock] = perType[ItemID.DirtBlock] = new[] {dropHook};
+        hook.GetType().GetField("hookGlobals", all)!.SetValue(hook, new[] {dropHook});
+        hook.GetType().GetField("hookGlobalsByType", all)!.SetValue(hook, perType);
+    }
+
+    object? Goal(string goal, out string reply)
+    {
+        object?[] call = [0, goal, null];
+        object? accepted = Call(tasks, "QueueGoal", call);
+        reply = (string)call[2]!;
+        return accepted;
+    }
+
+    foreach (int i in Enumerable.Range(0, Terraria.Main.npc.Length)) Terraria.Main.npc[i] = new NPC { whoAmI = i };
+    typeof(Terraria.ModLoader.ModLoader).GetField("<Mods>k__BackingField", all)!
+        .SetValue(null, Array.Empty<Terraria.ModLoader.Mod>());
+    for (int slot = 0; slot < Terraria.Main.recipe.Length; slot++)
+        Terraria.Main.recipe[slot] = (Recipe)Activator.CreateInstance(typeof(Recipe), all, null, new object?[] { null }, null)!;
+    typeof(Recipe).GetMethod("SetupRecipes", all)!.Invoke(null, null);
+    Check(Recipe.numRecipes > 1000, $"loaded {Recipe.numRecipes} native recipes via Terraria.Recipe.SetupRecipes");
+
+    object? Property(object target, string name) => target.GetType().GetProperty(name, all)!.GetValue(target);
+    string Activity() => (string)Property(tasks, "Activity")!;
+    void Order(string command)
+    {
+        if (Goal(command, out var message) is not true)
+            throw new Exception(command + " was refused: " + message);
+    }
+    void Step()
+    {
+        Call(tasks, "UpdateOwnershipAndCompanion");
+        Call(tasks, "Advance");
+        Call(demo, "PreUpdatePlayers");
+    }
+    JsonElement Pipe(string command, JsonElement goal = default, string? status = null)
+    {
+        var envelope = new Dictionary<string, object?> {
+            ["id"] = Guid.NewGuid(), ["command"] = command, ["hostSession"] = host,
+            ["agentMode"] = "multiplayer_server", ["status"] = status
+        };
+        if (goal.ValueKind == JsonValueKind.Object)
+        {
+            envelope["goalId"] = goal.GetProperty("id");
+            envelope["expectedStopRevision"] = goal.GetProperty("stopRevision");
+            foreach (string key in new[] { "worldSession", "actorGeneration", "controllerToken" })
+                envelope[key] = goal.GetProperty(key);
+        }
+        return JsonSerializer.SerializeToElement(Call(bridge, "ProcessRequest", JsonSerializer.SerializeToElement(envelope)));
+    }
+    bool Accepted(JsonElement response) => response.GetProperty("accepted").GetBoolean();
+    JsonElement Poll() => Pipe("host-poll").GetProperty("goal");
+
+    actor.gravDir = owner.gravDir = 1;
+    owner.position = actor.position - new Vector2(110, 0);
+    for (int x = 10; x <= 60; x++)
+    {
+        Tile floor = Terraria.Main.tile[x, 41];
+        floor.HasTile = true;
+        floor.TileType = TileID.Grass;
+    }
+    var threat = Terraria.Main.npc[1] = new NPC {
+        whoAmI = 1, active = true, width = 20, height = 20, type = NPCID.BlueSlime,
+        netID = NPCID.BlueSlime, life = 50, lifeMax = 50, damage = 7, velocity = new Vector2(3, 0),
+        position = new Vector2(actor.position.X + 80, actor.Bottom.Y - 20)
+    };
+    var combat = (Terraria.ModLoader.GlobalNPC)New("CombatHitProbe");
+    typeof(Terraria.ModLoader.GlobalType<Terraria.ModLoader.GlobalNPC>).GetProperty("PerEntityIndex", all)!
+        .SetValue(combat, (short)0);
+    register.Invoke(null, new[] {combat});
+    Field(threat, "_globals", new[] {combat});
+    Call(combat, "OnSpawn", threat, null);
+
+    Order("等候");
+    Step();
+    Check(!actor.controlRight && !actor.controlUseItem, "guard ignores retreating enemy");
+    Order("跟随我");
+    Step();
+    Check(actor.controlLeft && !actor.controlRight, "follow owner instead of pursuing retreating enemy");
+    Order("换上木剑");
+    Check(Activity().Contains("跟随"), "inventory selection preserves follow");
+    Check(Goal("你能攻击蓝史莱姆吗？", out _) is false && Activity().Contains("跟随"), "question preserves follow");
+    threat.position.X = actor.position.X + 30;
+    threat.velocity.X = -3;
+    Order("不要攻击蓝史莱姆");
+    Step();
+    Check(!actor.controlUseItem && Activity().Contains("禁攻"), "negative order inhibits defense");
+    threat.netID = threat.type = NPCID.Zombie;
+    Step();
+    Check(actor.controlUseItem, "named restriction leaves defense against other threats available");
+    threat.netID = threat.type = NPCID.BlueSlime;
+    Order("停手");
+    Order("停止");
+    Step();
+    Check(!actor.controlUseItem && Goal("攻击蓝史莱姆", out _) is false, "ordinary stop cannot lift a global restriction");
+    Order("允许攻击");
+    Order("停止");
+    Step();
+    Check(actor.controlUseItem, "cancel leaves proactive defense enabled");
+    Order("用木剑攻击蓝史莱姆一次");
+    Check(((string)Call(bridge, "QueueChat", 0, "你现在在做什么")!).Contains("战斗"), "chat reports foreground combat");
+    Order("停止");
+    Order("挖土块");
+    Order("停止");
+    Order("收集10个木材");
+    Order("停止");
+    Order("继续采集");
+    Check(Activity().Contains("木材"), "resume cannot select an older mining order");
+    actor.statLife = 5;
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null && actor.controlUseItem &&
+        actor.HeldItem.type == ItemID.WoodenSword && (int)Property(mining, "Ticks")! == 0,
+        "imminent threat interrupts work before another tool press");
+    threat.active = false;
+    Step();
+    Check(!actor.controlUseItem && Property(tasks, "CurrentGoalId") == null, "interrupted job stays closed");
+    actor.position.X += 96;
+    Check(Goal("继续采集", out _) is false, "resume cannot silently relocate a harvest");
+    actor.position.X -= 96;
+    for (int y = 36; y <= 40; y++)
+    {
+        Tile tree = Terraria.Main.tile[30, y];
+        tree.HasTile = true;
+        tree.TileType = TileID.Trees;
+    }
+    Order("收集10个木材");
+    Step();
+    Check((int)Property(mining, "Ticks")! > 0 && actor.HeldItem.type == ItemID.CopperAxe,
+        "work proceeds without an imminent threat");
+    actor.itemAnimation = actor.itemTime = 2;
+    threat.active = true;
+    Step();
+    Check((int)Property(mining, "Ticks")! == 0 && !actor.controlUseItem,
+        "working tool yields without overriding the native cooldown");
+    actor.itemAnimation = actor.itemTime = 0;
+    Step();
+    Check(actor.controlUseItem && actor.HeldItem.type == ItemID.WoodenSword, "defense follows cooldown");
+    threat.active = false;
+    Order("停止");
+    for (int y = 36; y <= 40; y++)
+    {
+        Tile tree = Terraria.Main.tile[30, y];
+        tree.HasTile = false;
+    }
+    actor.inventory[54] = new Item(ItemID.WoodenArrow);
+    Check(Goal("给我1个木箭", out var ammo) is true && ammo.Contains("弹药栏"), "explain reserved ammo");
+    actor.inventory[4] = new Item(ItemID.WoodenBow);
+    threat.active = true;
+    threat.position.X = actor.position.X + 145;
+    threat.velocity.X = -6;
+    Step();
+    Check(actor.controlUseItem && actor.HeldItem.type == ItemID.WoodenBow, "ranged defense can see beyond held melee range");
+    threat.active = false;
+    threat.position.X = actor.position.X + 30;
+    Order("停止");
+    actor.selectedItem = 0;
+
+    Order("跟随我");
+    Order("向右走三秒");
+    var pending = Poll();
+    Check(!Accepted(Pipe("/tpa approach", pending)) && Activity().Contains("跟随"),
+        "invalid first action does not claim local inputs");
+    Order("停止");
+    Order("向右走三秒");
+    var stale = Poll();
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    Check(Accepted(Pipe("host-heartbeat")) && !Accepted(Pipe("/tpa right 1", stale)),
+        "same host cannot recover expired control before the update");
+    Step();
+    Order("向右走三秒");
+    var movement = Poll();
+    Check(!Accepted(Pipe("goal-ack", movement, "duplicate")) && Poll().ValueKind == JsonValueKind.Object,
+        "premature duplicate does not consume unread goal");
+    Check(Accepted(Pipe("goal-ack", movement, "accepted")) && Accepted(Pipe("goal-ack", movement, "accepted")),
+        "ack retry is idempotent");
+    var running = tasks.GetType().GetField("activeGoal", all)!.GetValue(tasks)!;
+    running.GetType().GetProperty("Deadline", all)!.SetValue(running, Environment.TickCount64 - 1);
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null, "lost final report cannot retain control forever");
+
+    Tile bench = Terraria.Main.tile[(int)(actor.Center.X / 16) + 2, (int)(actor.Bottom.Y / 16) - 1];
+    bench.TileType = TileID.WorkBenches;
+    bench.HasTile = true;
+    actor.inventory[1].favorited = true;
+    Check(Goal("制作木剑", out _) is false && actor.inventory[1].stack == 17, "reserved materials are not consumed");
+    actor.inventory[1].favorited = false;
+    Order("让模型制作木剑");
+    var craft = Poll();
+    Check(!Accepted(Pipe("goal-result", craft, "succeeded")) && actor.inventory[1].stack == 17,
+        "cannot report a craft before commit");
+    var output = Pipe("wooden-sword-craft", craft);
+    Check(Accepted(output) && output.GetProperty("skill").GetProperty("completed").GetBoolean(),
+        "authorized craft commits");
+    int newSlot = output.GetProperty("skill").GetProperty("output").GetProperty("inventorySlot").GetInt32();
+    int balance = actor.inventory[1].stack;
+    Check(balance < 17 && Accepted(Pipe("wooden-sword-craft", craft)) && actor.inventory[1].stack == balance &&
+        Pipe("status", craft).GetProperty("state").GetProperty("craftResult").GetProperty("completed").GetBoolean(),
+        "duplicate and status recover the same transaction without double debit");
+    Check(Accepted(Pipe("goal-result", craft, "failed")) && actor.inventory[newSlot].type == ItemID.WoodenSword,
+        "failed transport report cannot undo the committed output");
+    Check(Pipe("goal-result", craft, "failed").GetProperty("recorded").GetBoolean(),
+        "repeat result finds the receipt without changing inventory");
+    Order("换上木剑");
+    Check(newSlot != 0 && actor.selectedItem == newSlot, "select crafted sword over older copy");
+    actor.selectedItem = 0;
+    threat.active = true;
+    Order("用木剑攻击蓝史莱姆一次");
+    Step();
+    Check(actor.selectedItem == newSlot && actor.controlUseItem, "combat uses actual new sword");
+    Order("停止");
+
+    Terraria.Main.ActiveWorldFileData = new Terraria.IO.WorldFileData { UniqueId = Guid.NewGuid() };
+    Terraria.Main.WorldFileMetadata = Terraria.IO.FileMetadata.FromCurrentSettings(Terraria.IO.FileType.World);
+    Field(profile, "actorId", Guid.NewGuid());
+    actor.dead = true;
+    actor.respawnTimer = 321;
+    var tag = new Terraria.ModLoader.IO.TagCompound();
+    Call(profile, "SaveWorldData", tag);
+    using var bytes = new MemoryStream();
+    Terraria.ModLoader.IO.TagIO.ToStream(tag, bytes, false);
+    bytes.Position = 0;
+    Call(profile, "ClearWorld");
+    Call(profile, "LoadWorldData", Terraria.ModLoader.IO.TagIO.FromStream(bytes, false));
+    var restored = new Player();
+    var data = (Terraria.ModLoader.IO.TagCompound)profile.GetType().GetField("checkpoint", all)!.GetValue(profile)!;
+    Call(profile, "Restore", restored, data);
+    Check(restored.dead && restored.respawnTimer == 321 && restored.statLife == 0 &&
+        restored.inventory[newSlot].type == ItemID.WoodenSword, "world checkpoint preserves death timer and equipment");
+    Check(data.GetList<int>("craftedSlots").Contains(newSlot), "crafted slot remains identifiable in the saved inventory");
+    data.Remove("respawnTicks");
+    data.Remove("craftedSlots");
+    Call(profile, "Restore", restored, data);
+    Check(!restored.dead && restored.respawnTimer == 0, "legacy profiles without new fields still load");
+}
+
+static void Check(bool passed, string label)
+{
+    if (!passed) throw new InvalidOperationException(label);
+    Console.WriteLine("PASS " + label);
+}

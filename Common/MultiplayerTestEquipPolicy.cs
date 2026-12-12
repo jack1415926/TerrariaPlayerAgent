@@ -9,5 +9,6 @@ internal static class MultiplayerTestEquipPolicy
     internal const string DisabledMessage =
         "Test equipment is disabled on the server. Set TPA_MP_TEST_EQUIP=1 on the server process and restart.";
 
-    internal static bool Enabled => Environment.GetEnvironmentVariable(EnvironmentVariable) == "1";
+    internal static bool Enabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
+        Environment.GetEnvironmentVariable(EnvironmentVariable) == "1";
 }

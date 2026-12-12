@@ -8,12 +8,13 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Development acceptance only: exercise real QueueGoal/StopGoal with deterministic server-side timing.
+// Development acceptance only. Run on clear ground without hostile interference.
 public sealed class MultiplayerGoalAcceptance : ModSystem
 {
     private string? testId, first, second, controllerToken, worldSession;
     private int generation;
     private bool stopped;
+    private float startX;
     private ulong stoppedTick;
     private DateTime deadline;
     private string? firstResult, secondResult;
@@ -35,6 +36,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         controllerToken = Probe.ControllerToken;
         worldSession = ModContent.GetInstance<WorldSession>().Id;
         generation = Demo.ActorGeneration;
+        startX = Demo.Actor!.position.X;
         firstResult = secondResult = null;
         stopped = false;
         events.Clear();
@@ -59,10 +61,6 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         {
             if (Tasks.CurrentGoalId != first || second != null) { Finish(false, "First goal no longer owned by test."); return; }
             Mark("first_accepted");
-            if (!Tasks.QueueGoal(Probe.ControllerSlot, "改为向左走三秒，然后停止。", out string message))
-            { Finish(false, message); return; }
-            second = Tasks.CurrentGoalId;
-            Mark("replacement_submitted");
         }
         else Mark("replacement_accepted");
     }
@@ -79,11 +77,20 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         {
             string? expected = second ?? first;
             if (Tasks.CurrentGoalId != expected) { Finish(false, "Goal completed or was externally cancelled before test transition."); return; }
+            if (second == null && actor.controlRight && actor.position.X > startX + 2)
+            {
+                Mark("first_moving_right");
+                if (!Tasks.QueueGoal(Probe.ControllerSlot, "改为向左走三秒，然后停止。", out string message))
+                { Finish(false, message); return; }
+                second = Tasks.CurrentGoalId;
+                Mark("replacement_submitted");
+                return;
+            }
             if (second != null && (actor.controlLeft || actor.controlRight))
             {
                 if (!actor.controlLeft || actor.controlRight) { Finish(false, "Old rightward input resumed after replacement."); return; }
                 Mark("replacement_moving_left");
-                Tasks.StopGoal();
+                Tasks.StopFromPlayer();
                 stopped = true;
                 stoppedTick = Main.GameUpdateCount;
                 Mark("stop_issued");
@@ -91,7 +98,9 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
         }
         else
         {
-            if (actor.controlLeft || actor.controlRight || actor.controlJump || actor.controlUseItem)
+            if (Tasks.CompanionDefense is "target_found" or "approaching_threat")
+            { Finish(false, "Self-defense interrupted the quiet-area check. Repeat in a clear area."); return; }
+            if (actor.controlLeft || actor.controlRight || actor.controlJump || actor.controlDown || actor.controlUseItem)
             { Finish(false, "Input resumed after stop."); return; }
             if (Main.GameUpdateCount - stoppedTick >= 60 && firstResult != null && secondResult != null)
                 Finish(firstResult == "interrupted" && secondResult == "interrupted", "Both goals interrupted; input stayed clear for 60 ticks.");

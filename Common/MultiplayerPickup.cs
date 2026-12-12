@@ -20,6 +20,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
     private string phase = "accepted", outcome = "running", reason = "";
 
     internal Player Actor => actor;
+    internal int Received => received;
     internal string Progress => $"拾取 {received}/{requested}（地面槽位 {slot}）";
     internal bool Tracks(Player player, Item item, int index) =>
         ReferenceEquals(actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType;
@@ -68,6 +69,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
     internal void Finish(string detail, bool cancelled)
     {
         if (cancelled) outcome = "cancelled";
+        else if (outcome == "running") outcome = "failed";
         reason = detail;
     }
 
@@ -80,7 +82,16 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
         var nearby = Enumerable.Range(0, Main.maxItems).Where(slot => IsNearby(actor, Main.item[slot]))
             .OrderBy(slot => Vector2.DistanceSquared(actor.Center, Main.item[slot].Center)).Take(8).ToArray();
         return nearby.Length == 0 ? "[TPA] AI 周围 10 格内没有地面掉落物。" : "[TPA] " +
-            string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}"));
+            string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}" +
+                $"（{RelativePosition(actor, Main.item[slot])}）"));
+    }
+
+    private static string RelativePosition(Player actor, Item item)
+    {
+        Vector2 offset = (item.Center - actor.Center) / 16;
+        string x = Math.Abs(offset.X) < 1 ? "" : $"{(offset.X < 0 ? "左" : "右")}{Math.Round(Math.Abs(offset.X))}格";
+        string y = Math.Abs(offset.Y) < 1 ? "" : $"{(offset.Y < 0 ? "上" : "下")}{Math.Round(Math.Abs(offset.Y))}格";
+        return x.Length + y.Length == 0 ? "身边" : x + y;
     }
 
     internal static int Resolve(Player actor, string text)
