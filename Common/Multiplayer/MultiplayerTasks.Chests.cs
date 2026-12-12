@@ -81,6 +81,7 @@ public sealed partial class MultiplayerTasks
             .OrderBy(c => Vector2.DistanceSquared(actor.Center, c.Tile.ToWorldCoordinates()))
             .Take(16).ToArray();
         chestObservation = (Probe.ControllerToken, Demo.ActorGeneration, Main.GameUpdateCount + 3600);
+        foreach (WorldChest chest in observedChests) FacilityMemory.Current.Observe(chest);
         return observedChests.Length == 0 ? "[TPA] 附近没有可见的普通世界宝箱。" :
             "[TPA] " + string.Join("；", observedChests.Select((c, i) =>
                 $"第{i + 1}个 {c.Name} ({c.Tile.X}, {c.Tile.Y}) [类型 {c.Type}/{c.FrameX / 36}，{(c.Locked ? "锁定" : "未锁")}{(c.Busy ? "，有人操作" : "")}]"));

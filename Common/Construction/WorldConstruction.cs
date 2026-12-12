@@ -155,6 +155,14 @@ internal static class WorldConstruction
         return true;
     }
 
+    internal static bool CanPlanBench(Player actor, Point p)
+    {
+        Point origin = actor.Center.ToTileCoordinates();
+        return !actor.noBuilding && WorldGen.InWorld(p.X, p.Y, 4) && Math.Abs(origin.X - p.X) <= 24 &&
+            Math.Abs(origin.Y - p.Y) <= 12 && FindObjectPlacement(actor, p, new Item(ItemID.WorkBench), out _, out Rectangle area) &&
+            InBounds(area) && Cells(area).All(q => !Read(q).Present);
+    }
+
     private static bool Attached(Point p, bool wall) => Sides.Any(side =>
         Main.tile[p.X + side.X, p.Y + side.Y] is var tile &&
         (wall ? tile.HasTile || tile.WallType != WallID.None :
@@ -255,6 +263,11 @@ internal static class WorldConstruction
             ModContent.GetInstance<MultiplayerTasks>().Mod.Logger.Error("[TPA] Exception during construction placement", nativeFailure);
         bool confirmed = Cells(area).All(MatchesType) &&
             (!multi || Cells(area).All(p => TileObjectData.GetTileStyle(Main.tile[p.X, p.Y]) == style));
+        if (confirmed && registered && !wall)
+        {
+            if (chest && WorldChest.Read(area.Location) is { } placedChest) FacilityMemory.Current.Observe(placedChest);
+            else if (FacilityMemory.Station(type)) FacilityMemory.Current.ObserveStation(area.Location);
+        }
         return confirmed && registered && debited && nativeFailure == null
             ? new("succeeded", $"已放置 {itemName}，消耗 1 个材料", true, 1, index)
             : new("partial", "已发生世界变化，物体范围、容器注册、扣料或同步未完全确认", true, debited ? 1 : 0, index);
@@ -283,6 +296,8 @@ internal static class WorldConstruction
                     number2: area.X, number3: area.Y, number5: chestIndex);
         }
         Sync(area);
+        if (complete && !wall && (IsChest(before.Type) || FacilityMemory.Station(before.Type)))
+            FacilityMemory.Current.Forget(area.Location);
         return complete ? new("succeeded", wall ? "已用锤子拆除目标背景墙" : "已用镐拆除指定对象", true)
             : new("partial", "目标已发生变化，完整拆除或注销尚未确认", true);
     }

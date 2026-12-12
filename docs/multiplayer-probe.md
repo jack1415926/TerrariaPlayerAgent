@@ -57,6 +57,12 @@
 
 结构化参数为 `build place X Y itemID`、`build wall X Y itemID`、`build remove X Y`、`build remove-wall X Y`、`build open X Y` 或 `build close X Y`。服务端状态 `construction` 提供目标、执行开始标记、结果、扣料、容器索引及同次调用中观测到的掉落。接单后用 `/tpamp stop` 可取消。 [完整验收](testing.md#世界施工与门实机验收)
 
+## 设施记忆与自主制作
+
+真人先用「已知设施」浏览发现过的箱和站点，用「记忆库存 木材」查带时间戳的历史记录。共享取料可用「授权从补给箱取最多十个木材」，随后用「共享授权」查看剩余额度。「撤销共享授权」取消当前共享取料任务并撤销本会话额度。
+
+`autocraft itemID 数量 [equip] [bench X Y]` 接受精确成品数量。状态探针的 `autonomousCraft` 包含当前活动、阶段终态及已提交步骤。中文例子和查询授权见 [集中实机步骤](testing.md#合作开荒与基础能力集中验收)。
+
 ## 服务器身份与目标生命周期
 
 - `stop` 和「停止」取消任务，保留主动自卫。「等候」守住当前位置，「别动」停止主动移动，「回来」优先返回后守位。原生击退和物理仍生效。

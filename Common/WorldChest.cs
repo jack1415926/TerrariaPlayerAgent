@@ -85,7 +85,7 @@ internal sealed record WorldChest(int Index, Chest Storage, Point Tile, ushort T
         }
     }
 
-    private static bool Available(Item item) => !item.IsAir && !item.favorited && item.ModItem is not UnloadedItem;
+    internal static bool Available(Item item) => !item.IsAir && !item.favorited && item.ModItem is not UnloadedItem;
 
     internal string Contents(int type)
     {

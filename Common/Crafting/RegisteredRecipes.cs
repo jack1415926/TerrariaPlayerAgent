@@ -37,7 +37,7 @@ internal static class RegisteredRecipes
         public bool completed => output != null;
     }
 
-    internal sealed record EquipmentPlan(Recipe Recipe, int? MaterialLimit)
+    internal sealed record EquipmentPlan(Recipe Recipe, int? MaterialLimit, IReadOnlyDictionary<int, int>? Allocation = null)
     {
         internal int? StationTile => Recipe.requiredTile.Count == 0 ? null : Recipe.requiredTile[0];
         internal string StationLabel => StationTile is int tile ? StationName(tile) ?? $"#{tile}" : "";
@@ -66,7 +66,7 @@ internal static class RegisteredRecipes
 
     private static FieldInfo? ItemHook(string name) => typeof(ItemLoader).GetField(name, BindingFlags.Static | BindingFlags.NonPublic);
 
-    private static Recipe[] RecipesFor(int itemType) => Main.recipe.Take(Recipe.numRecipes)
+    internal static Recipe[] RecipesFor(int itemType) => Main.recipe.Take(Recipe.numRecipes)
         .Where(recipe => recipe != null && recipe.createItem.type == itemType).ToArray();
 
     internal static EquipmentPlan? PlanEquipment(Player actor, int itemType, int gatherableMaterial, int? materialLimit)
@@ -195,13 +195,28 @@ internal static class RegisteredRecipes
                     continue;
                 }
 
-                int[]? balance = ReserveIngredients(recipe, before, stacks, executions, out Item? missing, plan?.MaterialLimit);
+                int[] eligible = stacks;
+                if (plan?.Allocation is { } allocation)
+                {
+                    var allowance = new Dictionary<int, int>(allocation);
+                    eligible = new int[stacks.Length];
+                    foreach (int slot in Enumerable.Range(0, stacks.Length).OrderBy(slot => stacks[slot]))
+                    {
+                        if (before[slot].favorited) continue;
+                        int type = before[slot].type;
+                        eligible[slot] = Math.Min(stacks[slot], allowance.GetValueOrDefault(type));
+                        allowance[type] = allowance.GetValueOrDefault(type) - eligible[slot];
+                    }
+                }
+                int[]? balance = ReserveIngredients(recipe, before, eligible, executions, out Item? missing, plan?.MaterialLimit);
                 if (balance == null)
                 {
                     failure = Failure("missing_material",
                         $"[TPA] AI 背包的{missing!.Name}或可用替代材料不足（不消耗收藏物品）。本次需要 {(long)missing.stack * executions} 个。");
                     continue;
                 }
+                if (!ReferenceEquals(stacks, eligible))
+                    for (int slot = 0; slot < balance.Length; slot++) balance[slot] += stacks[slot] - eligible[slot];
 
                 var changes = (Item[])before.Clone();
                 for (int slot = 0; slot < MainInventorySlots; slot++)
@@ -251,7 +266,7 @@ internal static class RegisteredRecipes
         return prepared;
     }
 
-    private static string? UnsupportedReason(Recipe recipe)
+    internal static string? UnsupportedReason(Recipe recipe)
     {
         Item output = recipe.createItem;
         if (recipe.Conditions.Count != 0) return "unsupported_condition";
@@ -271,7 +286,7 @@ internal static class RegisteredRecipes
     private static string? StationName(int tile) => tile == TileID.WorkBenches ? "工作台" :
         tile >= 0 && tile < TileLoader.TileCount ? TileID.Search.GetName(tile) : null;
 
-    private static bool RefreshStations(Player actor)
+    internal static bool RefreshStations(Player actor)
     {
         var feet = actor.Bottom.ToTileCoordinates();
         if (Main.netMode != NetmodeID.Server || actor.dead || Main.playerInventory || !WorldGen.InWorld(feet.X, feet.Y, 9))

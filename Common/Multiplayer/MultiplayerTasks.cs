@@ -64,6 +64,8 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void UpdateOwnershipAndCompanion()
     {
+        if (shared.Count > 0 && (!Probe.ControllerValid || Demo.Actor is not { dead: false } ||
+            Main.player[Probe.ControllerSlot].dead)) ClearGrants();
         if (pendingModel is { } pending && !MatchesPending(pending))
         {
             bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
@@ -73,8 +75,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (activeGoal is { } goal)
         {
             bool sameIdentity = Matches(goal);
-            bool workAuthorized = (construction?.Actor ?? chestOrder?.Actor ?? craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
-                CanControlWorker(taskActor);
+            bool workAuthorized = (autonomous?.Actor ?? construction?.Actor ?? chestOrder?.Actor ?? craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
+                CanControlWorker(taskActor) && (autonomous == null || Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead);
             bool hostLost = !HostValid(goal);
             if (!sameIdentity || !workAuthorized || hostLost)
             {
@@ -82,7 +84,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                     ClearGoal();
                 else
                 {
-                    bool reportedByTask = construction != null || chestOrder != null || craftAndEquip != null || woodCollection != null || pickup != null;
+                    bool reportedByTask = autonomous != null || construction != null || chestOrder != null || craftAndEquip != null || woodCollection != null || pickup != null;
                     CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
                         !workAuthorized ? "任务授权或角色已失效" : "模型宿主已离线、租约失效或任务超时");
                     Demo.RequestStop();
@@ -97,7 +99,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             Demo.Stop();
         }
         if (woodCollection is { Expired: false } collection &&
-            (!collection.Complete || craftAndEquip != null && collection.Paused))
+            (!collection.Complete || (craftAndEquip != null || autonomous != null) && collection.Paused))
         {
             bool danger = MultiplayerCompanion.InDanger(collection.Actor);
             if (collection.Paused)
@@ -115,16 +117,24 @@ public sealed partial class MultiplayerTasks : ModSystem
             EndPickup("近敌逼近，已中断工作，请在安全后重新下令");
         if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
             EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
+        if (autonomous is { } craftTask && woodCollection == null && MultiplayerCompanion.InDanger(craftTask.Actor))
+        {
+            if (Main.GameUpdateCount >= safeAfter) craftTask.Pause(Demo);
+            safeAfter = Main.GameUpdateCount + 90;
+        }
         bool harvestPaused = woodCollection is { Paused: true };
-        bool foreground = activeGoal != null && !harvestPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
+        bool craftPaused = autonomous != null && safeAfter > Main.GameUpdateCount;
+        bool foreground = activeGoal != null && !harvestPaused && !craftPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
         if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !foreground && (!HoldFire || protectedNpc.HasValue),
-            urgentOnly: harvestPaused))
+            urgentOnly: harvestPaused || craftPaused))
             companion.Update(Demo, Probe);
     }
 
     internal void Advance()
     {
+        if (autonomous is { Expired: true }) EndAutonomous("failed", "达到自主制作总时限");
+        AdvanceAutonomous();
         AdvanceConstruction();
         if (chestOrder is { } chest && activeGoal is { } chestGoal)
         {
@@ -146,7 +156,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
         {
-            if (collection.Complete && (craftAndEquip == null || !collection.Paused))
+            if (collection.Complete && (craftAndEquip == null && autonomous == null || !collection.Paused))
                 EndWoodCollection("succeeded", collection.CompletionReason);
             else if (collection.Advance(Demo, ModContent.GetInstance<NativeMining>()) is { } failure)
                 EndWoodCollection("failed", failure);
@@ -186,6 +196,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when pickup != null => pickup.Progress,
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
                 _ when craftAndEquip != null => craftAndEquip.Activity,
+                _ when autonomous != null => safeAfter > Main.GameUpdateCount ? "自主制作暂停避险" : autonomous.Activity,
                 _ when chestOrder != null => chestOrder.Activity,
                 _ when construction != null => construction.Activity,
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
@@ -225,6 +236,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (QueueAutonomous(text, normalized, sender, actor, out string autonomousReply) is bool acceptedAutonomous)
+        {
+            message = autonomousReply;
+            return acceptedAutonomous;
+        }
         if (normalized is "施工位置" or "build where")
         {
             Point human = Main.player[sender].Center.ToTileCoordinates();
@@ -713,7 +729,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     private void EndWoodCollection(string outcome, string reason)
     {
         if (woodCollection is not { } collection) return;
-        lastHarvest = craftAndEquip == null && !collection.Complete && activeGoal is { hostSession.Length: 0 } previous && MatchesIdentity(previous)
+        lastHarvest = craftAndEquip == null && autonomous == null && !collection.Complete && activeGoal is { hostSession.Length: 0 } previous && MatchesIdentity(previous)
             ? new HarvestOrder(collection.ResumeMining, collection.Remaining, collection.Origin, previous.actorGeneration,
                 previous.controllerToken, Main.GameUpdateCount) : null;
         woodCollection = null;
@@ -722,6 +738,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             Demo.Stop();
         lastWoodCollection = collection.Snapshot();
         Mod.Logger.Info($"[TPA-MP] WoodCollection {JsonSerializer.Serialize(lastWoodCollection)}");
+        if (autonomous is { } craftTask)
+        {
+            craftTask.RecordHarvest(collection.Outcome);
+            return;
+        }
         if (craftAndEquip is { } equipment)
         {
             equipment.RecordHarvest(collection.Outcome);
@@ -770,6 +791,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         companion.Clear();
         ClearPending();
+        if (autonomous != null) EndAutonomous("cancelled", reason);
         if (construction != null) EndConstruction(new("cancelled", reason));
         if (chestOrder != null) EndChest("取消", reason);
         if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
@@ -807,6 +829,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         lastConstruction = null;
         constructionReadyAt = 0;
         ClearChestState();
+        ClearGrants();
+        lastAutonomous = null;
     }
 
     internal bool ReportGoal(string id, string status, string detail, bool ack)
@@ -1216,6 +1240,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         woodCollection = woodCollection?.Snapshot() ?? lastWoodCollection,
         craftAndEquip = craftAndEquip?.Snapshot() ?? lastCraftAndEquip,
         construction = construction?.Snapshot() ?? lastConstruction,
+        autonomousCraft = autonomous?.Snapshot() ?? lastAutonomous,
         pickup = pickup?.Snapshot() ?? lastPickup,
         actorProfileId = ModContent.GetInstance<MultiplayerProfile>().ActorId,
         actor = ModContent.GetInstance<DemoPlayerSystem>().Snapshot()

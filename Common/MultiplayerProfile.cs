@@ -132,6 +132,11 @@ public sealed class MultiplayerProfile : ModSystem
         var data = checkpoint == null ? new TagCompound() : (TagCompound)checkpoint.Clone();
         if (problem == null) data["revision"] = (long)Main.WorldFileMetadata.Revision;
         else data["invalid"] = (byte)1;
+        if (Main.netMode == NetmodeID.Server && problem == null)
+        {
+            try { data["facilities"] = FacilityMemory.Current.Save(); }
+            catch (Exception ex) { Mod.Logger.Warn($"[TPA-MP] Facility memory save omitted: {ex}"); }
+        }
         tag["profile"] = data;
         if (problem == null && Main.netMode == NetmodeID.Server)
             Mod.Logger.Info($"[TPA-MP] Profile serialized actor={ActorId}, revision={Main.WorldFileMetadata.Revision}");
@@ -139,6 +144,7 @@ public sealed class MultiplayerProfile : ModSystem
 
     public override void LoadWorldData(TagCompound tag)
     {
+        FacilityMemory.Current.ClearWorld();
         try
         {
             checkpoint = tag.GetCompound("profile");
@@ -146,7 +152,15 @@ public sealed class MultiplayerProfile : ModSystem
                 checkpoint.GetLong("revision") == Main.WorldFileMetadata.Revision &&
                 Guid.TryParse(checkpoint.GetString("actor"), out actorId) && actorId != Guid.Empty &&
                 Guid.TryParse(checkpoint.GetString("world"), out Guid world) && world == Main.ActiveWorldFileData.UniqueId)
+            {
+                try { FacilityMemory.Current.Restore(checkpoint.GetCompound("facilities")); }
+                catch (Exception ex)
+                {
+                    FacilityMemory.Current.ClearWorld();
+                    Mod.Logger.Warn($"[TPA-MP] Facility memory ignored: {ex}");
+                }
                 return;
+            }
         }
         catch (Exception ex) { Mod.Logger.Error($"[TPA-MP] Invalid profile: {ex}"); }
         problem = "AI profile does not match this world save. Restore matching .wld and .twld backups.";

@@ -62,7 +62,7 @@ static void Run()
     var demo = New("DemoPlayerSystem"); var mining = New("NativeMining"); var tasks = New("MultiplayerTasks"); var bridge = New("MultiplayerAgentBridge");
     var profile = New("MultiplayerProfile");
     var world = New("WorldSession"); var probe = New("MultiplayerProbe");
-    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, New("MultiplayerGoalAcceptance")})
+    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, New("FacilityMemory"), New("MultiplayerGoalAcceptance")})
     {
         typeof(Terraria.ModLoader.ModType).GetField("<Mod>k__BackingField", all)!.SetValue(system,gameMod);
         register.Invoke(null,new[]{system});
@@ -867,6 +867,141 @@ static void Run()
     Step(34);
     Check(Has(78, 104, TileID.Dirt) && actor.inventory[9].stack == 1,
         "stone and dirt use their own registered block types and one material per edit");
+
+    // The standalone harness does not populate the native content sample dictionaries.
+    foreach (int item in new[] {ItemID.Wood, ItemID.StoneBlock, ItemID.WoodenSword, ItemID.IronBroadsword})
+    {
+        ContentSamples.ItemsByType.TryAdd(item, new Item(item));
+        ContentSamples.ItemPersistentIdsByNetIds.TryAdd(item, $"Fixture/{item}");
+    }
+    for (int x = 24; x <= 58; x++) ConstructionTile(x, 87, TileID.Stone);
+    int NewBox(int x, string name, int type, int count)
+    {
+        int index = WorldGen.PlaceChest(x, 86);
+        Terraria.Main.chest[index].name = name;
+        Terraria.Main.chest[index].item[0] = new Item(type) { stack = count };
+        return index;
+    }
+    Chest woodBox = Terraria.Main.chest[NewBox(34, "工料箱", ItemID.Wood, 2)];
+    Chest stoneBox = Terraria.Main.chest[NewBox(40, "石料箱", ItemID.StoneBlock, 10)];
+    actor.position = new Vector2(37 * 16, 87 * 16 - actor.height);
+    actor.itemAnimation = actor.itemTime = 0;
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    int Stock(int item) => actor.inventory.Take(50).Where(i => i.type == item).Sum(i => i.stack);
+    JsonElement Auto() => Pipe("status").GetProperty("state").GetProperty("autonomousCraft");
+    void DriveAuto(string command, string status = "succeeded")
+    {
+        Order(command);
+        for (int i = 0; i < 80 && Property(tasks, "CurrentGoalId") != null; i++) Step(36);
+        if (Auto().GetProperty("status").GetString() != status) throw new InvalidOperationException($"{command}: {Auto()}");
+    }
+    Order("附近有哪些宝箱");
+    Check(Goal("记忆库存 木材", out var unseen) is true && !unseen.Contains("工料箱"),
+        "discovery alone does not disclose or snapshot a new chest's contents");
+    Order("看看工料箱里有什么");
+    Step();
+    var savedFacilities = new Terraria.ModLoader.IO.TagCompound();
+    Call(profile, "SaveWorldData", savedFacilities);
+    using var facilityBytes = new MemoryStream();
+    Terraria.ModLoader.IO.TagIO.ToStream(savedFacilities, facilityBytes, false);
+    facilityBytes.Position = 0;
+    var facilityRoundTrip = Terraria.ModLoader.IO.TagIO.FromStream(facilityBytes, false);
+    var worldGuid = Terraria.Main.ActiveWorldFileData.UniqueId;
+    Terraria.Main.ActiveWorldFileData.UniqueId = Guid.NewGuid();
+    Call(profile, "LoadWorldData", facilityRoundTrip);
+    Check(Goal("记忆库存 木材", out var wrongWorld) is true && !wrongWorld.Contains("工料箱"),
+        "a different world cannot load the facility and stock memory");
+    Terraria.Main.ActiveWorldFileData.UniqueId = worldGuid;
+    Call(profile, "ClearWorld");
+    Call(profile, "LoadWorldData", facilityRoundTrip);
+    Check(Goal("记忆库存 木材", out var restoredStock) is true && restoredStock.Contains("工料箱") && restoredStock.Contains("历史可取 2"),
+        "profile tag round-trip restores legally observed historical stock");
+
+    Check(WorldGen.PlaceObject(36, 86, TileID.WorkBenches, mute: true), "native fixture installs a known workbench");
+    DriveAuto("autocraft 24 1", "failed");
+    Check(woodBox.item[0].stack == 2 && Stock(ItemID.Wood) == 0,
+        "historical stock conveys no autonomous transfer permission");
+    Order("授权从工料箱取最多两个木材");
+    Order("授权从石料箱取最多两个石块");
+    actor.inventory[0] = new Item(ItemID.Wood);
+    woodBox.item[0].TurnToAir(); // Simulate a change made after the last legal view.
+    DriveAuto($"autocraft {ItemID.WoodenArrow} 50", "failed");
+    Check(Stock(ItemID.Wood) == 1 && stoneBox.item[0].stack == 10 &&
+        Goal("记忆库存 木材", out var refreshed) is true && !refreshed.Contains("工料箱"),
+        "a stale snapshot cannot debit a chest and a legal revisit refreshes its contents");
+    woodBox.item[0] = new Item(ItemID.Wood);
+    DriveAuto($"autocraft {ItemID.WoodenArrow} 50");
+    Check(Stock(ItemID.WoodenArrow) == 50 && woodBox.item[0].IsAir && stoneBox.item[0].stack == 8 &&
+        Stock(ItemID.Wood) == 0 && Stock(ItemID.StoneBlock) == 0,
+        "stale stock is refreshed and two authorized chests plus own balance settle a multi-material batch");
+    Check(Goal("共享授权", out var allowance) is true && allowance.Contains("工料箱") &&
+        allowance.Contains("剩余额度 1") && allowance.Contains("石料箱") && allowance.Contains("剩余额度 0"),
+        "shared allowances debit only successful takes");
+    Order("撤销共享授权");
+    Check(Goal("共享授权", out var revoked) is true && revoked.Contains("无共享"), "explicit revocation clears live grants");
+    woodBox.item[0] = new Item(ItemID.BorealWood);
+    actor.inventory[10] = new Item(ItemID.Wood);
+    actor.inventory[11] = new Item(ItemID.StoneBlock) { stack = 2 };
+    Order($"share take {woodBox.x} {woodBox.y} {ItemID.BorealWood} 1");
+    DriveAuto($"autocraft {ItemID.WoodenArrow} 50");
+    Check(Stock(ItemID.WoodenArrow) == 100 && Stock(ItemID.Wood) == 0 && Stock(ItemID.BorealWood) == 0 &&
+        woodBox.item[0].IsAir, "one recipe-group demand can mix owned wood with a shared variant");
+    Order("撤销共享授权");
+
+    actor.position = new Vector2(52 * 16, 87 * 16 - actor.height);
+    Check(WorldGen.PlaceObject(49, 86, TileID.Furnaces, mute: true) &&
+        WorldGen.PlaceObject(54, 86, TileID.Anvils, mute: true), "native fixture installs furnace and anvil");
+    actor.inventory[0] = new Item(ItemID.IronOre) { stack = 24 };
+    DriveAuto($"autocraft {ItemID.IronBroadsword} 1 equip");
+    Check(Stock(ItemID.IronOre) == 0 && Stock(ItemID.IronBar) == 0 &&
+        actor.HeldItem.type == ItemID.IronBroadsword && Auto().GetProperty("completed").GetArrayLength() == 2,
+        "recursive plan smelts native intermediate bars and equips the actual final sword");
+
+    for (int x = 105; x <= 120; x++) ConstructionTile(x, 95, TileID.Stone);
+    actor.position = new Vector2(112 * 16, 95 * 16 - actor.height);
+    actor.inventory[0] = new Item(ItemID.Wood) { stack = 11 };
+    DriveAuto("自主制作四个木墙，允许在 115 94 放置工作台");
+    Check(Has(115, 94, TileID.WorkBenches) && Has(116, 94, TileID.WorkBenches) &&
+        Stock(ItemID.WoodWall) == 4 && Stock(ItemID.WorkBench) == 0 && Stock(ItemID.Wood) == 0,
+        "authorized deployment crafts and installs a native bench, then uses actual adjacency");
+
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    DriveAuto($"autocraft {ItemID.Wood} 1", "failed");
+    Check(Auto().GetProperty("completed").GetArrayLength() == 0 && Stock(ItemID.Wood) == 0,
+        "reversible recipes cannot make wood from cyclic empty inputs");
+
+    woodBox.item[0] = new Item(ItemID.Wood) { stack = 7 };
+    actor.position = new Vector2(37 * 16, 87 * 16 - actor.height);
+    Order("附近有哪些宝箱");
+    Order("授权从工料箱取最多七个木材");
+    Order("自主制作一把木剑");
+    Step();
+    Order("撤销共享授权");
+    Step(50);
+    Check(Auto().GetProperty("status").GetString() == "cancelled" && woodBox.item[0].stack == 7 && Stock(ItemID.Wood) == 0,
+        "revocation during an autonomous visit prevents all old transfers");
+
+    actor.position = workPosition;
+    actor.inventory[0] = new Item(ItemID.CopperAxe);
+    actor.inventory[1] = new Item(ItemID.Wood) { stack = 3 };
+    for (int y = 36; y <= 40; y++) ConstructionTile(29, y, TileID.Trees);
+    ConstructionTile(29, 41, TileID.Grass);
+    bench.HasTile = true;
+    Order("自主制作一把木剑并装备");
+    Step();
+    Step();
+    var autoHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    var autoRequest = JsonSerializer.SerializeToElement(Property(autoHarvest, "Outcome"));
+    Check(autoRequest.GetProperty("requested").GetInt32() == 4, "autonomous material preparation starts a bounded native wood subtask");
+    var autoDrop = new Item(ItemID.Wood) { stack = 4, active = true };
+    Terraria.Main.item[dropIndex] = autoDrop;
+    Call(tasks, "ObserveWoodDrop", autoDrop, (Point)autoHarvest.GetType().GetField("tree", all)!.GetValue(autoHarvest)!);
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, autoDrop);
+    Terraria.Main.item[dropIndex] = new Item();
+    for (int i = 0; i < 12 && Property(tasks, "CurrentGoalId") != null; i++) Step(36);
+    Check(Auto().GetProperty("status").GetString() == "succeeded" && Stock(ItemID.Wood) == 0 &&
+        actor.HeldItem.type == ItemID.WoodenSword && Auto().GetProperty("completed").GetArrayLength() == 2,
+        "actual native pickup settles the wood subtask before the parent crafts and equips");
 }
 
 static void Check(bool passed, string label)

@@ -44,6 +44,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
 
         demo.Stop();
         if (actor.itemAnimation > 0 || actor.itemTime > 0) return null;
+        FacilityMemory.Current.Observe(target, readStock: true);
         if (action == "view") return (true, target.Contents(type));
 
         bool take = action == "take";
@@ -55,12 +56,18 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
             take ? inventory : storage, take ? WorldChest.InventorySlots : storage.Length,
             type, quantity, () => authorized() && CheckTarget() == null && target.InReach(actor) &&
                 ReferenceEquals(storage, target.Storage.item) && ReferenceEquals(inventory, actor.inventory));
-        return error == null ? (true, confirmation) : (false, error);
+        if (error != null) return (false, error);
+        FacilityMemory.Current.Observe(target, readStock: true);
+        return (true, confirmation);
     }
 
     private string? CheckTarget()
     {
-        if (WorldChest.Read(target.Tile) != target) return "目标宝箱已移除或改变，请重新扫描";
+        if (WorldChest.Read(target.Tile) != target)
+        {
+            FacilityMemory.Current.Forget(target.Tile);
+            return "目标宝箱已移除或改变，请重新扫描";
+        }
         if (target.Locked) return "宝箱已锁定";
         return target.Busy ? "真人正在操作该宝箱，请关闭后重新下令" : null;
     }
