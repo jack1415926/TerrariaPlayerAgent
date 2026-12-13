@@ -282,6 +282,22 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (ConstructionRequest.TryParse(text, out var constructionRequest, out message))
             return constructionRequest != null && QueueConstruction(text, sender, actor, constructionRequest, out message);
+        if (normalized.StartsWith("拆除", StringComparison.Ordinal) && normalized.EndsWith('箱'))
+        {
+            var boxes = FindNamedChests(actor, UnquoteChestName(normalized[2..]));
+            if (boxes is [WorldChest box])
+                return QueueConstruction(text, sender, actor,
+                    new ConstructionRequest(ConstructionAction.RemoveTile, box.Tile, TargetKind: "宝箱")
+                    { BoundChest = box }, out message);
+            message = boxes.Length == 0 ? "[TPA] 附近没有同名宝箱。" : "[TPA] 有多个同名宝箱，请用光标指定要拆的那个。";
+            return false;
+        }
+        if (normalized.StartsWith("在", StringComparison.Ordinal) && normalized.Contains("放置", StringComparison.Ordinal) ||
+            normalized.StartsWith("拆除", StringComparison.Ordinal) || normalized.Contains("光标处", StringComparison.Ordinal))
+        {
+            message = ConstructionRequest.Usage;
+            return false;
+        }
         if (text == "chest" || text.StartsWith("chest ", StringComparison.Ordinal))
             return QueueChest(text, sender, actor, out message);
         if (QueueNaturalChest(text, normalized, sender, actor, out string chestReply) is bool acceptedChest)
@@ -1201,7 +1217,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (bow && !NativeCombat.HasWoodenArrow(actor, actor.HeldItem))
                 throw new InvalidOperationException("木弓缺少原生优先选中的木箭。");
             if (bow && (actor.itemTime > 0 || !CanBowShot(actor, npc, direction)))
-                throw new InvalidOperationException("请等木弓冷却，并确认目标在 160 像素内、方向正确且无遮挡。");
+                throw new InvalidOperationException("请等武器冷却，并确认目标在射击距离内、方向正确且无遮挡。");
             int ticks = bow ? 1 : duration * 60;
             Demo.Attack(direction, ticks, bow ? npc.Center : null,
                 bow ? () => ResolveTarget() == npc && CanBowShot(actor, npc, direction) : null);
@@ -1241,12 +1257,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             velocityX = npc.velocity.X, velocityY = npc.velocity.Y, life = npc.life, distancePixels = offset.Length() };
     }
 
-    private static bool CanBowShot(Player actor, NPC target, int direction)
-    {
-        Vector2 offset = target.Center - actor.Center;
-        return offset.X * direction > 4 && Math.Abs(offset.Y) <= 48 && offset.LengthSquared() <= 160 * 160 &&
-            Collision.CanHitLine(actor.position, actor.width, actor.height, target.position, target.width, target.height);
-    }
+    private static bool CanBowShot(Player actor, NPC target, int direction) =>
+        LocalCombat.CanAimAt(actor, target, actor.HeldItem.type, direction);
 
     private object Snapshot(PendingModel? pending = null)
     {

@@ -33,6 +33,9 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private readonly int startingInventory = Count(actor, miningArea?.ItemType ?? ItemID.Wood);
     private Phase phase;
     private Point tree;
+    private Vector2[]? miningStands;
+    private int miningStand;
+    private ulong approachDeadline;
     private ulong pickupDeadline;
     private ulong? pausedAt, clearSince;
     private string status = "running", reason = "", lastFailure = "";
@@ -74,6 +77,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
             phase = Phase.Search;
         }
         route.Clear();
+        miningStands = null;
+        miningStand = 0;
         demo.Stop();
         pausedAt = Main.GameUpdateCount;
         clearSince = null;
@@ -167,6 +172,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
             }
             tree = candidate;
             visited.Add(tree);
+            approachDeadline = Main.GameUpdateCount + 210;
+            miningStands = null;
             Record(new { kind = miningArea == null ? "tree_selected" : "tile_selected", tick = Main.GameUpdateCount, x = tree.X, y = tree.Y,
                 item = actor.HeldItem.type, slot = actor.selectedItem });
         }
@@ -191,11 +198,23 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         else if (miningArea != null)
         {
             float centerX = tree.X * 16 + 8;
-            float standX = centerX - Math.Clamp(centerX - actor.Center.X, -24f, 24f);
-            Vector2 feet = LocalTerrain.GroundNear(new Vector2(standX, tree.Y * 16));
-            RouteProgress progress = route.Advance(demo, actor, feet, 10, 12);
-            if (progress == RouteProgress.Moving) phase = Phase.Approach;
-            else NextTree(demo, "目标受地形阻挡或在工具范围之外");
+            miningStands ??= new[] { -48, -24, 0, 24, 48 }
+                .Select(offset => LocalTerrain.GroundNear(new Vector2(centerX + offset, tree.Y * 16 - 48)))
+                .Where(feet => TerrainRoute.Standable(actor, feet) && NativeMining.CanSeeSurfaceTile(actor,
+                    feet - new Vector2(actor.width / 2f, actor.height), tree.X, tree.Y))
+                .OrderBy(feet => Vector2.DistanceSquared(actor.Bottom, feet)).ToArray();
+            while (miningStand < miningStands.Length && Main.GameUpdateCount < approachDeadline)
+            {
+                if (route.Advance(demo, actor, miningStands[miningStand], 6, 8, findDetour: true) == RouteProgress.Moving)
+                {
+                    phase = Phase.Approach;
+                    return null;
+                }
+                miningStand++;
+                demo.Stop();
+                route.Clear();
+            }
+            NextTree(demo, Main.GameUpdateCount >= approachDeadline ? "接近采集目标超时" : "目标受地形阻挡或在工具范围之外");
         }
         else if (phase == Phase.Search)
         {
@@ -257,6 +276,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         lastFailure = completed ? "" : detail;
         Record(new { kind = miningArea == null ? "tree_finished" : "tile_finished", tick = Main.GameUpdateCount, x = tree.X, y = tree.Y, detail });
         drops.Clear();
+        miningStands = null;
+        miningStand = 0;
         route.Clear();
         demo.Stop();
         phase = Phase.Search;

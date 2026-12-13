@@ -39,7 +39,7 @@ static void Run()
         if (i < 256) Netplay.Clients[i] ??= new RemoteClient();
     }
     var owner = Terraria.Main.player[0]; owner.active = true;
-    var actor = Terraria.Main.player[254]; actor.active = true; actor.width = 20; actor.height = 42;
+    var actor = Terraria.Main.player[254]; actor.active = true; actor.width = 20; actor.height = 42; actor.releaseJump = true;
     actor.position = new Vector2(30 * 16 - 38, 41 * 16 - 42);
     actor.inventory[0].SetDefaults(ItemID.WoodenSword);
     actor.inventory[2] = new Item(ItemID.CopperPickaxe);
@@ -683,9 +683,15 @@ static void Run()
     Check(Goal("从第一个宝箱取八个木材？", out _) is false && replacement.item[0].stack == 11,
         "a natural transfer question does not authorize moving items");
     locked.name = "上锁的箱子";
+    Call(tasks, "ClearChestState");
     Order("看看补给箱里有什么");
     Step();
-    Check(((string)Call(tasks, "DescribeActivity")!).Contains("×11"), "natural inquiry can list all slots");
+    string visibleStock = (string)Call(tasks, "DescribeActivity")!;
+    Check(visibleStock.Contains("×11") && !visibleStock.Contains("prefix") && !visibleStock.Contains("(44, 70)"),
+        "natural inquiry resolves a named chest without a prior scan and hides internal fields");
+    Check(Goal("拆除补给箱", out var loadedChest) is false && loadedChest.Contains("物品"),
+        "named chest removal reaches native container protection without a model");
+    Order("附近有哪些宝箱？");
     Order("看看补给箱里有多少木材");
     Step();
     Check(((string)Call(tasks, "DescribeActivity")!).Contains("可取 11"), "natural inquiry resolves the Chinese item name");
@@ -1178,7 +1184,7 @@ static void Run()
     Check(Goal($"use {ItemID.LifeFruit}", out _) is false && actor.inventory[3].type == ItemID.LifeFruit,
         "life fruit keeps the native life crystal prerequisite");
     actor.inventory[3] = new Item(ItemID.LifeCrystal);
-    Order($"use {ItemID.LifeCrystal}");
+    Order("使用生命水晶");
     PressItemUse();
     Check(actor.inventory[3].IsAir && actor.ConsumedLifeCrystals == 1 && actor.statLifeMax == 120 &&
         owner.statLife == humanLife, "native life crystal consumes once and only changes the AI's growth");
@@ -1280,10 +1286,11 @@ static void Run()
         "restock fixture discovers the supply chest from a clear standing position");
     DriveAuto($"restock {ItemID.LesserHealingPotion} 3", "failed");
     Check(aid.item[0].stack == 5, "restocking cannot infer permission from a visible chest");
-    Order($"share take {aid.x} {aid.y} {ItemID.LesserHealingPotion} 2");
-    DriveAuto($"restock {ItemID.LesserHealingPotion} 3");
+    DriveAuto("补给 次级治疗药水 3，授权从整备箱取最多两瓶弱效治疗药水");
     Check(aid.item[0].stack == 3 && Stock(ItemID.LesserHealingPotion) == 3,
-        "authorized restock takes only the deficit and counts owned reserves");
+        "one-order Chinese authorization takes exactly the deficit without a separate grant");
+    Check(Goal("共享授权", out var grantsAfterRestock) is true && grantsAfterRestock.Contains("当前无"),
+        "one-order restock authorization does not survive the order");
     DriveAuto($"restock {ItemID.LesserHealingPotion} 3");
     Check(aid.item[0].stack == 3 && Auto().GetProperty("completed").GetArrayLength() == 0,
         "restocking twice to the same target spends nothing after the first order");
@@ -1374,6 +1381,128 @@ static void Run()
     Check(characterCopy.dead && characterCopy.respawnTimer == 27 && characterCopy.ConsumedLifeCrystals == 1 &&
         characterCopy.ConsumedManaCrystals == 1 && characterCopy.armor[1].type == ItemID.WoodBreastplate,
         "death checkpoint keeps grown stats and equipped items for the restored player");
+
+    Call(demo, "Stop");
+    actor.dead = false;
+    actor.gravDir = 1;
+    actor.releaseJump = true;
+    actor.velocity = Vector2.Zero;
+    const int groundRow = 111, platformRow = groundRow - 6, testColumn = 103;
+    Terraria.Main.tileSolid[TileID.Dirt] = true;
+    Terraria.Main.tileSolid[TileID.Platforms] = true;
+    Terraria.Main.tileSolidTop[TileID.Platforms] = true;
+    for (int x = testColumn - 2; x <= testColumn + 2; x++)
+    {
+        Tile ground = Terraria.Main.tile[x, groundRow];
+        ground.HasTile = true;
+        ground.TileType = TileID.Dirt;
+        Tile platform = Terraria.Main.tile[x, platformRow];
+        platform.HasTile = true;
+        platform.TileType = TileID.Platforms;
+        platform.TileFrameY = 0;
+    }
+    Vector2 groundFeet = new(testColumn * 16 + 8, groundRow * 16);
+    Vector2 platformFeet = new(groundFeet.X, platformRow * 16);
+    void PutFeet(Vector2 feet) => actor.position = feet - new Vector2(actor.width / 2f, actor.height);
+    var route = New("TerrainRoute");
+    PutFeet(groundFeet);
+    string? up = Call(route, "Advance", demo, actor, platformFeet, 10f, 16f, false)?.ToString();
+    Call(demo, "PreUpdatePlayers");
+    bool upInput = actor.controlJump;
+    Call(demo, "Stop");
+    Call(route, "Clear");
+    PutFeet(platformFeet);
+    string? down = Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString();
+    Call(demo, "PreUpdatePlayers");
+    Check(up == "Moving" && upInput && down == "Moving" && actor.controlDown,
+        $"aligned six-tile platform routes request native jump and down inputs (up={up}/{upInput}, down={down}/{actor.controlDown})");
+
+    Call(demo, "Stop");
+    actor.velocity.Y = -2;
+    Check((bool)Call(demo, "TryGroundJump", 18)! == false, "automatic route jump cannot start during ascent");
+    actor.velocity.Y = 0;
+    PutFeet(groundFeet);
+    Check((bool)Call(demo, "TryGroundJump", 18)!, "automatic route jump can start from a dry floor");
+    actor.releaseJump = false;
+    actor.jump = 0;
+    actor.velocity.Y = -2;
+    Call(demo, "PreUpdatePlayers");
+    Check(!actor.controlJump, "automatic jump releases input once the engine's jump counter is exhausted");
+
+    Call(demo, "Stop");
+    Call(route, "Clear");
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    PutFeet(groundFeet);
+    string? walk = Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true)?.ToString();
+    Call(demo, "PreUpdatePlayers");
+    Check(walk == "Moving" && actor.controlRight && !actor.controlJump,
+        "detour planning keeps a supported flat route on the ground");
+
+    var requestType = asm.GetType("TerrariaPlayerAgent.Common.CraftingRequest")!;
+    int[] ResolveItem(string name) => (int[])requestType.GetMethod("ResolveItem", all)!.Invoke(null, [name])!;
+    var surfaceType = asm.GetType("TerrariaPlayerAgent.Common.SurfaceMining")!;
+    object? Ore(string text) => surfaceType.GetMethod("Parse", all)!.Invoke(null, [text, new Point(testColumn, groundRow)]);
+    object? iron = Ore("挖铁矿石");
+    var pickups = asm.GetType("TerrariaPlayerAgent.Common.MultiplayerPickup")!;
+    int raisedDropIndex = 174;
+    Terraria.Main.item[raisedDropIndex] = new Item(ItemID.Wood) { active = true, stack = 4,
+        position = actor.Center + new Vector2(170, -20) };
+    int pickup = (int)pickups.GetMethod("Resolve", all)!.Invoke(null, [actor, "捡起地上的木材"])!;
+    Check(ResolveItem("次级治疗药水") is [ItemID.LesserHealingPotion] &&
+        ResolveItem("生命水晶") is [ItemID.LifeCrystal] &&
+        iron != null && (int)Property(iron, "ItemType")! == ItemID.IronOre && pickup == raisedDropIndex,
+        $"Chinese survival and ore names resolve against native item IDs and nearby wood is found (pickup={pickup})");
+
+    TerrainTestSideOre();
+    void TerrainTestSideOre()
+    {
+        Terraria.Main.worldSurface = groundRow;
+        Terraria.Main.tileSolid[TileID.Iron] = true;
+        Tile ore = Terraria.Main.tile[testColumn + 5, groundRow];
+        ore.TileType = TileID.Iron;
+        ore.HasTile = true;
+        ore.WallType = WallID.DirtUnsafe;
+        Tile cap = Terraria.Main.tile[testColumn + 5, groundRow - 1];
+        cap.TileType = TileID.Stone;
+        cap.HasTile = true;
+        Check((bool)Call(iron!, "Allows", testColumn + 5, groundRow)!,
+            "a side-exposed iron vein under stone with a natural dirt wall is a mining candidate");
+        ore.RedWire = true;
+        Check(!(bool)Call(iron!, "Allows", testColumn + 5, groundRow)!,
+            "mining still protects wired terrain");
+    }
+
+    var fightType = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!;
+    var farDummy = new NPC { active = true, life = 1000, width = 20, height = 42 };
+    actor.position = new Vector2(20 * 16, 116 * 16 - 42);
+    farDummy.position = actor.position + new Vector2(192, -64);
+    bool Aimed(int weapon) => (bool)fightType.GetMethod("CanAimAt", all)!.Invoke(null, [actor, farDummy, weapon, 1])!;
+    Check(Aimed(ItemID.WoodenBow) && Aimed(ItemID.AmethystStaff),
+        "an unobstructed twelve-tile ranged target with a four-tile height difference remains eligible");
+
+    Order("停止");
+    Terraria.Main.worldSurface = 116;
+    for (int x = 18; x <= 36; x++) ConstructionTile(x, 116, TileID.Dirt);
+    ConstructionTile(34, 115, TileID.Iron);
+    actor.inventory[0] = new Item(ItemID.CopperPickaxe);
+    actor.itemAnimation = actor.itemTime = 0;
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Order("收集1个铁矿石");
+    Step();
+    Check(Property(tasks, "CurrentGoalId") != null && actor.controlRight,
+        "a distant ore starts moving toward one of its visible standing positions");
+    Step(211);
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("超时"),
+        "mining abandons a stalled standing position without resetting the approach forever");
+
+    actor.inventory[5] = new Item(ItemID.WoodenSword);
+    Check(Goal($"panel item hand 5 {ItemID.IronBroadsword} 0", out _) is false && actor.selectedItem == 0,
+        "a stale inventory panel selection cannot act on a replacement item");
+    Check(Goal($"panel item hand 5 {ItemID.WoodenSword} 0", out _) is true && actor.selectedItem == 5,
+        "the inventory panel can select the item in its matching server-side slot");
 }
 
 static void Check(bool passed, string label)

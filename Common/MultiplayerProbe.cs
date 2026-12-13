@@ -16,7 +16,7 @@ namespace TerrariaPlayerAgent.Common;
 // Disposable test-world probe. This is not a network-connected vanilla client.
 public sealed class MultiplayerProbe : ModSystem
 {
-    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6;
+    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7;
     private int controller = -1, mirrorSlot = -1;
     private Player? controllerPlayer;
     private object? controllerSocket;
@@ -54,6 +54,10 @@ public sealed class MultiplayerProbe : ModSystem
     internal int PanelLife => mirrorLife;
     internal bool PanelDead => mirrorPose.Corpse.HasValue;
     internal int PanelMaxLife => mirrorMaxLife;
+    internal int PanelMana => mirror?.statMana ?? 0;
+    internal int PanelMaxMana => mirror?.statManaMax2 ?? 0;
+    internal HeldItemWire[] PanelInventory { get; private set; } = [];
+    internal HeldItemWire[] PanelEquipment { get; private set; } = [];
     internal int PanelRespawnTicks => mirrorRespawnTicks;
     internal int PanelTeam => mirror?.team ?? 0;
 
@@ -170,6 +174,22 @@ public sealed class MultiplayerProbe : ModSystem
             string action = reader.ReadString();
             int value = reader.ReadInt32();
             if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            if (action == "inventory_view")
+            {
+                if (ControllerValid && controller == sender && Demo.Actor is { } worker && NativeCombat.IsAuthoritativeActor(worker))
+                {
+                    var inventory = Mod.GetPacket();
+                    inventory.Write(PanelInventoryKind);
+                    inventory.Write((short)worker.whoAmI);
+                    for (int i = 0; i < 58; i++)
+                    {
+                        Item item = worker.inventory[i];
+                        new HeldItemWire(i, item.type, item.prefix, item.stack).Write(inventory);
+                    }
+                    inventory.Send(sender);
+                }
+                return;
+            }
             Mod.Logger.Info($"[TPA-MP] request sender={sender}, action={action}, value={value}");
             string reply;
             if (action == "status")
@@ -379,6 +399,7 @@ public sealed class MultiplayerProbe : ModSystem
             ApplyHeldItem(held);
             mirror.statMana = mana;
             mirror.statManaMax2 = maxMana;
+            PanelEquipment = equipment;
             for (int i = 0; i < equipment.Length; i++)
             {
                 HeldItemWire entry = equipment[i];
@@ -391,6 +412,13 @@ public sealed class MultiplayerProbe : ModSystem
             // Feed the native remote-player animation without setting use input or running another update.
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
             ApplyMirrorAnimation();
+        }
+        else if (Main.netMode == NetmodeID.MultiplayerClient && kind == PanelInventoryKind)
+        {
+            int slot = reader.ReadInt16();
+            var items = new HeldItemWire[58];
+            for (int i = 0; i < items.Length; i++) items[i] = HeldItemWire.Read(reader);
+            if (slot == mirrorSlot && CanControlActor) PanelInventory = items;
         }
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
             Main.NewText(reader.ReadString(), Color.LightBlue);
@@ -622,6 +650,7 @@ public sealed class MultiplayerProbe : ModSystem
         mirrorLife = mirrorMaxLife = mirrorRespawnTicks = 0;
         mirrorTestControls = false;
         PanelActivity = "";
+        PanelInventory = PanelEquipment = [];
         displayDiagnosticTicks = mirrorServerAnimation = mirrorServerAnimationMax = 0;
         mirrorAnimationReceivedAt = 0;
         mirrorPose = default;

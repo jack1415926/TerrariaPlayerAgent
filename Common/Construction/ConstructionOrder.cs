@@ -36,7 +36,7 @@ internal sealed class ConstructionOrder
     internal ConstructionRequest Request { get; }
     internal ulong NextEdit { get; private set; }
     internal bool Expired => Main.GameUpdateCount >= deadline;
-    internal string Activity => $"正在施工 ({Request.Target.X}, {Request.Target.Y})";
+    internal string Activity => "正在施工";
     private bool UsingTool => Request.Action is ConstructionAction.RemoveTile or ConstructionAction.RemoveWall;
     private bool Placing => Request.Action is ConstructionAction.PlaceTile or ConstructionAction.PlaceWall;
     private bool UsesItem => UsingTool || Placing;
@@ -59,7 +59,8 @@ internal sealed class ConstructionOrder
         if (!WorldGen.InWorld(target.X, target.Y, 4) ||
             Math.Abs(origin.X - target.X) > 24 || Math.Abs(origin.Y - target.Y) > 12) return null;
 
-        Rectangle area = request.Action is ConstructionAction.RemoveTile or ConstructionAction.OpenDoor or ConstructionAction.CloseDoor
+        Rectangle area = request.BoundChest is { } chest ? new Rectangle(chest.Tile.X, chest.Tile.Y, 2, 2) :
+            request.Action is ConstructionAction.RemoveTile or ConstructionAction.OpenDoor or ConstructionAction.CloseDoor
             ? WorldConstruction.ExistingFootprint(target) : new Rectangle(target.X, target.Y, 1, 1);
         if (!WorldConstruction.InBounds(area)) return null;
         if ((reason = WorldConstruction.CheckTarget(request, area)) != null) return null;

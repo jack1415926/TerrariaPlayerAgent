@@ -53,6 +53,8 @@ internal static class WorldConstruction
 
     internal static string? CheckTarget(ConstructionRequest request, Rectangle area)
     {
+        if (request.BoundChest is { } expectedChest && WorldChest.Read(expectedChest.Tile) != expectedChest)
+            return "目标宝箱已移除或改变";
         Point p = request.Target;
         Cell tile = Read(p);
         switch (request.Action)

@@ -6,6 +6,8 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class LocalTerrain
 {
+    internal const int DryPlatformHeight = 6 * 16;
+
     internal static bool Grounded(Player player) => player.gravDir == 1 && player.velocity.Y == 0 &&
         Collision.SolidCollision(new Vector2(player.position.X, player.Bottom.Y), player.width, 2, true);
 
@@ -49,7 +51,7 @@ internal static class LocalTerrain
     internal static bool CanDropBetween(Player player, Vector2 from, Vector2 to)
     {
         float drop = to.Y - from.Y;
-        if (drop is < 24 or > 64 || player.gravDir != 1) return false;
+        if (drop is < 24 or > DryPlatformHeight || player.gravDir != 1) return false;
         int x = (int)(from.X / 16), y = (int)((from.Y + 2) / 16);
         if (!WorldGen.InWorld(x, y, 2)) return false;
         Tile support = Main.tile[x, y];
@@ -63,7 +65,7 @@ internal static class LocalTerrain
             for (int row = top; row <= bottom; row++)
                 if (Main.tile[column, row].LiquidAmount != 0) return false;
         return !Collision.SolidCollision(takeoff, player.width, player.height + (int)drop - 2) &&
-            Collision.SolidCollision(landing + new Vector2(0, 2), player.width, player.height, true);
+            Collision.SolidCollision(new Vector2(landing.X, to.Y), player.width, 2, true);
     }
 
     internal static object Observe(Player player)

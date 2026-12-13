@@ -17,7 +17,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
     internal long Receipt => receipt;
     internal bool IsTransfer => action != "view";
     internal bool Expired => Main.GameUpdateCount >= deadline;
-    internal string Activity => $"正在前往宝箱 ({target.Tile.X}, {target.Tile.Y})";
+    internal string Activity => $"正在前往宝箱「{target.Name}」";
 
     internal void ResetRoute()
     {
@@ -61,7 +61,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         bool take = action == "take";
         Item[] storage = target.Storage.item;
         Item[] inventory = actor.inventory;
-        string confirmation = $"{(take ? "已取出" : "已存入")} {quantity} 个 {Lang.GetItemNameValue(type)} (ID {type}) · ({target.Tile.X}, {target.Tile.Y})";
+        string confirmation = $"{(take ? "已取出" : "已存入")} {quantity} 个{Lang.GetItemNameValue(type)}（{target.Name}）。";
         string? error = WorldChest.Transfer(
             take ? storage : inventory, take ? storage.Length : WorldChest.InventorySlots,
             take ? inventory : storage, take ? WorldChest.InventorySlots : storage.Length,

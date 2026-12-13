@@ -215,7 +215,12 @@ internal sealed class MultiplayerCompanion
         bool clear = distanceX <= FollowMovement.ChaseDistance && Math.Abs(offset.Y) <= 24f &&
             Collision.CanHitLine(actor.position, actor.width, actor.height,
             owner.position, owner.width, owner.height);
-        if (!movement.ShouldChase(distanceX, clear, returning) || distanceX <= GroundNavigation.Tolerance)
+        int direction = Math.Sign(offset.X);
+        // Keep walking while the owner is moving away on clear ground, then settle at the normal gap.
+        float lead = !returning && clear && LocalTerrain.Grounded(owner)
+            ? Math.Clamp(owner.velocity.X * direction * 10f, 0f, 20f) : 0f;
+        float chaseDistance = distanceX + lead;
+        if (!movement.ShouldChase(chaseDistance, clear, returning) || distanceX <= GroundNavigation.Tolerance)
         {
             if (waypoint.HasValue) demo.Stop();
             waypoint = null;
@@ -231,7 +236,6 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
-        int direction = Math.Sign(offset.X);
         if (!movement.AllowDirection(direction, Main.GameUpdateCount, returning))
         {
             if (waypoint.HasValue) demo.Stop();
@@ -240,7 +244,7 @@ internal sealed class MultiplayerCompanion
             return;
         }
         MovementDecision = "chasing";
-        float step = Math.Min(clear || distanceX > FollowMovement.ChaseDistance ? distanceX - 36f : distanceX, 96f);
+        float step = Math.Min(clear || distanceX > FollowMovement.ChaseDistance ? chaseDistance - 36f : distanceX, 96f);
         float targetX = actor.position.X + direction * step;
         if (waypoint is float currentTarget && demo.NavigationActive)
         {

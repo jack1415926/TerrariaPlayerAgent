@@ -38,7 +38,7 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
             "石块" => ItemID.StoneBlock,
             "铜矿" => ItemID.CopperOre,
             "锡矿" => ItemID.TinOre,
-            _ => ResolveItem(name)
+            _ => CraftingRequest.ResolveItem(name) is [int resolved] ? resolved : ItemID.None
         };
         if (type <= ItemID.None) return new(center, -1, ItemID.None, name, quantity, down);
         int tile = type switch
@@ -47,18 +47,10 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
             ItemID.StoneBlock => TileID.Stone,
             ItemID.CopperOre => TileID.Copper,
             ItemID.TinOre => TileID.Tin,
-            _ => ContentSamples.ItemsByType[type].createTile
+            ItemID.IronOre => TileID.Iron,
+            _ => ContentSamples.ItemsByType.TryGetValue(type, out Item? item) ? item.createTile : -1
         };
         return new(center, tile, type, type == ItemID.DirtBlock ? "泥土块" : name, quantity, down, depth);
-    }
-
-    private static int ResolveItem(string name)
-    {
-        if (!name.StartsWith('#'))
-            return ContentSamples.ItemsByType.Values.FirstOrDefault(item => item.type > ItemID.None &&
-                (string.Equals(Lang.GetItemNameValue(item.type), name, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(ItemID.Search.GetName(item.type), name, StringComparison.OrdinalIgnoreCase)))?.type ?? 0;
-        return int.TryParse(name.AsSpan(1), out int id) && ContentSamples.ItemsByType.ContainsKey(id) ? id : 0;
     }
 
     private static SurfaceMining? Nearby(Point center, int quantity, bool down, int depth)
@@ -99,7 +91,8 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
         (DepthTarget == 0 || y < Center.Y + DepthTarget);
 
     private static bool SafeTerrain(Tile tile) => tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] &&
-        !Main.tileFrameImportant[tile.TileType] && tile.WallType == WallID.None && tile.TileColor == PaintID.None &&
+        !Main.tileFrameImportant[tile.TileType] && tile.WallType is WallID.None or WallID.DirtUnsafe or WallID.GrassUnsafe &&
+        tile.TileColor == PaintID.None &&
         tile.LiquidAmount == 0 && !(tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire || tile.HasActuator);
 
     private bool MatchesDrop(int x, int y, Tile tile) => ItemType == ItemID.DirtBlock ? IsSoil(tile.TileType) :
@@ -131,10 +124,11 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
 
     internal static bool HasExposedFace(int x, int y)
     {
-        Tile above = Main.tile[x, y - 1];
-        return !above.HasTile || IsSoil(above.TileType) && above.WallType == WallID.None &&
-            (!Main.tile[x - 1, y].HasTile || !Main.tile[x + 1, y].HasTile);
+        return OpenFace(Main.tile[x, y - 1]) || OpenFace(Main.tile[x - 1, y]) || OpenFace(Main.tile[x + 1, y]);
     }
+
+    internal static bool OpenFace(Tile tile) => !tile.HasTile || tile.IsActuated || !Main.tileSolid[tile.TileType] ||
+        Main.tileSolidTop[tile.TileType];
 
     internal static bool IsSoil(int type) => type is TileID.Dirt or TileID.Grass;
 }

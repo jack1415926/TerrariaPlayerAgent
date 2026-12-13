@@ -12,7 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 internal static class MultiplayerInventory
 {
     private static readonly Regex Request = new(
-        $@"^(?:请\s*)?(?:(?<drop>给我|丢出)\s*(?<count>{WoodCollectionPolicy.QuantityPattern})?\s*(?:个|块|份)?\s*|(?<select>切换到|换上|换到|选中)\s*|(?<query>你?有多少)\s*)(?<item>[^，,；;。！？!?]+)$");
+        $@"^(?:请\s*)?(?:(?<drop>给我|丢出|丢下|丢掉|扔出|扔下|扔掉|丢|扔)\s*(?<count>{WoodCollectionPolicy.QuantityPattern})?\s*(?:个|块|份|瓶|把|件|枚|支)?\s*|(?<select>切换到|换上|换到|选中)\s*|(?<query>你?有多少)\s*)(?<item>[^，,；;。！？!?]+)$");
 
     internal static bool TryHandle(string text, Player actor, Player controller, DemoPlayerSystem demo,
         Action stop, out string reply)
@@ -23,7 +23,7 @@ internal static class MultiplayerInventory
             var inventory = actor.inventory.Take(50).Concat(actor.inventory.Skip(54).Take(4))
                 .Where(item => !item.IsAir).ToArray();
             reply = inventory.Length == 0 ? "[TPA] 背包为空。" : "[TPA] " +
-                string.Join("、", inventory.Select(item => $"{item.AffixName()} #{item.type}×{item.stack}"));
+                string.Join("、", inventory.Select(item => $"{item.AffixName()}×{item.stack}"));
             return true;
         }
         Match match = Request.Match(text);
@@ -31,7 +31,7 @@ internal static class MultiplayerInventory
         // A combined combat request must reach the combat dispatcher with its weapon intact.
         if (match.Groups["select"].Success && (text.Contains("攻击") || text.Contains("傀儡") ||
             text.Contains("史莱姆") || text.Contains("射击") || text.Contains("打中"))) return false;
-        int count = WoodCollectionPolicy.ParseQuantity(match.Groups["count"].Value);
+        int count = match.Groups["count"].Success ? WoodCollectionPolicy.ParseQuantity(match.Groups["count"].Value) : 1;
         if (match.Groups["drop"].Success && count is < 1 or > 9999)
         {
             reply = "[TPA] 请指定 1–9999 个物品，例如「给我两个木材」。";
@@ -46,7 +46,7 @@ internal static class MultiplayerInventory
             "铜矿" => ItemID.CopperOre, "锡矿" => ItemID.TinOre, _ => 0
         };
         if (name.StartsWith('#')) int.TryParse(name.AsSpan(1), out type);
-        else if (type == 0 && match.Groups["select"].Success && CraftingRequest.ResolveItem(name) is [int resolved])
+        else if (type == 0 && CraftingRequest.ResolveItem(name) is [int resolved])
             type = resolved;
         bool query = match.Groups["query"].Success;
         var candidates = Enumerable.Range(0, 50);
@@ -59,7 +59,7 @@ internal static class MultiplayerInventory
             .Sum(slot => actor.inventory[slot].stack);
         int[] regular = slots.Where(slot => slot < 50).ToArray();
         if (slots.Select(slot => actor.inventory[slot].type).Distinct().Count() > 1)
-            reply = "[TPA] 物品名有歧义，请使用背包中显示的 #物品ID。";
+            reply = "[TPA] 物品名有歧义，请指定完整物品名。";
         else if (query)
             reply = $"[TPA] 当前背包有 {total} 个 {name}，可交付 {transferable} 个。";
         else if (actor.dead)
@@ -77,7 +77,7 @@ internal static class MultiplayerInventory
                 int crafted = demo.CraftedSlot(actor, actor.inventory[regular[0]].type);
                 int selected = crafted >= 0 ? crafted : regular[0];
                 reply = demo.SelectItem(selected) ?
-                    $"[TPA] 已选中第 {selected} 槽的 {actor.HeldItem.AffixName()}。" : "[TPA] 选槽失败。";
+                    $"[TPA] 已选中{actor.HeldItem.AffixName()}。" : "[TPA] 选槽失败。";
             }
         }
         else if (controller.dead || !actor.WithinRange(controller.Center, 96))
@@ -89,6 +89,15 @@ internal static class MultiplayerInventory
                 $"[TPA] 可交付库存仅有 {transferable}，共持有 {total}（弹药栏和收藏品保留），未执行。" :
                 Drop(actor, controller, regular, count, stop, demo);
         return true;
+    }
+
+    internal static bool DropPanelItem(Player actor, Player controller, int slot, Action stop, DemoPlayerSystem demo, out string message)
+    {
+        if (!actor.WithinRange(controller.Center, 96)) { message = "[TPA] 请到 AI 身边再领取物品。"; return false; }
+        if (actor.itemAnimation > 0 || actor.itemTime > 0) { message = "[TPA] 请等当前物品使用结束再领取。"; return false; }
+        if (!WorldChest.Available(actor.inventory[slot])) { message = "[TPA] 该物品不可交付。"; return false; }
+        message = Drop(actor, controller, [slot], 1, stop, demo);
+        return message.StartsWith("[TPA] 已丢出", StringComparison.Ordinal);
     }
 
     private static string Drop(Player actor, Player controller, int[] slots, int count, Action stop, DemoPlayerSystem demo)
@@ -155,6 +164,7 @@ internal static class MultiplayerInventory
             groundItem.noGrabDelay = 30;
             NetMessage.SendData(MessageID.SyncItem, number: slot);
         }
-        return $"[TPA] 已丢出 {count} 个 {plan[0].Original.Name}（地面槽位 {string.Join(", ", free)}），请拾取。";
+        demo.Mod.Logger.Info($"[TPA-MP] Inventory drop item={plan[0].Original.type}, count={count}, groundSlots={string.Join(",", free)}");
+        return $"[TPA] 已丢出 {count} 个{plan[0].Original.Name}，请拾取。";
     }
 }

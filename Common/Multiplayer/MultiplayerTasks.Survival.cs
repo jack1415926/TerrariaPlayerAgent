@@ -29,6 +29,8 @@ public sealed partial class MultiplayerTasks
 
     private bool? QueueSurvival(string original, string text, int sender, Player actor, out string message)
     {
+        if (text.StartsWith("panel item ", StringComparison.Ordinal))
+            return QueuePanelItem(text, sender, actor, out message);
         message = "[TPA] 可说「使用次级治疗药水」「穿戴木胸甲」「卸下装备槽 1」或「查看整备」。";
         if (text is "查看整备" or "查看装备" or "查看弹药" or "gear status")
         {
@@ -156,6 +158,27 @@ public sealed partial class MultiplayerTasks
         equipmentCheck = new(actor, target, selected);
         message = "[TPA] 已调整装备，等待原生装备刷新。";
         return true;
+    }
+
+    private bool QueuePanelItem(string text, int sender, Player actor, out string message)
+    {
+        message = "[TPA] 物品已变化，请刷新面板后重选。";
+        string[] args = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (!CanOrderChest(sender, actor) || args.Length != 6 || !int.TryParse(args[3], out int slot) ||
+            !int.TryParse(args[4], out int type) || !int.TryParse(args[5], out int prefix)) return false;
+        bool removing = args[2] == "remove";
+        Item[] items = removing ? actor.armor : actor.inventory;
+        if (slot < 0 || slot >= (removing ? 10 : 50) || items[slot].IsAir ||
+            items[slot].type != type || items[slot].prefix != prefix) return false;
+        if (args[2] == "drop")
+            return MultiplayerInventory.DropPanelItem(actor, Main.player[sender], slot, StopKeepingFollow, Demo, out message);
+        string? command = args[2] switch
+        {
+            "hand" or "equip" or "remove" => $"gear {args[2]} {slot}",
+            "use" when WorldChest.Available(items[slot]) => $"use {type}",
+            _ => null
+        };
+        return command != null && QueueSurvival(command, command, sender, actor, out message) == true;
     }
 
     private void StartSurvival(Player actor, int slot, bool ordered)

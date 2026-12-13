@@ -21,7 +21,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
 
     internal Player Actor => actor;
     internal int Received => received;
-    internal string Progress => $"拾取 {received}/{requested}（地面槽位 {slot}）";
+    internal string Progress => $"拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}";
     internal bool Tracks(Player player, Item item, int index) =>
         ReferenceEquals(actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType;
 
@@ -39,14 +39,14 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
         if (received > 0)
         {
             outcome = received >= requested ? "succeeded" : "partial";
-            return $"已确认 {received}/{requested} 个物品入包（原地面槽位 {slot}）。";
+            return $"已拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}。";
         }
         if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.type != targetType)
             return Fail("指定掉落物已消失或被拾取，未确认 AI 入包。");
         if (Main.GameUpdateCount >= deadline) return Fail("拾取超时，未确认 AI 入包。");
         if (!IsNearby(actor, target)) return Fail("指定掉落物超出接近范围。");
         if (!actor.ItemSpace(target).CanTakeItemToPersonalInventory) return Fail("背包没有可用空间。");
-        Vector2 feet = new(target.Center.X, target.position.Y + target.height);
+        Vector2 feet = LocalTerrain.GroundNear(new(target.Center.X, target.position.Y + target.height - 8));
         if (waypoint == null || Vector2.DistanceSquared(waypoint.Value, feet) > 24 * 24)
         {
             if (approaches >= 3) return Fail("掉落物多次移位，未确认 AI 入包。");
@@ -75,13 +75,14 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
 
     internal object Snapshot() => new { id, slot, item = targetType, requested, received, phase, outcome, reason, approaches };
 
-    private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir && actor.WithinRange(item.Center, 160);
+    private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
+        Math.Abs(actor.Center.X - item.Center.X) <= 12 * 16 && Math.Abs(actor.Center.Y - item.Center.Y) <= 8 * 16;
 
     internal static string DescribeNearby(Player actor)
     {
         var nearby = Enumerable.Range(0, Main.maxItems).Where(slot => IsNearby(actor, Main.item[slot]))
             .OrderBy(slot => Vector2.DistanceSquared(actor.Center, Main.item[slot].Center)).Take(8).ToArray();
-        return nearby.Length == 0 ? "[TPA] AI 周围 10 格内没有地面掉落物。" : "[TPA] " +
+        return nearby.Length == 0 ? "[TPA] AI 附近没有地面掉落物。" : "[TPA] " +
             string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}" +
                 $"（{RelativePosition(actor, Main.item[slot])}）"));
     }
@@ -105,6 +106,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
         if (name.StartsWith('#'))
             return int.TryParse(name.AsSpan(1), out int slot) && slot >= 0 && slot < Main.maxItems &&
                 IsNearby(actor, Main.item[slot]) ? slot : -1;
+        int[] namedTypes = CraftingRequest.ResolveItem(name);
         var options = Enumerable.Range(0, Main.maxItems).Where(index =>
         {
             Item item = Main.item[index];
@@ -114,7 +116,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
                 "这件东西" or "这个东西" or "掉落物" or "东西" => true,
                 "剑" or "这把剑" => item.Name.EndsWith("剑", StringComparison.Ordinal) ||
                     item.type is MultiplayerAttackPolicy.WoodenSword or MultiplayerAttackPolicy.IronBroadsword or StartingKit.CopperShortsword,
-                _ => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                _ => namedTypes.Contains(item.type) || item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                     item.AffixName().Equals(name, StringComparison.OrdinalIgnoreCase)
             };
         }).OrderBy(index => Vector2.DistanceSquared(actor.Center, Main.item[index].Center)).Take(2).ToArray();

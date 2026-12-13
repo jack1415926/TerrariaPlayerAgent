@@ -73,7 +73,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return target.life <= 0 && HitCount > 0 && !single ? HitSummary() + "目标已击败。" : Fail("目标已失效，无法继续攻击。");
         if (Math.Abs(actor.Bottom.X - origin.X) > 480 || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
-        if (minimumShotDistance > 144) return Fail("再退远会超出当前远程武器的有效范围。");
+        if (minimumShotDistance > ShotRange(selectedWeapon) - 12) return Fail("再退远会超出当前远程武器的尝试距离。");
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
         if (sequence != hitSequence && now < confirmUntil) return null;
         int craftedSlot = demo.CraftedSlot(actor, selectedWeapon);
@@ -110,12 +110,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             sequence = demo.AttackSequence;
             attackWeapon = selectedWeapon;
             attacks++;
-            confirmUntil = now + (bow ? 55u : 12u);
+            confirmUntil = now + (bow ? 75u : 12u);
             demo.RecordAttackStart(direction, 1);
             return null;
         }
 
-        float standOff = bow ? Math.Max(96, minimumShotDistance + 10) : 20;
+        float standOff = bow ? Math.Max(ShotRange(selectedWeapon) * 0.65f, minimumShotDistance + 8) : 20;
         int side = minimumShotDistance > 0 && !positioned ? initialDirection : direction;
         Vector2 goal = LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0));
         if (minimumShotDistance > 0 && !positioned && (goal.X - origin.X) * -initialDirection < 32)
@@ -143,9 +143,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         Vector2 offset = npc.Center - player.Center;
         bool bow = weapon == ItemID.WoodenBow || player.inventory.Take(50)
             .Any(item => item.type == weapon && NativeCombat.IsAimed(item));
-        return (bow ? offset.X * direction > 4 && Math.Abs(offset.Y) <= 48 && offset.LengthSquared() <= 160 * 160 :
-            offset.X * direction >= -2 && Math.Abs(offset.X) <= (weapon == ItemID.CopperShortsword ? 34f : 42f) &&
+        return bow ? CanAimAt(player, npc, weapon, direction) :
+            (offset.X * direction >= -2 && Math.Abs(offset.X) <= (weapon == ItemID.CopperShortsword ? 34f : 42f) &&
             Math.Abs(npc.Bottom.Y - player.Bottom.Y) <= 28) &&
+            Collision.CanHitLine(player.position, player.width, player.height, npc.position, npc.width, npc.height);
+    }
+
+    // Attempt budgets for native projectiles, not a replacement for their actual trajectory or hit checks.
+    private static float ShotRange(int weapon) => weapon == ItemID.WoodenBow ? 16 * 16 : 15 * 16;
+
+    internal static bool CanAimAt(Player player, NPC npc, int weapon, int direction)
+    {
+        Vector2 offset = npc.Center - player.Center;
+        float range = ShotRange(weapon);
+        return offset.X * direction >= 0 && offset.LengthSquared() <= range * range &&
             Collision.CanHitLine(player.position, player.width, player.height, npc.position, npc.width, npc.height);
     }
 }

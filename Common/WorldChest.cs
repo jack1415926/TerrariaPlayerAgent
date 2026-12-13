@@ -93,8 +93,8 @@ internal sealed record WorldChest(int Index, Chest Storage, Point Tile, ushort T
             .Where(entry => !entry.item.IsAir && (type == 0 || entry.item.type == type)).ToArray();
         string total = type == 0 ? "" : $"，{Lang.GetItemNameValue(type)}可取 {items.Where(e => Available(e.item)).Sum(e => (long)e.item.stack)}";
         string slots = string.Join("；", items.Select(e =>
-            $"[{e.slot}] {e.item.AffixName()} ×{e.item.stack} (ID {e.item.type}, prefix {e.item.prefix}{(Available(e.item) ? "" : ", 受保护")})"));
-        return $"{Name} ({Tile.X}, {Tile.Y}){total}。{(slots.Length == 0 ? "无匹配物品。" : slots)}";
+            $"{e.item.AffixName()} ×{e.item.stack}{(Available(e.item) ? "" : "（受保护）")}"));
+        return $"{Name}{total}。{(slots.Length == 0 ? "无匹配物品。" : slots)}";
     }
 
     // Plan against independent item instances. Publish both inventories only after the exact amount fits

@@ -12,12 +12,13 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class MultiplayerTasks
 {
     private static readonly Regex NaturalShare = new(
-        $@"^授权从\s*(?<box>[^，,。！？!?]+?)\s*(?:里)?取\s*最多\s*(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份|件)\s*(?<item>[^，,。！？!?]+)$");
+        $@"^授权从\s*(?<box>[^，,。！？!?]+?)\s*(?:里)?取\s*最多\s*(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份|件|瓶|支|枚|颗)\s*(?<item>[^，,。！？!?]+)$");
     private static readonly Regex NaturalCraft = new(
         $@"^自主制作\s*(?:(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|把|件|份|支|根))?\s*(?<item>[^，,。！？!?]+?)(?<equip>并装备|并换上)?(?:[，,]\s*允许在\s*(?<x>[0-9]+)\s+(?<y>[0-9]+)\s*放置工作台)?$");
     private readonly List<SharedChest> shared = new();
     private (string World, int Generation, string? Owner) shareScope;
     private AutonomousCraft? autonomous;
+    private SharedChest[]? taskGrants;
     private object? lastAutonomous;
 
     private void CheckShareScope()
@@ -68,6 +69,23 @@ public sealed partial class MultiplayerTasks
 
         message = "[TPA] 可说「自主制作两把木剑」或「自主制作一把木剑并装备，允许在 120 80 放置工作台」。";
         if (text.Contains('?') || text.Contains('？')) return false;
+        var clauses = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
+        var authorizations = clauses.Skip(1).Where(clause => clause.StartsWith("授权从", StringComparison.Ordinal)).ToArray();
+        SharedChest[]? once = null;
+        if (authorizations.Length > 0)
+        {
+            var grants = new List<SharedChest>();
+            foreach (string clause in authorizations)
+            {
+                if (grants.Count >= 8 || !TryNamedGrant(clause, actor, out var chest, out int item, out int amount, out message))
+                    return false;
+                if (grants.Any(grant => grant.Target == chest && grant.Type == item))
+                { message = "[TPA] 同一箱子的同种材料请只授权一次。"; return false; }
+                grants.Add(new SharedChest(chest!, item, amount));
+            }
+            once = grants.ToArray();
+            normalized = string.Join('，', clauses.Where(clause => !clause.StartsWith("授权从", StringComparison.Ordinal)));
+        }
         int type, count, x, y;
         bool equip;
         Point? bench = null;
@@ -136,6 +154,7 @@ public sealed partial class MultiplayerTasks
         StopGoal();
         activeGoal = goal;
         autonomous = new(goal.id, actor, type, count, equip, bench, replenish);
+        taskGrants = once;
         lastAutonomous = null;
         lastHarvest = null;
         message = $"[TPA {goal.id[..6]}] 已接单。{autonomous.Activity}。";
@@ -144,7 +163,7 @@ public sealed partial class MultiplayerTasks
 
     private bool QueueShare(string text, string command, Player actor, out string message)
     {
-        message = "[TPA] 可说「授权从补给箱取最多十个木材」或「撤销共享授权」。先用「附近有哪些宝箱」确认目标。";
+        message = "[TPA] 可说「授权从补给箱取最多十个木材」或「撤销共享授权」。";
         if (text.Contains('?') || text.Contains('？')) return false;
         if (command is "撤销共享授权" or "share revoke")
         {
@@ -162,7 +181,7 @@ public sealed partial class MultiplayerTasks
         if (command is "共享授权" or "share list")
         {
             message = shared.Count == 0 ? "[TPA] 当前无共享授权。" : "[TPA] " +
-                string.Join("；", shared.Select(g => $"{g.Target.Name} ({g.Target.Tile.X}, {g.Target.Tile.Y}) " +
+                string.Join("；", shared.Select(g => $"{g.Target.Name} " +
                     (g.Type == 0 ? "仅查看" : $"{Lang.GetItemNameValue(g.Type)}剩余额度 {g.Remaining}")));
             return true;
         }
@@ -176,11 +195,11 @@ public sealed partial class MultiplayerTasks
             message = StartChestOrder(text, actor, allowed.Target, "view", 0, 0);
             return true;
         }
-        if (!HasChestObservation) return false;
         WorldChest? target;
         int item = 0, amount = 0;
         if (args.Length is 4 or 6 && args[0] == "share" && int.TryParse(args[2], out int x) && int.TryParse(args[3], out int y))
         {
+            if (!HasChestObservation) return false;
             if (args.Length == 6)
             {
                 if (args[1] != "take" || !int.TryParse(args[4], out item) || item <= 0 ||
@@ -191,17 +210,7 @@ public sealed partial class MultiplayerTasks
         }
         else
         {
-            Match m = NaturalShare.Match(command);
-            if (!m.Success) return false;
-            var matches = observedChests.Where(c => c.Name == m.Groups["box"].Value.Trim()).ToArray();
-            if (matches.Length != 1)
-            { message = "[TPA] 需要唯一箱名。同名箱可先重命名，或用 share take 指定坐标。"; return false; }
-            target = matches[0];
-            var items = CraftingRequest.ResolveItem(m.Groups["item"].Value.Trim());
-            if (items.Length != 1) { message = "[TPA] 请指定唯一材料名。"; return false; }
-            item = items[0];
-            amount = WoodCollectionPolicy.ParseQuantity(m.Groups["count"].Value);
-            if (amount <= 0) return false;
+            if (!TryNamedGrant(command, actor, out target, out item, out amount, out message)) return false;
         }
         if (target == null || WorldChest.Read(target.Tile) != target || amount > 999999) return false;
         var previous = shared.FirstOrDefault(g => g.Target == target && g.Type == item);
@@ -217,6 +226,24 @@ public sealed partial class MultiplayerTasks
         return true;
     }
 
+    private bool TryNamedGrant(string command, Player actor, out WorldChest? chest, out int item, out int amount, out string message)
+    {
+        chest = null;
+        item = amount = 0;
+        message = "[TPA] 请指定箱名、物品名和取用上限，例如「授权从补给箱取最多两瓶弱效治疗药水」。";
+        Match match = NaturalShare.Match(command);
+        if (!match.Success) return false;
+        var candidates = FindNamedChests(actor, UnquoteChestName(match.Groups["box"].Value));
+        if (candidates is not [WorldChest target])
+        { message = "[TPA] 附近必须有一个同名宝箱。同名箱请先改名。"; return false; }
+        if (CraftingRequest.ResolveItem(match.Groups["item"].Value.Trim()) is not [int type])
+        { message = "[TPA] 请指定游戏中可识别的完整材料名。"; return false; }
+        int count = WoodCollectionPolicy.ParseQuantity(match.Groups["count"].Value);
+        if (count is <= 0 or > 999999) return false;
+        (chest, item, amount) = (target, type, count);
+        return true;
+    }
+
     private void AdvanceAutonomous()
     {
         if (autonomous is not { } task || activeGoal is not { } goal || woodCollection != null) return;
@@ -226,7 +253,7 @@ public sealed partial class MultiplayerTasks
             if (task.Expired) { EndAutonomous("failed", "达到自主制作总时限"); return; }
             if (workPausedAt.HasValue || Demo.AttackInputActive) return;
             if (task.Advance(Demo, () => autonomous == task && Matches(goal) && CanControlWorker(task.Actor) &&
-                Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, shared.ToArray(),
+                Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, taskGrants ?? shared.ToArray(),
                 n => BeginCollection(Guid.NewGuid().ToString("N"), task.Actor, n)) is { } terminal)
                 EndAutonomous(terminal.Status, terminal.Reason);
         }
@@ -245,6 +272,7 @@ public sealed partial class MultiplayerTasks
         if (status == "failed" && task.HasProgress) status = "partial";
         lastAutonomous = task.Snapshot(status, reason);
         autonomous = null;
+        taskGrants = null;
         ClearGoal();
         if (ReferenceEquals(task.Actor, Demo.Actor) && NativeCombat.IsAuthoritativeActor(task.Actor)) Demo.Stop();
         Mod.Logger.Info($"[TPA-MP] AutonomousCraft {JsonSerializer.Serialize(lastAutonomous)}");

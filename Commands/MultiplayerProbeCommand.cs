@@ -34,7 +34,16 @@ public sealed class MultiplayerProbeCommand : ModCommand
             if (text.Length < 1 || text.Length > limit) { caller.Reply($"Text must contain 1-{limit} characters."); return; }
             var probe = ModContent.GetInstance<MultiplayerProbe>();
             if (action == "chat") probe.RequestChat(text);
-            else probe.RequestGoal(text);
+            else
+            {
+                if (text.Contains("光标处", StringComparison.Ordinal))
+                {
+                    var tile = Main.MouseWorld.ToTileCoordinates();
+                    if (!WorldGen.InWorld(tile.X, tile.Y, 4)) { caller.Reply("请将光标移到世界内的目标图格。"); return; }
+                    text = text.Replace("光标处", $" {tile.X} {tile.Y} ", StringComparison.Ordinal);
+                }
+                probe.RequestGoal(text);
+            }
             return;
         }
         if (action == "diag" && args.Length == 1)

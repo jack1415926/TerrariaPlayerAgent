@@ -57,20 +57,25 @@ internal sealed class TerrainRoute
             Vector2.DistanceSquared(goal, blockedGoal) < 16 * 16) return RouteProgress.Blocked;
 
         Step? next = null;
+        float offsetX = goal.X - feet.X;
+        float stepX = Math.Clamp(offsetX, -96f, 96f);
         if (LocalTerrain.CanDropThroughPlatform(actor, goal)) next = new(new Vector2(feet.X, goal.Y), Motion.Drop);
         else if (Math.Abs(feet.X - goal.X) <= 10 && goal.Y < feet.Y &&
-            IsPlatform(actor, new Vector2(feet.X, goal.Y)) && CanJump(actor, feet, new Vector2(feet.X, goal.Y)))
+            CanJumpUpThroughPlatform(actor, feet, new Vector2(feet.X, goal.Y)))
             next = new(new Vector2(feet.X, goal.Y), Motion.Jump);
+        else if (Math.Abs(feet.Y - goal.Y) <= vertical && Math.Abs(offsetX) > horizontal &&
+            CanWalkStraight(actor, feet, stepX))
+            next = new(feet + new Vector2(stepX, 0), Motion.Walk);
         else if (findDetour || Math.Abs(feet.Y - goal.Y) > vertical || LocalTerrain.Blocked(actor, Math.Sign(goal.X - feet.X)))
             next = Search(actor, goal);
 
         if (next == null && !findDetour && Math.Abs(feet.X - goal.X) > horizontal)
         {
-            float stepX = Math.Clamp(goal.X - feet.X, -96f, 96f);
             if (!LocalTerrain.Blocked(actor, Math.Sign(stepX)) || LocalTerrain.CanJumpObstacle(actor, Math.Sign(stepX)))
                 next = new(feet + new Vector2(stepX, 0), Motion.Walk);
         }
         if (next is not { } result) return RecordBlocked(feet, goal);
+        if (result.Motion == Motion.Jump && !actor.releaseJump) return RouteProgress.Moving;
         started = Main.GameUpdateCount;
         plannedGoal = goal;
         running = result;
@@ -84,7 +89,11 @@ internal sealed class TerrainRoute
                 Clear();
                 return RouteProgress.Blocked;
             }
-            if (result.Motion == Motion.Jump) demo.Jump();
+            if (result.Motion == Motion.Jump && !demo.TryGroundJump(18))
+            {
+                Clear();
+                demo.Stop();
+            }
         }
         return RouteProgress.Moving;
     }
@@ -104,11 +113,29 @@ internal sealed class TerrainRoute
         WorldGen.InWorld((int)(feet.X / 16), (int)(feet.Y / 16), 3) && ClearBody(actor, feet) &&
         Collision.SolidCollision(feet - new Vector2(actor.width / 2f - 1, 0), actor.width - 2, 2, true);
 
+    private static bool CanWalkStraight(Player actor, Vector2 from, float distance)
+    {
+        int samples = (int)Math.Ceiling(Math.Abs(distance) / 8);
+        for (int i = 1; i <= samples; i++)
+            if (!Standable(actor, from + new Vector2(distance * i / samples, 0))) return false;
+        return true;
+    }
+
     private static bool IsPlatform(Player actor, Vector2 feet)
     {
         if (!Standable(actor, feet)) return false;
         Tile tile = Main.tile[(int)(feet.X / 16), (int)((feet.Y + 2) / 16)];
         return tile.HasTile && !tile.IsActuated && Main.tileSolidTop[tile.TileType];
+    }
+
+    private static bool CanJumpUpThroughPlatform(Player actor, Vector2 from, Vector2 to)
+    {
+        float rise = from.Y - to.Y;
+        if (actor.wet || rise is <= 0 or > LocalTerrain.DryPlatformHeight || !IsPlatform(actor, to)) return false;
+        // A one-way platform only supports landing. A straight jump needs headroom
+        // along the column and clearance at the landing, not another tile above the apex.
+        return !Collision.SolidCollision(to - new Vector2(actor.width / 2f - 1, actor.height),
+            actor.width - 2, actor.height + (int)rise - 1);
     }
 
     private static bool CanJump(Player actor, Vector2 from, Vector2 to)

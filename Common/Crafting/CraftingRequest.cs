@@ -92,12 +92,18 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
         {
             "木盔甲" => ItemID.WoodBreastplate,
             "木护腿" => ItemID.WoodGreaves,
+            "次级治疗药水" or "弱效治疗药水" => ItemID.LesserHealingPotion,
+            "次级魔力药水" or "弱效魔力药水" => ItemID.LesserManaPotion,
+            "生命水晶" => ItemID.LifeCrystal,
+            "魔力水晶" => ItemID.ManaCrystal,
+            "铁矿" or "铁矿石" => ItemID.IronOre,
             _ => ItemID.None
         };
+        if (alias != ItemID.None) return [alias];
         return ContentSamples.ItemsByType.Keys.Concat(Main.recipe.Take(Recipe.numRecipes)
-                .Where(recipe => recipe != null).Select(recipe => recipe.createItem.type)).Append(alias)
+                .Where(recipe => recipe != null).Select(recipe => recipe.createItem.type))
             .Where(type => type > ItemID.None).Distinct()
-            .Where(type => type == alias || MatchesName(type, name))
+            .Where(type => MatchesName(type, name))
             .Order().ToArray();
     }
 

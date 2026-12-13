@@ -54,8 +54,8 @@ public sealed partial class MultiplayerTasks
         if (!match.Success) return null;
         string name = UnquoteChestName(match.Groups["chest"].Value);
         Match ordinal = ChestOrdinal.Match(name);
-        if (!name.Contains('箱') && !ordinal.Success &&
-            !(HasChestObservation && observedChests.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))))
+        WorldChest[] named = ordinal.Success ? [] : FindNamedChests(actor, name);
+        if (!name.Contains('箱') && !ordinal.Success && named.Length == 0)
             return null;
         if (!CanOrderChest(sender, actor)) return false;
         bool transfer = action != "view";
@@ -73,26 +73,27 @@ public sealed partial class MultiplayerTasks
             return true;
         }
 
-        message = "[TPA] 请先问「附近有哪些宝箱」，再按名称或列表里的顺序指定宝箱。";
-        if (!HasChestObservation) return false;
-
         WorldChest? target;
         if (ordinal.Success)
         {
+            message = "[TPA] 请先问「附近有哪些宝箱」，再按列表顺序指定。";
+            if (!HasChestObservation) return false;
             int index = WoodCollectionPolicy.ParseQuantity(ordinal.Groups["index"].Value) - 1;
             target = index >= 0 && index < observedChests.Length ? observedChests[index] : null;
         }
         else
         {
-            var matches = observedChests.Where(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches.Length > 1)
+            if (named.Length > 1)
             {
                 message = $"[TPA] 有多个叫「{name}」的宝箱。请按扫描列表说「第几个宝箱」。";
                 return false;
             }
-            target = matches.SingleOrDefault();
-            if (target == null && (name is "宝箱" or "箱子" or "这个宝箱" or "这个箱子") && observedChests.Length == 1)
-                target = observedChests[0];
+            target = named.SingleOrDefault();
+            if (target == null && name is "宝箱" or "箱子" or "这个宝箱" or "这个箱子")
+            {
+                var nearby = WorldChest.Nearby(actor).Take(2).ToArray();
+                if (nearby.Length == 1) target = nearby[0];
+            }
         }
         if (target == null || WorldChest.Read(target.Tile) != target)
         {
@@ -117,6 +118,10 @@ public sealed partial class MultiplayerTasks
         if (transfer) lastNaturalChest = (Probe.ControllerToken, Demo.ActorGeneration, normalized, message);
         return true;
     }
+
+    private WorldChest[] FindNamedChests(Player actor, string name) => WorldChest.Nearby(actor)
+        .Concat(HasChestObservation ? observedChests.Where(c => WorldChest.Read(c.Tile) == c) : [])
+        .Where(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)).Distinct().Take(2).ToArray();
 
     private static string UnquoteChestName(string name) => name.Trim().Trim('「', '」', '“', '”', '"').Trim();
 }

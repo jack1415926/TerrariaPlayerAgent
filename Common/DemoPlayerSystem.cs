@@ -17,6 +17,7 @@ public sealed class DemoPlayerSystem : ModSystem
     private int moveDirection;
     private int moveTicks;
     private int jumpTicks;
+    private bool groundJumpInput;
     private int autoJumpCount;
     private int dropTicks, stalledTicks, recoveryJumps;
     private float progressX;
@@ -176,6 +177,16 @@ public sealed class DemoPlayerSystem : ModSystem
         stalledTicks = recoveryJumps = 0;
         obstacleJump = null;
         jumpTicks = 12;
+        groundJumpInput = false;
+    }
+
+    internal bool TryGroundJump(int ticks)
+    {
+        if (Actor is not { } actor || jumpTicks > 0 || !LocalTerrain.Grounded(actor) || !actor.releaseJump)
+            return false;
+        jumpTicks = ticks;
+        groundJumpInput = true;
+        return true;
     }
 
     internal void Drop(int ticks)
@@ -189,6 +200,7 @@ public sealed class DemoPlayerSystem : ModSystem
         ModContent.GetInstance<NativeMining>().Cancel();
         navigation.Cancel();
         moveTicks = jumpTicks = moveDirection = attackTicks = dropTicks = stalledTicks = recoveryJumps = 0;
+        groundJumpInput = false;
         obstacleJump = null;
         progressDirection = 0;
         attackReady = null;
@@ -440,6 +452,8 @@ public sealed class DemoPlayerSystem : ModSystem
             moveTicks = jumpTicks = 0;
         }
         ObserveObstacleJump(Actor);
+        if (groundJumpInput && jumpTicks > 0 && !Actor.releaseJump && (Actor.jump == 0 || Actor.velocity.Y >= 0))
+            jumpTicks = 0;
         if (moveTicks > 0 && moveDirection != 0) AdjustMovement(Actor);
         Actor.controlLeft = moveTicks > 0 && moveDirection < 0;
         Actor.controlRight = moveTicks > 0 && moveDirection > 0;
@@ -485,11 +499,10 @@ public sealed class DemoPlayerSystem : ModSystem
             stalledTicks = 0;
         }
         else stalledTicks++;
-        if (jumpTicks > 0 || !LocalTerrain.Grounded(player) || !player.releaseJump) return;
-        if (recoveryJumps < 2 && (stalledTicks >= 6 || LocalTerrain.Blocked(player, moveDirection, 5)) &&
-            LocalTerrain.CanJumpObstacle(player, moveDirection))
+        // Give native StepUp time to walk onto short ledges before trying to jump.
+        if (recoveryJumps < 2 && stalledTicks >= 6 && LocalTerrain.CanJumpObstacle(player, moveDirection) &&
+            TryGroundJump(18))
         {
-            jumpTicks = recoveryJumps == 0 ? 12 : 18;
             recoveryJumps++;
             autoJumpCount++;
             stalledTicks = 0;
@@ -497,7 +510,7 @@ public sealed class DemoPlayerSystem : ModSystem
             Mod.Logger.Info($"[TPA-Move] recovery started tick={Main.GameUpdateCount}, attempt={recoveryJumps}, position={player.position}, direction={moveDirection}");
             return;
         }
-        if (stalledTicks < 45) return;
+        if (stalledTicks < 45 || jumpTicks > 0 || !LocalTerrain.Grounded(player)) return;
         blockedReason = !LocalTerrain.HeadClear(player) ? "blocked_with_low_ceiling" :
             recoveryJumps >= 2 ? "no_progress_after_jump_attempts" : "no_reachable_jump_clearance";
         if (navigation.Active) navigation.Finish("blocked", blockedReason);

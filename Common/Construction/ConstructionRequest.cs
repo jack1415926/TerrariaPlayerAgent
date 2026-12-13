@@ -9,12 +9,13 @@ internal enum ConstructionAction { PlaceTile, PlaceWall, RemoveTile, RemoveWall,
 
 internal sealed record ConstructionRequest(ConstructionAction Action, Point Target, int ItemType = 0, string TargetKind = "")
 {
+    internal WorldChest? BoundChest { get; init; }
     private const string Coordinates = @"(?:坐标\s*)?[（(]?\s*(?<x>[0-9]+)(?:\s*[,，]\s*|\s+)(?<y>[0-9]+)\s*[)）]?";
     private static readonly Regex Place = new(
         $@"^(?:请\s*)?(?:帮我\s*)?在\s*{Coordinates}\s*(?<work>放置背景墙|铺背景墙|放置|摆放)\s*(?<item>[^。！？!?；;，,]+)$");
     private static readonly Regex Use = new(
         $@"^(?:请\s*)?(?:帮我\s*)?(?<work>拆除|移除|敲掉|打开|关闭)\s*{Coordinates}\s*(?:的)?\s*(?<kind>背景墙|墙|前景方块|方块|家具|宝箱|门)$");
-    internal const string Usage = "[TPA] 可说「在 120 80 放置木材」「在 120 80 放置背景墙木墙」「拆除 120 80 的方块」或「打开 120 80 的门」。";
+    internal const string Usage = "[TPA] 请把游戏光标对准目标，再说「在光标处放置木材」「拆除光标处的方块」或「打开光标处的门」。";
 
     internal static bool TryParse(string text, out ConstructionRequest? request, out string message)
     {

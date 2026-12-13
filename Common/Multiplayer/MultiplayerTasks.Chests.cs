@@ -26,7 +26,7 @@ public sealed partial class MultiplayerTasks
         if (args.Length < 2) return false;
         if (args is [_, "list"])
         {
-            message = $"{DiscoverChests(actor)} 当前请求号下限（须大于）{lastChestReceipt}。";
+            message = $"{DiscoverChests(actor, detailed: true)} 当前请求号下限（须大于）{lastChestReceipt}。";
             return true;
         }
 
@@ -75,7 +75,7 @@ public sealed partial class MultiplayerTasks
     private bool HasChestObservation => chestObservation.Owner == Probe.ControllerToken &&
         chestObservation.Generation == Demo.ActorGeneration && chestObservation.Expires > Main.GameUpdateCount;
 
-    private string DiscoverChests(Player actor)
+    private string DiscoverChests(Player actor, bool detailed = false)
     {
         observedChests = WorldChest.Nearby(actor)
             .OrderBy(c => Vector2.DistanceSquared(actor.Center, c.Tile.ToWorldCoordinates()))
@@ -84,7 +84,8 @@ public sealed partial class MultiplayerTasks
         foreach (WorldChest chest in observedChests) FacilityMemory.Current.Observe(chest);
         return observedChests.Length == 0 ? "[TPA] 附近没有可见的普通世界宝箱。" :
             "[TPA] " + string.Join("；", observedChests.Select((c, i) =>
-                $"第{i + 1}个 {c.Name} ({c.Tile.X}, {c.Tile.Y}) [类型 {c.Type}/{c.FrameX / 36}，{(c.Locked ? "锁定" : "未锁")}{(c.Busy ? "，有人操作" : "")}]"));
+                $"第{i + 1}个 {c.Name}{(detailed ? $" ({c.Tile.X}, {c.Tile.Y}) [类型 {c.Type}/{c.FrameX / 36}]" : "")}" +
+                $"{(c.Locked ? "（锁定）" : "")}{(c.Busy ? "（有人操作）" : "")}"));
     }
 
     private string StartChestOrder(string text, Player actor, WorldChest chest, string action, int type, int quantity, long receipt = 0)
@@ -93,7 +94,8 @@ public sealed partial class MultiplayerTasks
         StopGoal();
         activeGoal = goal;
         chestOrder = new ChestOrder(actor, chest, action, type, quantity, receipt);
-        return $"[TPA {goal.id[..6]}] 已接单，前往「{chest.Name}」 ({chest.Tile.X}, {chest.Tile.Y})。{(receipt > 0 ? $" 请求号 {receipt}。" : "")}";
+        Mod.Logger.Info($"[TPA-MP] Chest id={goal.id}, action={action}, x={chest.Tile.X}, y={chest.Tile.Y}, item={type}, quantity={quantity}");
+        return $"[TPA {goal.id[..6]}] 已接单，前往「{chest.Name}」。{(receipt > 0 ? $" 请求号 {receipt}。" : "")}";
     }
 
     private void EndChest(string status, string reason)
