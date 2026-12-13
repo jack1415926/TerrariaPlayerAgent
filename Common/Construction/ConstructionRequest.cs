@@ -10,6 +10,7 @@ internal enum ConstructionAction { PlaceTile, PlaceWall, RemoveTile, RemoveWall,
 internal sealed record ConstructionRequest(ConstructionAction Action, Point Target, int ItemType = 0, string TargetKind = "")
 {
     internal WorldChest? BoundChest { get; init; }
+    internal Rectangle? AllowedArea { get; init; }
     private const string Coordinates = @"(?:坐标\s*)?[（(]?\s*(?<x>[0-9]+)(?:\s*[,，]\s*|\s+)(?<y>[0-9]+)\s*[)）]?";
     private static readonly Regex Place = new(
         $@"^(?:请\s*)?(?:帮我\s*)?在\s*{Coordinates}\s*(?<work>放置背景墙|铺背景墙|放置|摆放)\s*(?<item>[^。！？!?；;，,]+)$");

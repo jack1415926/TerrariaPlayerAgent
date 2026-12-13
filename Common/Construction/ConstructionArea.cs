@@ -1,0 +1,51 @@
+using System;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Terraria;
+
+namespace TerrariaPlayerAgent.Common;
+
+internal static class ConstructionArea
+{
+    private const int MaxWidth = 24, MaxHeight = 12;
+
+    internal static bool TryFromCorners(Point first, Point second, out Rectangle area)
+    {
+        area = default;
+        if (!WorldGen.InWorld(first.X, first.Y, 4) || !WorldGen.InWorld(second.X, second.Y, 4)) return false;
+        area = new Rectangle(Math.Min(first.X, second.X), Math.Min(first.Y, second.Y),
+            Math.Abs(first.X - second.X) + 1, Math.Abs(first.Y - second.Y) + 1);
+        return area.Width <= MaxWidth && area.Height <= MaxHeight;
+    }
+
+    internal static bool TryParse(string text, out Rectangle area, out string item)
+    {
+        area = default;
+        item = "";
+        string[] args = text.Split(' ', 6, StringSplitOptions.RemoveEmptyEntries);
+        if (args.Length != 6 || args[0] != "施工选区" ||
+            !int.TryParse(args[1], out int x) || !int.TryParse(args[2], out int y) ||
+            !int.TryParse(args[3], out int width) || !int.TryParse(args[4], out int height) ||
+            width is < 1 or > MaxWidth || height is < 1 or > MaxHeight || !WorldGen.InWorld(x, y, 4) ||
+            !WorldGen.InWorld(x + width - 1, y + height - 1, 4)) return false;
+        area = new Rectangle(x, y, width, height);
+        item = args[5].Trim();
+        return item.Length != 0;
+    }
+
+    internal static ConstructionRequest? FindPlacement(Player actor, Item item, Rectangle area)
+    {
+        Point origin = actor.Center.ToTileCoordinates();
+        if (actor.noBuilding || !WorldConstruction.Furniture(item.createTile)) return null;
+        var locations = WorldConstruction.Cells(area)
+            .Where(p => Math.Abs(origin.X - p.X) <= 24 && Math.Abs(origin.Y - p.Y) <= 12)
+            .OrderBy(p => Vector2.DistanceSquared(p.ToWorldCoordinates(), actor.Center));
+
+        foreach (Point tile in locations)
+        {
+            if (!WorldConstruction.CanPlanFurniture(actor, tile, item, area)) continue;
+            return new ConstructionRequest(ConstructionAction.PlaceTile, tile, item.type) { AllowedArea = area };
+        }
+        return null;
+    }
+}

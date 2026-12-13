@@ -2,5 +2,12 @@ Mods: {
 	TerrariaPlayerAgent: {
 		DemoDescription: Independent player movement prototype
 		Keybinds.AI控制面板.DisplayName: A I控制面板
+
+		Items: {
+			ConstructionWand: {
+				DisplayName: Construction Wand
+				Tooltip: Left click to mark a tile or corner. Right click to switch between one tile and an area.
+			}
+		}
 	}
 }

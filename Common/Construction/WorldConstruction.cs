@@ -17,7 +17,7 @@ internal static class WorldConstruction
     internal readonly record struct Edit(string Status, string Reason, bool Changed = false, int Used = 0, int ChestIndex = -1);
 
     internal static bool IsChest(int tile) => tile is TileID.Containers or TileID.Containers2;
-    private static bool Furniture(int tile) => IsChest(tile) ||
+    internal static bool Furniture(int tile) => IsChest(tile) ||
         tile is TileID.WorkBenches or TileID.Tables or TileID.Chairs or TileID.ClosedDoor or TileID.OpenDoor or
             TileID.Furnaces or TileID.Anvils or TileID.Platforms or TileID.Torches;
     private static bool PlainBlock(int tile) => tile >= 0 && tile < TileID.Count && Main.tileSolid[tile] &&
@@ -165,6 +165,12 @@ internal static class WorldConstruction
             InBounds(area) && Cells(area).All(q => !Read(q).Present);
     }
 
+    internal static bool CanPlanFurniture(Player actor, Point target, Item item, Rectangle allowed)
+    {
+        return FindObjectPlacement(actor, target, item, out _, out Rectangle area) && allowed.Contains(area) &&
+            InBounds(area) && !Occupied(area) && Cells(area).All(p => !Read(p).Present);
+    }
+
     private static bool Attached(Point p, bool wall) => Sides.Any(side =>
         Main.tile[p.X + side.X, p.Y + side.Y] is var tile &&
         (wall ? tile.HasTile || tile.WallType != WallID.None :
@@ -187,6 +193,8 @@ internal static class WorldConstruction
         else if (!Attached(request.Target, wall))
             return new("failed", wall ? "背景墙需要连接相邻墙或方块" : "方块需要相邻支撑");
 
+        if (request.AllowedArea is Rectangle allowed && !allowed.Contains(area))
+            return new("failed", "家具完整占地已超出施工选区");
         if (!InBounds(area) || !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
             return new("failed", "施工范围超界或被方块、玩家或生物占用");
         if (chest && Chest.FindEmptyChest(area.X, area.Y, type, item.placeStyle) < 0)

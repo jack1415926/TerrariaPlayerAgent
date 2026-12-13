@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -10,6 +11,22 @@ public sealed partial class MultiplayerTasks
     private ConstructionOrder? construction;
     private object? lastConstruction;
     private ulong constructionReadyAt;
+
+    private bool QueueConstructionArea(string text, int sender, Player actor, out string message)
+    {
+        message = "[TPA] 请用施工魔杖框选区域，再说「在选区里放置工作台」。";
+        if (text.Contains('?') || text.Contains('？') || !CanOrderChest(sender, actor) ||
+            !ConstructionArea.TryParse(MultiplayerLocalGoals.Normalize(text), out var area, out string name)) return false;
+        if (!Main.player[sender].inventory.Take(50).Any(item => item.ModItem is ConstructionWand && !item.IsAir)) return false;
+        if (CraftingRequest.ResolveItem(name) is not [int itemType])
+        { message = "[TPA] 请指定一件可以放置的家具。"; return false; }
+        Item? item = actor.inventory.Take(50).FirstOrDefault(item => item.type == itemType &&
+            WorldChest.Available(item) && WorldConstruction.Furniture(item.createTile));
+        if (item == null) { message = $"[TPA] AI 背包里没有可放置的{name}。"; return false; }
+        if (ConstructionArea.FindPlacement(actor, item, area) is not { } request)
+        { message = "[TPA] 选区里没有合法位置，请检查家具占地、支撑、占用和 AI 的施工范围。"; return false; }
+        return QueueConstruction(text, sender, actor, request, out message);
+    }
 
     private bool QueueConstruction(string text, int sender, Player actor, ConstructionRequest request, out string message)
     {

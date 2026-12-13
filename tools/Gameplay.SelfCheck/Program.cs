@@ -1503,6 +1503,30 @@ static void Run()
         "a stale inventory panel selection cannot act on a replacement item");
     Check(Goal($"panel item hand 5 {ItemID.WoodenSword} 0", out _) is true && actor.selectedItem == 5,
         "the inventory panel can select the item in its matching server-side slot");
+
+    var areaType = asm.GetType("TerrariaPlayerAgent.Common.ConstructionArea")!;
+    object?[] corners = [new Point(93, 109), new Point(90, 109), null];
+    Check((bool)areaType.GetMethod("TryFromCorners", all)!.Invoke(null, corners)! &&
+        corners[2] is Rectangle { X: 90, Y: 109, Width: 4, Height: 1 },
+        "wand corners are inclusive and work in reverse click order");
+    object?[] oversized = ["施工选区 90 109 25 1 工作台", null, null];
+    Check(!(bool)areaType.GetMethod("TryParse", all)!.Invoke(null, oversized)!,
+        "the server rejects an oversized wand selection");
+
+    for (int x = 88; x <= 95; x++) ConstructionTile(x, 110, TileID.Stone);
+    actor.position = new Vector2(88 * 16, 110 * 16 - actor.height);
+    var benchItem = actor.inventory[6] = new Item(ItemID.WorkBench);
+    var find = areaType.GetMethod("FindPlacement", all)!;
+    Check(find.Invoke(null, [actor, benchItem, new Rectangle(90, 109, 1, 1)]) == null,
+        "a workbench cannot extend outside a one-tile wand selection");
+    object? request = find.Invoke(null, [actor, benchItem, corners[2]]);
+    Check(request != null, "an open selection with native support yields a valid furniture target");
+    var worldConstruction = asm.GetType("TerrariaPlayerAgent.Common.WorldConstruction")!;
+    object? placed = worldConstruction.GetMethod("Place", all)!.Invoke(null, [actor, request, benchItem, 6, (Func<bool>)(() => true)]);
+    Check(placed != null && (string)Property(placed, "Status")! == "succeeded" && actor.inventory[6].IsAir &&
+        Enumerable.Range(90, 4).Count(x => Has(x, 109, TileID.WorkBenches)) == 2 &&
+        !Has(89, 109, TileID.WorkBenches) && !Has(94, 109, TileID.WorkBenches),
+        "the registered workbench placement consumes one item wholly within the selected tiles");
 }
 
 static void Check(bool passed, string label)

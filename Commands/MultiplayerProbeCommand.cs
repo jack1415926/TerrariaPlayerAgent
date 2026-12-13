@@ -36,6 +36,19 @@ public sealed class MultiplayerProbeCommand : ModCommand
             if (action == "chat") probe.RequestChat(text);
             else
             {
+                var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
+                const string areaPlacement = "在选区里放置";
+                if (text.StartsWith(areaPlacement, StringComparison.Ordinal))
+                {
+                    if (selection.Area is not { } area) { caller.Reply("先用施工魔杖点击两个对角，锁定选区。"); return; }
+                    text = $"施工选区 {area.X} {area.Y} {area.Width} {area.Height} {text[areaPlacement.Length..].Trim()}";
+                }
+                if (text.Contains("标记处", StringComparison.Ordinal))
+                {
+                    if (selection.Mark is not { } mark || !Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>()))
+                    { caller.Reply("先用施工魔杖点选并标记目标。"); return; }
+                    text = text.Replace("标记处", $" {mark.X} {mark.Y} ", StringComparison.Ordinal);
+                }
                 if (text.Contains("光标处", StringComparison.Ordinal))
                 {
                     var tile = Main.MouseWorld.ToTileCoordinates();

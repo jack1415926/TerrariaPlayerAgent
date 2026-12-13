@@ -280,6 +280,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = $"[TPA] 图格坐标。你在 ({human.X}, {human.Y})，AI 在 ({worker.X}, {worker.Y})。X 向右增大，Y 向下增大。";
             return true;
         }
+        if (normalized.StartsWith("施工选区 ", StringComparison.Ordinal))
+            return QueueConstructionArea(text, sender, actor, out message);
         if (ConstructionRequest.TryParse(text, out var constructionRequest, out message))
             return constructionRequest != null && QueueConstruction(text, sender, actor, constructionRequest, out message);
         if (normalized.StartsWith("拆除", StringComparison.Ordinal) && normalized.EndsWith('箱'))
