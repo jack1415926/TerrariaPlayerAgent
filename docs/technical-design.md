@@ -1,18 +1,19 @@
 # 当前技术设计与实现
 
-更新于 2026-12-14。本文描述当前工作区的职责，验收见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-14。本文维护当前模块归属和扩展入口。长期约束见 [开发规范](../AGENTS.md)，验收见 [集中清单](acceptance-checklist.md)。
 
-C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集、配方查询和制作。Python 宿主处理模型对话、模型短任务及明确委托给模型的制作和木材采集。服务器校验模型动作的任务身份，客户端显示镜像和反馈。
+C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集、配方查询和制作。Python 宿主处理模型对话、受限短任务、已授权的结构化技能和有界复合方案。计划接单、版本与预算校验、技能推进及写入由服务端处理。客户端显示镜像和反馈。
 
 ```mermaid
 flowchart LR
     U[真人客户端] -->|目标命令| T[服务端任务运行]
     B[Windows 命名管道桥] <-->|模型请求与回执| P[Python 宿主]
     P <-->|HTTPS| L[模型 API]
-    B -->|已收到的模型请求| T
-    T -->|配方查询与制作| C[共享制作接口]
-    C -->|提交已验证的制作计划| A
-    T -->|本地任务与授权输入| A[服务器 AI Player]
+    B -->|游戏线程派发| M[技能校验与计划推进]
+    B -->|兼容动作与控制| T
+    M -->|按目标和步骤授权| T
+    T -->|执行与复核| E[领域执行器及原生输入]
+    E -->|输入与游戏事务| A[服务器 AI Player]
     A <--> G[原生物理与伤害]
     A -->|状态快照| V[客户端镜像与平滑]
     T -->|接单与结果反馈| U
@@ -26,7 +27,7 @@ flowchart LR
 | --- | --- |
 | 本地任务接单 | `QueueGoal` 确认真人身份和任务前置条件。产生写操作的替换撤销旧任务、清除输入并递增停止版本。查询继续使用只读路径。 |
 | 模型任务提交和接单 | `SubmitModelGoal` 始终登记待接管单，普通状态显示当前正在执行的任务，目标专属状态向宿主展示待接管身份。现有本地工作继续，待命时仍可自卫。普通模型短令替换正在执行的模型短令时，立即撤销旧短令。使用消耗品期间留出原生动作时间。 |
-| 模型开始执行 | 服务器再次核对控制者、世界、角色代次、停止版本、宿主租约、目标身份和技能参数。短移动在首个合法动作接管，木材在验证数量、工具后接管，配方只读查询不接管，制作在提交前复核并接管。 |
+| 模型开始执行 | 服务器再次核对控制者、世界、角色代次、停止版本、宿主租约、目标身份和技能参数。短移动在首个合法动作接管，木材与拾取在验证授权及执行条件后接管，配方只读查询不接管，制作在提交前复核并接管。复合计划还核对版本与观察时效，每个步骤提交前再核自己的实时条件。 |
 | 停止、失败、超时 | 玩家停止先让消耗品在有效授权下还原选槽，随后清空执行和待接管状态并递增停止版本。待接管单超时或收到失败回执只结束该委托。已执行的模型目标租约失效时终止对应任务，独立治疗和仍有效的新委托可以继续。 |
 | 危险及恢复 | 治疗在 `PreUpdatePlayers` 优先注入输入。专用任务按各自约束暂停或结束，采集和部分工作任务保留进度，等待安全窗口和原生冷却再推进。自卫由 `MultiplayerCompanion` 发起，已取消任务不会因危险解除而复活。玩家也可以显式下新的续采命令。 |
 
@@ -42,7 +43,7 @@ flowchart LR
 | --- | --- |
 | `accepted` | 玩家接单且前置条件成立，尚未推进实际执行。 |
 | `running` | 服务器校验授权并开始寻找站位、等待原生冷却或执行。每次推进及提交前重查必要的权限和目标条件。 |
-| `paused` | 近敌、环境危险或用药触发 `SafetyPause`，释放旧路线。危险期间刷新安全窗口。解除后等待 90 tick 且移动、物品动画和冷却均空闲，再复核原任务。总期限持续计时。 |
+| `paused` | 支持暂停的订单遇近敌、环境危险或用药时由 `SafetyPause` 释放旧路线。危险期间刷新安全窗口。解除后等待 90 tick 且移动、物品动画和冷却均空闲，再复核原任务。总期限持续计时。 |
 | `succeeded`、`failed`、`cancelled`、`partial`、`unknown` | 由实际效果、任务失效或异常确定。取消保留已发生的合法变化。未知结果须先核对库存和目标，不自动重放写入。 |
 
 结构化结果包含目标 ID、任务类型、状态、原因码、描述、期限、执行时间和提交证据。`committed` 为 `null` 时效果未确认。箱务证据包含动作、目标和请求号及确认转移数量，沿用数值请求号和自然语言收据。施工证据保留图格变化、耗料、箱索引与掉落，仍由原生操作后核对。自主制作继续通过原有父子契约调用箱务和施工执行器，父任务有固定总期限，局部子步骤按已有规则补足避险时间。
@@ -61,7 +62,7 @@ flowchart LR
 
 #### 实时候选行为与执行权
 
-服务端每次桥接更新为权威 AI 观察一次有界 NPC 威胁与环境危险。治疗、采集、施工、箱务和计划使用同一轮危险判断。现有执行器先检查生存品、攻击能力、敌怪身份、禁攻、可站位置、原生冷却及正在使用的控制输入。只有合法候选交给 `LocalDecision`。正在使用的消耗品和未完成的原生动画由硬约束保留控制权。
+服务端每次桥接更新为权威 AI 观察一次有界 NPC 威胁与环境危险。治疗、采集、施工、箱务和计划使用同一轮危险判断。仲裁和执行器检查生存品、攻击能力、敌怪身份、禁攻、可站位置、原生冷却及正在使用的控制输入。`LocalDecision` 只在通过硬约束的候选中选择，诊断仍可显示被排除的候选和原因。正在使用的消耗品和未完成的原生动画由硬约束保留控制权。
 
 - 主要选择为继续任务、跟随、返回或保持位置。防卫在原地可命中时作为候选，追近受返队成本、距离、净空和路径限制。在远处跟随时，低威胁的可击中目标可以让位给返队需求。迫近且有可用武器的威胁可立即抢占普通行为。
 - 在跟随或暂停的工作中，缺少可行攻击时，可以在干燥落地且已有直线路径通过检查后退开 48 像素。一次连续危险只允许一次撤步，最多 60 tick，重新启用前要求 90 tick 连续无危险。守位、原地不动或其他不具备合法路线的状态保持其约束。使用原生移动，路线只在输入序列仍由同一步骤占有时才能停止。
@@ -88,30 +89,36 @@ flowchart LR
 
 C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Python标准库Agent负责HTTPS模型请求与任务循环。global.json 指定兼容的.NET 8 SDK选择规则，本地配置为`.local/tModLoader`。不依赖第三方伙伴模组、数据库、完整寻路或Agent框架；Cheat Sheet／HERO's Mod 是默认测试辅助。
 
-| 文件 | 当前职责 |
-| --- | --- |
-| Common/DemoPlayerSystem.cs | 独立Player槽位、生命周期、输入、跨坎／恢复、库存与敌怪观察、战斗事件；同文件DemoUpdateProbe补接触伤害并计更新数 |
-| Common/GroundNavigation.cs | 水平目标、home／活动边界、刹停判断、目标状态和sequence；不计算完整路径 |
-| Common/LocalTerrain.cs、TerrainRoute.cs | 局部方块观察、可站立点和有界走／跳／下穿规划，执行时复查落点 |
-| Common/NativeMining.cs、SurfaceMining.cs、WoodCollection.cs | 服务器原生斧／镐输入、浅层候选和注册掉落匹配、有限重试、地面归因及入包增量 |
-| Commands/DemoCommand.cs | /tpa参数、单人限制、明确接受或拒绝；操作真人与受控AI分离；stop／remove清除主动输入 |
-| Common/Multiplayer/WindowsAgentPipe.cs、AgentHostLease.cs | 同用户 Windows 命名管道传输、请求期限与宿主租约 |
-| Common/MultiplayerProbe.cs、DisplaySync.cs | 真人 Player／Socket 控制归属，服务器命令／反馈包、客户端镜像、有界平滑和持有物显示；不复制怪物选敌逻辑 |
-| Common/LocalCombat.cs、MultiplayerCompanion.cs、NativeCombat.cs | 明确战斗目标、实时站位与自卫、同行跟随，原生挥砍、刺击、普通弓与宝石法杖的归属、资源与命中 |
-| Common/NativeSurvival.cs、SurvivalEquipment.cs、MultiplayerTasks.Survival.cs | 原生消耗品输入和结果、功能装备槽、生命与魔力决策、整备口令与任务协调 |
-| Common/StartingInventory.cs、StartingKit.cs、HeldItemWire.cs、AvatarPoseWire.cs | 服务器按经典三件初始化一次，失败不发布 AI；客户端镜像选中物、挥砍姿势与死亡姿势，面板读取服务端生命和死亡状态 |
-| Common/NativePlayerInteractions.cs | 只对服务器权威 AI 放行原生 Buff 倒计时、到期清理和掉落入包；使用原生物品包同步地面变化 |
-| Common/Multiplayer/MultiplayerAgentBridge.cs | 命名管道及协议派发、宿主心跳及模型对话，协调同一服务器钩子内的任务更新 |
-| Common/Multiplayer/MultiplayerTasks.cs | 目标分派、模型接管、任务归属与停止、原生进度、动作与结果处理 |
-| Common/MultiplayerInventory.cs、MultiplayerPickup.cs | 库存查询和交付、指定掉落原生拾取 |
-| Common/Crafting/CraftingRequest.cs、RegisteredRecipes.cs、CraftPlan.cs、AutonomousCraft.cs | 物品与产量解析、注册配方查询、库存事务、有界依赖规划、自主制作与按缺口补给 |
-| Common/FacilityMemory.cs、WorldChest.cs、ChestOrder.cs、Common/Construction/ | 设施记忆、普通箱的实时库存与精确转移、受授权的施工及门操作 |
-| Common/MultiplayerProfile.cs | 世界档案、原生物品序列化、世界 GUID 与保存修订校验 |
-| Common/MultiplayerGoalAcceptance.cs、agent/acceptance.py | 开发模式验证 A 实际右移后替换，B 发出左移输入后调用玩家停止并观察 60 tick。自卫干扰时需要换场复验 |
-| Common/WorldSession.cs | 运行时世界会话标识，进世界生成、退出清空。持久化归属由世界档案核对 |
-| Common/MultiplayerControlPanel.cs | 局内控制面板，沿用游戏联机包。设血、测试死亡和立即重生受服务端测试开关与生成者身份限制 |
-| agent/run.py、agent/prompts/ | 模型工具白名单、顺序等待、实际结果判定、取消、有限预算、报告与能力／目标提示；常驻宿主的心跳线程与目标身份绑定 |
-| scripts/ | 构建、独立启动、请求入口和相关检查；不负责给已加载程序集热更新 |
+### 模块职责与扩展入口
+
+| 领域与主要模块 | 状态所有者与实际入口 | 扩展边界 |
+| --- | --- | --- |
+| 角色与原生控制 · [DemoPlayerSystem](../Common/DemoPlayerSystem.cs)、[NativePlayerInteractions](../Common/NativePlayerInteractions.cs) | 前者持有 AI 槽位、角色代次、输入意图与序列。原生 Player 持有角色事实。`Spawn`、`RequestStop`、`PreUpdatePlayers` 接受生命周期或输入意图。原生钩子处理受限的归属适配。 | 新原生动作接入角色输入和权威检查。共享引擎字段只在必要的原生调用窗口内适配与恢复。 |
+| 移动与导航 · [GroundNavigation](../Common/GroundNavigation.cs)、[TerrainRoute](../Common/TerrainRoute.cs) | 前者管理横向目标、边界、制动估算及进度。后者持有局部路线步骤和输入序列，`Advance` 通过 `DemoPlayerSystem` 调用已有输入。 | 扩展地形或运动边，在同一处检查可达性、实际落点和有界失败。 |
+| 环境感知 · [LocalTerrain](../Common/LocalTerrain.cs)、[MultiplayerCompanion](../Common/MultiplayerCompanion.cs) | 地形查询读取实时图格和原生碰撞，`Observe` 产出局部视图。每轮桥接更新的危险判断由 `MultiplayerTasks.Behaviors` 持有，资源及设施仍由对应领域查询。 | 在相关层增加有界观察，注明对象与时效。目标引用用于重查，提交仍需实时对象。 |
+| 本地决策 · [LocalDecision](../Common/Multiplayer/LocalDecision.cs) | `Choose` 比较仲裁层传入的候选，持有当前选择、保持窗口和诊断。 | 新候选先由执行器判断实际能力及合法性。评分只决定选择。 |
+| 行为仲裁 · [MultiplayerTasks.Behaviors](../Common/Multiplayer/MultiplayerTasks.Behaviors.cs)、[MultiplayerCompanion](../Common/MultiplayerCompanion.cs) | 前者处理 `ArbitrateCompanion` 与工作暂停窗口，后者持有同行、防卫和撤步执行状态。实际输入由 `DemoPlayerSystem` 写入。 | 新抢占或恢复接现有输入序列、原生冷却和有效任务检查。 |
+| 任务管理 · [MultiplayerTasks](../Common/Multiplayer/MultiplayerTasks.cs)、[WorldWorkOrder](../Common/Multiplayer/WorldWorkOrder.cs)、[WorldWork](../Common/Multiplayer/MultiplayerTasks.WorldWork.cs) | `QueueGoal`、`StopGoal` 和 `Advance` 负责前台与候选目标、身份及取消。共用工作槽推进箱务、施工、拾取。采集、战斗和组合制作保留领域状态与终态。 | 复用接管、父子绑定、取消和完成回调。订单终态按实例结算一次。 |
+| 技能体系 · [MultiplayerTasks.Skills](../Common/Multiplayer/MultiplayerTasks.Skills.cs)、[PickupSkill](../Common/Multiplayer/MultiplayerTasks.PickupSkill.cs) | 服务端目录持有参数、读写模式、权限和执行绑定。`DispatchSkill` 处理发现和调用，领域任务或事务提供结果。 | 同一能力先共享本地执行器，再决定是否注册成已授权的模型技能。 |
+| 计划管理 · [MultiplayerTasks.Plans](../Common/Multiplayer/MultiplayerTasks.Plans.cs) | 目标附带的 `PlanRun` 持有授权、版本、步骤、累计预算、绝对期限和收据。`DispatchPlan` 校验提交，`AdvancePlan` 调用既有技能的领域执行器。 | 新步骤需定义可继承权限、预算、实际证据与可重规划失败，受现有版本与寿命保护。 |
+| 战斗 · [LocalCombat](../Common/LocalCombat.cs)、[NativeCombat](../Common/NativeCombat.cs)、[CombatHitProbe](../Common/CombatHitProbe.cs) | 明确战斗任务持有站位、武器、攻击序号和命中进度，同行自卫另在 `MultiplayerCompanion` 管理。原生角色、射弹和 NPC 提供真实命中。 | 复用 `LocalCombat.Advance`、受限防卫执行及原生攻击，保留目标实例和攻击归因。 |
+| 生存 · [MultiplayerTasks.Survival](../Common/Multiplayer/MultiplayerTasks.Survival.cs)、[NativeSurvival](../Common/NativeSurvival.cs)、[SurvivalEquipment](../Common/SurvivalEquipment.cs) | 调度层持有用药、还槽、装备确认和检查时机。生命、Buff、装备与物品由原生 Player 持有。 | 新生存行为复用用药授权与原生冷却、装备检查及安全让位。 |
+| 资源采集 · [WoodCollection](../Common/WoodCollection.cs)、[SurfaceMining](../Common/SurfaceMining.cs)、[NativeMining](../Common/NativeMining.cs) | `BeginCollection` 绑定目标或父任务。采集器持有区域、目标、期限、掉落归因和实收，`NativeMining` 持有工具输入与原生出招边界。 | 扩展候选规则、工具或资源证据，共用导航与掉落、混堆和入包核算。 |
+| 库存与拾取 · [MultiplayerInventory](../Common/MultiplayerInventory.cs)、[MultiplayerPickup](../Common/MultiplayerPickup.cs)、[NativePlayerInteractions](../Common/NativePlayerInteractions.cs) | 背包及地面物品以原生对象为准。库存入口处理交付。指定拾取从 `StartPickup` 绑定对象，原生拾取回调确认增量。 | 区分物品丢出、实际入包和任务归因。共享现有槽位保护与结果确认。 |
+| 制作 · [RegisteredRecipes](../Common/Crafting/RegisteredRecipes.cs)、[CraftPlan](../Common/Crafting/CraftPlan.cs)、[AutonomousCraft](../Common/Crafting/AutonomousCraft.cs)、[CraftAndEquip](../Common/Crafting/CraftAndEquip.cs) | 原生注册表和实时制作站、库存是事实来源。`TryCraft` 规划并提交库存事务，组合执行器持有材料缺口、子步骤和成品身份。 | 扩展受支持配方和组合步骤，所有来源共用提交前的材料、站点和成品验证。 |
+| 世界交互 · [WorldChest](../Common/WorldChest.cs)、[ChestOrder](../Common/ChestOrder.cs)、[SharedChest](../Common/Crafting/SharedChest.cs)、[Construction](../Common/Construction/) | 箱子、门和图格使用世界实时对象。箱事务走 `WorldChest.Transfer`，施工走 `ConstructionOrder` 和 `WorldConstruction`，共享许可维护对象和消耗额度。 | 新动作复用站位、占用与范围确认、原生调用和变更证据。箱内容观察不能代替真实授权。 |
+| 世界记忆 · [FacilityMemory](../Common/FacilityMemory.cs) | 持有已观察的设施位置、时间和受限库存快照。当前观察来自受限扫描，使用前复核世界及相应设施。 | 新记忆注明范围、时效与失效规则，和实际库存、权限分开。现有记忆重点是设施。 |
+| Agent 宿主 · [agent/run.py](../agent/run.py)、[提示词](../agent/prompts/) | 宿主持有推理请求、心跳、当前观察及本地报告。先读服务端目录，再提出技能或计划并查询收据。 | 把新技能经目录提供给模型。保持有界异步请求，授权和世界写入留在服务端。 |
+| 通信与显示 · [WindowsAgentPipe](../Common/Multiplayer/WindowsAgentPipe.cs)、[MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs)、[AgentHostLease](../Common/Multiplayer/AgentHostLease.cs)、[MultiplayerProbe](../Common/MultiplayerProbe.cs)、[DisplaySync](../Common/DisplaySync.cs) | 管道持有同用户传输队列，桥在游戏线程派发。租约持有宿主代次。多人探针持有真人 Player／Socket 绑定及联机消息，客户端持有显示镜像。面板和施工魔杖通过已有包进入。 | 新协议复用作用域、超时与真实身份校验。UI 或快照只能提出请求、呈现结果。 |
+| 持久化 · [MultiplayerProfile](../Common/MultiplayerProfile.cs)、[WorldSession](../Common/WorldSession.cs) | 档案维护世界 GUID、保存修订、角色数据和持久设施记录。`SaveWorldData`、`LoadWorldData` 管理检查点。运行时世界会话另持有会话身份。 | 扩展格式时验证版本兼容、错配拒绝及配对存档恢复。会话内执行权不续存。 |
+| 测试与诊断 · [tools](../tools/)、[scripts](../scripts/)、[MultiplayerGoalAcceptance](../Common/MultiplayerGoalAcceptance.cs) | 离线夹具、开发模式换令验收、隔离存档及按需诊断各自产出证据。正式客户端还使用原生游戏状态和镜像。 | 复用现有测试入口和诊断开关。开发指令保留服务端模式门槛，避免正式场景意外使用。 |
+
+### 四个扩展示例
+
+1. **抓钩运动。** 先核实安装版本对权威虚拟 Player 的抓钩注册、原生按键、射弹归属、留钩和释放。必要适配放在角色／原生输入层。把锚点与可达性加入 `TerrainRoute` 的动作选择，复用 `LocalTerrain` 的观察及既有序列、超时与失败路径。先验收无钩、无锚点、失权、换令释放和原生位移。保留跟随、战斗和探索共同使用该运动能力的路径。
+2. **一种新资源采集技能。** 先从 `SurfaceMining`、`WoodCollection` 和 `NativeMining` 判断目标识别、注册掉落与原生工具输入是否可扩展。同类任务继续从 `BeginCollection` 接单，使用区域、工具、权限及实收证据。原生机制确实不同的资源可有独立执行器，仍须复用父子取消、危险让位和入包归因。向宿主开放前先让服务端技能入口验证资源类型、预算和作用范围。
+3. **主动退避。** 先拓展 `MultiplayerCompanion.ConsiderRetreat` 和现有地面执行器，候选由 `MultiplayerTasks.Behaviors` 提交给 `LocalDecision`。检查原生运动能力、路线、守位／禁攻约束、危险和当前输入所有权。用实际落点及安全窗口确认结果，原步骤合法时才恢复。验证无可达退路、连续威胁、治疗占用和换令，旧退避不得清除新路线。当前已有受限的普通地面撤步。
+4. **材料准备与建筑施工计划。** 先使用现有库存、配方、设施观察和采集步骤确定缺口。当前 `PlanRun` 只支持有界木材补给及普通木材单材料装备制作。未来应另行定义经真人授权的施工区域、图格对象、材料与预算，复用 `ConstructionOrder`、`WorldConstruction`、`WorldWorkOrder` 和步骤回执。先验证缺料、越界、重复提交、取消后已落地的图格及材料仍可对账，再开放给模型。模型只提交授权步骤，服务端保有原生写入。
 
 ## 角色与更新
 
