@@ -46,7 +46,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     };
     private string? lastResult;
     private string? lastResultController;
-    private MultiplayerPickup? pickup;
+    private MultiplayerPickup? pickup => worldWork?.Order as MultiplayerPickup;
     private object? lastPickup;
     private object? lastWoodCollection;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
@@ -85,7 +85,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                     ClearGoal();
                 else
                 {
-                    bool reportedByTask = autonomous != null || worldWork != null || craftAndEquip != null || woodCollection != null || pickup != null;
+                    bool reportedByTask = autonomous != null || worldWork != null || craftAndEquip != null || woodCollection != null;
                     if (sameIdentity && workAuthorized)
                     {
                         // The expired foreground goal owns neither independent survival
@@ -126,8 +126,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 Probe.NotifyController($"[TPA] {collection.Outcome.reason}。已收集 {collection.Progress}。");
             }
         }
-        if (pickup is { Received: 0 } && Demo.Actor is { dead: false } worker && MultiplayerCompanion.InDanger(worker))
-            EndPickup("近敌逼近，已中断工作，请在安全后重新下令");
+        if (worldWork is { Order: MultiplayerPickup { Received: 0 } worker } pickupWork &&
+            MultiplayerCompanion.InDanger(worker.Actor))
+            FinishWorldWork(pickupWork, new("failed", "hostile", "近敌逼近，已中断拾取，请在安全后重新下令"));
         if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
             EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
         UpdateWorkSafety(usingSurvival);
@@ -153,8 +154,6 @@ public sealed partial class MultiplayerTasks : ModSystem
             equipment.Advance(Demo, () => Matches(equipmentGoal) && CanControlWorker(equipment.Actor),
                 requested => BeginCollection(Guid.NewGuid().ToString("N"), equipment.Actor, requested)) is { } result)
             EndCraftAndEquip(result.Status, result.Reason);
-        if (pickup?.Advance(Demo) is { } pickupResult)
-            EndPickup(pickupResult);
         if (localCombat is { } combat && activeGoal is { } fight &&
             combat.Advance(Demo, ResolveTarget()) is { } combatResult)
         {
@@ -182,7 +181,6 @@ public sealed partial class MultiplayerTasks : ModSystem
             {
                 null => "尚未生成",
                 { dead: true } => "等待重生",
-                _ when pickup != null => pickup.Progress,
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
                 _ when craftAndEquip != null => craftAndEquip.Activity,
                 _ when autonomous != null => autonomous.Activity,
@@ -580,11 +578,10 @@ public sealed partial class MultiplayerTasks : ModSystem
         Goal goal = CreateGoal(text, hostSession, target, weapon);
         if (pickupSlot >= 0)
         {
-            StopGoal();
-            pickup = new MultiplayerPickup(goal.id, actor, pickupSlot);
-            activeGoal = goal;
+            var order = new MultiplayerPickup(goal.id, actor, pickupSlot);
+            StartWorldWork(goal, order, PublishPickup);
             message = $"[TPA {goal.id[..6]}] 已接收拾取目标，地面槽位 {pickupSlot}。";
-            Mod.Logger.Info($"[TPA-MP] Pickup {JsonSerializer.Serialize(pickup.Snapshot())}");
+            Mod.Logger.Info($"[TPA-MP] Pickup {JsonSerializer.Serialize(order.Snapshot())}");
             return true;
         }
         if ((woodAmount ?? mining?.Quantity) is int requested)
@@ -754,7 +751,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         collection.Tracks(item, stack) ? collection : null;
 
     internal MultiplayerPickup? TrackPickup(Player player, Item item, int slot) =>
-        activeGoal is { } goal && Matches(goal) && pickup?.Tracks(player, item, slot) == true ? pickup : null;
+        worldWork is { Order: MultiplayerPickup target } work && target.Tracks(player, item, slot) &&
+        work.Authorized() ? target : null;
 
     private void EndWoodCollection(string outcome, string reason)
     {
@@ -804,17 +802,13 @@ public sealed partial class MultiplayerTasks : ModSystem
         Mod.Logger.Info($"[TPA-MP] CraftAndEquip {JsonSerializer.Serialize(lastCraftAndEquip)}");
     }
 
-    private void EndPickup(string reason, bool cancelled = false)
+    private void PublishPickup(Goal goal, WorldWorkResult result, object evidence)
     {
-        if (pickup is not { } task) return;
-        pickup = null;
-        ClearGoal();
-        if (ReferenceEquals(Demo.Actor, task.Actor) && NativeCombat.IsAuthoritativeActor(task.Actor)) Demo.Stop();
-        task.Finish(reason, cancelled);
-        lastPickup = task.Snapshot();
-        Remember(reason);
-        Mod.Logger.Info($"[TPA-MP] Pickup {JsonSerializer.Serialize(lastPickup)}");
-        Probe.NotifyController(cancelled ? $"[TPA] 拾取取消：{reason}。{task.Progress}。" : $"[TPA] {reason}");
+        lastPickup = evidence;
+        if (!Probe.ControllerValid || goal.controllerToken != Probe.ControllerToken) return;
+        Remember(result.Description);
+        Probe.NotifyController(result.Status == "cancelled" ? $"[TPA] 拾取取消：{result.Description}。" :
+            $"[TPA] {result.Description}");
     }
 
     internal void CancelGoal(string reason = "目标已替换或取消", string reasonCode = "cancelled")
@@ -833,7 +827,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (worldWork is { } work) FinishWorldWork(work, new("cancelled", reasonCode, reason));
         if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
         if (woodCollection != null) EndWoodCollection("cancelled", reason);
-        if (pickup != null) EndPickup(reason, cancelled: true);
         ClearGoal();
     }
 

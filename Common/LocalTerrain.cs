@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -8,8 +9,17 @@ internal static class LocalTerrain
 {
     internal const int DryPlatformHeight = 6 * 16;
 
+    internal static string PlayerLiquid(Player player) => player.shimmerWet ? "shimmer" : player.lavaWet ? "lava" :
+        player.honeyWet ? "honey" : player.wet ? "water" : "dry";
+
+    internal static string? UnsupportedGroundMovement(Player player) => player.gravDir != 1 ? "inverted_gravity" :
+        player.mount.Active ? "mounted" : PlayerLiquid(player) != "dry" ? "liquid_movement" : null;
+
     internal static bool Grounded(Player player) => player.gravDir == 1 && player.velocity.Y == 0 &&
-        Collision.SolidCollision(new Vector2(player.position.X, player.Bottom.Y), player.width, 2, true);
+        HasSupport(player.Bottom, player.width);
+
+    internal static bool HasSupport(Vector2 feet, int width) =>
+        Collision.SolidCollision(feet - new Vector2(width / 2f, 0), width, 2, true);
 
     internal static bool HeadClear(Player player) => !Collision.SolidCollision(
         player.position - new Vector2(0, 16), player.width, player.height + 16);
@@ -28,9 +38,12 @@ internal static class LocalTerrain
     internal static bool Blocked(Player player, int direction, int distance = 16) => Collision.SolidCollision(
         player.position + new Vector2(direction * distance, 0), player.width, player.height);
 
-    internal static bool CanJumpObstacle(Player player, int direction)
+    internal static bool CanJumpObstacle(Player player, int direction) =>
+        CanJumpObstacle(player, direction, Blocked(player, direction), HeadClear(player));
+
+    private static bool CanJumpObstacle(Player player, int direction, bool blocked, bool headClear)
     {
-        if (!Blocked(player, direction) || !HeadClear(player)) return false;
+        if (!blocked || !headClear) return false;
         Vector2 ahead = player.position + new Vector2(direction * 16, 0);
         for (int rise = 16; rise <= 80; rise += 16)
             if (!Collision.SolidCollision(ahead - new Vector2(0, rise), player.width, player.height) &&
@@ -38,9 +51,6 @@ internal static class LocalTerrain
                 return true;
         return false;
     }
-
-    internal static bool CanDropThroughPlatform(Player player, Player target) => Grounded(target) &&
-        CanDropThroughPlatform(player, target.Bottom);
 
     internal static bool CanDropThroughPlatform(Player player, Vector2 targetFeet)
     {
@@ -58,20 +68,20 @@ internal static class LocalTerrain
         if (!support.HasTile || support.IsActuated || !Main.tileSolidTop[support.TileType]) return false;
 
         var takeoff = from - new Vector2(player.width / 2f, player.height);
-        var landing = takeoff + new Vector2(0, drop);
         int left = Math.Max(0, (int)(takeoff.X / 16)), right = Math.Min(Main.maxTilesX - 1, (int)((takeoff.X + player.width) / 16));
         int top = Math.Max(0, (int)(takeoff.Y / 16)), bottom = Math.Min(Main.maxTilesY - 1, (int)(to.Y / 16));
         for (int column = left; column <= right; column++)
             for (int row = top; row <= bottom; row++)
                 if (Main.tile[column, row].LiquidAmount != 0) return false;
         return !Collision.SolidCollision(takeoff, player.width, player.height + (int)drop - 2) &&
-            Collision.SolidCollision(new Vector2(landing.X, to.Y), player.width, 2, true);
+            HasSupport(to, player.width);
     }
 
     internal static object Observe(Player player)
     {
         int centerX = (int)(player.Center.X / 16), footY = (int)(player.Bottom.Y / 16);
         int originX = centerX - 8, originY = footY - 6;
+        bool headClear = HeadClear(player);
         var rows = new string[11];
         for (int row = 0; row < rows.Length; row++)
         {
@@ -83,7 +93,11 @@ internal static class LocalTerrain
                 if (x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY)
                 {
                     Tile tile = Main.tile[x, y];
-                    symbol = tile.LiquidAmount > 0 ? '~' : '.';
+                    symbol = tile.LiquidAmount == 0 ? '.' : tile.LiquidType switch
+                    {
+                        LiquidID.Water => '~', LiquidID.Lava => 'L', LiquidID.Honey => 'H', LiquidID.Shimmer => 'S',
+                        _ => '~'
+                    };
                     if (tile.HasTile && !tile.IsActuated)
                     {
                         if (Main.tileSolidTop[tile.TileType]) symbol = '=';
@@ -95,19 +109,23 @@ internal static class LocalTerrain
             }
             rows[row] = new string(cells);
         }
-        object Side(int direction) => new
+        object Side(int direction)
         {
-            blocked = Blocked(player, direction),
-            jumpClearance = CanJumpObstacle(player, direction),
-            groundWithin4Tiles = Collision.SolidCollision(new Vector2(
-                player.position.X + direction * 32, player.Bottom.Y), player.width, 64, true)
-        };
+            bool blocked = Blocked(player, direction);
+            return new
+            {
+                blocked,
+                jumpClearance = CanJumpObstacle(player, direction, blocked, headClear),
+                groundWithin4Tiles = Collision.SolidCollision(new Vector2(
+                    player.position.X + direction * 32, player.Bottom.Y), player.width, 64, true)
+            };
+        }
         return new
         {
-            grounded = Grounded(player), headClear = HeadClear(player),
+            grounded = Grounded(player), headClear,
             left = Side(-1), right = Side(1),
             originTileX = originX, originTileY = originY, actorTileX = centerX, actorFootTileY = footY,
-            tileSize = 16, legend = ". air/nonblocking, # solid, / slope, _ half-block, = platform, ~ liquid (type unknown), ? outside world",
+            tileSize = 16, legend = ". air/nonblocking, # solid, / slope, _ half-block, = platform, ~ water, L lava, H honey, S shimmer, ? outside world",
             rows
         };
     }

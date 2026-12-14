@@ -17,26 +17,49 @@ internal sealed class TerrainRoute
     private Vector2 blockedAt, blockedGoal;
     private ulong retryAfter;
     private ulong started;
+    private ulong? waitingForGround;
+    private ulong? waitingForRelease;
+    private long inputSequence;
     private bool airborne;
 
     internal bool InProgress => running != null;
+    internal bool Dropping => running is { Motion: Motion.Drop };
+    internal string? LastFailure { get; private set; }
 
     internal void Clear()
     {
         running = null;
         airborne = false;
+        waitingForGround = null;
+        waitingForRelease = null;
         retryAfter = 0;
+        LastFailure = null;
     }
 
     internal RouteProgress Advance(DemoPlayerSystem demo, Player actor, Vector2 goal, float horizontal = 10, float vertical = 16,
         bool findDetour = false)
     {
+        Vector2 feet = actor.Bottom;
+        ulong now = Main.GameUpdateCount;
+        if (running != null && inputSequence != demo.InputSequence)
+        {
+            Clear();
+            demo.RecordRoute("interrupted", null, goal, feet, "input_replaced");
+            if (demo.MovementInputActive || demo.AttackInputActive) return RouteProgress.Moving;
+        }
+        if (LocalTerrain.UnsupportedGroundMovement(actor) is { } unsupported)
+        {
+            if (running != null) demo.Stop();
+            Clear();
+            return RecordBlocked(demo, feet, goal, unsupported, "unsupported");
+        }
+
         bool grounded = LocalTerrain.Grounded(actor);
         if (running is { } step)
         {
             airborne |= !grounded;
-            if (step.Motion != Motion.Walk && (airborne && !grounded || !airborne && Main.GameUpdateCount - started < 12) &&
-                Main.GameUpdateCount - started < 75) return RouteProgress.Moving;
+            if (step.Motion != Motion.Walk && (airborne && !grounded || !airborne && now - started < 12) &&
+                now - started < 75) return RouteProgress.Moving;
             if (step.Motion == Motion.Walk && demo.NavigationActive)
             {
                 if (Vector2.DistanceSquared(goal, plannedGoal) < 32 * 32)
@@ -46,18 +69,32 @@ internal sealed class TerrainRoute
             if (demo.NavigationFailed || step.Motion != Motion.Walk &&
                 (!airborne || !grounded || Math.Abs(actor.Bottom.Y - step.Feet.Y) > 16 || Math.Abs(actor.Bottom.X - step.Feet.X) > 20))
             {
+                string failure = demo.NavigationFailed ? demo.MovementBlockedReason :
+                    now - started >= 75 ? "air_step_time_limit" : !airborne ? "no_takeoff" : "landing_missed";
                 Clear();
                 demo.Stop();
-                return RecordBlocked(actor.Bottom, goal);
+                return RecordBlocked(demo, feet, goal, failure);
             }
             Clear();
         }
 
-        Vector2 feet = actor.Bottom;
+        if (!grounded)
+        {
+            if (!waitingForGround.HasValue)
+            {
+                waitingForGround = now;
+                demo.RecordRoute("waiting_for_ground", null, goal, feet);
+            }
+            return now - waitingForGround.Value >= 75
+                ? RecordBlocked(demo, feet, goal, "waiting_for_ground_time_limit") : RouteProgress.Moving;
+        }
+        waitingForGround = null;
         if (Math.Abs(feet.X - goal.X) <= horizontal && Math.Abs(feet.Y - goal.Y) <= vertical)
+        {
+            demo.RecordRoute("arrived", null, goal, feet);
             return RouteProgress.Arrived;
-        if (!grounded) return RouteProgress.Moving;
-        if (Main.GameUpdateCount < retryAfter && Vector2.DistanceSquared(feet, blockedAt) < 8 * 8 &&
+        }
+        if (now < retryAfter && Vector2.DistanceSquared(feet, blockedAt) < 8 * 8 &&
             Vector2.DistanceSquared(goal, blockedGoal) < 16 * 16) return RouteProgress.Blocked;
 
         Step? next = null;
@@ -71,42 +108,55 @@ internal sealed class TerrainRoute
             CanWalkStraight(actor, feet, stepX))
             next = new(feet + new Vector2(stepX, 0), Motion.Walk);
         else if (findDetour || Math.Abs(feet.Y - goal.Y) > vertical || LocalTerrain.Blocked(actor, Math.Sign(goal.X - feet.X)))
+        {
+            long searchStarted = demo.BeginRouteSearch();
             next = Search(actor, goal);
+            demo.EndRouteSearch(searchStarted);
+        }
 
         if (next == null && !findDetour && Math.Abs(feet.X - goal.X) > horizontal)
         {
             if (!LocalTerrain.Blocked(actor, Math.Sign(stepX)) || LocalTerrain.CanJumpObstacle(actor, Math.Sign(stepX)))
                 next = new(feet + new Vector2(stepX, 0), Motion.Walk);
         }
-        if (next is not { } result) return RecordBlocked(feet, goal);
-        if (result.Motion == Motion.Jump && !actor.releaseJump) return RouteProgress.Moving;
-        started = Main.GameUpdateCount;
-        plannedGoal = goal;
-        running = result;
-        retryAfter = 0;
+        if (next is not { } result) return RecordBlocked(demo, feet, goal, "no_local_path");
+        if (result.Motion == Motion.Jump && !actor.releaseJump)
+        {
+            waitingForRelease ??= now;
+            return now - waitingForRelease.Value >= 12
+                ? RecordBlocked(demo, feet, goal, "jump_release_time_limit") : RouteProgress.Moving;
+        }
+        waitingForRelease = null;
         if (result.Motion == Motion.Drop) demo.Drop(12);
         else
         {
             if (Math.Abs(result.Feet.X - feet.X) <= 4) demo.Stop();
-            else if (!demo.MoveTo(result.Feet.X - actor.width / 2f, 105, out _))
-            {
-                Clear();
-                return RouteProgress.Blocked;
-            }
+            else if (!demo.MoveTo(result.Feet.X - actor.width / 2f, 105, out _,
+                Math.Clamp(horizontal, 2, GroundNavigation.Tolerance)))
+                return RecordBlocked(demo, feet, goal, "invalid_step_target");
             if (result.Motion == Motion.Jump && !demo.TryGroundJump(18))
             {
-                Clear();
                 demo.Stop();
+                return RecordBlocked(demo, feet, goal, "ground_jump_unavailable");
             }
         }
+        started = now;
+        plannedGoal = goal;
+        running = result;
+        inputSequence = demo.InputSequence;
+        retryAfter = 0;
+        LastFailure = null;
+        demo.RecordRoute("moving", result.Motion.ToString(), goal, result.Feet);
         return RouteProgress.Moving;
     }
 
-    private RouteProgress RecordBlocked(Vector2 feet, Vector2 goal)
+    private RouteProgress RecordBlocked(DemoPlayerSystem demo, Vector2 feet, Vector2 goal, string reason, string status = "blocked")
     {
+        LastFailure = reason;
         blockedAt = feet;
         blockedGoal = goal;
         retryAfter = Main.GameUpdateCount + 9;
+        demo.RecordRoute(status, null, goal, feet, reason);
         return RouteProgress.Blocked;
     }
 
@@ -115,7 +165,7 @@ internal sealed class TerrainRoute
 
     internal static bool Standable(Player actor, Vector2 feet) =>
         WorldGen.InWorld((int)(feet.X / 16), (int)(feet.Y / 16), 3) && ClearBody(actor, feet) &&
-        Collision.SolidCollision(feet - new Vector2(actor.width / 2f - 1, 0), actor.width - 2, 2, true);
+        LocalTerrain.HasSupport(feet, actor.width - 2);
 
     private static bool CanWalkStraight(Player actor, Vector2 from, float distance)
     {
@@ -182,8 +232,10 @@ internal sealed class TerrainRoute
                     landing[cell] = stands = Standable(actor, to);
                 if (!stands) continue;
                 bool drop = dx == 0 && dy > 0 && LocalTerrain.CanDropBetween(actor, from, to);
-                bool walk = Math.Abs(dx) == 1 && dy is >= 0 and <= 2 &&
-                    ClearBody(actor, new(to.X, from.Y)) && ClearBody(actor, Vector2.Lerp(from, to, 0.5f));
+                float crossingY = Math.Min(from.Y, to.Y);
+                bool walk = Math.Abs(dx) == 1 && dy is >= -1 and <= 2 &&
+                    ClearBody(actor, new(from.X, crossingY)) &&
+                    ClearBody(actor, new((from.X + to.X) / 2, crossingY)) && ClearBody(actor, new(to.X, crossingY));
                 if (!walk && !drop)
                 {
                     if (dx == 0 && (dy >= 0 || !IsPlatform(actor, to)) || !CanJump(actor, from, to)) continue;
@@ -193,10 +245,13 @@ internal sealed class TerrainRoute
                 visited.Add(cell);
                 queue.Enqueue((cell, first));
                 float score = Score(to);
-                if (score >= bestScore) continue;
-                bestScore = score;
-                best = first;
-                if (score <= 12) return best;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = first;
+                    if (score <= 12) return best;
+                }
+                if (visited.Count >= 160) return best;
             }
         }
         return best;

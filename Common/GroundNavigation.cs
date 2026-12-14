@@ -8,12 +8,14 @@ internal sealed class GroundNavigation
 {
     internal const float Tolerance = 8;
     internal bool Active { get; private set; }
-    internal bool Failed => status is "blocked" or "timeout";
+    internal bool Failed => status is "blocked" or "timeout" or "unsupported";
     internal bool Bounded { get; private set; }
     internal float HomeX { get; private set; }
-    private float minX, maxX, targetX, startX;
+    private float minX, maxX, targetX, startX, endX;
     private string status = "idle", reason = "";
     private int sequence, inputTicks;
+    private float tolerance = Tolerance;
+    private ulong started, ended;
 
     internal void SetRange(Player player, int tiles)
     {
@@ -33,11 +35,13 @@ internal sealed class GroundNavigation
         return null;
     }
 
-    internal void Start(Player player, float x)
+    internal void Start(Player player, float x, float arrivalTolerance = Tolerance)
     {
         sequence++;
         targetX = x;
         startX = player.position.X;
+        tolerance = arrivalTolerance;
+        started = Main.GameUpdateCount;
         inputTicks = 0;
         Active = true;
         status = "moving";
@@ -46,16 +50,18 @@ internal sealed class GroundNavigation
 
     internal void Extend(float x) => targetX = x;
 
-    internal void Finish(string outcome, string detail = "")
+    internal void Finish(string outcome, string detail, float positionX)
     {
         Active = false;
+        ended = Main.GameUpdateCount;
+        endX = positionX;
         status = outcome;
         reason = detail;
     }
 
-    internal void Cancel()
+    internal void Cancel(float? positionX)
     {
-        if (Active) Finish("cancelled", "input_cancelled");
+        if (Active) Finish("cancelled", "input_cancelled", positionX ?? startX);
     }
 
     internal void Clear()
@@ -73,16 +79,16 @@ internal sealed class GroundNavigation
     internal int Direction(Player player)
     {
         float error = targetX - player.position.X;
-        if (Math.Abs(error) <= Tolerance && Math.Abs(player.velocity.X) <= 0.15f && LocalTerrain.Grounded(player))
+        if (Math.Abs(error) <= tolerance)
         {
-            Finish("arrived");
+            if (Math.Abs(player.velocity.X) <= 0.15f && LocalTerrain.Grounded(player))
+                Finish("arrived", "", player.position.X);
             return 0;
         }
         // Release early so native friction stops the player instead of cutting velocity/teleporting.
         if (Math.Sign(error) == Math.Sign(player.velocity.X) && Math.Abs(error) <= BrakingDistance(player) + 4)
             return 0;
         int direction = Math.Sign(error);
-        if (Math.Abs(error) <= 4 && Math.Abs(player.velocity.X) <= 0.15f) direction = 0;
         if (direction != 0) inputTicks++;
         return direction;
     }
@@ -102,7 +108,9 @@ internal sealed class GroundNavigation
         active = Active, bounded = Bounded, homeX = Bounded ? (float?)HomeX : null,
         minX = Bounded ? (float?)minX : null, maxX = Bounded ? (float?)maxX : null,
         targetX = status != "idle" ? (float?)targetX : null, startX, sequence, status, reason,
-        inputTicks, tolerancePixels = Tolerance,
+        inputTicks, tolerancePixels = tolerance,
+        elapsedTicks = status == "idle" ? 0 : (Active ? Main.GameUpdateCount : ended) - started,
+        displacementX = status == "idle" ? 0 : (Active ? player.position.X : endX) - startX,
         outsideBounds = Bounded && (player.position.X < minX || player.position.X > maxX)
     };
 }

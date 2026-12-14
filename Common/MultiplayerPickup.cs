@@ -6,24 +6,29 @@ using Terraria;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed class MultiplayerPickup(string id, Player actor, int slot)
+internal sealed class MultiplayerPickup(string id, Player actor, int slot) : WorldWorkOrder(actor, 480)
 {
     private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:拾取|捡起|捡|把)\s*(?:附近(?:的)?|地上(?:的)?)?(?<name>.+?)\s*(?:捡起来|捡起|起来)?$");
     private readonly Item target = Main.item[slot];
     private readonly int targetType = Main.item[slot].type;
     private readonly int requested = Main.item[slot].stack;
-    private readonly ulong deadline = Main.GameUpdateCount + 480;
     private readonly TerrainRoute route = new();
     private int received;
     private Vector2? waypoint;
+    private Vector2 lastDropFeet;
+    private ulong recheckAfter;
     private int approaches;
-    private string phase = "accepted", outcome = "running", reason = "";
+    private string phase = "accepted";
 
-    internal Player Actor => actor;
+    internal override string Kind => "pickup";
+    internal override string Activity => Progress;
+    internal override string TimeoutReason => "拾取超时，未确认 AI 入包。";
+    internal override bool PauseForSafety => false;
+    internal override void ResetRoute() => route.Clear();
     internal int Received => received;
     internal string Progress => $"拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}";
     internal bool Tracks(Player player, Item item, int index) =>
-        ReferenceEquals(actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType;
+        ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType;
 
     internal static int Count(Player player, int itemType) => player.inventory.Take(58)
         .Where(item => !item.IsAir && item.type == itemType).Sum(item => item.stack);
@@ -31,49 +36,62 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot)
     internal void Confirm(int before, int itemType, int stack, Item remainder)
     {
         int left = remainder.IsAir ? 0 : remainder.type == itemType ? remainder.stack : stack;
-        received += WoodCollectionPolicy.Credit(stack, left, before, Count(actor, itemType));
+        received += WoodCollectionPolicy.Credit(stack, left, before, Count(Actor, itemType));
     }
 
-    internal string? Advance(DemoPlayerSystem demo)
+    internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
-        if (received > 0)
-        {
-            outcome = received >= requested ? "succeeded" : "partial";
-            return $"已拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}。";
-        }
+        if (received > 0) return ConfirmedReceipt();
         if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.type != targetType)
-            return Fail("指定掉落物已消失或被拾取，未确认 AI 入包。");
-        if (Main.GameUpdateCount >= deadline) return Fail("拾取超时，未确认 AI 入包。");
-        if (!IsNearby(actor, target)) return Fail("指定掉落物超出接近范围。");
-        if (!actor.ItemSpace(target).CanTakeItemToPersonalInventory) return Fail("背包没有可用空间。");
-        Vector2 feet = LocalTerrain.GroundNear(new(target.Center.X, target.position.Y + target.height - 8));
-        if (waypoint == null || Vector2.DistanceSquared(waypoint.Value, feet) > 24 * 24)
+            return new("failed", "drop_changed", "指定掉落物已消失或被拾取，未确认 AI 入包。");
+        if (!IsNearby(Actor, target)) return new("failed", "drop_out_of_range", "指定掉落物超出接近范围。");
+        if (!Actor.ItemSpace(target).CanTakeItemToPersonalInventory) return new("failed", "inventory_full", "背包没有可用空间。");
+        var dropFeet = new Vector2(target.Center.X, target.Bottom.Y - 8);
+        if (waypoint == null || Vector2.DistanceSquared(lastDropFeet, dropFeet) > 8 * 8 ||
+            Main.GameUpdateCount >= recheckAfter && !TerrainRoute.Standable(Actor, waypoint.Value))
         {
-            if (approaches >= 3) return Fail("掉落物多次移位，未确认 AI 入包。");
+            Vector2 feet = FindApproach(dropFeet);
+            if (waypoint == null || Vector2.DistanceSquared(waypoint.Value, feet) > 24 * 24)
+            {
+                if (approaches >= 3) return new("failed", "drop_relocated", "掉落物多次移位，未确认 AI 入包。");
+                approaches++;
+            }
             waypoint = feet;
-            approaches++;
+            lastDropFeet = dropFeet;
+            recheckAfter = Main.GameUpdateCount + 9;
         }
-        RouteProgress progress = route.Advance(demo, actor, feet, 10, 16);
-        if (progress == RouteProgress.Blocked) return Fail("地形阻挡，无法走到指定掉落物。");
+        RouteProgress progress = route.Advance(demo, Actor, waypoint.Value, 8, 8, findDetour: true);
+        if (progress == RouteProgress.Blocked)
+            return new("failed", route.LastFailure ?? "pickup_route_blocked", "地形阻挡，无法走到指定掉落物。");
         if (progress == RouteProgress.Arrived && phase != "waiting_for_pickup") demo.Stop();
         phase = progress == RouteProgress.Arrived ? "waiting_for_pickup" : "approaching";
         return null;
     }
 
-    private string Fail(string detail)
+    private Vector2 FindApproach(Vector2 itemFeet)
     {
-        outcome = "failed";
-        return detail;
+        // Check slightly above the sprite-bottom estimate for items sunk into slopes/half blocks.
+        // Match the two-pixel contact band used by navigation.
+        for (int offset = -16; offset <= 48; offset += 2)
+        {
+            var feet = new Vector2(itemFeet.X, itemFeet.Y + offset);
+            if (TerrainRoute.Standable(Actor, feet)) return feet;
+        }
+        return itemFeet;
     }
 
-    internal void Finish(string detail, bool cancelled)
-    {
-        if (cancelled) outcome = "cancelled";
-        else if (outcome == "running") outcome = "failed";
-        reason = detail;
-    }
+    private WorldWorkResult ConfirmedReceipt() =>
+        new(received >= requested ? "succeeded" : "partial", "pickup_confirmed", $"已{Progress}。", true);
 
-    internal object Snapshot() => new { id, slot, item = targetType, requested, received, phase, outcome, reason, approaches };
+    internal override WorldWorkResult ConfirmOutcome(WorldWorkResult result) => received > 0 ? ConfirmedReceipt() : result;
+
+    internal override object Evidence(WorldWorkResult result) => Snapshot(result);
+
+    internal object Snapshot(WorldWorkResult? result = null) => new
+    {
+        id, slot, item = targetType, requested, received, phase, outcome = result?.Status ?? "running",
+        reason = result?.Description ?? "", approaches
+    };
 
     private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
         Math.Abs(actor.Center.X - item.Center.X) <= 12 * 16 && Math.Abs(actor.Center.Y - item.Center.Y) <= 8 * 16;

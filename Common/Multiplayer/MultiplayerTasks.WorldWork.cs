@@ -70,6 +70,7 @@ public sealed partial class MultiplayerTasks
         // Detach before publishing, so a repeated or stale completion cannot close a replacement.
         if (!ReferenceEquals(worldWork, work)) return;
         worldWork = null;
+        result = work.Order.ConfirmOutcome(result);
         if (!workPause.Active && survivalUse == null && NativeCombat.IsAuthoritativeActor(work.Order.Actor))
             Demo.Stop();
         object evidence = result.Evidence ?? work.Order.Evidence(result);

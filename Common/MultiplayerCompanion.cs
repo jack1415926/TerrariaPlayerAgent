@@ -14,7 +14,6 @@ internal sealed class MultiplayerCompanion
     private long stopRevision;
     private int generation;
     private float? waypoint;
-    private ulong? platformDropUntil;
     private readonly FollowMovement movement = new();
     private readonly TerrainRoute terrainRoute = new();
     private readonly TerrainRoute defenseRoute = new();
@@ -60,7 +59,6 @@ internal sealed class MultiplayerCompanion
     {
         controllerToken = null;
         waypoint = null;
-        platformDropUntil = null;
         movement.Clear();
         terrainRoute.Clear();
         defenseRoute.Clear();
@@ -90,7 +88,7 @@ internal sealed class MultiplayerCompanion
         }
         DefenseDecision = "busy";
         if (!enabled || (!Active && demo.MovementInputActive && !defenseRoute.InProgress && !terrainRoute.InProgress) ||
-            platformDropUntil.HasValue || demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
+            terrainRoute.Dropping || demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
             return false;
 
         NPC? threat = FindThreat(actor, urgentOnly);
@@ -183,36 +181,22 @@ internal sealed class MultiplayerCompanion
             Finish(demo, probe, "你已倒下，AI 已停下等候。");
             return;
         }
-        if (platformDropUntil is ulong until)
+        if (LocalTerrain.UnsupportedGroundMovement(actor) != null)
         {
-            if (Main.GameUpdateCount < until && Math.Abs(offset.Y) > 12) return;
-            if (Math.Abs(offset.Y) > 24)
-            {
-                Finish(demo, probe, "下方平台未能通行，AI 已停下等候。");
-                return;
-            }
-            platformDropUntil = null;
-            demo.Stop();
-        }
-        if (LocalTerrain.CanDropThroughPlatform(actor, owner))
-        {
-            demo.Drop(12);
-            waypoint = null;
-            platformDropUntil = Main.GameUpdateCount + 36;
-            MovementDecision = "dropping_platform";
+            Finish(demo, probe, "当前环境不支持普通地表导航，AI 已停下等候。");
             return;
         }
 
         float distanceX = Math.Abs(offset.X);
         if (terrainRoute.InProgress || LocalTerrain.Grounded(owner) &&
-            (Math.Abs(offset.Y) > 24f && distanceX <= 96 || waypoint.HasValue && demo.NavigationFailed))
+            (Math.Abs(offset.Y) >= 24f && distanceX <= 96 || waypoint.HasValue && demo.NavigationFailed))
         {
             bool failedWalk = waypoint.HasValue && demo.NavigationFailed;
             waypoint = null;
             RouteProgress route = terrainRoute.Advance(demo, actor, owner.Bottom, 16, 16, failedWalk);
             if (route == RouteProgress.Moving)
             {
-                MovementDecision = "routing_terrain";
+                MovementDecision = terrainRoute.Dropping ? "dropping_platform" : "routing_terrain";
                 return;
             }
             if (route == RouteProgress.Blocked)
@@ -302,12 +286,26 @@ internal sealed class MultiplayerCompanion
             gap <= Math.Max(16, closing * 16);
     }
 
-    internal static bool InDanger(Player actor) => Main.npc.Any(n => Eligible(actor, n) && Urgent(actor, n));
+    internal static bool InDanger(Player actor) => Main.npc.Any(n => Urgent(actor, n) && Eligible(actor, n));
 
-    private NPC? FindThreat(Player actor, bool urgentOnly) =>
-        Main.npc.Where(n => n.netID != ProtectedNpc && Eligible(actor, n) && (!urgentOnly || Urgent(actor, n)))
-        .OrderByDescending(n => Urgent(actor, n))
-        .ThenBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).FirstOrDefault();
+    private NPC? FindThreat(Player actor, bool urgentOnly)
+    {
+        NPC? best = null;
+        bool bestUrgent = false;
+        float bestDistance = float.MaxValue;
+        foreach (NPC npc in Main.npc)
+        {
+            if (!npc.active || npc.netID == ProtectedNpc) continue;
+            bool urgent = Urgent(actor, npc);
+            if (!urgent && (urgentOnly || bestUrgent) || !Eligible(actor, npc)) continue;
+            float distance = Vector2.DistanceSquared(npc.Center, actor.Center);
+            if (best != null && urgent == bestUrgent && distance >= bestDistance) continue;
+            best = npc;
+            bestUrgent = urgent;
+            bestDistance = distance;
+        }
+        return best;
+    }
 
     private void EndPursuit(DemoPlayerSystem demo)
     {

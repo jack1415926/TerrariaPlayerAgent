@@ -12,9 +12,11 @@ internal abstract class WorldWorkOrder(Player actor, ulong budget)
     internal abstract string Kind { get; }
     internal abstract string Activity { get; }
     internal abstract string TimeoutReason { get; }
+    internal virtual bool PauseForSafety => true;
     internal abstract void ResetRoute();
     internal abstract WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized);
     internal abstract object Evidence(WorldWorkResult result);
+    internal virtual WorldWorkResult ConfirmOutcome(WorldWorkResult result) => result;
 
     // Used by the autonomous parent's bounded child steps, not by standalone orders.
     internal void ExtendDeadline(ulong ticks) => Deadline += ticks;

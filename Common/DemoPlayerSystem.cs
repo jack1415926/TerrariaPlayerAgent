@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -26,6 +27,16 @@ public sealed class DemoPlayerSystem : ModSystem
     private string blockedReason = "";
     internal string MovementBlockedReason => blockedReason;
     private readonly GroundNavigation navigation = new();
+    private NativeJumpSample? jumpSample;
+    private readonly record struct NativeJumpSample(ulong Tick, int Generation, int HoldTicks, float Speed,
+        float Gravity, bool Wet, bool Mounted);
+    internal long InputSequence { get; private set; }
+    private bool measureRouteSearch;
+    private int routeSearches;
+    private long peakRouteSearch;
+    private RouteSample? lastRoute;
+    private readonly record struct RouteSample(string Status, string? Motion, Vector2 Goal, Vector2 Feet,
+        string? Reason, ulong Tick, long Sequence);
     private int updatesThisTick;
     private int lastUpdates;
     private long totalUpdates;
@@ -42,6 +53,40 @@ public sealed class DemoPlayerSystem : ModSystem
     private readonly List<NPC> testEnemies = new();
     private int hitCount, hurtCount, deathCount, respawnCount;
     internal int ActorGeneration { get; private set; }
+
+    public override void Load()
+    {
+        On_Player.JumpMovement += CaptureJumpMovement;
+        measureRouteSearch = Environment.GetEnvironmentVariable("TPA_MP_TIMING") == "1";
+    }
+    public override void Unload() => On_Player.JumpMovement -= CaptureJumpMovement;
+
+    private void CaptureJumpMovement(On_Player.orig_JumpMovement original, Player player)
+    {
+        if (!player.dead && NativeCombat.IsAuthoritativeActor(player))
+            jumpSample = new(Main.GameUpdateCount, ActorGeneration, Player.jumpHeight, Player.jumpSpeed,
+                player.gravDir, player.wet, player.mount.Active);
+        original(player);
+    }
+
+    private NativeJumpSample? CurrentJumpSample(Player player) =>
+        ReferenceEquals(player, Actor) && !player.dead && jumpSample is { } sample && sample.Generation == ActorGeneration &&
+        Main.GameUpdateCount - sample.Tick <= 1 && sample.Gravity == player.gravDir && sample.Wet == player.wet &&
+        sample.Mounted == player.mount.Active && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
+
+    internal void RecordRoute(string status, string? motion, Vector2 goal, Vector2 feet, string? reason = null) =>
+        lastRoute = new(status, motion, goal, feet, reason, Main.GameUpdateCount, InputSequence);
+
+    internal long BeginRouteSearch()
+    {
+        routeSearches++;
+        return measureRouteSearch ? Stopwatch.GetTimestamp() : 0;
+    }
+
+    internal void EndRouteSearch(long started)
+    {
+        if (measureRouteSearch) peakRouteSearch = Math.Max(peakRouteSearch, Stopwatch.GetTimestamp() - started);
+    }
 
     internal string Spawn(Player owner, bool createProfile = false)
     {
@@ -155,7 +200,7 @@ public sealed class DemoPlayerSystem : ModSystem
         return true;
     }
 
-    internal bool MoveTo(float? x, int ticks, out string message)
+    internal bool MoveTo(float? x, int ticks, out string message, float tolerance = GroundNavigation.Tolerance)
     {
         message = "No living AI, or home requires an activity range first.";
         if (Actor == null || Actor.dead || (!x.HasValue && !navigation.Bounded)) return false;
@@ -163,10 +208,10 @@ public sealed class DemoPlayerSystem : ModSystem
         string? invalid = navigation.Validate(Actor, goal);
         if (invalid != null) { message = invalid; return false; }
         Stop();
-        navigation.Start(Actor, goal);
+        navigation.Start(Actor, goal, tolerance);
         moveTicks = ticks;
         progressX = Actor.position.X;
-        message = $"Moving toward world pixel X={goal:F2}, tolerance={GroundNavigation.Tolerance}, at most {ticks / 60.0:F2} simulation seconds.";
+        message = $"Moving toward world pixel X={goal:F2}, tolerance={tolerance}, at most {ticks / 60.0:F2} simulation seconds.";
         return true;
     }
 
@@ -182,8 +227,14 @@ public sealed class DemoPlayerSystem : ModSystem
 
     internal bool TryGroundJump(int ticks)
     {
-        if (Actor is not { } actor || jumpTicks > 0 || !LocalTerrain.Grounded(actor) || !actor.releaseJump)
+        if (Actor is not { } actor || jumpTicks > 0 || LocalTerrain.UnsupportedGroundMovement(actor) != null ||
+            !LocalTerrain.Grounded(actor) || !actor.releaseJump)
             return false;
+        if (CurrentJumpSample(actor) is { } sample)
+        {
+            if (sample.HoldTicks <= 0 || !float.IsFinite(sample.Speed) || sample.Speed <= 0) return false;
+            ticks = Math.Min(ticks, sample.HoldTicks + 2);
+        }
         jumpTicks = ticks;
         groundJumpInput = true;
         return true;
@@ -197,8 +248,9 @@ public sealed class DemoPlayerSystem : ModSystem
 
     internal void Stop()
     {
+        InputSequence++;
         ModContent.GetInstance<NativeMining>().Cancel();
-        navigation.Cancel();
+        navigation.Cancel(Actor?.position.X);
         moveTicks = jumpTicks = moveDirection = attackTicks = dropTicks = stalledTicks = recoveryJumps = 0;
         groundJumpInput = false;
         obstacleJump = null;
@@ -404,6 +456,10 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         Mod.Logger.Info($"[TPA] Removed slot={slot}, updates={totalUpdates}");
         Actor = null;
+        jumpSample = null;
+        lastRoute = null;
+        routeSearches = 0;
+        peakRouteSearch = 0;
         movementProbeTicks = 0;
         previousSlot = null;
         navigation.Clear();
@@ -437,9 +493,14 @@ public sealed class DemoPlayerSystem : ModSystem
             ModContent.GetInstance<MultiplayerTasks>().PrepareSurvivalInput(Actor)) return;
         if (navigation.Active)
         {
-            if (moveTicks == 0)
+            if (LocalTerrain.UnsupportedGroundMovement(Actor) is { } unsupported)
             {
-                navigation.Finish("timeout", "target_move_time_limit");
+                navigation.Finish("unsupported", unsupported, Actor.position.X);
+                blockedReason = unsupported;
+            }
+            else if (moveTicks == 0)
+            {
+                navigation.Finish("timeout", "target_move_time_limit", Actor.position.X);
                 blockedReason = "target_move_time_limit";
             }
             else moveDirection = navigation.Direction(Actor);
@@ -447,7 +508,7 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         if (moveTicks > 0 && navigation.AtOutwardBoundary(Actor, moveDirection, navigation.Active))
         {
-            navigation.Finish("blocked", "activity_boundary");
+            if (navigation.Active) navigation.Finish("blocked", "activity_boundary", Actor.position.X);
             blockedReason = "activity_boundary";
             moveTicks = jumpTicks = 0;
         }
@@ -493,6 +554,13 @@ public sealed class DemoPlayerSystem : ModSystem
             stalledTicks = recoveryJumps = 0;
         }
         if (obstacleJump.HasValue) return;
+        bool grounded = LocalTerrain.Grounded(player);
+        if (!grounded || jumpTicks > 0 || player.velocity.X * moveDirection < -0.15f)
+        {
+            progressX = player.position.X;
+            stalledTicks = 0;
+            return;
+        }
         if ((player.position.X - progressX) * moveDirection > 4)
         {
             progressX = player.position.X;
@@ -510,10 +578,10 @@ public sealed class DemoPlayerSystem : ModSystem
             Mod.Logger.Info($"[TPA-Move] recovery started tick={Main.GameUpdateCount}, attempt={recoveryJumps}, position={player.position}, direction={moveDirection}");
             return;
         }
-        if (stalledTicks < 45 || jumpTicks > 0 || !LocalTerrain.Grounded(player)) return;
+        if (stalledTicks < 45) return;
         blockedReason = !LocalTerrain.HeadClear(player) ? "blocked_with_low_ceiling" :
             recoveryJumps >= 2 ? "no_progress_after_jump_attempts" : "no_reachable_jump_clearance";
-        if (navigation.Active) navigation.Finish("blocked", blockedReason);
+        if (navigation.Active) navigation.Finish("blocked", blockedReason, player.position.X);
         moveTicks = jumpTicks = 0;
         Mod.Logger.Info($"[TPA] MovementBlocked tick={Main.GameUpdateCount}, reason={blockedReason}, position={player.position}");
     }
@@ -569,7 +637,9 @@ public sealed class DemoPlayerSystem : ModSystem
         life = Actor.statLife, dead = Actor.dead, respawnTimer = Actor.respawnTimer,
         moveTicks, jumpTicks, attackTicks, attackSequence = AttackSequence, dropTicks, autoJumpCount, recoveryJumps, blockedReason,
         navigation = navigation.Snapshot(Actor),
+        route = ObserveRoute(),
         terrain = LocalTerrain.Observe(Actor),
+        movement = ObserveMovement(Actor),
         mining = ModContent.GetInstance<NativeMining>().Snapshot(),
         mineCandidates = NativeMining.Candidates(Actor),
         mineTicks = ModContent.GetInstance<NativeMining>().Ticks,
@@ -597,6 +667,31 @@ public sealed class DemoPlayerSystem : ModSystem
         left = Actor.controlLeft, right = Actor.controlRight, jumping = Actor.controlJump,
         updatesPerTick = lastUpdates, totalUpdates
     };
+
+    private object? ObserveRoute()
+    {
+        if (lastRoute is not { } r) return null;
+        bool replaced = r.Status == "moving" && r.Sequence != InputSequence;
+        return new
+        {
+            status = replaced ? "interrupted" : r.Status, motion = r.Motion,
+            reason = replaced ? "input_replaced" : r.Reason, tick = r.Tick,
+            goalX = r.Goal.X, goalY = r.Goal.Y, stepOrObservedX = r.Feet.X, stepOrObservedY = r.Feet.Y,
+            searches = routeSearches, searchPeakMs = measureRouteSearch ? peakRouteSearch * 1000d / Stopwatch.Frequency : (double?)null
+        };
+    }
+
+    private object ObserveMovement(Player actor)
+    {
+        var sample = CurrentJumpSample(actor);
+        return new
+        {
+            tick = Main.GameUpdateCount, actor.gravDir, actor.width, actor.height, actor.maxRunSpeed, actor.accRunSpeed,
+            actor.runAcceleration, actor.runSlowdown, actor.releaseJump, actor.jump,
+            liquid = LocalTerrain.PlayerLiquid(actor), unsupported = LocalTerrain.UnsupportedGroundMovement(actor),
+            jumpSampleTick = sample?.Tick, jumpHoldTicks = sample?.HoldTicks, jumpSpeed = sample?.Speed
+        };
+    }
 
     internal string Status(Player owner)
     {

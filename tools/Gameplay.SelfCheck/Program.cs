@@ -83,6 +83,7 @@ static void Run()
     ((Terraria.ModLoader.ModSystem)New("NativeSurvival")).Load();
     ((Terraria.ModLoader.ModSystem)mining).Load();
     ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
+    ((Terraria.ModLoader.ModSystem)demo).Load();
 
     foreach (var loader in new[]{"TileLoader","WallLoader","ItemLoader","PlayerLoader","BuffLoader","ProjectileLoader"})
     {
@@ -1614,6 +1615,179 @@ static void Run()
     Call(demo, "PreUpdatePlayers");
     Check(walk == "Moving" && actor.controlRight && !actor.controlJump,
         "detour planning keeps a supported flat route on the ground");
+
+    Call(demo, "Move", -1, 30);
+    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true)?.ToString() == "Moving",
+        "an invalidated route yields to the replacement input");
+    Call(demo, "PreUpdatePlayers");
+    Check(actor.controlLeft && !actor.controlRight, "the old route cannot stop or change a newer movement");
+    Call(demo, "Stop");
+
+    Call(route, "Clear");
+    PutFeet(groundFeet - new Vector2(0, 4));
+    actor.velocity.Y = 1;
+    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString() == "Moving",
+        "matching X and Y tolerance while airborne is not arrival");
+    Step(75);
+    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString() == "Blocked" &&
+        Property(route, "LastFailure")?.ToString() == "waiting_for_ground_time_limit",
+        "an unsettled approach has a bounded wait for landing");
+    PutFeet(groundFeet);
+    actor.velocity = Vector2.Zero;
+    actor.wet = actor.honeyWet = true;
+    Tile sensedLiquid = Terraria.Main.tile[testColumn + 2, groundRow - 1];
+    sensedLiquid.LiquidType = LiquidID.Honey;
+    sensedLiquid.LiquidAmount = 200;
+    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, false)?.ToString() == "Blocked" &&
+        Property(route, "LastFailure")?.ToString() == "liquid_movement" &&
+        TaskState().GetProperty("actor").GetProperty("terrain").GetProperty("rows").EnumerateArray()
+            .Any(row => row.GetString()!.Contains('H')),
+        "honey is identified by the local observation and yields a bounded unsupported result");
+    sensedLiquid.LiquidAmount = 0;
+    actor.wet = actor.honeyWet = false;
+
+    Player.jumpHeight = 15;
+    Player.jumpSpeed = 5.01f;
+    Call(actor, "JumpMovement");
+    owner.jumpBoost = true;
+    Call(owner, "UpdateJumpHeight");
+    Call(owner, "JumpMovement");
+    owner.jumpBoost = false;
+    var movementSample = TaskState().GetProperty("actor").GetProperty("movement");
+    Check(Player.jumpHeight != 15 && movementSample.GetProperty("jumpHoldTicks").GetInt32() == 15 &&
+        movementSample.GetProperty("jumpSpeed").GetSingle() == 5.01f,
+        "the native jump hook samples the AI and ignores the following human update");
+    Step(2);
+    Check(TaskState().GetProperty("actor").GetProperty("movement").GetProperty("jumpHoldTicks").ValueKind == JsonValueKind.Null,
+        "an old jump sample does not supply a current capability");
+
+    Player Runner(bool shoes)
+    {
+        // Defaults are those initialized by Player.Update before functional equipment is applied.
+        var runner = new Player { gravDir = 1, maxRunSpeed = 3, accRunSpeed = 3, runAcceleration = 0.08f,
+            runSlowdown = 0.2f, controlRight = true, position = actor.position };
+        if (shoes) Call(runner, "ApplyEquipFunctional", new Item(ItemID.HermesBoots), false);
+        return runner;
+    }
+    var barefoot = Runner(false);
+    var boots = Runner(true);
+    Call(barefoot, "HorizontalMovement");
+    Call(boots, "HorizontalMovement");
+    Check(boots.velocity.X == barefoot.velocity.X && boots.velocity.X > 0, "Hermes Boots retain native acceleration from rest");
+    for (int i = 0; i < 120; i++)
+    {
+        Call(barefoot, "HorizontalMovement");
+        Call(boots, "HorizontalMovement");
+    }
+    Check(boots.accRunSpeed > barefoot.accRunSpeed && boots.velocity.X > barefoot.velocity.X,
+        "native functional equipment and horizontal movement produce the equipped running speed");
+    int DirectionAt(Player runner, float remaining, float tolerance = 8)
+    {
+        var navigation = New("GroundNavigation");
+        Call(navigation, "Start", runner, runner.position.X + remaining, tolerance);
+        return (int)Call(navigation, "Direction", runner)!;
+    }
+    Check(DirectionAt(barefoot, 36) > 0 && DirectionAt(boots, 36) == 0,
+        "measured shoe speed releases the direction earlier while barefoot continues");
+    boots.controlRight = false;
+    float fast = boots.velocity.X;
+    Call(boots, "HorizontalMovement");
+    Check(boots.velocity.X > 0 && boots.velocity.X < fast, "the released input hands braking back to native slowdown");
+    barefoot.velocity = Vector2.Zero;
+    Check(DirectionAt(barefoot, 7, 6) > 0, "a tight approach still advances inside the default horizontal tolerance");
+
+    // Walk owns no task here. The actual companion entry should request the same route on a platform.
+    owner.position = platformFeet - new Vector2(owner.width / 2f, owner.height);
+    owner.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    Check(actor.controlJump && TaskState().GetProperty("actor").GetProperty("route").GetProperty("motion").GetString() == "Jump",
+        "the follow entry uses the shared platform route rather than a separate jump controller");
+    Order("停止");
+
+    int chosenDrop = 175;
+    Item DropAt(int slot, Vector2 position) => Terraria.Main.item[slot] = new Item(ItemID.Wood) { active = true, stack = 4,
+        position = position, width = 12, height = 12, playerIndexTheItemIsReservedFor = actor.whoAmI };
+    Tile halfBrick = Terraria.Main.tile[testColumn + 1, groundRow - 1];
+    halfBrick.HasTile = true;
+    halfBrick.TileType = TileID.Dirt;
+    halfBrick.IsHalfBlock = true;
+    Vector2 raisedFeet = groundFeet + new Vector2(16, -8);
+    DropAt(chosenDrop, raisedFeet + new Vector2(-6, -12));
+    var countPickup = asm.GetType("TerrariaPlayerAgent.Common.MultiplayerPickup")!.GetMethod("Count", all)!;
+    int WoodCount(Player player) => (int)countPickup.Invoke(null, [player, ItemID.Wood])!;
+    int beforeGrab = WoodCount(actor);
+    actor.itemAnimation = actor.itemTime = 0;
+    Order($"拾取 #{chosenDrop}");
+    Step();
+    Check(TaskState().GetProperty("worldWork").GetProperty("kind").GetString() == "pickup" &&
+        TaskState().GetProperty("pickup").GetProperty("received").GetInt32() == 0,
+        "raised loot starts the shared lifecycle without credit before a native pickup");
+    PutFeet(raisedFeet);
+    Call(actor, "GrabItems", actor.whoAmI);
+    Order("停止");
+    var collectedDrop = TaskState().GetProperty("lastWorldWork");
+    Check(WoodCount(actor) == beforeGrab + 4 && collectedDrop.GetProperty("status").GetString() == "succeeded" &&
+        collectedDrop.GetProperty("evidence").GetProperty("received").GetInt32() == 4,
+        "native grab on a half-brick confirms the transfer even when stop arrives before the next task update");
+
+    DropAt(chosenDrop, actor.Center);
+    Order($"拾取 #{chosenDrop}");
+    DropAt(chosenDrop, actor.Center);
+    Step();
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("reasonCode").GetString() == "drop_changed" &&
+        WoodCount(actor) == beforeGrab + 4, "a reused drop slot with the same item type cannot inherit an order");
+
+    var contestedLoot = DropAt(chosenDrop, actor.Center);
+    int humanWood = WoodCount(owner);
+    Order($"拾取 #{chosenDrop}");
+    Terraria.Main.item[chosenDrop] = (Item)Call(owner, "PickupItem", owner.whoAmI, chosenDrop, contestedLoot)!;
+    Step();
+    Check(WoodCount(owner) == humanWood + 4 && WoodCount(actor) == beforeGrab + 4 &&
+        TaskState().GetProperty("lastWorldWork").GetProperty("evidence").GetProperty("received").GetInt32() == 0,
+        "a human pickup never supplies AI progress");
+
+    var relocatedLoot = DropAt(chosenDrop, actor.Center);
+    Order($"拾取 #{chosenDrop}");
+    Step();
+    relocatedLoot.position.X -= 36;
+    Step();
+    Check(TaskState().GetProperty("pickup").GetProperty("approaches").GetInt32() == 2,
+        "the same relocated drop is replanned within the original order");
+    Order("等候");
+    relocatedLoot.position = actor.Center;
+    Call(actor, "GrabItems", actor.whoAmI);
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("status").GetString() == "cancelled" &&
+        TaskState().GetProperty("lastWorldWork").GetProperty("evidence").GetProperty("received").GetInt32() == 0,
+        "natural loot after replacement cannot change the cancelled pickup result");
+
+    var inventoryBeforeFull = (Item[])actor.inventory.Clone();
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item(ItemID.StoneBlock) { stack = 9999 };
+    DropAt(chosenDrop, actor.Center);
+    Order($"拾取 #{chosenDrop}");
+    Step();
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("reasonCode").GetString() == "inventory_full" &&
+        Terraria.Main.item[chosenDrop].stack == 4, "full inventory leaves the drop intact");
+    Array.Copy(inventoryBeforeFull, actor.inventory, actor.inventory.Length);
+
+    PutFeet(groundFeet);
+    Terraria.Main.item[chosenDrop].position = actor.Center;
+    Terraria.Main.npc[1] = threat;
+    threat.active = true;
+    threat.life = 50;
+    threat.damage = 7;
+    threat.position = actor.Center - threat.Size / 2;
+    threat.velocity = Vector2.Zero;
+    Order($"拾取 #{chosenDrop}");
+    Step();
+    var threatenedPickup = TaskState().GetProperty("lastWorldWork");
+    Check(threatenedPickup.GetProperty("reasonCode").GetString() == "hostile" &&
+        Terraria.Main.item[chosenDrop].stack == 4, "impending contact ends pickup without silently resuming after defense");
+    threat.active = false;
+    Terraria.Main.item[chosenDrop] = new Item();
+    Order("停止");
+    PutFeet(groundFeet);
 
     var requestType = asm.GetType("TerrariaPlayerAgent.Common.CraftingRequest")!;
     int[] ResolveItem(string name) => (int[])requestType.GetMethod("ResolveItem", all)!.Invoke(null, [name])!;

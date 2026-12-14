@@ -820,6 +820,9 @@ def probe(args, report):
         "inputOwner": state.get("inputOwner"),
         "worldWork": reply["state"].get("worldWork"),
         "lastWorldWork": reply["state"].get("lastWorldWork"),
+        "movement": actor.get("movement"),
+        "navigation": actor.get("navigation"),
+        "route": actor.get("route"),
         "player": state.get("player"),
         "hostOnline": reply.get("hostOnline"),
         "actor": {key: actor.get(key) for key in

@@ -48,7 +48,8 @@ public sealed partial class MultiplayerTasks
 
     private void UpdateWorkSafety(bool usingSurvival)
     {
-        Player? worker = worldWork?.Order.Actor ?? (woodCollection == null ? autonomous?.Actor : null);
+        Player? worker = worldWork?.Order is { PauseForSafety: true } order ? order.Actor :
+            woodCollection == null ? autonomous?.Actor : null;
         if (worker == null) return;
         string? danger = usingSurvival ? "survival" : MultiplayerCompanion.InDanger(worker) ? "hostile" :
             NativeSurvival.EnvironmentalDanger(worker) ? "environment" : null;
