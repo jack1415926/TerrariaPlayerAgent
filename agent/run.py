@@ -1025,6 +1025,7 @@ def probe(args, report):
         "movement": actor.get("movement"),
         "navigation": actor.get("navigation"),
         "route": actor.get("route"),
+        "decision": reply["state"].get("decision"),
         "player": state.get("player"),
         "hostOnline": reply.get("hostOnline"),
         "actor": {key: actor.get(key) for key in

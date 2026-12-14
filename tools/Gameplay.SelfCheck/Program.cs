@@ -2166,6 +2166,121 @@ static void Run()
     Step();
     Check(!Accepted(Propose(priorWorld, oldDraft, NewSubmission(), Collect(8))) &&
         Property(tasks, "LatestGoalId") == null, "world changes invalidate a pending plan and its observation");
+
+    for (int x = 78; x <= 110; x++)
+    {
+        ConstructionTile(x, 110, TileID.Grass);
+        for (int y = 106; y < 110; y++) { Tile tile = Terraria.Main.tile[x, y]; tile.HasTile = false; }
+    }
+    void SetThreat(float dx)
+    {
+        Terraria.Main.npc[1] = threat;
+        threat.active = true;
+        threat.life = 50;
+        threat.damage = 7;
+        threat.position = actor.Center + new Vector2(dx, 0) - threat.Size / 2;
+        threat.velocity = Vector2.Zero;
+    }
+    JsonElement Decision() => TaskState().GetProperty("decision").GetProperty("selection");
+    PreparePlanFixture(0);
+    owner.position = actor.position - new Vector2(120, 0);
+    actor.inventory[1] = new Item(ItemID.WoodenBow);
+    actor.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 20 };
+    SetThreat(84);
+    Order("跟随我");
+    Step();
+    Check(actor.controlLeft && !actor.controlUseItem && Decision().GetProperty("behavior").GetString() == "Follow" &&
+        Decision().GetProperty("fixedPriority").GetString() == "Defend",
+        "a low-threat available shot yields to costly separation from the following player");
+    SetThreat(26);
+    Step();
+    Check(!actor.controlLeft && actor.controlUseItem && Decision().GetProperty("behavior").GetString() == "Defend",
+        "urgent defense preempts following even during the switching hold");
+    actor.itemAnimation = actor.itemTime = 3;
+    Step();
+    Check(!actor.controlLeft && !actor.controlUseItem && Decision().GetProperty("behavior").GetString() == "NativeAction",
+        "native animation and cooldown retain control without another item press");
+    actor.itemAnimation = actor.itemTime = 0;
+    Order("停手");
+    Step();
+    Check(!actor.controlUseItem && !Decision().GetProperty("candidates")[1].GetProperty("Allowed").GetBoolean(),
+        "the player's no-attack instruction excludes defense regardless of urgency");
+    Order("允许攻击");
+    threat.active = false;
+
+    var localPolicy = New("LocalDecision");
+    var candidateType = asm.GetType("TerrariaPlayerAgent.Common.BehaviorCandidate")!;
+    var choiceType = asm.GetType("TerrariaPlayerAgent.Common.LocalBehavior")!;
+    object Candidate(string name, int score, bool allowed = true, bool urgent = false) =>
+        Activator.CreateInstance(candidateType, Enum.Parse(choiceType, name), score, "fixture", allowed, urgent)!;
+    string? SelectAt(ulong tick, int defense, bool urgent = false) => Call(localPolicy, "Choose",
+        Candidate("Follow", 40), Candidate("Defend", defense, true, urgent), Candidate("Retreat", 0, false), tick)?.ToString();
+    Check(SelectAt(100, 38) == "Follow" && SelectAt(103, 44) == "Follow" && SelectAt(119, 44) == "Defend",
+        "close ordinary candidates keep the incumbent only during the finite hold window");
+    Check(SelectAt(122, 1) == "Follow" && SelectAt(123, 1, true) == "Defend",
+        "an emergency interrupts a newly chosen ordinary behavior even at a lower numeric score");
+
+    PreparePlanFixture(0);
+    owner.position = actor.position - new Vector2(64, 0);
+    actor.inventory[0] = new Item();
+    SetThreat(26);
+    Order("跟随我");
+    Step();
+    Check(actor.controlLeft && !actor.controlUseItem && TaskState().GetProperty("inputOwner").GetString() == "retreat",
+        "with no legal weapon a nearby threat can trigger one bounded ground retreat");
+    Order("停止");
+    Step();
+    Check(!actor.controlLeft && !actor.controlRight && !actor.controlUseItem,
+        "stopping a retreat does not restore the previous follow route");
+    threat.active = false;
+
+    PreparePlanFixture(0);
+    actor.lavaWet = true;
+    actor.lavaImmune = false;
+    Order("plan wood 8 8");
+    var lavaPlan = Poll();
+    Propose(lavaPlan, ReadPlan(lavaPlan), NewSubmission(), Collect(8));
+    Step();
+    Step(180);
+    var lavaResult = ReadPlan(lavaPlan);
+    Check(lavaResult.GetProperty("status").GetString() == "failed" &&
+        lavaResult.GetProperty("reasonCode").GetString() == "environment_unsupported" && WoodCount(actor) == 0,
+        "unhandled environmental danger ends a plan within the safety window without a fake escape");
+    actor.lavaWet = false;
+
+    PreparePlanFixture(0);
+    actor.inventory[1] = new Item(ItemID.WoodenSword);
+    for (int y = 105; y < 110; y++) ConstructionTile(86, y, TileID.Trees);
+    Order("plan wood 8 8");
+    var interruptedPlan = Poll();
+    Propose(interruptedPlan, ReadPlan(interruptedPlan), NewSubmission(), Collect(8));
+    TickPlan(3);
+    string? plannedHarvestId = ReadPlan(interruptedPlan).GetProperty("taskId").GetString();
+    SetThreat(26);
+    Step();
+    var underThreat = ReadPlan(interruptedPlan);
+    Check(underThreat.GetProperty("status").GetString() == "paused" &&
+        underThreat.GetProperty("taskId").GetString() == plannedHarvestId &&
+        (int)Property(mining, "Ticks")! == 0 && actor.controlUseItem && Decision().GetProperty("behavior").GetString() == "Defend",
+        "danger releases the plan child's tool input for defense while preserving its identity");
+    threat.active = false;
+    Step();
+    Step(62);
+    SetThreat(26);
+    Step();
+    threat.active = false;
+    Step();
+    Step(89);
+    Check(ReadPlan(interruptedPlan).GetProperty("status").GetString() == "paused" &&
+        (int)Property(mining, "Ticks")! == 0, "a second threat renews the window before the plan can regain the tool");
+    Step();
+    TickPlan(3);
+    var resumedPlan = ReadPlan(interruptedPlan);
+    Check(resumedPlan.GetProperty("status").GetString() == "executing" &&
+        resumedPlan.GetProperty("taskId").GetString() == plannedHarvestId &&
+        (int)Property(mining, "Ticks")! > 0 && TaskState().GetProperty("inputOwner").GetString() == "local_task",
+        $"after the safety window the same version and native child regain the tool ({resumedPlan}, mining={Property(mining, "Ticks")})");
+    Order("停止");
 }
 
 static void Check(bool passed, string label)

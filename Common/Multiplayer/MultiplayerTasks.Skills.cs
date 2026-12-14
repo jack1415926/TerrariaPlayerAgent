@@ -63,6 +63,7 @@ public sealed partial class MultiplayerTasks
                 vx = call.Actor.velocity.X, vy = call.Actor.velocity.Y, heldItem = call.Actor.HeldItem.type,
                 gear = call.Actor.armor.Take(10).Select((item, slot) => new { slot, item.type, item.prefix }).Where(i => i.type > 0),
                 taskId = tasks.CurrentGoalId, activity = tasks.Activity, inputOwner = tasks.InputOwner,
+                decision = tasks.DecisionSnapshot(),
                 lastSkillResult = tasks.PickupResult(call.Goal) ?? (object?)tasks.WoodResult(call.Goal, call.Pending) ??
                     (ReferenceEquals(tasks.activeGoal, call.Goal) ? tasks.committedCraft : null)
             })),
@@ -130,7 +131,7 @@ public sealed partial class MultiplayerTasks
         return definition.Execute(this, new(request, goal, pending, actor, arguments));
     }
 
-    private bool SafetyOwnsInputs => survivalUse != null || companion.OwnsDefenseInput(Demo);
+    private bool SafetyOwnsInputs => survivalUse != null || companion.OwnsDefenseInput(Demo) || companion.OwnsRetreatInput(Demo);
 
     private bool? SkillReady(Skill skill, Goal goal, Player actor)
     {

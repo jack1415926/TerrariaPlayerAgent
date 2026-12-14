@@ -114,15 +114,19 @@ public sealed partial class MultiplayerTasks : ModSystem
             targetLost = true;
             StopModelInput();
         }
+        ObserveLocalRisk();
         bool usingSurvival = UpdateSurvival();
         if (woodCollection is { Expired: false } collection &&
             (!collection.Complete || (craftAndEquip != null || autonomous != null) && collection.Paused))
         {
-            bool danger = usingSurvival || MultiplayerCompanion.InDanger(collection.Actor) || NativeSurvival.EnvironmentalDanger(collection.Actor);
+            bool danger = usingSurvival || localRisk.Hostile || localRisk.Environment;
             if (collection.Paused)
             {
-                if (collection.ReadyToResume(Demo, danger) && collection.Resume() is { } failure)
-                    EndWoodCollection("failed", $"危险解除后无法继续：{failure}");
+                if (collection.ReadyToResume(Demo, danger))
+                {
+                    if (collection.Resume() is { } failure) EndWoodCollection("failed", $"危险解除后无法继续：{failure}");
+                    else safetyResumes++;
+                }
             }
             else if (danger)
             {
@@ -130,12 +134,12 @@ public sealed partial class MultiplayerTasks : ModSystem
                 Probe.NotifyController($"[TPA] {collection.Outcome.reason}。已收集 {collection.Progress}。");
             }
         }
-        if (worldWork is { Order: MultiplayerPickup { Received: 0 } worker } pickupWork &&
-            MultiplayerCompanion.InDanger(worker.Actor))
+        if (worldWork is { Order: MultiplayerPickup { Received: 0 } } pickupWork && localRisk.Hostile)
             FinishWorldWork(pickupWork, new("failed", "hostile", "近敌逼近，已中断拾取，请在安全后重新下令"));
-        if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
+        if (craftAndEquip is { MayInterruptForDanger: true } equipment && localRisk.Hostile)
             EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
         UpdateWorkSafety(usingSurvival);
+        EndUnsupportedEnvironment();
         ArbitrateCompanion(usingSurvival);
     }
 
@@ -202,6 +206,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (survivalUse != null) activity += " · 使用消耗品";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
+            if (companion.DefenseDecision == "retreating") activity += " · 避险撤步";
             if (pendingModel != null) activity += " · 新委托待接管";
             return HoldFire ? FireRestriction + " · " + activity : activity;
         }
@@ -841,6 +846,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         survivalUse = null;
         equipmentCheck = null;
         companion.Clear();
+        localDecision.Release(Main.GameUpdateCount);
         if (pendingModel is { goal.Plan: not null } pending) EndPendingPlan(pending, "cancelled", reasonCode, reason);
         else ClearPending();
         CancelActiveGoal(reason, reasonCode);
@@ -861,6 +867,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
         workPause = default;
+        environmentSince = null;
         modelInputIssued = false;
         modelActionInterrupted = false;
         committedCraft = null;
@@ -1026,7 +1033,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             return new { id, ok = true, accepted = false, reply = "正在使用消耗品，请在原生动作结束后重试。",
                 state = Snapshot(pending) };
         if (command != "/tpa stop" && recipeRequest?.Action != CraftingRequest.Query &&
-            companion.OwnsDefenseInput(Demo) && (pending != null || OwnsModelGoal(request)))
+            (companion.OwnsDefenseInput(Demo) || companion.OwnsRetreatInput(Demo)) &&
+            (pending != null || OwnsModelGoal(request)))
             return new { id, ok = true, accepted = false, reply = "正在自卫，请在原生动作结束后重试。",
                 state = Snapshot(pending) };
         if (command == WoodCollectionPolicy.ModelCommand || command.StartsWith(WoodCollectionPolicy.ModelCommand + " ", StringComparison.Ordinal))
@@ -1336,6 +1344,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         attackTarget = ObserveTarget(npc),
         activity = Activity,
         inputOwner = InputOwner,
+        decision = DecisionSnapshot(),
         modelInputActive = pending == null && ModelInputActive,
         modelActionInterrupted = pending == null && modelActionInterrupted,
         worldWork = worldWork?.Snapshot(workPause),

@@ -24,6 +24,7 @@ internal sealed class TerrainRoute
 
     internal bool InProgress => running != null;
     internal bool Dropping => running is { Motion: Motion.Drop };
+    internal bool OwnsInput(DemoPlayerSystem demo) => running != null && inputSequence == demo.InputSequence;
     internal string? LastFailure { get; private set; }
 
     internal void Clear()
@@ -167,7 +168,7 @@ internal sealed class TerrainRoute
         WorldGen.InWorld((int)(feet.X / 16), (int)(feet.Y / 16), 3) && ClearBody(actor, feet) &&
         LocalTerrain.HasSupport(feet, actor.width - 2);
 
-    private static bool CanWalkStraight(Player actor, Vector2 from, float distance)
+    internal static bool CanWalkStraight(Player actor, Vector2 from, float distance)
     {
         int samples = (int)Math.Ceiling(Math.Abs(distance) / 8);
         for (int i = 1; i <= samples; i++)

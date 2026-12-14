@@ -228,7 +228,7 @@ public sealed partial class MultiplayerTasks
             !NativeCombat.IsAuthoritativeActor(actor) || Main.GameUpdateCount < nextSurvivalCheck)
             return false;
         nextSurvivalCheck = Main.GameUpdateCount + 12;
-        bool threatened = MultiplayerCompanion.InDanger(actor) || NativeSurvival.EnvironmentalDanger(actor);
+        bool threatened = localRisk.Hostile || localRisk.Environment;
         int lifeMissing = actor.statLifeMax2 - actor.statLife;
         bool heal = lifeMissing >= 20 && (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
             actor.statLife <= 35 && threatened);

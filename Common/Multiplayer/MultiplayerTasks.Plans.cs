@@ -24,6 +24,7 @@ public sealed partial class MultiplayerTasks
     internal sealed class PlanRun(PlanGrant grant, Vector2 origin)
     {
         private readonly string id = Guid.NewGuid().ToString("N");
+        internal string Id => id;
         internal PlanGrant Grant => grant;
         internal Vector2 Origin => origin;
         internal ulong DeadlineTick { get; } = Main.GameUpdateCount + PlanLifetimeTicks;
@@ -277,7 +278,7 @@ public sealed partial class MultiplayerTasks
         if (activeGoal is not { Plan: { Status: "executing", IsWaiting: true } plan } goal ||
             !OwnsPlan(goal, plan) || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
             return;
-        if (NativeSurvival.EnvironmentalDanger(actor) || MultiplayerCompanion.InDanger(actor)) return;
+        if (UnsafeForPlan(actor)) return;
 
         int missing;
         RegisteredRecipes.EquipmentPlan? recipe = null;

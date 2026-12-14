@@ -1,3 +1,5 @@
+using System;
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ModLoader;
 
@@ -30,6 +32,11 @@ public sealed partial class MultiplayerTasks
     }
 
     private SafetyPause workPause;
+    private readonly LocalDecision localDecision = new();
+    private MultiplayerCompanion.Perception localRisk;
+    private ulong localRiskTick = ulong.MaxValue;
+    private ulong? environmentSince;
+    private int safetyResumes;
     private bool modelInputIssued;
     private bool modelActionInterrupted;
 
@@ -46,13 +53,26 @@ public sealed partial class MultiplayerTasks
         modelInputIssued = false;
     }
 
+    private void ObserveLocalRisk()
+    {
+        localRiskTick = Main.GameUpdateCount;
+        companion.ProtectedNpc = HoldFire ? protectedNpc : null;
+        localRisk = ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
+            NativeCombat.IsAuthoritativeActor(actor) ? companion.Observe(actor) : default;
+        companion.TrackDanger(localRisk.Hostile, localRiskTick);
+    }
+
+    private bool UnsafeForPlan(Player actor) => localRiskTick == Main.GameUpdateCount
+        ? localRisk.Hostile || localRisk.Environment
+        : NativeSurvival.EnvironmentalDanger(actor) || MultiplayerCompanion.InDanger(actor);
+
     private void UpdateWorkSafety(bool usingSurvival)
     {
         Player? worker = worldWork?.Order is { PauseForSafety: true } order ? order.Actor :
             woodCollection == null ? autonomous?.Actor : null;
         if (worker == null) return;
-        string? danger = usingSurvival ? "survival" : MultiplayerCompanion.InDanger(worker) ? "hostile" :
-            NativeSurvival.EnvironmentalDanger(worker) ? "environment" : null;
+        string? danger = usingSurvival ? "survival" : localRisk.Hostile ? "hostile" :
+            localRisk.Environment ? "environment" : null;
         ulong now = Main.GameUpdateCount;
         if (danger != null)
         {
@@ -64,15 +84,49 @@ public sealed partial class MultiplayerTasks
         }
         if (workPause.Resume(now, Demo.AttackInputActive || Demo.MovementInputActive ||
             worker.itemAnimation > 0 || worker.itemTime > 0) is ulong elapsed)
+        {
+            safetyResumes++;
             autonomous?.Resume(elapsed);
+        }
+    }
+
+    private void EndUnsupportedEnvironment()
+    {
+        if (!localRisk.Environment || activeGoal == null)
+        {
+            environmentSince = null;
+            return;
+        }
+        if (worldWork == null && woodCollection == null && autonomous == null && craftAndEquip == null && ActivePlan == null)
+            return;
+        ulong now = Main.GameUpdateCount;
+        environmentSince ??= now;
+        if (now - environmentSince.Value < 180) return;
+        const string code = "environment_unsupported";
+        const string message = "环境危险持续，当前能力无法安全继续任务。";
+        if (ActivePlan != null) EndActivePlan("failed", code, message);
+        else if (worldWork is { } work) FinishWorldWork(work, new("failed", code, message));
+        else if (autonomous != null) EndAutonomous("failed", message);
+        else if (craftAndEquip != null) EndCraftAndEquip("failed", message);
+        else if (woodCollection != null) EndWoodCollection("failed", message);
     }
 
     private void ArbitrateCompanion(bool usingSurvival)
     {
+        ulong tick = Main.GameUpdateCount;
         if (usingSurvival)
         {
             // Survival cleared the old control intent. It must not reappear after the animation.
             modelInputIssued = false;
+            companion.YieldSafety(Demo, "survival_owns_input");
+            localDecision.Forced(LocalBehavior.Survival, "authorized_consumable", tick, urgent: true);
+            return;
+        }
+        if (!ActionsEnabled || !Probe.ControllerValid || Demo.Actor is not { dead: false } actor ||
+            !NativeCombat.IsAuthoritativeActor(actor))
+        {
+            companion.ClearDefense();
+            localDecision.Forced(LocalBehavior.Wait, "actor_or_controller_unavailable", tick);
             return;
         }
         if (!ModelInputActive) modelInputIssued = false;
@@ -81,13 +135,47 @@ public sealed partial class MultiplayerTasks
         bool workRunning = activeGoal != null && !modelWaiting && !interruptedWork &&
             committedCraft == null && activeGoal.id != modelWoodResult?.id;
 
-        companion.ProtectedNpc = HoldFire ? protectedNpc : null;
-        if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !workRunning && (!HoldFire || protectedNpc.HasValue),
-            urgentOnly: interruptedWork || modelWaiting) && !companion.OwnsDefenseInput(Demo))
-            companion.Update(Demo, Probe);
+        if (Demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
+        {
+            localDecision.Forced(LocalBehavior.NativeAction, "native_animation_or_cooldown", tick);
+            return;
+        }
+
+        Player owner = Main.player[Probe.ControllerSlot];
+        float gap = Vector2.Distance(owner.Center, actor.Center);
+        int returnCost = (int)Math.Clamp((gap - 64) / 2, 0, 48);
+        var primary = workRunning ? new BehaviorCandidate(modelInputIssued ? LocalBehavior.Model : LocalBehavior.Work, 55, "authorized_task") :
+            interruptedWork ? new(LocalBehavior.SafetyWait, 20, workPause.Reason ?? "harvest_safety_window") :
+            companion.Returning ? new(LocalBehavior.Return, 55 + returnCost, "player_return_order") :
+            companion.Following ? new(LocalBehavior.Follow, 28 + returnCost, "player_follow_order") :
+            companion.HasOrder ? new(LocalBehavior.Guard, 15, "player_hold_order") :
+            new BehaviorCandidate(LocalBehavior.Wait, 10, modelWaiting ? "model_wait" : "idle");
+        var defense = companion.ConsiderDefense(Demo, actor, owner, localRisk,
+            !workRunning && (!HoldFire || protectedNpc.HasValue), interruptedWork || modelWaiting, gap);
+        Vector2 retreatGoal = default;
+        var retreat = workRunning ? new BehaviorCandidate(LocalBehavior.Retreat, 0, "active_input_owner", false) :
+            companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork, defense.Candidate.Allowed, out retreatGoal);
+        LocalBehavior choice = localDecision.Choose(primary, defense.Candidate, retreat, tick);
+        if (choice is LocalBehavior.Defend or LocalBehavior.Pursue && companion.ExecuteDefense(Demo, Probe, actor, defense))
+            return;
+        if (choice == LocalBehavior.Retreat && companion.ExecuteRetreat(Demo, actor, retreatGoal))
+            return;
+        if (choice != primary.Behavior) localDecision.Fallback(primary, tick);
+        companion.YieldSafety(Demo, defense.Candidate.Reason);
+        if (primary.Behavior is LocalBehavior.Follow or LocalBehavior.Return or LocalBehavior.Guard)
+            companion.Update(Demo, Probe, localRisk.Hostile);
     }
 
+    private object DecisionSnapshot() => new
+    {
+        selection = localDecision.Snapshot(), hostile = localRisk.Hostile, environment = localRisk.Environment,
+        goalId = activeGoal?.id, planId = ActivePlan?.Id, planVersion = ActivePlan?.Version, taskId = ActivePlan?.TaskId,
+        pauseReason = workPause.Reason ?? (woodCollection is { Paused: true } ? "harvest_safety_window" : null),
+        safeAfter = workPause.Active ? (ulong?)workPause.SafeAfter : null, environmentSince, safetyResumes
+    };
+
     private string InputOwner => survivalUse != null ? "survival" : ModelInputActive ? "model" :
+        companion.OwnsRetreatInput(Demo) ? "retreat" :
         companion.OwnsDefenseInput(Demo) ? "defense" :
         !Demo.MovementInputActive && !Demo.AttackInputActive &&
             ModContent.GetInstance<NativeMining>().Ticks == 0 ? "none" :
