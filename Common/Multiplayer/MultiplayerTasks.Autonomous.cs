@@ -251,7 +251,7 @@ public sealed partial class MultiplayerTasks
         try
         {
             if (task.Expired) { EndAutonomous("failed", "达到自主制作总时限"); return; }
-            if (workPausedAt.HasValue || Demo.AttackInputActive) return;
+            if (workPause.Active || Demo.AttackInputActive) return;
             if (task.Advance(Demo, () => autonomous == task && Matches(goal) && CanControlWorker(task.Actor) &&
                 Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, taskGrants ?? shared.ToArray(),
                 n => BeginCollection(Guid.NewGuid().ToString("N"), task.Actor, n)) is { } terminal)

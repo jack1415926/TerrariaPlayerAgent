@@ -49,8 +49,6 @@ public sealed partial class MultiplayerTasks : ModSystem
     private MultiplayerPickup? pickup;
     private object? lastPickup;
     private object? lastWoodCollection;
-    private ulong? workPausedAt;
-    private ulong safeAfter;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     internal static bool Enabled => Program.LaunchParameters.ContainsKey("-tpatest") ||
@@ -77,7 +75,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (activeGoal is { } goal)
         {
             bool sameIdentity = Matches(goal);
-            bool workAuthorized = (autonomous?.Actor ?? construction?.Actor ?? chestOrder?.Actor ?? craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
+            bool workAuthorized = worldWork is { } work ? work.Authorized() :
+                (autonomous?.Actor ?? craftAndEquip?.Actor ?? woodCollection?.Actor) is not { } taskActor ||
                 CanControlWorker(taskActor) && (autonomous == null || Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead);
             bool hostLost = !HostValid(goal);
             if (!sameIdentity || !workAuthorized || hostLost)
@@ -86,18 +85,19 @@ public sealed partial class MultiplayerTasks : ModSystem
                     ClearGoal();
                 else
                 {
-                    bool reportedByTask = autonomous != null || construction != null || chestOrder != null || craftAndEquip != null || woodCollection != null || pickup != null;
+                    bool reportedByTask = autonomous != null || worldWork != null || craftAndEquip != null || woodCollection != null || pickup != null;
                     if (sameIdentity && workAuthorized)
                     {
                         // The expired foreground goal owns neither independent survival
                         // input nor a newer pending request under a valid lease.
-                        CancelActiveGoal("模型宿主已离线、租约失效或任务超时");
-                        Demo.Stop();
+                        StopModelInput();
+                        CancelActiveGoal("模型宿主已离线、租约失效或任务超时", "model_expired");
                     }
                     else
                     {
-                        CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
-                            "任务授权或角色已失效");
+                        bool actorDied = Demo.Actor is { dead: true };
+                        CancelGoal(actorDied ? "AI 已死亡" : "AI、控制者、世界或任务授权已变化",
+                            actorDied ? "actor_dead" : "authorization_lost");
                         Demo.RequestStop();
                     }
                     if (!reportedByTask) Probe.NotifyController(sameIdentity ? "目标已取消：宿主已离线、租约失效或任务超时。" :
@@ -108,7 +108,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (localCombat == null && goalTarget != null && goalHit == null && !targetLost && ResolveTarget() == null)
         {
             targetLost = true;
-            Demo.Stop();
+            StopModelInput();
         }
         bool usingSurvival = UpdateSurvival();
         if (woodCollection is { Expired: false } collection &&
@@ -131,62 +131,15 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (craftAndEquip is { MayInterruptForDanger: true } equipment && MultiplayerCompanion.InDanger(equipment.Actor))
             EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
         UpdateWorkSafety(usingSurvival);
-        if (usingSurvival) return;
-        bool harvestPaused = woodCollection is { Paused: true };
-        bool workPaused = workPausedAt.HasValue;
-        bool foreground = activeGoal != null && !harvestPaused && !workPaused && committedCraft == null && activeGoal.id != modelWoodResult?.id;
-        companion.ProtectedNpc = HoldFire ? protectedNpc : null;
-        if (!companion.TryDefend(Demo, Probe, ActionsEnabled && !foreground && (!HoldFire || protectedNpc.HasValue),
-            urgentOnly: harvestPaused || workPaused))
-            companion.Update(Demo, Probe);
-    }
-
-    private void UpdateWorkSafety(bool usingSurvival)
-    {
-        Player? worker = chestOrder?.Actor ?? construction?.Actor ?? (woodCollection == null ? autonomous?.Actor : null);
-        if (worker == null) return;
-        ulong now = Main.GameUpdateCount;
-        if (usingSurvival || MultiplayerCompanion.InDanger(worker) || NativeSurvival.EnvironmentalDanger(worker))
-        {
-            if (!workPausedAt.HasValue)
-            {
-                workPausedAt = now;
-                chestOrder?.ResetRoute();
-                construction?.ResetRoute();
-                autonomous?.Pause();
-                if (!usingSurvival) Demo.Stop();
-            }
-            safeAfter = now + 90;
-            return;
-        }
-        if (workPausedAt is not ulong pausedAt || now < safeAfter ||
-            Demo.AttackInputActive || Demo.MovementInputActive || worker.itemAnimation > 0 || worker.itemTime > 0) return;
-        autonomous?.Resume(now - pausedAt);
-        workPausedAt = null;
+        ArbitrateCompanion(usingSurvival);
     }
 
     internal void Advance()
     {
         if (autonomous is { Expired: true }) EndAutonomous("failed", "达到自主制作总时限");
+        AdvanceWorldWork();
         if (survivalUse != null) return;
         AdvanceAutonomous();
-        AdvanceConstruction();
-        if (chestOrder is { } chest && activeGoal is { } chestGoal && (!workPausedAt.HasValue || chest.Expired))
-        {
-            (bool Success, string Reason)? result;
-            try
-            {
-                result = chest.Advance(Demo, () => chestOrder == chest && Matches(chestGoal) && CanControlWorker(chest.Actor) &&
-                    Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead);
-            }
-            catch (Exception exception)
-            {
-                Mod.Logger.Error($"[TPA-MP] Chest order {chestGoal.id}", exception);
-                result = (false, "宝箱操作发生异常，未提交物品转移");
-            }
-            if (chestOrder == chest && result is { } terminal)
-                EndChest(terminal.Success ? "完成" : "失败", terminal.Reason);
-        }
         if (woodCollection != null && craftAndEquip is { Expired: true })
             EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
@@ -233,8 +186,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when woodCollection != null => $"{(woodCollection.Paused ? "采集暂停，正在避险" : "采集")} {woodCollection.Progress}",
                 _ when craftAndEquip != null => craftAndEquip.Activity,
                 _ when autonomous != null => autonomous.Activity,
-                _ when chestOrder != null => chestOrder.Activity,
-                _ when construction != null => construction.Activity,
+                _ when worldWork != null => worldWork.Order.Activity,
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
@@ -242,7 +194,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ => companion.Status
             };
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
-            if (workPausedAt.HasValue) activity += " · 暂停避险";
+            if (workPause.Active) activity += " · 暂停避险";
             if (survivalUse != null) activity += " · 使用消耗品";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
@@ -671,11 +623,10 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         // A newer short goal supersedes an executing model's inputs. Local work
         // and delegated skills keep their existing authority until takeover.
-        if (goal.woodAmount == null && goal.RecipeRequest == null &&
-            activeGoal is { hostSession.Length: > 0, woodAmount: null, RecipeRequest: null })
+        if (IsShortModelGoal(goal) && IsShortModelGoal(activeGoal))
         {
+            StopModelInput();
             ClearGoal();
-            Demo.Stop();
         }
         pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         unreadGoal = goal;
@@ -730,7 +681,8 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private static bool CanControlWorker(Player actor) => ActionsEnabled && NativeCombat.IsAuthoritativeActor(actor);
 
-    private bool MatchesIdentity(Goal goal) => Probe.ControllerValid && Demo.Actor is { active: true, dead: false } &&
+    private bool MatchesIdentity(Goal goal) => Probe.ControllerValid && Demo.Actor is { active: true, dead: false } actor &&
+        NativeCombat.IsAuthoritativeActor(actor) &&
         goal.worldSession == WorldId && goal.actorGeneration == Demo.ActorGeneration &&
         goal.controllerToken == Probe.ControllerToken;
 
@@ -865,21 +817,20 @@ public sealed partial class MultiplayerTasks : ModSystem
         Probe.NotifyController(cancelled ? $"[TPA] 拾取取消：{reason}。{task.Progress}。" : $"[TPA] {reason}");
     }
 
-    internal void CancelGoal(string reason = "目标已替换或取消")
+    internal void CancelGoal(string reason = "目标已替换或取消", string reasonCode = "cancelled")
     {
         survivalUse?.RestoreSelection();
         survivalUse = null;
         equipmentCheck = null;
         companion.Clear();
         ClearPending();
-        CancelActiveGoal(reason);
+        CancelActiveGoal(reason, reasonCode);
     }
 
-    private void CancelActiveGoal(string reason)
+    private void CancelActiveGoal(string reason, string reasonCode)
     {
         if (autonomous != null) EndAutonomous("cancelled", reason);
-        if (construction != null) EndConstruction(new("cancelled", reason));
-        if (chestOrder != null) EndChest("取消", reason);
+        if (worldWork is { } work) FinishWorldWork(work, new("cancelled", reasonCode, reason));
         if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
         if (woodCollection != null) EndWoodCollection("cancelled", reason);
         if (pickup != null) EndPickup(reason, cancelled: true);
@@ -890,7 +841,9 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
-        workPausedAt = null;
+        workPause = default;
+        modelInputIssued = false;
+        modelActionInterrupted = false;
         committedCraft = null;
         craftAndEquip = null;
         localCombat = null;
@@ -902,7 +855,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void ClearWorldState()
     {
-        CancelGoal("世界已退出");
+        CancelGoal("世界已退出", "world_unloaded");
         companion.ClearDefense();
         lastCombatTarget = null;
         lastHarvest = null;
@@ -914,6 +867,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         modelWoodResult = null;
         lastPickup = null;
         lastConstruction = null;
+        lastWorldWork = null;
         constructionReadyAt = 0;
         ClearChestState();
         ClearGrants();
@@ -985,7 +939,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (pending != null) ClearPending();
             else
             {
-                Demo.Stop();
+                StopModelInput();
                 ClearGoal();
             }
         }
@@ -1032,6 +986,10 @@ public sealed partial class MultiplayerTasks : ModSystem
             recipeRequest?.Action != CraftingRequest.Query && !(pending != null && command == "/tpa stop"))
             return new { id, ok = true, accepted = false, reply = "正在使用消耗品，请在原生动作结束后重试。",
                 state = Snapshot(pending) };
+        if (command != "/tpa stop" && recipeRequest?.Action != CraftingRequest.Query &&
+            companion.OwnsDefenseInput(Demo) && (pending != null || OwnsModelGoal(request)))
+            return new { id, ok = true, accepted = false, reply = "正在自卫，请在原生动作结束后重试。",
+                state = Snapshot(pending) };
         if (command == WoodCollectionPolicy.ModelCommand || command.StartsWith(WoodCollectionPolicy.ModelCommand + " ", StringComparison.Ordinal))
             return ExecuteWoodSkill(request, command, pending);
 
@@ -1065,8 +1023,12 @@ public sealed partial class MultiplayerTasks : ModSystem
         try
         {
             string reply = Execute(command);
-            if (activeGoal is { RecipeRequest: null, woodAmount: null } running)
+            if (IsShortModelGoal(activeGoal) && activeGoal is { } running)
+            {
+                modelInputIssued = Demo.MovementInputActive || Demo.AttackInputActive;
+                modelActionInterrupted = false;
                 running.Deadline = Environment.TickCount64 + 90_000;
+            }
             return new { id, ok = true, accepted = true, reply, state = Snapshot() };
         }
         catch (InvalidOperationException ex)
@@ -1180,7 +1142,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private string Execute(string command)
     {
-        if (command == "/tpa stop") { Demo.Stop(); return "Input stopped."; }
+        if (command == "/tpa stop") { StopModelInput(); return "Input stopped."; }
         if (command == "/tpa retreat")
         {
             if (!IsSlimeGoal || goalHit == null || retreatStarted || Demo.Actor is not { } actor ||
@@ -1237,6 +1199,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 !MultiplayerAttackPolicy.TryParseCommand(parts[1..], out string action, out int duration) ||
                 !MultiplayerAttackPolicy.TryDirection(action, out int direction))
                 throw new InvalidOperationException("攻击需要指定目标、已就绪的指定武器和剩余次数。");
+            if (HoldFire && (!protectedNpc.HasValue || protectedNpc == npc.netID ||
+                protectedNpc == NPCID.TargetDummy && npc.type == NPCID.TargetDummy))
+                throw new InvalidOperationException("当前禁攻限制禁止攻击该目标。");
             float dx = npc.Center.X - actor.Center.X;
             bool bow = NativeCombat.IsWoodenBow(actor.HeldItem);
             if (!bow && IsSlimeGoal && (Math.Abs(actor.position.X - combatOriginX) > 240f ||
@@ -1324,6 +1289,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         attackHit = pending == null ? goalHit : null,
         attackTarget = ObserveTarget(npc),
         activity = Activity,
+        inputOwner = InputOwner,
+        modelInputActive = pending == null && ModelInputActive,
+        modelActionInterrupted = pending == null && modelActionInterrupted,
+        worldWork = worldWork?.Snapshot(workPause),
+        lastWorldWork,
         survivalUse = lastSurvivalUse,
         survival = SurvivalState(Demo.Actor),
         companionStatus = CompanionStatus,

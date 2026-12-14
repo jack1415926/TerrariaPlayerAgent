@@ -187,6 +187,7 @@ public sealed partial class MultiplayerTasks
         int generation = Demo.ActorGeneration;
         long revision = Demo.StopRevision;
         string world = WorldId;
+        modelActionInterrupted |= ModelInputActive;
         Demo.Stop();
         survivalUse = new(actor, slot, ordered, () =>
             owner != null && Probe.ControllerToken == owner && Probe.ControllerSlot >= 0 &&

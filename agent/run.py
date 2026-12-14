@@ -14,7 +14,7 @@ from urllib import error, request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-BRIDGE_DIR = ROOT / ".local/tModLoader/TPA"
+BRIDGE_DIR = Path(os.environ["TPA_BRIDGE_DIR"]) if os.environ.get("TPA_BRIDGE_DIR") else ROOT / ".local/tModLoader/TPA"
 REPORT_DIR = ROOT / ".local/test-results"
 WOODEN_SWORD_QUERY = "wooden-sword-recipe"
 WOODEN_SWORD_CRAFT = "wooden-sword-craft"
@@ -227,7 +227,8 @@ def observation(result):
                ("agentMode", "gameMenu", "netMode", "paused", "focused", "worldSession",
                 "tick", "stopRevision", "player", "actor", "controllerSlot", "controllerToken", "goalId", "hostSession",
                 "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection",
-                "recipeAction", "woodAmount", "woodSkill", "woodSkillResult", "goalAcknowledged", "craftResult", "activity")}
+                "recipeAction", "woodAmount", "woodSkill", "woodSkillResult", "goalAcknowledged", "craftResult", "activity",
+                "modelInputActive", "modelActionInterrupted", "inputOwner")}
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -237,6 +238,7 @@ def observation(result):
 def multiplayer_model_state(state):
     actor = state.get("actor") or {}
     return {"tick": state["tick"], "recipeAction": state.get("recipeAction"), "woodAmount": state.get("woodAmount"),
+            "inputOwner": state.get("inputOwner"),
             "attackTarget": state.get("attackTarget"),
             "attackTargetKind": state.get("attackTargetKind"), "attackWeapon": state.get("attackWeapon"),
             "attackHit": state.get("attackHit"), "actor": {
@@ -377,7 +379,10 @@ class TaskControl:
                         raise OutcomeUnknown("The server recorded the hit without ending the attack input.")
                     if not self.slime_trial or actor.get("itemAnimation", 0) == 0:
                         return state
-            active = action and _active(actor)
+            claimed = state.get("modelInputActive")
+            active = action and (claimed if isinstance(claimed, bool) else _active(actor))
+            if action and state.get("modelActionInterrupted") is True:
+                return state
             if not active and state["tick"] - start >= math.ceil(seconds * 60):
                 return state
             now = time.monotonic()
@@ -573,6 +578,9 @@ def _execute_actions(commands, wait, control, actions):
         after = (control.wait(action=True, actor_before=previous, attack_sequence=sequence) if timed else control.state)
         actor = after.get("actor")
         entry.update(status="completed", end_tick=after["tick"], state=after)
+        if timed and after.get("modelActionInterrupted") is True and not (server_attack and control.target_hit is not None):
+            entry.update(status="blocked", reason="原生消耗品中断了本次动作，原目标仍有效。")
+            break
         if len(parts) > 1 and parts[1] in ("approach", "retreat"):
             nav = (actor or {}).get("navigation") or {}
             previous_nav = (before.get("actor") or {}).get("navigation") or {}
@@ -808,16 +816,21 @@ def probe(args, report):
         "stopRevision": state.get("stopRevision"),
         "tick": state.get("tick"),
         "activity": state.get("activity"),
+        "goalId": state.get("goalId"),
+        "inputOwner": state.get("inputOwner"),
+        "worldWork": reply["state"].get("worldWork"),
+        "lastWorldWork": reply["state"].get("lastWorldWork"),
         "player": state.get("player"),
         "hostOnline": reply.get("hostOnline"),
         "actor": {key: actor.get(key) for key in
-                  ("slot", "generation", "active", "x", "y", "velocityX", "velocityY", "life", "dead")},
+                  ("slot", "generation", "active", "x", "y", "velocityX", "velocityY", "life", "dead",
+                   "left", "right", "jumping", "usingItem", "attackSequence", "selectedSlot")},
     }
     if state.get("woodCollection"):
         summary["woodCollection"] = {key: state["woodCollection"].get(key)
                                      for key in ("id", "status", "requested", "acquired", "reason")}
     print("Probe: " + json.dumps(summary, ensure_ascii=False), flush=True)
-    report.update(mode="probe", outcome="probe_ok", agent_mode=args.agent_mode, state=state)
+    report.update(mode="probe", outcome="probe_ok", agent_mode=args.agent_mode, state=state, summary=summary)
 
 
 def probe_conflicts(args):

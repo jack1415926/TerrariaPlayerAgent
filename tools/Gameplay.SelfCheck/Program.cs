@@ -153,6 +153,7 @@ static void Run()
     }
     bool Accepted(JsonElement response) => response.GetProperty("accepted").GetBoolean();
     JsonElement Poll() => Pipe("host-poll").GetProperty("goal");
+    JsonElement TaskState() => Pipe("status").GetProperty("state");
 
     actor.gravDir = owner.gravDir = 1;
     owner.position = actor.position - new Vector2(110, 0);
@@ -310,7 +311,10 @@ static void Run()
 
     Order("让模型收集10个木材");
     var woodGoal = Poll();
+    threat.active = false;
+    Step();
     Check(Accepted(Pipe("collect-wood 10", woodGoal)), "authorized model harvest takes control");
+    threat.active = true;
     Step();
     Check(Activity().Contains("暂停"), "authorized model harvest pauses");
     Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
@@ -380,6 +384,33 @@ static void Run()
     Step();
     Check(Property(tasks, "CurrentGoalId") == null, "lost final report cannot retain control forever");
     Check(Accepted(Pipe("goal-ack", newerCraft, "rejected")), "an older model timeout preserves the newer pending request");
+
+    Order("向右走三秒");
+    var modelWithDefense = Poll();
+    var firstModelInput = Pipe("/tpa right 0.01", modelWithDefense);
+    Check(Accepted(firstModelInput) && firstModelInput.GetProperty("state").GetProperty("inputOwner").GetString() == "model",
+        "an authorized model action claims input for the actual movement");
+    threat.active = true;
+    Step();
+    Check(actor.controlRight && !actor.controlUseItem, "a currently executing model movement keeps its input for the bounded action");
+    Step();
+    var modeledWait = TaskState();
+    Check(actor.controlUseItem && modeledWait.GetProperty("inputOwner").GetString() == "defense" &&
+        !modeledWait.GetProperty("modelInputActive").GetBoolean() &&
+        modeledWait.GetProperty("goalId").GetString() == modelWithDefense.GetProperty("id").GetString(),
+        $"urgent defense takes input between model actions without retiring the goal " +
+        $"(using={actor.controlUseItem}, owner={modeledWait.GetProperty("inputOwner")})");
+    actor.itemAnimation = actor.itemTime = 5;
+    Check(!Accepted(Pipe("/tpa left 1", modelWithDefense)) && Accepted(Pipe("/tpa stop", modelWithDefense)) &&
+        actor.controlUseItem && TaskState().GetProperty("inputOwner").GetString() == "defense",
+        "model writes and cleanup do not cut off a native defense action");
+    actor.itemAnimation = actor.itemTime = 0;
+    threat.active = false;
+    Step();
+    Check(Accepted(Pipe("/tpa left 1", modelWithDefense)) &&
+        TaskState().GetProperty("inputOwner").GetString() == "model", "the same model goal may act again after defense releases input");
+    Order("停止");
+    Check(!Accepted(Pipe("/tpa right 1", modelWithDefense)), "player stop still rejects late model actions after local defense");
 
     Tile bench = Terraria.Main.tile[(int)(actor.Center.X / 16) + 2, (int)(actor.Bottom.Y / 16) - 1];
     bench.TileType = TileID.WorkBenches;
@@ -639,6 +670,8 @@ static void Run()
 
     Order(Take(ItemID.Wood, 8, 1));
     object? chestGoalId = Property(tasks, "CurrentGoalId");
+    Check(TaskState().GetProperty("worldWork").GetProperty("status").GetString() == "accepted" &&
+        supplies.item[0].stack > 0, "accepted chest work does not claim a completed transfer");
     Pipe("host-heartbeat");
     Order("向右走三秒");
     var chestPending = Poll();
@@ -651,6 +684,11 @@ static void Run()
     Check(Goal(Take(ItemID.Wood, 8, 1), out var receipt) is true && receipt.Contains("已取出 8") &&
         Goal(Take(ItemID.Wood, 1, 1), out _) is false && supplies.item[1].stack == 3,
         "duplicate requests replay the receipt and conflicting reuse cannot transfer");
+    var chestResult = TaskState().GetProperty("lastWorldWork");
+    Check(chestResult.GetProperty("reasonCode").GetString() == "transfer_confirmed" &&
+        chestResult.GetProperty("committed").GetBoolean() &&
+        chestResult.GetProperty("evidence").GetProperty("transferred").GetInt32() == 8,
+        "shared terminal result records actual receipt and transfer amount");
     Order(Take(ItemID.WoodenSword, 1, 2));
     Step();
     Order(Put(ItemID.WoodenSword, 1, 3));
@@ -917,6 +955,16 @@ static void Run()
     Check(Has(78, 104, TileID.Dirt) && actor.inventory[9].stack == 1,
         "stone and dirt use their own registered block types and one material per edit");
 
+    Stand(80);
+    Order("拆除 78 104 的方块");
+    var unfinishedEdit = Property(tasks, "construction")!;
+    unfinishedEdit.GetType().GetProperty("NextEdit", all)!.SetValue(unfinishedEdit, Terraria.Main.GameUpdateCount + 34);
+    Order($"build place 82 104 {ItemID.DirtBlock}");
+    Step();
+    Check(Has(78, 104, TileID.Dirt) && !Has(82, 104, TileID.Dirt) && actor.inventory[9].stack == 1,
+        "replacing an unfinished edit carries its native tool interval into the new order");
+    Order("停止");
+
     // The standalone harness does not populate the native content sample dictionaries.
     foreach (int item in new[] {ItemID.Wood, ItemID.StoneBlock, ItemID.WoodenSword, ItemID.IronBroadsword})
     {
@@ -1079,15 +1127,34 @@ static void Run()
     threat.velocity = new Vector2(-3, 0);
     Order("在 22 40 放置木材");
     Step();
+    var suspendedBuild = TaskState().GetProperty("worldWork");
     Check(Activity().Contains("暂停") && !Has(22, 40, TileID.WoodBlock) &&
         Stock(ItemID.Wood) == 7 && actor.controlUseItem && actor.HeldItem.type == ItemID.WoodenSword,
         "construction yields to imminent defense before touching the world or materials");
+    Check(suspendedBuild.GetProperty("status").GetString() == "paused" &&
+        suspendedBuild.GetProperty("reasonCode").GetString() == "hostile",
+        "shared task status identifies a paused construction and its interruption cause");
     threat.active = false;
     Step(89);
     Check(!Has(22, 40, TileID.WoodBlock), "construction waits for the safe window");
+    threat.active = true;
+    Step();
+    var secondDanger = TaskState().GetProperty("worldWork");
+    Check(secondDanger.GetProperty("deadlineTick").GetUInt64() == suspendedBuild.GetProperty("deadlineTick").GetUInt64() &&
+        secondDanger.GetProperty("safeAfterTick").GetUInt64() > suspendedBuild.GetProperty("safeAfterTick").GetUInt64(),
+        "repeated danger restarts the safe window without extending the standalone work deadline");
+    threat.active = false;
+    Step(89);
+    Check(!Has(22, 40, TileID.WoodBlock), "the second danger cannot leave the old resume time valid");
     Step();
     Check(Has(22, 40, TileID.WoodBlock) && Stock(ItemID.Wood) == 6 && BuildStatus() == "succeeded",
         "construction resumes the same edit once after the safe window");
+    var buildTerminal = TaskState().GetProperty("lastWorldWork");
+    Order("停止");
+    Check(Has(22, 40, TileID.WoodBlock) && Stock(ItemID.Wood) == 6 &&
+        buildTerminal.GetProperty("id").GetString() == suspendedBuild.GetProperty("id").GetString() &&
+        TaskState().GetProperty("lastWorldWork").GetProperty("reasonCode").GetString() == "edit_confirmed",
+        "stopping after the commit preserves the tile, material cost and terminal result");
 
     actor.position = new Vector2(37 * 16, 87 * 16 - actor.height);
     Order("附近有哪些宝箱");
@@ -1134,6 +1201,28 @@ static void Run()
     Step(100);
     Check(rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 2,
         "stop revokes a paused chest transfer before the safe window");
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("status").GetString() == "cancelled",
+        "stopping paused chest work records one terminal result");
+
+    threat.active = true;
+    Order("把一个木材存回重建箱");
+    Step();
+    Step(1200);
+    var timedOutChest = TaskState().GetProperty("lastWorldWork");
+    threat.active = false;
+    Step(90);
+    Check(timedOutChest.GetProperty("reasonCode").GetString() == "deadline" &&
+        TaskState().GetProperty("worldWork").ValueKind == JsonValueKind.Null &&
+        rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 2,
+        "standalone chest work expires even under continuous danger and cannot resume later");
+    Order("把两个木材存回重建箱");
+    actor.dead = true;
+    Step();
+    actor.dead = false;
+    Step(90);
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("reasonCode").GetString() == "actor_dead" &&
+        rebuiltBox.item[0].stack == 2 && Stock(ItemID.Wood) == 2 && !actor.controlUseItem,
+        "death releases the world order before it can edit either inventory");
 
     Order("撤销共享授权");
     Order("授权从重建箱取最多两个木材");
@@ -1291,6 +1380,25 @@ static void Run()
         actor.inventory[potionSlot].type == ItemID.LesserManaPotion && actor.inventory[potionSlot].stack == potionCount &&
         !Accepted(Pipe("/tpa right 1", duringPotion)),
         "stop restores selection before invalidating authority and rejects late model input");
+
+    int previousLife = actor.statLife, previousPotionDelay = actor.potionDelay;
+    actor.statLife = 22;
+    actor.potionDelay = 0;
+    Field(tasks, "nextSurvivalCheck", Terraria.Main.GameUpdateCount);
+    Pipe("host-heartbeat");
+    Order("向右走三秒");
+    var interruptedMove = Poll();
+    Check(Accepted(Pipe("/tpa right 1", interruptedMove)), "model movement starts before the healing safety check");
+    Step();
+    var healingPreemption = TaskState();
+    Check(healingPreemption.GetProperty("modelActionInterrupted").GetBoolean() &&
+        !healingPreemption.GetProperty("modelInputActive").GetBoolean() &&
+        healingPreemption.GetProperty("inputOwner").GetString() == "survival" && actor.controlUseItem && !actor.controlRight &&
+        healingPreemption.GetProperty("goalId").GetString() == interruptedMove.GetProperty("id").GetString(),
+        "emergency healing preempts model movement without falsely finalizing the goal");
+    Order("停止");
+    actor.statLife = previousLife;
+    actor.potionDelay = previousPotionDelay;
 
     for (int i = 0; i < 10; i++) actor.armor[i] = new Item();
     var helmet = new Item(ItemID.WoodHelmet);

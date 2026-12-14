@@ -6,20 +6,20 @@ using Terraria;
 namespace TerrariaPlayerAgent.Common;
 
 internal sealed class ChestOrder(Player actor, WorldChest target, string action, int type, int quantity, long receipt)
+    : WorldWorkOrder(actor, 1200)
 {
     private readonly TerrainRoute route = new();
-    private ulong deadline = Main.GameUpdateCount + 1200;
     private Vector2[]? approaches;
     private int approach;
     private ulong approachDeadline;
 
-    internal Player Actor => actor;
     internal long Receipt => receipt;
     internal bool IsTransfer => action != "view";
-    internal bool Expired => Main.GameUpdateCount >= deadline;
-    internal string Activity => $"正在前往宝箱「{target.Name}」";
+    internal override string Kind => "chest";
+    internal override string Activity => $"正在前往宝箱「{target.Name}」";
+    internal override string TimeoutReason => "宝箱交互超时";
 
-    internal void ResetRoute()
+    internal override void ResetRoute()
     {
         route.Clear();
         approaches = null;
@@ -27,23 +27,35 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         approachDeadline = 0;
     }
 
-    internal void ExtendDeadline(ulong ticks) => deadline += ticks;
+    internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
+    {
+        if (Advance(demo, authorized) is not { } result) return null;
+        if (result.Success) return new("succeeded", IsTransfer ? "transfer_confirmed" : "contents_read", result.Reason, IsTransfer);
+        return authorized() ? new("failed", "chest_unavailable", result.Reason) :
+            new("cancelled", "authorization_lost", result.Reason);
+    }
+
+    internal override object Evidence(WorldWorkResult result) => new
+    {
+        action, x = target.Tile.X, y = target.Tile.Y, itemType = type, requested = quantity, receipt,
+        transferred = result.Committed is bool committed ? committed ? quantity : 0 : (int?)null
+    };
 
     internal (bool Success, string Reason)? Advance(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized()) return (false, "宝箱授权已失效");
         if (Expired) return (false, "宝箱交互超时");
         if (CheckTarget() is { } failure) return (false, failure);
-        if (!target.InReach(actor))
+        if (!target.InReach(Actor))
         {
-            approaches ??= target.StandingPositions(actor).Distinct()
-                .OrderBy(feet => Vector2.DistanceSquared(actor.Bottom, feet)).ToArray();
+            approaches ??= target.StandingPositions(Actor).Distinct()
+                .OrderBy(feet => Vector2.DistanceSquared(Actor.Bottom, feet)).ToArray();
             while (approach < approaches.Length)
             {
                 if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 300;
                 Vector2 feet = approaches[approach];
-                if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(actor, feet) &&
-                    route.Advance(demo, actor, feet, findDetour: true) == RouteProgress.Moving)
+                if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
+                    route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
                     return null;
                 demo.Stop();
                 route.Clear();
@@ -54,19 +66,19 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         }
 
         demo.Stop();
-        if (actor.itemAnimation > 0 || actor.itemTime > 0) return null;
+        if (Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
         FacilityMemory.Current.Observe(target, readStock: true);
         if (action == "view") return (true, target.Contents(type));
 
         bool take = action == "take";
         Item[] storage = target.Storage.item;
-        Item[] inventory = actor.inventory;
+        Item[] inventory = Actor.inventory;
         string confirmation = $"{(take ? "已取出" : "已存入")} {quantity} 个{Lang.GetItemNameValue(type)}（{target.Name}）。";
         string? error = WorldChest.Transfer(
             take ? storage : inventory, take ? storage.Length : WorldChest.InventorySlots,
             take ? inventory : storage, take ? WorldChest.InventorySlots : storage.Length,
-            type, quantity, () => authorized() && CheckTarget() == null && target.InReach(actor) &&
-                ReferenceEquals(storage, target.Storage.item) && ReferenceEquals(inventory, actor.inventory));
+            type, quantity, () => authorized() && CheckTarget() == null && target.InReach(Actor) &&
+                ReferenceEquals(storage, target.Storage.item) && ReferenceEquals(inventory, Actor.inventory));
         if (error != null) return (false, error);
         FacilityMemory.Current.Observe(target, readStock: true);
         return (true, confirmation);

@@ -1,12 +1,19 @@
-param([string]$TmlPath = 'F:\SteamLibrary\steamapps\common\tModLoader', [switch]$MultiplayerBridge, [switch]$MultiplayerAgent, [switch]$MultiplayerTestEquip, [switch]$MultiplayerTestControls = $true, [switch]$NormalPlay)
+param([string]$TmlPath = 'F:\SteamLibrary\steamapps\common\tModLoader', [switch]$MultiplayerBridge, [switch]$MultiplayerAgent, [switch]$MultiplayerTestEquip, [switch]$MultiplayerTestControls = $true, [switch]$NormalPlay, [string]$RegressionProfile)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $profile = Join-Path $projectRoot '.local\tModLoader'
+if ($RegressionProfile) {
+    $profile = (Resolve-Path -LiteralPath $RegressionProfile).Path
+    $regressionRoot = Join-Path $projectRoot '.local\regression-profiles'
+    if (![string]::Equals((Split-Path $profile -Parent), $regressionRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Use scripts/new-regression-profile.ps1 to create an isolated regression profile.'
+    }
+}
 $modFile = Join-Path $profile 'Mods\TerrariaPlayerAgent.tmod'
 if (-not (Test-Path -LiteralPath $modFile)) { throw 'Build first: ./scripts/build.ps1' }
 # Only this project's isolated profile is configured. Existing mod lists and saves are untouched.
 if ($NormalPlay -and $MultiplayerTestEquip) { throw 'Normal play cannot grant test equipment.' }
-$mods = if ($NormalPlay) { '["TerrariaPlayerAgent"]' } else { '["TerrariaPlayerAgent","CheatSheet","HEROsMod"]' }
+$mods = if ($NormalPlay -or $RegressionProfile) { '["TerrariaPlayerAgent"]' } else { '["TerrariaPlayerAgent","CheatSheet","HEROsMod"]' }
 Set-Content -LiteralPath (Join-Path $profile 'Mods\enabled.json') -Value $mods -Encoding utf8
 $launchOptions = @{}
 $environment = @{ TPA_NORMAL_PLAY = if ($NormalPlay) { '1' } else { '0' } }

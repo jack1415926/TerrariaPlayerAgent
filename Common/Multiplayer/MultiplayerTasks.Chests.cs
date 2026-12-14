@@ -9,7 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class MultiplayerTasks
 {
     private const string ChestUsage = "[TPA] chest list | chest view X Y [itemID] | chest take/put X Y itemID 数量 请求号";
-    private ChestOrder? chestOrder;
+    private ChestOrder? chestOrder => worldWork?.Order as ChestOrder;
     private WorldChest[] observedChests = [];
     private (string? Owner, int Generation, ulong Expires) chestObservation;
     private long lastChestReceipt;
@@ -91,27 +91,29 @@ public sealed partial class MultiplayerTasks
     private string StartChestOrder(string text, Player actor, WorldChest chest, string action, int type, int quantity, long receipt = 0)
     {
         Goal goal = CreateGoal(text, "");
-        StopGoal();
-        activeGoal = goal;
-        chestOrder = new ChestOrder(actor, chest, action, type, quantity, receipt);
+        var order = new ChestOrder(actor, chest, action, type, quantity, receipt);
+        StartWorldWork(goal, order, (finished, result, _) => PublishChest(order, finished, result));
         Mod.Logger.Info($"[TPA-MP] Chest id={goal.id}, action={action}, x={chest.Tile.X}, y={chest.Tile.Y}, item={type}, quantity={quantity}");
         return $"[TPA {goal.id[..6]}] 已接单，前往「{chest.Name}」。{(receipt > 0 ? $" 请求号 {receipt}。" : "")}";
     }
 
-    private void EndChest(string status, string reason)
+    private void PublishChest(ChestOrder task, Goal goal, WorldWorkResult result)
     {
-        if (chestOrder is not { } task) return;
-        Goal? goal = activeGoal;
-        chestOrder = null;
-        ClearGoal();
+        string status = result.Status switch
+        {
+            "succeeded" => "完成",
+            "cancelled" => "取消",
+            "unknown" => "结果未知",
+            _ => "失败"
+        };
+        string reason = result.Description;
         if (task.Receipt > 0)
             lastChestReply = $"[TPA] 宝箱请求 {task.Receipt} {status}。{reason}";
-        if (ReferenceEquals(Demo.Actor, task.Actor) && NativeCombat.IsAuthoritativeActor(task.Actor)) Demo.Stop();
-        string message = $"[TPA {goal?.id[..6]}] 宝箱{status}。{reason}";
+        string message = $"[TPA {goal.id[..6]}] 宝箱{status}。{reason}";
         if (task.IsTransfer && task.Receipt == 0)
             lastNaturalChest.Reply = message;
         Mod.Logger.Info(message);
-        if (goal?.controllerToken != Probe.ControllerToken || !Probe.ControllerValid) return;
+        if (goal.controllerToken != Probe.ControllerToken || !Probe.ControllerValid) return;
         Remember(reason);
         Probe.NotifyController(task.Receipt > 0 ? lastChestReply! : message);
     }

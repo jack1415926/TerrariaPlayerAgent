@@ -20,6 +20,7 @@ internal sealed class MultiplayerCompanion
     private readonly TerrainRoute defenseRoute = new();
     private Vector2? guardPoint;
     private bool stationary;
+    private int? defenseInputSequence;
     private (NPC Target, object? Spawn, int Sequence, int Weapon, int Generation, long Revision, string? Controller)? defenseAttack;
     internal string DefenseDecision { get; private set; } = "inactive";
     internal string MovementDecision { get; private set; } = "inactive";
@@ -30,6 +31,10 @@ internal sealed class MultiplayerCompanion
     internal bool Following => Active && command == MultiplayerLocalGoal.Follow;
     internal string Status => stationary ? "原地不动" : guardPoint.HasValue ? "原地等候" :
         !Active ? "待命" : command == MultiplayerLocalGoal.Return ? "正在返回" : "跟随中";
+
+    internal bool OwnsDefenseInput(DemoPlayerSystem demo) => demo.Actor is { dead: false } actor &&
+        (defenseRoute.InProgress || defenseInputSequence == demo.AttackSequence &&
+         (demo.AttackInputActive || actor.controlUseItem || actor.itemAnimation > 0 || actor.itemTime > 0));
 
     internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token)
     {
@@ -59,6 +64,7 @@ internal sealed class MultiplayerCompanion
         movement.Clear();
         terrainRoute.Clear();
         defenseRoute.Clear();
+        defenseInputSequence = null;
         guardPoint = null;
         stationary = false;
         DefenseDecision = "inactive";
@@ -68,6 +74,8 @@ internal sealed class MultiplayerCompanion
     internal void ClearDefense()
     {
         defenseAttack = null;
+        defenseInputSequence = null;
+        defenseRoute.Clear();
         guardPoint = null;
         stationary = false;
         DefenseDecision = "inactive";
@@ -133,6 +141,7 @@ internal sealed class MultiplayerCompanion
             ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) &&
             threat.netID != ProtectedNpc && Eligible(actor, threat) && LocalCombat.CanStrike(actor, threat, weapon, direction));
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
+        defenseInputSequence = demo.AttackSequence;
         demo.RecordAttackStart(direction, 1, "defense");
         waypoint = null;
         terrainRoute.Clear();

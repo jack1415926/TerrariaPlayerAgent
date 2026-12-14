@@ -7,24 +7,22 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed class ConstructionOrder
+internal sealed class ConstructionOrder : WorldWorkOrder
 {
     private readonly string id;
     private readonly Rectangle area;
     private readonly WorldConstruction.Cell[] before;
     private readonly WorldChest? chest;
     private readonly TerrainRoute route = new();
-    private ulong deadline = Main.GameUpdateCount + 1500;
     private readonly List<(int Type, int Count)> drops = [];
     private Vector2[]? approaches;
     private int approach;
     private ulong approachDeadline;
     private bool observingDrops, started;
 
-    private ConstructionOrder(string id, Player actor, ConstructionRequest request, Rectangle area)
+    private ConstructionOrder(string id, Player actor, ConstructionRequest request, Rectangle area) : base(actor, 1500)
     {
         this.id = id;
-        Actor = actor;
         Request = request;
         this.area = area;
         before = WorldConstruction.Cells(area).Select(WorldConstruction.Read).ToArray();
@@ -32,16 +30,16 @@ internal sealed class ConstructionOrder
             chest = WorldChest.Read(area.Location);
     }
 
-    internal Player Actor { get; }
     internal ConstructionRequest Request { get; }
     internal ulong NextEdit { get; private set; }
-    internal bool Expired => Main.GameUpdateCount >= deadline;
-    internal string Activity => "正在施工";
+    internal override string Kind => "construction";
+    internal override string Activity => "正在施工";
+    internal override string TimeoutReason => "施工超时，未确认所请求的世界变化";
     private bool UsingTool => Request.Action is ConstructionAction.RemoveTile or ConstructionAction.RemoveWall;
     private bool Placing => Request.Action is ConstructionAction.PlaceTile or ConstructionAction.PlaceWall;
     private bool UsesItem => UsingTool || Placing;
 
-    internal void ResetRoute()
+    internal override void ResetRoute()
     {
         route.Clear();
         approaches = null;
@@ -49,7 +47,21 @@ internal sealed class ConstructionOrder
         approachDeadline = 0;
     }
 
-    internal void ExtendDeadline(ulong ticks) => deadline += ticks;
+    internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
+    {
+        if (Advance(demo, authorized) is not { } edit) return null;
+        string reasonCode = edit.Status switch
+        {
+            "succeeded" => "edit_confirmed",
+            "partial" => "partial_edit",
+            "unknown" => "edit_unconfirmed",
+            "cancelled" => "authorization_lost",
+            _ => "edit_rejected"
+        };
+        return new(edit.Status, reasonCode, edit.Reason, edit.Status == "unknown" ? null : edit.Changed, Snapshot(edit));
+    }
+
+    internal override object Evidence(WorldWorkResult result) => Snapshot(new WorldConstruction.Edit(result.Status, result.Description));
 
     internal static ConstructionOrder? Prepare(string id, Player actor, ConstructionRequest request, ulong nextEdit, out string? reason)
     {
@@ -175,7 +187,7 @@ internal sealed class ConstructionOrder
         id, action = Request.Action.ToString(), x = Request.Target.X, y = Request.Target.Y,
         itemType = Request.ItemType, started, status = result?.Status ?? "running", reason = result?.Reason,
         changed = result?.Status == "unknown" ? (bool?)null : result?.Changed ?? false,
-        used = result?.Used ?? 0, chestIndex = result?.ChestIndex ?? -1,
+        used = result?.Status == "unknown" ? (int?)null : result?.Used ?? 0, chestIndex = result?.ChestIndex ?? -1,
         drops = drops.Select(d => new { type = d.Type, count = d.Count }).ToArray()
     };
 }

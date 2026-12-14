@@ -93,6 +93,39 @@ class ActionTests(unittest.TestCase):
         self.assertGreater(result['actions'][0]['deltaX'], 2)
         self.assertEqual(len(self.game.commands), 1)
 
+    def test_local_defense_animation_does_not_extend_model_wait(self):
+        original = self.game.request
+
+        def request(command, expected_revision=None, context=None):
+            reply = original(command, expected_revision, context)
+            if command == 'status' and self.game.commands:
+                actor = reply['state']['actor']
+                actor.update(x=106, moveTicks=0, itemAnimation=20)
+                reply['state'].update(modelInputActive=False, inputOwner='defense')
+            return reply
+
+        with patch.object(agent, 'game_request', request):
+            result = self.execute(['/tpa right 0.1'])
+        self.assertEqual(result['actions'][0]['status'], 'completed')
+        self.assertEqual(result['state']['inputOwner'], 'defense')
+        self.assertEqual(result['state']['actor']['itemAnimation'], 20)
+
+    def test_survival_preemption_does_not_report_partial_motion_as_complete(self):
+        original = self.game.request
+
+        def request(command, expected_revision=None, context=None):
+            reply = original(command, expected_revision, context)
+            if command == 'status' and self.game.commands:
+                reply['state']['actor'].update(x=106, moveTicks=0, itemAnimation=20)
+                reply['state'].update(modelInputActive=False, modelActionInterrupted=True, inputOwner='survival')
+            return reply
+
+        with patch.object(agent, 'game_request', request):
+            result = self.execute(['/tpa right 0.5', '/tpa left 0.5'])
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['actions'][0]['status'], 'blocked')
+        self.assertEqual(len(self.game.commands), 1)
+
     def test_stop_during_movement_preserves_partial_result(self):
         original = self.game.request
 

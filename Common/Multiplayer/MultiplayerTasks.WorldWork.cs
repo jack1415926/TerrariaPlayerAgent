@@ -1,0 +1,81 @@
+using System;
+using System.Text.Json;
+using Terraria;
+
+namespace TerrariaPlayerAgent.Common;
+
+public sealed partial class MultiplayerTasks
+{
+    private WorldWork? worldWork;
+    private object? lastWorldWork;
+
+    private sealed class WorldWork(Goal goal, WorldWorkOrder order, Func<bool> authorized, Action<Goal, WorldWorkResult, object> publish)
+    {
+        private readonly ulong accepted = Main.GameUpdateCount;
+        private ulong? started;
+        internal Goal Goal => goal;
+        internal WorldWorkOrder Order => order;
+        internal Func<bool> Authorized => authorized;
+        internal Action<Goal, WorldWorkResult, object> Publish => publish;
+        internal void MarkStarted() => started ??= Main.GameUpdateCount;
+
+        internal object Snapshot(SafetyPause pause, WorldWorkResult? result = null, object? evidence = null) => new
+        {
+            id = goal.id, kind = order.Kind,
+            status = result?.Status ?? (pause.Active ? "paused" : started.HasValue ? "running" : "accepted"),
+            reasonCode = result?.ReasonCode ?? pause.Reason, description = result?.Description ?? order.Activity,
+            acceptedTick = accepted, startedTick = started, deadlineTick = order.Deadline,
+            elapsedTicks = Main.GameUpdateCount - accepted,
+            safeAfterTick = pause.Active && result == null ? (ulong?)pause.SafeAfter : null,
+            committed = result?.Committed, evidence
+        };
+    }
+
+    private bool AuthorizedWork(WorldWorkOrder order, Goal goal) =>
+        ReferenceEquals(worldWork?.Order, order) && ReferenceEquals(activeGoal, goal) && Matches(goal) && CanControlWorker(order.Actor) &&
+        Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead;
+
+    private void StartWorldWork(Goal goal, WorldWorkOrder order, Action<Goal, WorldWorkResult, object> publish)
+    {
+        StopGoal();
+        activeGoal = goal;
+        worldWork = new(goal, order, () => AuthorizedWork(order, goal), publish);
+    }
+
+    private void AdvanceWorldWork()
+    {
+        if (worldWork is not { } work) return;
+        WorldWorkResult? result;
+        if (!work.Authorized())
+            result = new("cancelled", "authorization_lost", "任务授权或角色已失效");
+        else if (work.Order.Expired)
+            result = new("failed", "deadline", work.Order.TimeoutReason);
+        else if (workPause.Active || survivalUse != null)
+            return;
+        else
+        {
+            work.MarkStarted();
+            try { result = work.Order.AdvanceWork(Demo, work.Authorized); }
+            catch (Exception exception)
+            {
+                Mod.Logger.Error($"[TPA-MP] {work.Order.Kind} {work.Goal.id}", exception);
+                result = new("unknown", "execution_exception", "操作结果无法确认，请先核对目标及库存", null);
+            }
+        }
+        if (result != null) FinishWorldWork(work, result);
+    }
+
+    private void FinishWorldWork(WorldWork work, WorldWorkResult result)
+    {
+        // Detach before publishing, so a repeated or stale completion cannot close a replacement.
+        if (!ReferenceEquals(worldWork, work)) return;
+        worldWork = null;
+        if (!workPause.Active && survivalUse == null && NativeCombat.IsAuthoritativeActor(work.Order.Actor))
+            Demo.Stop();
+        object evidence = result.Evidence ?? work.Order.Evidence(result);
+        lastWorldWork = work.Snapshot(workPause, result, evidence);
+        ClearGoal();
+        Mod.Logger.Info($"[TPA-MP] WorldWork {JsonSerializer.Serialize(lastWorldWork)}");
+        work.Publish(work.Goal, result, evidence);
+    }
+}
