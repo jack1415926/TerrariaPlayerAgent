@@ -87,9 +87,19 @@ public sealed partial class MultiplayerTasks : ModSystem
                 else
                 {
                     bool reportedByTask = autonomous != null || construction != null || chestOrder != null || craftAndEquip != null || woodCollection != null || pickup != null;
-                    CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
-                        !workAuthorized ? "任务授权或角色已失效" : "模型宿主已离线、租约失效或任务超时");
-                    Demo.RequestStop();
+                    if (sameIdentity && workAuthorized)
+                    {
+                        // The expired foreground goal owns neither independent survival
+                        // input nor a newer pending request under a valid lease.
+                        CancelActiveGoal("模型宿主已离线、租约失效或任务超时");
+                        Demo.Stop();
+                    }
+                    else
+                    {
+                        CancelGoal(!sameIdentity ? Demo.Actor is { dead: true } ? "AI 已死亡" : "AI、控制者或世界已变化" :
+                            "任务授权或角色已失效");
+                        Demo.RequestStop();
+                    }
                     if (!reportedByTask) Probe.NotifyController(sameIdentity ? "目标已取消：宿主已离线、租约失效或任务超时。" :
                         "目标已取消：AI、控制者或世界已变化。");
                 }
@@ -205,6 +215,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal static string WorldId => ModContent.GetInstance<WorldSession>().Id;
     internal string? CurrentGoalId => activeGoal?.id;
+    internal string? LatestGoalId => pendingModel?.goal.id ?? CurrentGoalId;
     internal string? CompanionStatus => ActionsEnabled ? companion.Status : null;
     internal string CompanionDefense => companion.DefenseDecision;
     internal string CompanionMovement => companion.MovementDecision;
@@ -250,7 +261,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             companion.Start(MultiplayerLocalGoal.Follow, Demo, token);
     }
 
-    internal void StopGoal() { Demo.RequestStop(); CancelGoal("收到停止或同行指令"); }
+    internal void StopGoal()
+    {
+        CancelGoal("收到停止或同行指令");
+        Demo.RequestStop();
+    }
 
     internal bool QueueGoal(int sender, string text, out string message)
     {
@@ -654,11 +669,15 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private bool SubmitModelGoal(Goal goal, CombatTarget? target, out string message)
     {
-        if (goal.woodAmount.HasValue || goal.RecipeRequest != null || companion.HasOrder ||
-            craftAndEquip != null || woodCollection != null || pickup != null || localCombat != null)
-            pendingModel = new PendingModel(goal, target, Demo.StopRevision);
-        else
-            ActivateModelGoal(goal, target);
+        // A newer short goal supersedes an executing model's inputs. Local work
+        // and delegated skills keep their existing authority until takeover.
+        if (goal.woodAmount == null && goal.RecipeRequest == null &&
+            activeGoal is { hostSession.Length: > 0, woodAmount: null, RecipeRequest: null })
+        {
+            ClearGoal();
+            Demo.Stop();
+        }
+        pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         unreadGoal = goal;
         if (target != null)
             Mod.Logger.Info($"[TPA-MP] goal={goal.id}, npc={target.Slot}, type={target.Type}, weapon={goal.attackWeapon}, distance={Vector2.Distance(Demo.Actor!.Center, target.Npc.Center):F1}px");
@@ -853,6 +872,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         equipmentCheck = null;
         companion.Clear();
         ClearPending();
+        CancelActiveGoal(reason);
+    }
+
+    private void CancelActiveGoal(string reason)
+    {
         if (autonomous != null) EndAutonomous("cancelled", reason);
         if (construction != null) EndConstruction(new("cancelled", reason));
         if (chestOrder != null) EndChest("取消", reason);
@@ -1003,6 +1027,11 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         string id = request.id;
         PendingModel? pending = pendingModel is { } candidate && MatchesPendingRequest(candidate, request) ? candidate : null;
+        bool recipeCommand = CraftingRequest.TryParseCommand(command, out var recipeRequest);
+        if (survivalUse != null && (pending != null || OwnsModelGoal(request)) &&
+            recipeRequest?.Action != CraftingRequest.Query && !(pending != null && command == "/tpa stop"))
+            return new { id, ok = true, accepted = false, reply = "正在使用消耗品，请在原生动作结束后重试。",
+                state = Snapshot(pending) };
         if (command == WoodCollectionPolicy.ModelCommand || command.StartsWith(WoodCollectionPolicy.ModelCommand + " ", StringComparison.Ordinal))
             return ExecuteWoodSkill(request, command, pending);
 
@@ -1011,7 +1040,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (woodCollection != null) EndWoodCollection("cancelled", "模型宿主结束木材任务");
             return new { id, ok = true, accepted = true, reply = "Wood collection input stopped.", state = Snapshot() };
         }
-        if (CraftingRequest.TryParseCommand(command, out var recipeRequest))
+        if (recipeCommand)
             return recipeRequest == null
                 ? new { id, ok = true, accepted = false, reply = "配方或制作参数无效。", state = Snapshot(pending) }
                 : ExecuteRecipeSkill(request, recipeRequest, pending);

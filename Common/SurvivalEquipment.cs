@@ -82,8 +82,8 @@ internal static class SurvivalEquipment
         return Enumerable.Range(0, 50).Where(i =>
         {
             Item item = actor.inventory[i];
-            return NativeCombat.CanAttack(actor, item) && (!conserveArrows || !NativeCombat.IsBow(item) ||
-                actor.ChooseAmmo(item) is { } ammo && MultiplayerPickup.Count(actor, ammo.type) > 1);
+            return NativeCombat.CanAttack(actor, item, out var ammo) &&
+                (!conserveArrows || ammo == null || MultiplayerPickup.Count(actor, ammo.type) > 1);
         })
             .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i].type, direction))
             .ThenByDescending(i => actor.selectedItem == i)

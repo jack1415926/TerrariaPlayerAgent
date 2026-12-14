@@ -37,8 +37,12 @@ internal sealed class TerrainRoute
             airborne |= !grounded;
             if (step.Motion != Motion.Walk && (airborne && !grounded || !airborne && Main.GameUpdateCount - started < 12) &&
                 Main.GameUpdateCount - started < 75) return RouteProgress.Moving;
-            if (step.Motion == Motion.Walk && demo.NavigationActive && Vector2.DistanceSquared(goal, plannedGoal) < 32 * 32)
-                return RouteProgress.Moving;
+            if (step.Motion == Motion.Walk && demo.NavigationActive)
+            {
+                if (Vector2.DistanceSquared(goal, plannedGoal) < 32 * 32)
+                    return RouteProgress.Moving;
+                demo.Stop();
+            }
             if (demo.NavigationFailed || step.Motion != Motion.Walk &&
                 (!airborne || !grounded || Math.Abs(actor.Bottom.Y - step.Feet.Y) > 16 || Math.Abs(actor.Bottom.X - step.Feet.X) > 20))
             {

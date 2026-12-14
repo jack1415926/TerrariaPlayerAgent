@@ -125,9 +125,19 @@ public sealed class NativeCombat : ModSystem
 
     private static bool SupportedArrow(Item item) => item.type is ItemID.WoodenArrow or ItemID.FlamingArrow or ItemID.FrostburnArrow;
 
-    internal static bool CanAttack(Player player, Item item) => IsSupportedServerWeapon(item) &&
-        (!IsBow(item) || player.ChooseAmmo(item) is { stack: > 0, favorited: false } ammo && SupportedArrow(ammo)) &&
-        (!IsStaff(item) || player.CheckMana(item, pay: false, blockQuickMana: true));
+    internal static bool CanAttack(Player player, Item item) => CanAttack(player, item, out _);
+
+    internal static bool CanAttack(Player player, Item item, out Item? ammo)
+    {
+        ammo = null;
+        if (!IsSupportedServerWeapon(item)) return false;
+        if (IsBow(item))
+        {
+            ammo = player.ChooseAmmo(item);
+            return ammo is { stack: > 0, favorited: false } && SupportedArrow(ammo);
+        }
+        return !IsStaff(item) || player.CheckMana(item, pay: false, blockQuickMana: true);
+    }
 
     internal static bool IsWoodenBow(Item item) => item.type == ItemID.WoodenBow &&
         item.useAmmo == AmmoID.Arrow && item.shoot == ProjectileID.WoodenArrowFriendly &&

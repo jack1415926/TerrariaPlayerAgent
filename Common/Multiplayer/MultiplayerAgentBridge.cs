@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Terraria;
@@ -19,6 +20,9 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private long nextChatAt, nextDangerAt;
     private int dangerGeneration = -1;
     private bool lowLifeReported;
+    private bool measureUpdates;
+    private int measuredUpdates;
+    private long totalUpdateTicks, peakUpdateTicks;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     private MultiplayerTasks Tasks => ModContent.GetInstance<MultiplayerTasks>();
@@ -28,6 +32,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     {
         if (!MultiplayerTasks.Enabled) return;
         directory = Path.Combine(Main.SavePath, "TPA");
+        measureUpdates = Environment.GetEnvironmentVariable("TPA_MP_TIMING") == "1";
     }
 
     public override void PostUpdateEverything()
@@ -40,11 +45,24 @@ public sealed class MultiplayerAgentBridge : ModSystem
             Mod.Logger.Info($"[TPA-MP] pipe={name}");
         }
         if (++pollTicks % 3 != 0) return;
+        long started = measureUpdates ? Stopwatch.GetTimestamp() : 0;
         // Keep dispatch and task updates in the same hook so requests take effect before tasks advance.
         if (OperatingSystem.IsWindows()) pipe?.Dispatch(ProcessRequest);
         Tasks.UpdateOwnershipAndCompanion();
         UpdateConversation();
         Tasks.Advance();
+        if (measureUpdates) RecordUpdateTime(Stopwatch.GetTimestamp() - started);
+    }
+
+    private void RecordUpdateTime(long elapsed)
+    {
+        totalUpdateTicks += elapsed;
+        peakUpdateTicks = Math.Max(peakUpdateTicks, elapsed);
+        if (++measuredUpdates < 200) return;
+        double toMilliseconds = 1000d / Stopwatch.Frequency;
+        Mod.Logger.Info($"[TPA-MP] bridge updates={measuredUpdates}, meanMs={totalUpdateTicks * toMilliseconds / measuredUpdates:F3}, peakMs={peakUpdateTicks * toMilliseconds:F3}");
+        measuredUpdates = 0;
+        totalUpdateTicks = peakUpdateTicks = 0;
     }
 
     internal string QueueChat(int sender, string text)
@@ -111,6 +129,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
 
     public override void OnWorldUnload()
     {
+        measuredUpdates = 0;
+        totalUpdateTicks = peakUpdateTicks = 0;
         Tasks.ClearWorldState();
         conversation = null;
         nextChatAt = 0;

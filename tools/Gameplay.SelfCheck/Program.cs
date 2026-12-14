@@ -338,6 +338,17 @@ static void Run()
     Order("停止");
     actor.selectedItem = 0;
 
+    Order("向右走三秒");
+    var waitingOnModel = Poll();
+    Check(Accepted(Pipe("goal-ack", waitingOnModel, "accepted")), "idle model request is acknowledged");
+    threat.active = true;
+    threat.velocity.X = -3;
+    Step();
+    Check(actor.controlUseItem && Property(tasks, "CurrentGoalId") == null,
+        "waiting for the first model action leaves idle self-defense available");
+    threat.active = false;
+    Order("停止");
+
     Order("跟随我");
     Order("向右走三秒");
     var pending = Poll();
@@ -356,10 +367,19 @@ static void Run()
         "premature duplicate does not consume unread goal");
     Check(Accepted(Pipe("goal-ack", movement, "accepted")) && Accepted(Pipe("goal-ack", movement, "accepted")),
         "ack retry is idempotent");
+    Check(Property(tasks, "CurrentGoalId") == null && Accepted(Pipe("/tpa right 1", movement)),
+        "model acknowledgment does not claim inputs before its first action");
+    Order("向左走三秒");
+    var modelReplacement = Poll();
+    Check(!Accepted(Pipe("/tpa right 1", movement)) && Property(tasks, "CurrentGoalId") == null &&
+        Accepted(Pipe("/tpa left 1", modelReplacement)), "replacement retires old model input before the next takeover");
+    Order("让模型制作木剑");
+    var newerCraft = Poll();
     var running = tasks.GetType().GetField("activeGoal", all)!.GetValue(tasks)!;
     running.GetType().GetProperty("Deadline", all)!.SetValue(running, Environment.TickCount64 - 1);
     Step();
     Check(Property(tasks, "CurrentGoalId") == null, "lost final report cannot retain control forever");
+    Check(Accepted(Pipe("goal-ack", newerCraft, "rejected")), "an older model timeout preserves the newer pending request");
 
     Tile bench = Terraria.Main.tile[(int)(actor.Center.X / 16) + 2, (int)(actor.Bottom.Y / 16) - 1];
     bench.TileType = TileID.WorkBenches;
@@ -618,6 +638,12 @@ static void Run()
         "native locked chest access is refused");
 
     Order(Take(ItemID.Wood, 8, 1));
+    object? chestGoalId = Property(tasks, "CurrentGoalId");
+    Pipe("host-heartbeat");
+    Order("向右走三秒");
+    var chestPending = Poll();
+    Check(Equals(Property(tasks, "CurrentGoalId"), chestGoalId) && Accepted(Pipe("/tpa stop", chestPending)) &&
+        Accepted(Pipe("goal-ack", chestPending, "rejected")), "failed model startup leaves the active chest order intact");
     Step();
     Check(actor.inventory[0].stack == 9999 && actor.inventory[2].stack == 5 &&
         supplies.item[0].IsAir && supplies.item[1].stack == 3 && supplies.item[2].stack == 7 && actor.inventory[1].stack == 2,
@@ -737,6 +763,11 @@ static void Run()
     for (int x = 19; x <= 85; x++) ConstructionTile(x, 105, TileID.Stone);
     void Stand(int x) => actor.position = new Vector2(x * 16, 105 * 16 - actor.height);
     Stand(36);
+    var redirected = New("TerrainRoute");
+    Check(Call(redirected, "Advance", demo, actor, actor.Bottom + new Vector2(80, 0), 10f, 16f, false)?.ToString() == "Moving" &&
+        (bool)Property(demo, "NavigationActive")!, "a ground route owns the old horizontal input");
+    Check(Call(redirected, "Advance", demo, actor, actor.Bottom, 10f, 16f, false)?.ToString() == "Arrived" &&
+        !(bool)Property(demo, "NavigationActive")!, "arrival at a changed goal releases the old route input");
     actor.itemAnimation = actor.itemTime = 0;
     for (int slot = 0; slot < 50; slot++) actor.inventory[slot] = new Item();
     actor.inventory[3] = new Item(ItemID.Wood) { stack = 5 };
@@ -753,6 +784,17 @@ static void Run()
             throw new InvalidOperationException($"{command}: {Construction()}, actor={actor.position}, {Player.tileRangeX}/{Player.tileRangeY}");
     }
     bool Has(int x, int y, int type) => Terraria.Main.tile[x, y] is { HasTile: true } t && t.TileType == type;
+    Order($"build place 39 104 {ItemID.Wood}");
+    object? buildGoalId = Property(tasks, "CurrentGoalId");
+    Pipe("host-heartbeat");
+    Order("向右走三秒");
+    var buildPending = Poll();
+    Check(Equals(Property(tasks, "CurrentGoalId"), buildGoalId) &&
+        !Accepted(Pipe("/tpa approach", buildPending)) &&
+        Accepted(Pipe("/tpa right 1", buildPending)), "construction yields only to a valid model action");
+    Step(100);
+    Check(BuildStatus() == "cancelled" && actor.inventory[3].stack == 5 && !Has(39, 104, TileID.WoodBlock),
+        "cancelled construction cannot edit or debit after takeover");
     Work("在 39 104 放置木材");
     Check(Has(39, 104, TileID.WoodBlock) && actor.inventory[3].stack == 4 &&
         Construction().GetProperty("used").GetInt32() == 1 &&
@@ -995,6 +1037,12 @@ static void Run()
     ConstructionTile(29, 41, TileID.Grass);
     bench.HasTile = true;
     Order("自主制作一把木剑并装备");
+    object? autoGoalId = Property(tasks, "CurrentGoalId");
+    Pipe("host-heartbeat");
+    Order("向右走三秒");
+    var autoPending = Poll();
+    Check(Equals(Property(tasks, "CurrentGoalId"), autoGoalId) && Accepted(Pipe("goal-ack", autoPending, "accepted")),
+        "autonomous crafting retains the goal through model acknowledgment");
     Step();
     Step();
     var autoHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
@@ -1009,6 +1057,8 @@ static void Run()
     Check(Auto().GetProperty("status").GetString() == "succeeded" && Stock(ItemID.Wood) == 0 &&
         actor.HeldItem.type == ItemID.WoodenSword && Auto().GetProperty("completed").GetArrayLength() == 2,
         "actual native pickup settles the wood subtask before the parent crafts and equips");
+    Order("停止");
+    Check(!Accepted(Pipe("/tpa right 1", autoPending)), "player stop invalidates a model waiting across local completion");
 
     actor.inventory[1] = new Item(ItemID.Wood) { stack = 7 };
     int previousSwords = Swords();
@@ -1224,6 +1274,23 @@ static void Run()
     Step();
     Check(!actor.controlUseItem && actor.inventory[6].type == ItemID.LesserManaPotion && actor.statMana == 0,
         "stop cancels an unpressed consumable order");
+    int handBeforePotion = actor.selectedItem;
+    Order($"use {ItemID.LesserManaPotion}");
+    Step();
+    int potionSlot = actor.selectedItem;
+    int potionCount = actor.HeldItem.stack;
+    Pipe("host-heartbeat");
+    Order("向右走三秒");
+    var duringPotion = Poll();
+    Check(potionSlot != handBeforePotion && actor.controlUseItem && actor.HeldItem.type == ItemID.LesserManaPotion &&
+        !Accepted(Pipe("/tpa right 1", duringPotion)),
+        "model takeover waits while a consumable owns the selected slot");
+    Order("停止");
+    Step();
+    Check(actor.selectedItem == handBeforePotion && !actor.controlUseItem && !actor.controlRight &&
+        actor.inventory[potionSlot].type == ItemID.LesserManaPotion && actor.inventory[potionSlot].stack == potionCount &&
+        !Accepted(Pipe("/tpa right 1", duringPotion)),
+        "stop restores selection before invalidating authority and rejects late model input");
 
     for (int i = 0; i < 10; i++) actor.armor[i] = new Item();
     var helmet = new Item(ItemID.WoodHelmet);
@@ -1306,7 +1373,8 @@ static void Run()
     for (int i = 54; i <= 57; i++) actor.inventory[i] = new Item();
     Order("gear ammo 6 54");
     var combatType = asm.GetType("TerrariaPlayerAgent.Common.NativeCombat")!;
-    bool CanAttack(Item item) => (bool)combatType.GetMethod("CanAttack", all)!.Invoke(null, new object[] { actor, item })!;
+    var canAttack = combatType.GetMethod("CanAttack", all, [typeof(Player), typeof(Item)])!;
+    bool CanAttack(Item item) => (bool)canAttack.Invoke(null, [actor, item])!;
     Check(actor.ChooseAmmo(actor.inventory[5]).type == ItemID.FlamingArrow && CanAttack(actor.inventory[5]),
         "bow resource check follows native ammo slot precedence and admits flaming arrows");
     actor.inventory[54].favorited = true;
