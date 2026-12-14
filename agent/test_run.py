@@ -441,6 +441,77 @@ class StructuredSkillTests(unittest.TestCase):
         self.assertEqual(result["terminal"], "goal_succeeded")
 
 
+class PlanHostTests(unittest.TestCase):
+    def drive_craft(self, wood, lose_submission=False, lose_receipt=False):
+        model_state = server_state(goalId="goal", hostSession="host", controllerToken="owner", skillProtocol=1,
+                                   planAuthorization={"kind": "craft", "itemId": 24, "quantity": 1, "woodBudget": 7})
+        plan = {"id": "plan", "goalId": "goal", "status": "planning", "version": 0, "observationTick": 500}
+        proposals = []
+
+        def request(command, revision=None, context=None):
+            if command == "status":
+                return {"state": model_state}
+            self.assertEqual(context["controllerToken"], "owner")
+            if command == "skill-list":
+                return {"accepted": True, "version": 1, "authorization": {},
+                        "skills": [{"id": "query_inventory", "allowed": True},
+                                   {"id": "collect_wood", "allowed": False, "planAllowed": True},
+                                   {"id": "craft_item", "allowed": False, "planAllowed": True}]}
+            if command == "skill-call":
+                self.assertEqual(context["skill"], "query_inventory")
+                return {"accepted": True, "data": [{"type": 9, "usable": wood}]}
+            if command == "plan-submit":
+                self.assertEqual(context["expected_version"], 0)
+                self.assertEqual(context["observation_tick"], 500)
+                proposals.append(context["steps"])
+                if not lose_receipt:
+                    plan.update(version=1, status="succeeded", submissionId=context["submission_id"],
+                                description="成品已经确认。", receipts=[{"committed": True}])
+                if lose_submission:
+                    raise agent.OutcomeUnknown("lost plan acknowledgement")
+                return {"accepted": True, "plan": dict(plan)}
+            self.assertEqual(command, "plan-status")
+            return {"accepted": True, "plan": dict(plan)}
+
+        def model(messages, tools):
+            self.assertEqual([tool["function"]["name"] for tool in tools], ["game_skill", "submit_plan"])
+            inventory = next((json.loads(m["content"]) for m in messages if m["role"] == "tool"), None)
+            if inventory is None:
+                name, args = "game_skill", {"skill": "query_inventory", "arguments": {}}
+            else:
+                missing = 7 - inventory["data"][0]["usable"]
+                steps = ([{"skill": "collect_wood", "arguments": {"quantity": missing}}] if missing > 0 else [])
+                steps.append({"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}})
+                name, args = "submit_plan", {"steps": steps}
+            return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                {"id": name, "function": {"name": name, "arguments": json.dumps(args)}}
+            ]}}]}
+
+        report = {}
+        expected = {**agent.multiplayer_identity(model_state), "stopRevision": 3}
+        with (patch.object(agent, "game_request", side_effect=request),
+              patch.object(agent, "chat", side_effect=model), patch.object(agent.time, "sleep")):
+            agent.run(SimpleNamespace(check_api=False, goal="plan craft 24 1 7", max_turns=5), report, expected)
+        return report, proposals
+
+    def test_model_uses_actual_inventory_to_choose_different_plans(self):
+        full, full_proposals = self.drive_craft(7)
+        deficit, deficit_proposals = self.drive_craft(3)
+        self.assertEqual((full["outcome"], deficit["outcome"]), ("goal_succeeded", "goal_succeeded"))
+        self.assertEqual([step["skill"] for step in full_proposals[0]], ["craft_item"])
+        self.assertEqual(deficit_proposals[0][0]["arguments"], {"quantity": 4})
+
+    def test_lost_plan_response_reconciles_without_resubmission(self):
+        report, proposals = self.drive_craft(3, lose_submission=True)
+        self.assertEqual(report["outcome"], "goal_succeeded")
+        self.assertEqual(len(proposals), 1)
+
+    def test_no_matching_plan_receipt_leaves_the_write_unknown(self):
+        report, proposals = self.drive_craft(3, lose_submission=True, lose_receipt=True)
+        self.assertEqual(report["outcome"], "unknown")
+        self.assertEqual(len(proposals), 1)
+
+
 class AgentModeTests(unittest.TestCase):
     """Batch 1: the probe must only trust snapshots from the configured game role."""
 

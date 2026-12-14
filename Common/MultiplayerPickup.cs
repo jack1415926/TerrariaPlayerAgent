@@ -29,7 +29,10 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     internal int Received => received;
     internal string Progress => $"拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}";
     internal bool Tracks(Player player, Item item, int index) =>
-        ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType;
+        ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType &&
+        item.stack <= QuantityLimit && (PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, item.Center));
+    internal int QuantityLimit { get; init; } = int.MaxValue;
+    internal Vector2? PlanOrigin { get; init; }
 
     internal static int Count(Player player, int itemType) => player.inventory.Take(58)
         .Where(item => !item.IsAir && item.type == itemType).Sum(item => item.stack);
@@ -46,6 +49,10 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.type != targetType)
             return new("failed", "drop_changed", "指定掉落物已消失或被拾取，未确认 AI 入包。");
         if (!IsNearby(Actor, target)) return new("failed", "drop_out_of_range", "指定掉落物超出接近范围。");
+        if (PlanOrigin is { } origin && !MultiplayerTasks.InPlanRange(origin, target.Center))
+            return new("failed", "drop_out_of_range", "指定掉落物已移出计划范围。");
+        if (target.stack > QuantityLimit)
+            return new("failed", "stack_budget", "整堆数量变化，超出计划许可。");
         if (!Actor.ItemSpace(target).CanTakeItemToPersonalInventory) return new("failed", "inventory_full", "背包没有可用空间。");
         var dropFeet = new Vector2(target.Center.X, target.Bottom.Y - 8);
         if (waypoint == null || Vector2.DistanceSquared(lastDropFeet, dropFeet) > 8 * 8 ||

@@ -34,7 +34,7 @@ public sealed partial class MultiplayerTasks
     private bool modelActionInterrupted;
 
     private static bool IsShortModelGoal(Goal? goal) =>
-        goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null };
+        goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null, Plan: null };
 
     private bool ModelInputActive => modelInputIssued && (Demo.MovementInputActive || Demo.AttackInputActive ||
         goalAttackSequence != 0 && goalAttackSequence == Demo.AttackSequence &&
@@ -76,7 +76,7 @@ public sealed partial class MultiplayerTasks
             return;
         }
         if (!ModelInputActive) modelInputIssued = false;
-        bool modelWaiting = IsShortModelGoal(activeGoal) && !modelInputIssued;
+        bool modelWaiting = IsShortModelGoal(activeGoal) && !modelInputIssued || ActivePlan is { IsWaiting: true };
         bool interruptedWork = workPause.Active || woodCollection is { Paused: true };
         bool workRunning = activeGoal != null && !modelWaiting && !interruptedWork &&
             committedCraft == null && activeGoal.id != modelWoodResult?.id;

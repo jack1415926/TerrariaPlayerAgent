@@ -107,11 +107,12 @@ public sealed partial class MultiplayerTasks
             return new
             {
                 request.id, ok = true, accepted = true, version = SkillProtocolVersion,
-                authorization = new { goal.pickupItemType, goal.woodAmount, recipe = goal.RecipeRequest?.Command },
+                authorization = new { goal.pickupItemType, goal.woodAmount, goal.planAuthorization, recipe = goal.RecipeRequest?.Command },
                 skills = Skills.Select(skill => new
                 {
                     id = skill.Id, description = skill.Description, mode = skill.Mode,
                     allowed = skill.Permitted(goal), ready = SkillReady(skill, goal, actor),
+                    planAllowed = goal.Plan is { } plan && PlanAllows(plan, skill.Id),
                     parameters = skill.Parameters.Select(p => p.Describe()).ToArray()
                 }).ToArray()
             };

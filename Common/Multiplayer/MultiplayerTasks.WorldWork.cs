@@ -21,7 +21,8 @@ public sealed partial class MultiplayerTasks
 
         internal object Snapshot(SafetyPause pause, WorldWorkResult? result = null, object? evidence = null) => new
         {
-            id = goal.id, kind = order.Kind, source = goal.hostSession.Length == 0 ? "player" : "agent",
+            id = order.ChildId ?? goal.id, parentTaskId = order.ParentId, kind = order.Kind,
+            source = goal.hostSession.Length == 0 ? "player" : "agent",
             status = result?.Status ?? (pause.Active ? "paused" : started.HasValue ? "running" : "accepted"),
             reasonCode = result?.ReasonCode ?? pause.Reason, description = result?.Description ?? order.Activity,
             acceptedTick = accepted, startedTick = started, deadlineTick = order.Deadline,
@@ -44,8 +45,12 @@ public sealed partial class MultiplayerTasks
         if (pending == null) StopGoal();
         else ActivateModelGoal(goal, pending.target);
         activeGoal = goal;
-        worldWork = new(goal, order, () => AuthorizedWork(order, goal), publish);
+        AttachWorldWork(goal, order, publish);
     }
+
+    private void AttachWorldWork(Goal goal, WorldWorkOrder order, Action<Goal, WorldWorkResult, object> publish,
+        Func<bool>? ownsChild = null) =>
+        worldWork = new(goal, order, () => AuthorizedWork(order, goal) && (ownsChild?.Invoke() ?? true), publish);
 
     private void AdvanceWorldWork()
     {
@@ -80,7 +85,8 @@ public sealed partial class MultiplayerTasks
             Demo.Stop();
         object evidence = result.Evidence ?? work.Order.Evidence(result);
         lastWorldWork = work.Snapshot(workPause, result, evidence);
-        ClearGoal();
+        if (work.Order.ParentId == null) ClearGoal();
+        else workPause = default;
         Mod.Logger.Info($"[TPA-MP] WorldWork {JsonSerializer.Serialize(lastWorldWork)}");
         work.Publish(work.Goal, result, evidence);
     }

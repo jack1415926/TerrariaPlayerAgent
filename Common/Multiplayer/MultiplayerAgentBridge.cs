@@ -162,6 +162,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         if (command == "status")
             return Tasks.StatusSnapshot(request);
         if (!MultiplayerTasks.ActionsEnabled) throw new InvalidOperationException("Read-only mode; only status is allowed.");
+        if (command is "plan-status" or "plan-submit") return Tasks.DispatchPlan(request, command, root);
         if (command is "skill-list" or "skill-call" or "skill-status" or "skill-cancel")
             return Tasks.DispatchSkill(request, command, root);
         if (command == "host-heartbeat")

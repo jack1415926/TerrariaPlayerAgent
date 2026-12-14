@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -47,7 +48,8 @@ public sealed partial class MultiplayerTasks
                 return new
                 {
                     target_id = reference, item.type, name = item.Name, quantity = item.stack, dx = delta.X, dy = delta.Y,
-                    matchesAuthorization = goal.pickupItemType == item.type,
+                    matchesAuthorization = goal.pickupItemType == item.type ||
+                        goal.Plan is { Grant.kind: "wood" } plan && item.type == ItemID.Wood && InPlanRange(plan, item.Center),
                     spaceAvailable = actor.ItemSpace(item).CanTakeItemToPersonalInventory
                 };
             }).ToArray()

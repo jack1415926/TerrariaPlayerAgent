@@ -45,6 +45,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     internal Player Actor => actor;
     internal string? ParentTaskId { get; init; }
     internal ulong? ParentDeadline { get; init; }
+    internal Vector2? PlanOrigin { get; init; }
     private ulong Deadline => Math.Min(deadline, ParentDeadline ?? ulong.MaxValue);
     internal Point Origin { get; } = miningArea?.Center ?? actor.Bottom.ToTileCoordinates();
     internal bool Delegated { get; init; }
@@ -69,7 +70,10 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     internal static int Count(Player player, int type) => player.inventory.Take(50)
         .Where(item => !item.IsAir && item.type == type).Sum(item => item.stack);
 
-    private bool ValidTarget(int x, int y) => miningArea?.Allows(x, y) ?? NativeMining.IsForestTree(x, y);
+    private bool ValidTarget(int x, int y) =>
+        InScope(new Vector2(x * 16 + 8, y * 16 + 8)) && (miningArea?.Allows(x, y) ?? NativeMining.IsForestTree(x, y));
+
+    private bool InScope(Vector2 point) => PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, point);
 
     internal void Pause(DemoPlayerSystem demo, NativeMining mining)
     {
@@ -304,7 +308,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         return 0;
     }
 
-    internal bool Tracks(Item item, int stack) => OwnWood(item, stack) > 0;
+    internal bool Tracks(Item item, int stack) => InScope(item.Center) && OwnWood(item, stack) > 0;
 
     internal void TrackStack(Item destination, Item source, int quantity)
     {

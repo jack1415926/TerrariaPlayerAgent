@@ -1969,6 +1969,203 @@ static void Run()
         Enumerable.Range(90, 4).Count(x => Has(x, 109, TileID.WorkBenches)) == 2 &&
         !Has(89, 109, TileID.WorkBenches) && !Has(94, 109, TileID.WorkBenches),
         "the registered workbench placement consumes one item wholly within the selected tiles");
+
+    void PreparePlanFixture(int wood)
+    {
+        Order("停止");
+        PutFeet(new Vector2(88 * 16 + 8, 110 * 16));
+        actor.velocity = Vector2.Zero;
+        actor.statLife = actor.statLifeMax2;
+        actor.itemTime = actor.itemAnimation = 0;
+        actor.releaseJump = true;
+        for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+        actor.inventory[0] = new Item(ItemID.CopperAxe);
+        if (wood > 0) actor.inventory[1] = new Item(ItemID.Wood) { stack = wood };
+        Pipe("host-heartbeat");
+    }
+
+    JsonElement ReadPlan(JsonElement goal) =>
+        Pipe("plan-status", goal, extra: new() { ["version"] = 1 }).GetProperty("plan");
+    JsonElement Propose(JsonElement goal, JsonElement before, string invocation, params object[] steps) =>
+        Pipe("plan-submit", goal, extra: new()
+        {
+            ["version"] = 1, ["expected_version"] = before.GetProperty("version"),
+            ["observation_tick"] = before.GetProperty("observationTick"),
+            ["submission_id"] = invocation, ["steps"] = steps
+        });
+    object Collect(int quantity) => new { skill = "collect_wood", arguments = new { quantity } };
+    object Pick(string target) => new { skill = "pickup_item", arguments = new { target_id = target } };
+    object Craft(int type = ItemID.WoodenSword) => new { skill = "craft_item", arguments = new { item_id = type, quantity = 1 } };
+    string NewSubmission() => Guid.NewGuid().ToString("N");
+    void TickPlan(int count) { for (int i = 0; i < count; i++) Step(); }
+
+    PreparePlanFixture(7);
+    Order("plan craft 24 1 6");
+    var craftPlan = Poll();
+    var draft = ReadPlan(craftPlan);
+    Check(!Accepted(Propose(craftPlan, draft, NewSubmission(), Collect(7), Craft())) &&
+        !Accepted(Propose(craftPlan, draft, NewSubmission(), Craft(ItemID.WoodenBow))) &&
+        !Accepted(Skill("craft_item", craftPlan, new { item_id = 24, quantity = 1 })),
+        "the plan budget and item scope cannot be expanded by steps or a direct skill");
+    string firstSubmission = NewSubmission();
+    Check(Accepted(Propose(craftPlan, draft, firstSubmission, Collect(6), Craft())) &&
+        Accepted(Propose(craftPlan, draft, firstSubmission, Collect(6), Craft())) &&
+        !Accepted(Propose(craftPlan, draft, firstSubmission, Craft())),
+        "a duplicate plan is read-only and a reused id with a changed proposal is rejected");
+    TickPlan(4);
+    var craftedPlan = ReadPlan(craftPlan);
+    Check(craftedPlan.GetProperty("status").GetString() == "succeeded" &&
+        craftedPlan.GetProperty("receipts")[0].GetProperty("reasonCode").GetString() == "already_supplied" &&
+        craftedPlan.GetProperty("receipts")[1].GetProperty("committed").GetBoolean() &&
+        Swords() == 1 && WoodCount(actor) == 0,
+        "execution skips an unnecessary harvest and settles one actual native recipe");
+    Check(Accepted(Propose(craftPlan, draft, firstSubmission, Collect(6), Craft())) && Swords() == 1,
+        "lost plan write response reconciles after the parent finishes without duplicating the craft");
+
+    PreparePlanFixture(3);
+    for (int y = 105; y < 110; y++) ConstructionTile(86, y, TileID.Trees);
+    ConstructionTile(86, 110, TileID.Grass);
+    Order("plan craft 24 1 8");
+    var materialPlan = Poll();
+    var harvestDraft = ReadPlan(materialPlan);
+    Check(Accepted(Propose(materialPlan, harvestDraft, NewSubmission(), Collect(4), Craft())),
+        "the same planner accepts a native collection step before crafting for a real deficit");
+    TickPlan(3);
+    var planHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    var activeHarvest = ReadPlan(materialPlan);
+    var planWoodReceipt = JsonSerializer.SerializeToElement(Property(planHarvest, "Outcome"));
+    Check(activeHarvest.GetProperty("taskId").GetString() == planWoodReceipt.GetProperty("id").GetString() &&
+        !Equals(activeHarvest.GetProperty("taskId").GetString(), Property(tasks, "CurrentGoalId")) &&
+        (int)Property(mining, "Ticks")! > 0,
+        "native collection owns a distinct child task while its parent retains the active goal");
+    var planDrop = DropAt(dropIndex, actor.Center);
+    Call(tasks, "ObserveWoodDrop", planDrop, (Point)planHarvest.GetType().GetField("tree", all)!.GetValue(planHarvest)!);
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, planDrop);
+    Terraria.Main.item[dropIndex] = new Item();
+    TickPlan(4);
+    Check(ReadPlan(materialPlan).GetProperty("status").GetString() == "succeeded" &&
+        Swords() == 1 && WoodCount(actor) == 0 && ReadPlan(materialPlan).GetProperty("receipts").GetArrayLength() == 2,
+        "native harvest and craft advance locally in sequence without another model response");
+
+    PreparePlanFixture(3);
+    Order("plan wood 7 4");
+    var lootPlan = Poll();
+    const int firstPlanDrop = 181, secondPlanDrop = 182;
+    JsonElement PlanDrops() => Skill("query_nearby_items", lootPlan, new { }).GetProperty("data").GetProperty("items");
+    DropAt(firstPlanDrop, actor.Center).stack = 2;
+    DropAt(secondPlanDrop, actor.Center + new Vector2(22, 0)).stack = 2;
+    string[] refs = PlanDrops().EnumerateArray().Where(i => i.GetProperty("matchesAuthorization").GetBoolean()).Take(2)
+        .Select(i => i.GetProperty("target_id").GetString()!).ToArray();
+    var lootDraft = ReadPlan(lootPlan);
+    Check(!AcceptsLegacyDuringPlan(lootPlan) &&
+        Accepted(Propose(lootPlan, lootDraft, NewSubmission(), Pick(refs[0]), Pick(refs[1]))),
+        "wood stock plans can contain multiple authorized pickup steps and block model raw input");
+    bool AcceptsLegacyDuringPlan(JsonElement g) => Accepted(Pipe("/tpa right 1", g));
+    Terraria.Main.item[firstPlanDrop] = new Item();
+    Step();
+    var replanning = ReadPlan(lootPlan);
+    Check(replanning.GetProperty("status").GetString() == "replanning" &&
+        replanning.GetProperty("reasonCode").GetString() == "stale_target" &&
+        replanning.GetProperty("woodRemaining").GetInt32() == 4,
+        "a lost drop requires a bounded replan before any wood budget is spent");
+    DropAt(firstPlanDrop, actor.Center).stack = 2;
+    refs = PlanDrops().EnumerateArray().Where(i => i.GetProperty("matchesAuthorization").GetBoolean()).Take(2)
+        .Select(i => i.GetProperty("target_id").GetString()!).ToArray();
+    Check(Accepted(Propose(lootPlan, replanning, NewSubmission(), Pick(refs[0]), Pick(refs[1]))) &&
+        !Accepted(Propose(lootPlan, replanning, NewSubmission(), Pick(refs[1]))),
+        "updating a plan versions the suffix and rejects delayed writes from its older version");
+    Step();
+    Call(actor, "PickupItem", actor.whoAmI, firstPlanDrop, Terraria.Main.item[firstPlanDrop]);
+    Terraria.Main.item[firstPlanDrop] = new Item();
+    Step();
+    Call(actor, "PickupItem", actor.whoAmI, secondPlanDrop, Terraria.Main.item[secondPlanDrop]);
+    Terraria.Main.item[secondPlanDrop] = new Item();
+    TickPlan(2);
+    var lootResult = ReadPlan(lootPlan);
+    var lootReceipts = lootResult.GetProperty("receipts");
+    Check(lootResult.GetProperty("status").GetString() == "succeeded" && WoodCount(actor) == 7 &&
+        lootReceipts.GetArrayLength() == 3 && lootReceipts[1].GetProperty("taskId").GetString() !=
+        lootReceipts[2].GetProperty("taskId").GetString() && lootResult.GetProperty("woodRemaining").GetInt32() == 0,
+        "replanned pickup steps settle with separate IDs and preserve cumulative budget");
+
+    PreparePlanFixture(0);
+    Order("plan wood 8 8");
+    var cancelledPlan = Poll();
+    var cancellationDraft = ReadPlan(cancelledPlan);
+    Check(Accepted(Propose(cancelledPlan, cancellationDraft, NewSubmission(), Collect(4), Collect(4))),
+        "a valid plan can repeat a bounded collection skill");
+    Step();
+    Order("停止");
+    Step();
+    Check(ReadPlan(cancelledPlan).GetProperty("status").GetString() == "cancelled" &&
+        !Accepted(Propose(cancelledPlan, cancellationDraft, NewSubmission(), Collect(4))) &&
+        Property(tasks, "CurrentGoalId") == null && (int)Property(mining, "Ticks")! == 0,
+        "player stop cancels the running child and a late proposal cannot restore it");
+
+    PreparePlanFixture(3);
+    Order("plan craft 24 1 8");
+    var partialPlan = Poll();
+    Check(Accepted(Propose(partialPlan, ReadPlan(partialPlan), NewSubmission(), Collect(4), Craft())),
+        "a planned harvest can observe a partial supply before crafting");
+    TickPlan(3);
+    var partialHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    var part = DropAt(dropIndex, actor.Center);
+    part.stack = 2;
+    Call(tasks, "ObserveWoodDrop", part, (Point)partialHarvest.GetType().GetField("tree", all)!.GetValue(partialHarvest)!);
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, part);
+    Terraria.Main.item[dropIndex] = new Item();
+    Step(7300);
+    var partialReceipt = ReadPlan(partialPlan);
+    Check(partialReceipt.GetProperty("status").GetString() == "replanning" &&
+        partialReceipt.GetProperty("receipts")[0].GetProperty("status").GetString() == "partial" &&
+        partialReceipt.GetProperty("woodRemaining").GetInt32() == 4 && WoodCount(actor) == 5 && Swords() == 0,
+        "a partial acquisition survives replanning without resetting the budget or committing the recipe");
+    Order("停止");
+    Check(WoodCount(actor) == 5, "cancelling a partial plan leaves the acquired resources in the real inventory");
+
+    PreparePlanFixture(7);
+    Order("plan craft 24 1 0");
+    var missingStation = Poll();
+    var stationDraft = ReadPlan(missingStation);
+    for (int x = 90; x <= 93; x++) { Tile tile = Terraria.Main.tile[x, 109]; tile.HasTile = false; }
+    bool admittedWithoutStation = Accepted(Propose(missingStation, stationDraft, NewSubmission(), Craft()));
+    Step();
+    var stationReceipt = ReadPlan(missingStation);
+    Check(admittedWithoutStation && stationReceipt.GetProperty("status").GetString() == "replanning" &&
+        stationReceipt.GetProperty("reasonCode").GetString() == "missing_station" && WoodCount(actor) == 7 && Swords() == 0,
+        "a facility disappearing after observation cannot bypass the native station check");
+
+    PreparePlanFixture(0);
+    Order("plan wood 8 4");
+    var exhaustedPlan = Poll();
+    for (int i = 0; i < 3; i++)
+    {
+        Propose(exhaustedPlan, ReadPlan(exhaustedPlan), NewSubmission());
+        Step();
+    }
+    var limit = ReadPlan(exhaustedPlan);
+    Check(limit.GetProperty("status").GetString() == "failed" && limit.GetProperty("reasonCode").GetString() == "replan_limit" &&
+        Property(tasks, "CurrentGoalId") == null && !actor.controlUseItem,
+        "the third unsuccessful version ends the goal without extending its lifetime");
+
+    Order("plan wood 8 8");
+    var disconnectedPlan = Poll();
+    Propose(disconnectedPlan, ReadPlan(disconnectedPlan), NewSubmission(), Collect(8));
+    Step();
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    Pipe("host-heartbeat");
+    Step();
+    Check(!Accepted(Pipe("plan-status", disconnectedPlan, extra: new() { ["version"] = 1 })) &&
+        Property(tasks, "CurrentGoalId") == null && (int)Property(mining, "Ticks")! == 0,
+        "reconnecting cannot reuse an expired plan lease or its active input");
+
+    Order("plan wood 8 8");
+    var priorWorld = Poll();
+    var oldDraft = ReadPlan(priorWorld);
+    Call(world, "OnWorldLoad");
+    Step();
+    Check(!Accepted(Propose(priorWorld, oldDraft, NewSubmission(), Collect(8))) &&
+        Property(tasks, "LatestGoalId") == null, "world changes invalidate a pending plan and its observation");
 }
 
 static void Check(bool passed, string label)

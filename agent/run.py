@@ -230,7 +230,8 @@ def observation(result):
                 "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection",
                 "recipeAction", "woodAmount", "woodSkill", "woodSkillResult", "goalAcknowledged", "craftResult", "activity",
                 "modelInputActive", "modelActionInterrupted", "inputOwner")}
-    compact.update(skillProtocol=state.get("skillProtocol"), pickupItemType=state.get("pickupItemType"))
+    compact.update(skillProtocol=state.get("skillProtocol"), pickupItemType=state.get("pickupItemType"),
+                   planAuthorization=state.get("planAuthorization"))
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -267,6 +268,7 @@ class TaskControl:
         self.model_requests_remaining = None
         self.tools = [MULTIPLAYER_TOOL]
         self.skills = {}
+        self.plan_context = None
         actor = state.get("actor") or {}
         self.actor_slot = actor.get("slot")
         self.actor_death = (actor.get("deathCount"), actor.get("respawnCount"))
@@ -457,6 +459,9 @@ def chat_interruptibly(messages, control):
                        "modelRequestsRemaining": control.model_requests_remaining,
                        "attackAttemptsRemaining": (MAX_COMBAT_ATTACKS - control.attack_attempts
                                                    if control.target_slot is not None else 0)}
+            if control.state.get("planAuthorization"):
+                control.plan_context = read_plan(control)
+                current["plan"] = control.plan_context
             control.last_model_observation = current
             goal = {**messages[1], "content": messages[1]["content"] +
                     "\n最新状态：\n" + json.dumps(current, ensure_ascii=False)}
@@ -501,8 +506,62 @@ def prepare_skill_tools(control, messages):
         }, "required": ["skill", "arguments"], "additionalProperties": False}
     }}
     control.tools = [structured] if control.state.get("pickupItemType") is not None else [structured, MULTIPLAYER_TOOL]
+    plan_actions = [skill for skill in advertised if skill.get("planAllowed")]
+    if control.state.get("planAuthorization"):
+        steps = {"type": "array", "maxItems": 6, "items": {"type": "object", "properties": {
+            "skill": {"type": "string", "enum": [s["id"] for s in plan_actions]}, "arguments": {"type": "object"}},
+            "required": ["skill", "arguments"], "additionalProperties": False}}
+        control.tools = [structured, {"type": "function", "function": {
+            "name": "submit_plan", "description": "提交下一段计划，游戏服务端执行并逐步取证。",
+            "parameters": {"type": "object", "properties": {"steps": steps},
+                           "required": ["steps"], "additionalProperties": False}}}]
     messages[0]["content"] += "\n当前服务端已授权技能及参数：" + json.dumps(
-        {"authorization": reply["authorization"], "skills": list(control.skills.values())}, ensure_ascii=False)
+        {"authorization": reply["authorization"], "skills": list(control.skills.values()),
+         "planSkills": plan_actions}, ensure_ascii=False)
+
+
+def read_plan(control):
+    reply = control.request("plan-status", control.revision, {"version": SKILL_PROTOCOL_VERSION})
+    plan = reply.get("plan")
+    if not reply.get("accepted") or not isinstance(plan, dict) or plan.get("goalId") != control.identity["goalId"]:
+        raise OutcomeUnknown("无法核对该目标的计划执行记录。")
+    return plan
+
+
+def execute_plan(arguments, control):
+    context = control.plan_context
+    if (not isinstance(arguments, dict) or set(arguments) != {"steps"} or
+            not isinstance(arguments["steps"], list) or not isinstance(context, dict)):
+        raise ValueError("需要基于最新观察提交步骤数组。")
+    submission = uuid.uuid4().hex
+    try:
+        reply = control.request("plan-submit", control.revision, {
+            "version": SKILL_PROTOCOL_VERSION, "submission_id": submission,
+            "expected_version": context["version"], "observation_tick": context["observationTick"],
+            "steps": arguments["steps"]})
+    except OutcomeUnknown:
+        # The proposal may already be executing. Read its receipt once, never submit it again.
+        plan = read_plan(control)
+        if plan.get("submissionId") != submission:
+            raise OutcomeUnknown("计划提交结果未知，未重复发送。")
+    else:
+        if not reply.get("accepted"):
+            return {"accepted": False, "reasonCode": reply.get("reasonCode"), "description": reply.get("reply")}
+        plan = reply.get("plan")
+    limit = time.monotonic() + 220
+    while isinstance(plan, dict) and plan.get("id") == context.get("id") and plan.get("goalId") == context.get("goalId"):
+        status = plan.get("status")
+        if status == "replanning":
+            return {"accepted": True, "data": plan, "description": plan.get("description")}
+        terminal = {"succeeded": "goal_succeeded", "cancelled": "interrupted", "partial": "partial",
+                    "failed": "failed", "unknown": "unknown"}.get(status)
+        if terminal:
+            return {"accepted": True, "terminal": terminal, "data": plan, "description": plan.get("description")}
+        if status not in ("executing", "paused") or time.monotonic() >= limit:
+            break
+        time.sleep(0.4)
+        plan = read_plan(control)
+    raise OutcomeUnknown("未能确认计划终态。")
 
 
 def valid_recipe_result(skill, action, item_type, quantity):
@@ -767,6 +826,8 @@ def run(args, report, expected=None):
     requested_recipe = recipe_command(initial["recipeAction"])
     combat_trial = control.target_slot is not None
     max_turns = min(args.max_turns, MAX_SLIME_TURNS if control.slime_trial else MAX_COMBAT_TURNS) if combat_trial else args.max_turns
+    if initial["planAuthorization"] is not None:
+        max_turns = min(max_turns, 12)
     if combat_trial:
         report["summary"] = "未确认命中指定目标。"
     messages = [
@@ -788,13 +849,16 @@ def run(args, report, expected=None):
             entry["observation"] = control.last_model_observation
             report["turns"].append(entry)
             messages.append(message)
-            if message.get("content") and initial["pickupItemType"] is None:
+            if message.get("content") and initial["pickupItemType"] is None and initial["planAuthorization"] is None:
                 print(message["content"], flush=True)
             calls = message.get("tool_calls", [])
             if choice.get("finish_reason") == "length":
                 report.update(outcome="model_truncated", summary="模型回复达到长度上限，未确认任务完成。")
                 break
             if not calls:
+                if initial["planAuthorization"] is not None:
+                    report.update(outcome="task_unconfirmed", summary="未提交可确认的后续计划。")
+                    break
                 if initial["pickupItemType"] is not None:
                     observed = next((tool["result"].get("data")
                                      for past in reversed(report["turns"]) for tool in reversed(past["tools"])
@@ -831,7 +895,10 @@ def run(args, report, expected=None):
                     if tool_name == "game_skill" and control.skills:
                         result = execute_game_skill(arguments, control, requested_recipe)
                         commands = None
-                    elif tool_name == "game_actions" and initial["pickupItemType"] is None:
+                    elif tool_name == "submit_plan" and initial["planAuthorization"] is not None:
+                        result = execute_plan(arguments, control)
+                        commands = None
+                    elif tool_name == "game_actions" and initial["pickupItemType"] is None and initial["planAuthorization"] is None:
                         commands, wait = validate_actions(arguments)
                     else:
                         raise ValueError("Unknown tool.")
@@ -855,7 +922,8 @@ def run(args, report, expected=None):
                                                 for action in result.get("actions", [])]}
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(model_result, ensure_ascii=False)})
                 if result.get("terminal"):
-                    report.update(outcome=result["terminal"], skill=result["data"],
+                    key = "plan" if tool_name == "submit_plan" else "skill"
+                    report.update(outcome=result["terminal"], **{key: result["data"]},
                                   summary=result.get("description") or "服务器已返回本次技能终态。")
                     return
                 if result.get("outcome") in ("interrupted", "unknown"):
@@ -899,7 +967,7 @@ def run(args, report, expected=None):
                     report.update(outcome="budget_exhausted", summary="已用完三次攻击尝试，未确认命中指定目标。")
                     return
     except INTERRUPTIONS as exc:
-        if initial["pickupItemType"] is not None and isinstance(exc, (OutcomeUnknown, Unreachable)):
+        if (initial["pickupItemType"] is not None or initial["planAuthorization"] is not None) and +                isinstance(exc, (OutcomeUnknown, Unreachable)):
             report.update(outcome="unknown", error=str(exc), summary=str(exc))
             return
         record = control.recover(exc)
@@ -913,7 +981,7 @@ def run(args, report, expected=None):
         try:
             # Never let an old task's cleanup stop a newer task after a user cancellation.
             report["final_state"] = (control.state if report["outcome"] == "goal_succeeded" or
-                                     initial["pickupItemType"] is not None else
+                                     initial["pickupItemType"] is not None or initial["planAuthorization"] is not None else
                                      observation(control.request("/tpa stop", control.revision)))
         except TaskInterrupted as exc:
             report["final_state"] = exc.state or control.state
@@ -1022,7 +1090,7 @@ def goal_result(goal, status, summary="", turns=0):
 
 RESULT_STATUS = {"model_finished": "finished", "goal_succeeded": "succeeded", "task_unconfirmed": "unconfirmed",
                  "model_truncated": "unconfirmed", "budget_exhausted": "budget_exhausted",
-                 "interrupted": "interrupted", "unknown": "unknown"}
+                 "interrupted": "interrupted", "unknown": "unknown", "partial": "partial"}
 
 
 def host_tick(args, report, seen):

@@ -66,12 +66,14 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void UpdateOwnershipAndCompanion()
     {
+        CheckPlanLifetime();
         if (shared.Count > 0 && (!Probe.ControllerValid || Demo.Actor is not { dead: false } ||
             Main.player[Probe.ControllerSlot].dead)) ClearGrants();
         if (pendingModel is { } pending && !MatchesPending(pending))
         {
             bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
-            ClearPending();
+            if (pending.goal.Plan == null) ClearPending();
+            else EndPendingPlan(pending, "cancelled", "authorization_lost", "规划委托的授权已失效。");
             if (stillOwnsRequest) Probe.NotifyController("[TPA] 模型宿主离线、租约失效或等待超时，未执行新目标。");
         }
         if (activeGoal is { } goal)
@@ -147,7 +149,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
         {
-            if (collection.Complete && (craftAndEquip == null && autonomous == null || !collection.Paused))
+            if (collection.Complete && (craftAndEquip == null && autonomous == null && ActivePlan == null || !collection.Paused))
                 EndWoodCollection("succeeded", collection.CompletionReason);
             else if (collection.Advance(Demo, ModContent.GetInstance<NativeMining>()) is { } failure)
                 EndWoodCollection("failed", failure);
@@ -166,6 +168,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             Probe.NotifyController($"[TPA {fight.id[..6]}] {combatResult}");
             Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={combatResult}");
         }
+        AdvancePlan();
     }
 
     internal static string WorldId => ModContent.GetInstance<WorldSession>().Id;
@@ -311,6 +314,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = MultiplayerPickup.DescribeNearby(actor);
             return true;
         }
+        if (normalized.StartsWith("plan ", StringComparison.Ordinal))
+            return QueuePlan(text, normalized, actor, out message);
         if (normalized.StartsWith("让模型拾取", StringComparison.Ordinal))
             return TryQueuePickupDelegation(text, normalized, actor, out message);
         if (CraftAndEquip.TryParse(text, out bool onlyWood))
@@ -627,6 +632,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             StopModelInput();
             ClearGoal();
         }
+        if (pendingModel is { goal.Plan: not null } replaced)
+            EndPendingPlan(replaced, "cancelled", "replaced", "玩家替换了待规划目标。");
         pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         unreadGoal = goal;
         if (target != null)
@@ -650,18 +657,21 @@ public sealed partial class MultiplayerTasks : ModSystem
     }
 
     private WoodCollection BeginCollection(Goal goal, Player actor, int requested, SurfaceMining? mining = null,
-        bool delegated = false, ulong? parentDeadline = null, Action<WoodCollection.Result>? deliver = null)
+        bool delegated = false, ulong? parentDeadline = null, Action<WoodCollection.Result>? deliver = null,
+        string? taskId = null, Vector2? harvestOrigin = null)
     {
         lastHarvest = null;
         harvestBinding = new(goal, deliver);
-        return woodCollection = new WoodCollection(deliver == null ? goal.id : Guid.NewGuid().ToString("N"), actor, requested, mining)
+        return woodCollection = new WoodCollection(taskId ?? (deliver == null ? goal.id : Guid.NewGuid().ToString("N")), actor, requested, mining)
         {
-            Delegated = delegated, ParentTaskId = deliver == null ? null : goal.id, ParentDeadline = parentDeadline
+            Delegated = delegated, ParentTaskId = deliver == null ? null : goal.id, ParentDeadline = parentDeadline,
+            PlanOrigin = harvestOrigin
         };
     }
 
     private bool OwnsHarvest => harvestBinding is { Goal: var goal } && ReferenceEquals(activeGoal, goal) &&
-        Matches(goal) && HostValid(goal) && CanOrderChest(Probe.ControllerSlot, Demo.Actor!);
+        Matches(goal) && HostValid(goal) && CanOrderChest(Probe.ControllerSlot, Demo.Actor!) &&
+        (goal.Plan == null || OwnsPlan(goal, goal.Plan));
 
     internal string StopMessage => HoldFire ? $"[TPA] 已取消当前任务，仍然{FireRestriction}。" :
         "[TPA] 已取消当前任务，原地待命，保留主动自卫。";
@@ -831,12 +841,14 @@ public sealed partial class MultiplayerTasks : ModSystem
         survivalUse = null;
         equipmentCheck = null;
         companion.Clear();
-        ClearPending();
+        if (pendingModel is { goal.Plan: not null } pending) EndPendingPlan(pending, "cancelled", reasonCode, reason);
+        else ClearPending();
         CancelActiveGoal(reason, reasonCode);
     }
 
     private void CancelActiveGoal(string reason, string reasonCode)
     {
+        if (ActivePlan != null) EndActivePlan("cancelled", reasonCode, reason);
         if (autonomous != null) EndAutonomous("cancelled", reason);
         if (worldWork is { } work) FinishWorldWork(work, new("cancelled", reasonCode, reason));
         if (craftAndEquip != null) EndCraftAndEquip("cancelled", reason);
@@ -874,6 +886,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         modelWoodResult = null;
         lastPickup = null;
         modelPickup = null;
+        planReceipt = null;
         woodReceipt = null;
         craftReceipt = null;
         lastConstruction = null;
@@ -892,7 +905,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         Goal? goal = pending?.goal ?? (activeGoal?.id == id ? activeGoal : null);
         if (goal == null)
         {
-            if (!ack && (modelPickup is { } invocation && invocation.Goal.id == id && PickupReceiptValid(invocation) ||
+            if (!ack && (planReceipt is { } plan && plan.Goal.id == id && ReceiptScopeValid(plan.Goal, plan.Until) ||
+                modelPickup is { } invocation && invocation.Goal.id == id && PickupReceiptValid(invocation) ||
                 woodReceipt is { } wood && wood.Goal.id == id && ReceiptScopeValid(wood.Goal, wood.Until) ||
                 craftReceipt is { } craft && craft.Goal.id == id && ReceiptScopeValid(craft.Goal, craft.Until)))
                 return true;
@@ -946,6 +960,15 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (goal.pickupItemType.HasValue && !ack && (pending == null || status == "succeeded"))
             return false;
+        if (goal.Plan is { } activePlanning && !ack)
+        {
+            if (status == "succeeded") return false;
+            if (pending != null) EndPendingPlan(pending, "failed", "planning_ended", "宿主未提交可执行计划。");
+            else if (activePlanning.Status == "replanning")
+                EndActivePlan("failed", "planning_ended", "宿主未提交可继续的计划。");
+            else return false;
+            return true;
+        }
 
         if (id == unreadGoal?.id) unreadGoal = null;
         ModContent.GetInstance<MultiplayerGoalAcceptance>().Observe(id, ack, status);
@@ -1024,7 +1047,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             // A failed model call still runs cleanup. Until the first action, that cleanup owns no inputs.
             if (command == "/tpa stop")
                 return new { id, ok = true, accepted = true, reply = "Model goal has not taken control.", state = Snapshot(next) };
-            if (next.goal.recipeAction != null || next.goal.woodAmount.HasValue || next.goal.pickupItemType.HasValue)
+            if (next.goal.recipeAction != null || next.goal.woodAmount.HasValue || next.goal.pickupItemType.HasValue || next.goal.Plan != null)
                 return new { id, ok = true, accepted = false, reply = "该目标仅授权其指定的技能。", state = Snapshot(next) };
             if (next.target == null && !TryMovement(command, out _, out _))
                 return new { id, ok = true, accepted = false, reply = "未授权该动作，原任务继续。", state = Snapshot(next) };
@@ -1033,7 +1056,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (!OwnsRequest(request))
             return new { id, ok = true, accepted = false, interrupted = true,
                 reply = "Goal ownership expired; no action executed.", state = Snapshot() };
-        if ((activeGoal?.recipeAction != null || activeGoal?.woodAmount != null || activeGoal?.pickupItemType != null) &&
+        if ((activeGoal?.recipeAction != null || activeGoal?.woodAmount != null || activeGoal?.pickupItemType != null ||
+            activeGoal?.Plan != null) &&
             command != "/tpa stop")
             return new { id, ok = true, accepted = false, reply = "该目标仅授权其指定的技能。", state = Snapshot() };
 
@@ -1300,6 +1324,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         woodAmount = goal?.woodAmount,
         pickupItemType = goal?.pickupItemType,
         skillProtocol = SkillProtocolVersion,
+        planAuthorization = goal?.planAuthorization,
         woodSkill = WoodResult(goal, pending),
         woodSkillResult = modelWoodResult,
         goalAcknowledged = goal?.Acknowledged,
@@ -1339,6 +1364,8 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         internal long Lease { get; init; }
         public int? pickupItemType { get; init; }
+        internal PlanRun? Plan { get; init; }
+        public PlanGrant? planAuthorization => Plan?.Grant;
         internal System.Collections.Generic.Dictionary<string, ObservedDrop>? DropReferences { get; set; }
         internal bool Acknowledged { get; set; }
         internal string? QueryReply { get; set; }
