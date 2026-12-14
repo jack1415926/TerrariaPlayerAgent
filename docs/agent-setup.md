@@ -79,7 +79,7 @@ notepad .env
 .\scripts\run-agent.ps1 -HostMode -Background -MaxTurns 6
 ```
 
-`-Background` 在 `.local/test-results` 保存 stdout 和 stderr。`-Probe` 在管道连通时输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。当前独立 Windows 管道复验报 `WinError 2`。遇到同类错误先保留宿主和服务器日志，本地任务可继续走游戏内入口。 [最新验证记录](validation.md#角色成长与生存整备离线回归)
+`-Background` 在 `.local/test-results` 保存 stdout 和 stderr。`-Probe` 在管道连通时输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。Windows 管道夹具在默认沙箱内报 `WinError 2`，同一测试在沙箱外通过。排查时保留宿主和服务器日志，本地任务可继续走游戏内入口。 [当前验证记录](validation.md#2026-12-14-基础架构治理回归)
 
 联机局内点左上方的 **AI 面板** 或按 **O**，可生成 AI、停止、跟随、等候、叫回、查看状态和设置队伍。生成者默认可调整 AI 血量，点击 **测试死亡** 施加一次原生致死伤害，再点 **立即重生** 跳过倒计时。受击、死亡和重生仍由游戏处理，软核 AI 重生后保留背包。需要关闭这些按钮时，启动脚本传入 `-MultiplayerTestControls:$false`。
 

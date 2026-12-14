@@ -1,6 +1,6 @@
 # 当前技术设计与实现
 
-更新于 2026-12-13。本文描述当前候选构建的职责，验收见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-14。本文描述当前工作区的职责，验收见 [集中清单](acceptance-checklist.md)。
 
 C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集、配方查询和制作。Python 宿主处理模型对话、模型短任务及明确委托给模型的制作和木材采集。服务器校验模型动作的任务身份，客户端显示镜像和反馈。
 
@@ -19,6 +19,20 @@ flowchart LR
 ```
 
 `MultiplayerTasks` 分派本地与模型目标，持有任务状态，核对身份和停止版本。真人目标和原生事件直接进入任务运行。`MultiplayerAgentBridge` 负责 Windows 命名管道、协议和模型对话。每 3 tick 在同一个服务器更新钩子内依次派发可用的管道请求，核对任务归属并处理紧急恢复、避险及自卫，检查模型对话，最后推进任务。启用本地行动后，即使宿主离线，也可通过游戏内入口接单并推进。宿主租约只约束模型目标和模型对话。`MultiplayerGoalAcceptance` 用于替换和停止验收。 [多人协议](multiplayer-probe.md)
+
+### 任务交接与控制顺序
+
+| 事件 | 服务端行为 |
+| --- | --- |
+| 本地任务接单 | `QueueGoal` 确认真人身份和任务前置条件。产生写操作的替换撤销旧任务、清除输入并递增停止版本。查询继续使用只读路径。 |
+| 模型任务提交和接单 | `SubmitModelGoal` 始终登记待接管单，普通状态显示当前正在执行的任务，目标专属状态向宿主展示待接管身份。现有本地工作继续，待命时仍可自卫。普通模型短令替换正在执行的模型短令时，立即撤销旧短令。使用消耗品期间留出原生动作时间。 |
+| 模型开始执行 | 服务器再次核对控制者、世界、角色代次、停止版本、宿主租约、目标身份和技能参数。短移动在首个合法动作接管，木材在验证数量、工具后接管，配方只读查询不接管，制作在提交前复核并接管。 |
+| 停止、失败、超时 | 玩家停止先让消耗品在有效授权下还原选槽，随后清空执行和待接管状态并递增停止版本。待接管单超时或收到失败回执只结束该委托。已执行的模型目标租约失效时终止对应任务，独立治疗和仍有效的新委托可以继续。 |
+| 危险及恢复 | 治疗在 `PreUpdatePlayers` 优先注入输入。专用任务按各自约束暂停或结束，采集和部分工作任务保留进度，等待安全窗口和原生冷却再推进。自卫由 `MultiplayerCompanion` 发起，已取消任务不会因危险解除而复活。玩家也可以显式下新的续采命令。 |
+
+指令来自 `/tpamp`、控制面板或施工魔杖时，先走联机包及 `MultiplayerProbe` 的真人身份检查。模型消息经 `WindowsAgentPipe` 异步入队，实际派发、检查和写入都发生在游戏线程。每个角色更新开始时 `DemoPlayerSystem.PreUpdatePlayers` 清除上帧按键，再按治疗、导航、跳跃、挖掘、攻击的运行状态填入本帧控制。原生 Player 更新消费这些输入。原生钩子记录命中、掉落、入包和用药，后续工作 Tick 依据这些事实推进。服务器另发角色显示快照，客户端镜像没有执行权限。
+
+输入的持续状态由 `DemoPlayerSystem` 持有。同行、自卫、路线和任务执行器可以请求输入，`MultiplayerTasks` 决定当前工作、任务取消和安全让位。装备与背包以权威 Player 为准，世界物品、箱和图格以服务端 Terraria 状态为准。库存、施工和共享访问经各技能的复核及事务入口写入。任务进度、设施记忆、命中记录及客户端显示都是有特定生命周期的观察数据。设施记忆使用前重查世界及站点，箱授权另绑定控制者、角色和箱实例。
 
 ## 多人角色与显示
 
@@ -160,6 +174,14 @@ API请求在网络线程运行，游戏请求由宿主串行处理。等待API�
 单人历史实测失焦时入口／世界可能停止响应；不能直接套到多人服务器。宿主区分暂停、tick冻结、请求未执行、结果未知与取消，恢复先对账、不盲目重放；未获stop确认保留stop_error。完整失焦恢复仍待实机，短目标成功不代表长期后台游玩已支持。
 
 ## 观察与边界
+
+### 核心源码阅读顺序
+
+1. 先读 [MultiplayerProbe](../Common/MultiplayerProbe.cs) 的命令分派、控制者校验和镜像，再读 [DemoPlayerSystem](../Common/DemoPlayerSystem.cs) 的生成、`PreUpdatePlayers` 和 `Stop`。这里能定位命令是否到达服务端、角色是否有权执行，以及是否发出了原生输入。
+2. 读 [MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs) 的更新顺序，然后跟读 [MultiplayerTasks](../Common/Multiplayer/MultiplayerTasks.cs) 的 `QueueGoal`、`SubmitModelGoal`、`ExecuteAction`、`UpdateOwnershipAndCompanion` 与 `Advance`。新入口应复用这里的身份检查和取消语义。定位任务问题时先对照当前与待接管身份，再查具体任务的状态。
+3. 读 [MultiplayerCompanion](../Common/MultiplayerCompanion.cs)、[GroundNavigation](../Common/GroundNavigation.cs)、[LocalTerrain](../Common/LocalTerrain.cs) 和 [TerrainRoute](../Common/TerrainRoute.cs)。站位与绕行放在路线层，具体按键由输入层控制。战斗、拾取、采集和施工应先复用现有站位及结果反馈。
+4. 按技能读 [NativeCombat](../Common/NativeCombat.cs)、[NativeMining](../Common/NativeMining.cs)、[NativeSurvival](../Common/NativeSurvival.cs)、[RegisteredRecipes](../Common/Crafting/RegisteredRecipes.cs)、[WorldChest](../Common/WorldChest.cs) 或 [WorldConstruction](../Common/Construction/WorldConstruction.cs)。执行层负责原生动作、权限和结果确认。组合任务放在其上，使用前置条件及执行后的实际库存、图格或命中推进。
+5. 最后读 [Python 宿主](../agent/run.py) 的 `host_tick`、`chat_interruptibly`、`execute_actions`，以及 [MultiplayerProfile](../Common/MultiplayerProfile.cs)。前者解释模型等待、身份校验和回执重查，后者解释哪些角色事实可以跨世界离开恢复。原生复用证据和问题分级见 [本轮架构审查](review-fixes.md#基础架构审查)。
 
 服务器快照保留位置、生命、输入、库存、导航、地形、附近敌怪和有界事件。模型任务接收与当前动作相关的观察字段；本地战斗直接读取服务器 NPC 与库存。控制者和宿主令牌留在本地协议。
 
