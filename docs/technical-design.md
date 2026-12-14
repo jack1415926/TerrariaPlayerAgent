@@ -34,9 +34,9 @@ flowchart LR
 
 输入的持续状态由 `DemoPlayerSystem` 持有。同行、自卫、路线和任务执行器可以请求输入，`MultiplayerTasks` 决定当前工作、任务取消和安全让位。装备与背包以权威 Player 为准，世界物品、箱和图格以服务端 Terraria 状态为准。库存、施工和共享访问经各技能的复核及事务入口写入。任务进度、设施记忆、命中记录及客户端显示都是有特定生命周期的观察数据。设施记忆使用前重查世界及站点，箱授权另绑定控制者、角色和箱实例。
 
-### 箱务与施工的公共生命周期
+### 箱务、施工与指定拾取的公共生命周期
 
-`MultiplayerTasks.WorldWork` 以一个前台槽位承载两种任务。接单绑定现有 Goal 和具体订单，校验当前引用、世界、控制者、角色代次及停止版本。箱务和施工各有固定总期限。角色失效、超时或替换时释放该槽位。完成时先摘下旧实例，再记录终态和发布回执。过期实例无法再次推进或发布结果。
+`MultiplayerTasks.WorldWork` 用一个前台槽位承载箱务、施工和指定拾取。接单绑定现有 Goal 和具体订单，校验当前引用、世界、控制者、角色代次及停止版本。三种任务分别有固定总期限。角色失效、超时或替换时释放该槽位。完成时先摘下旧实例，再记录终态和发布回执。过期实例无法再次推进或发布结果。
 
 | 状态 | 进入和退出条件 |
 | --- | --- |
@@ -46,6 +46,8 @@ flowchart LR
 | `succeeded`、`failed`、`cancelled`、`partial`、`unknown` | 由实际效果、任务失效或异常确定。取消保留已发生的合法变化。未知结果须先核对库存和目标，不自动重放写入。 |
 
 结构化结果包含目标 ID、任务类型、状态、原因码、描述、期限、执行时间和提交证据。`committed` 为 `null` 时效果未确认。箱务证据包含动作、目标和请求号及确认转移数量，沿用数值请求号和自然语言收据。施工证据保留图格变化、耗料、箱索引与掉落，仍由原生操作后核对。自主制作继续通过原有父子契约调用箱务和施工执行器，父任务有固定总期限，局部子步骤按已有规则补足避险时间。
+
+指定拾取绑定地面对象、槽位和物品类型，480 tick 内最多接受三处实质不同的接近目标。遇到迫近敌人仍直接结束，显式重新下令才能再试。危险处理前已经确认的入包优先结算为成功或部分完成，即使取消发生在下一次推进前。原生拾取钩子核对当前权威订单、实际离开地面的数量和背包增量。真人先拾、槽位更换、任务已撤销后的自然入包，都不能替旧任务记数。
 
 #### 施工遭遇两波危险
 
@@ -111,6 +113,22 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 ## 原生水平接近与活动边界
 
 `GroundNavigation` 控制水平世界像素 X，误差 8 像素内、落地且低速才确认到达，按当前速度和原生减速提前释放方向。单人 `goto/home` 默认最多 10 秒。多人局部路线把水平导航与原生跳跃和平台下穿组合起来，复查实际落点。导航序号区分到达、受阻、超时和取消。
+
+### 原生运动采样与局部路线
+
+- 上层任务选择目标与允许的到达误差。 `TerrainRoute` 复用 `LocalTerrain` 的碰撞与站立探查，搜索范围限制在起点附近，最多接受 160 个站位。普通斜坡和半砖仍由 Terraria 碰撞与原生 `StepUp` 执行。搜索只在候选路径里允许上升半格的行走边，净空、支撑和实地落点仍需检查。通用跳跃边和专用平台边维持各自的原有界限。
+- `DemoPlayerSystem.PreUpdatePlayers` 消费路径执行意图，写入原生按键。站位精度可小于普通水平导航容差，避免横向控制先报告到达、上层任务却仍无法确认的循环。角色仍在空中时，即使位置进了目标容差，局部路线也会等待着地。等待落地、起跳释放和跳跃后落点均有期限或失败条件。
+- 现有鞋、饰品和 Buff 的运动属性由原生 Player 更新。读快照直接取得实例的 `maxRunSpeed`、`accRunSpeed`、`runAcceleration` 和 `runSlowdown`。安装版本的 `Player.Update` 在装备及效果更新后设置跳跃参数，之后调用 `JumpMovement`。钩子在进入原生跳跃逻辑前，只为权威 AI 捕获本次 `jumpHeight`（持续计数）、`jumpSpeed`（速度）及环境标记。角色代次、液体、坐骑、重力或采样时效不符时，按现有保守跳跃输入上限执行。装备命令已有停止并重建跟随的路径，后续制动读取原生实例属性。
+- 用较新的输入替换旧输入时，`DemoPlayerSystem` 推进输入序列。路线发现旧序列失效会丢弃原步骤，不会发出停止去覆盖正在执行的较新输入。旧任务的身份仍由任务层撤销。恢复跳跃只从干燥、正常重力的地面触发，空中、逆向滑行和原生跳跃动作期间不累计地面卡住时间。步进记录目标、失败原因、实际位置和搜索次数。开启 `TPA_MP_TIMING` 时，状态查询还返回本角色的最慢局部搜索耗时。
+- 状态查询在 AI 周围读 17×11 图格，区分水、蜂蜜、熔岩和微光。此局部几何用于诊断地面、平台与障碍，设施记忆继续由原有发现和复核路径维护。湿身、坐骑或倒置重力下的普通地面导航给出有界的不可用结果。高级移动类型需要在路线层新增候选边、验证与预算，通过输入层触发原生能力。
+
+#### 跟随跨普通平台
+
+真人站在相邻上层或下层平台时，`MultiplayerCompanion.Update` 以真人脚底作为目标，进入共用 `TerrainRoute.Advance`。路线检查实际平台、通道和落点，选择原生起跳或按下平台输入。等待着地后重新检查实际层高与位置，确认到达才进入跟随的站距判断。降落或起跳失败会结束本次路线；如果真人换令或治疗占用输入，旧路线序列失效，回到仍有效的跟随命令重新选站位。
+
+#### 指定拾取遇阻或被打断
+
+`MultiplayerPickup` 从地面物品下缘附近选择可站位置，物品移位或支撑改变时有限地复查。找不到路径、库存已满或物品已被拾取时，记录对应失败原因。抵达只是等待取物，`NativePlayerInteractions` 的原生入包回调和库存差才构成结果。近敌或换令会关闭原订单。若此前已有一次原生转入，则保留确认数量。旧物品槽及旧订单的回调不能归给新任务。
 
 单人 `range 1–100` 以当前 AI 的 X 建立 home 和水平边界，`range off` 解除。设置会取消旧任务并递增停止版本；普通停止保留设定范围，移除和退出会清除。
 
@@ -210,6 +228,7 @@ API请求在网络线程运行，游戏请求由宿主串行处理。等待API�
 2. 读 [MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs) 的更新顺序，然后跟读 [MultiplayerTasks](../Common/Multiplayer/MultiplayerTasks.cs) 的 `QueueGoal`、`SubmitModelGoal`、`ExecuteAction`、`UpdateOwnershipAndCompanion` 与 `Advance`。新入口应复用这里的身份检查和取消语义。定位任务问题时先对照当前与待接管身份，再查具体任务的状态。
    箱务与施工顺着 [WorldWork](../Common/Multiplayer/MultiplayerTasks.WorldWork.cs) 读接单、推进和终态，再对照 [订单契约](../Common/Multiplayer/WorldWorkOrder.cs)。接入同类任务时实现领域执行、路线重置和证据，登记一个完成回调；期限、暂停和清理复用公共流程。若目标仍有效但没动，先看 [行为协调](../Common/Multiplayer/MultiplayerTasks.Behaviors.cs) 的 `inputOwner`、暂停原因、冷却和安全窗口，再查具体执行器与原生钩子。后续结构化技能可以从此取任务身份、取消以及结果语义，原生写入仍应走对应执行器。
 3. 读 [MultiplayerCompanion](../Common/MultiplayerCompanion.cs)、[GroundNavigation](../Common/GroundNavigation.cs)、[LocalTerrain](../Common/LocalTerrain.cs) 和 [TerrainRoute](../Common/TerrainRoute.cs)。站位与绕行放在路线层，具体按键由输入层控制。战斗、拾取、采集和施工应先复用现有站位及结果反馈。
+   排查时先看目标脚底位置和 `route.reason`，然后对照 `navigation` 的输入次数、耗时、位移及停止版本。需要新动作时，从 `DemoPlayerSystem.CaptureJumpMovement` 和原生输入边界确认能读取哪些能力、有哪些不可用状态，再为 `TerrainRoute` 加相应的站位、动作完成条件及测试。已有目标选择器可以沿用同一原生输入执行层。
 4. 按技能读 [NativeCombat](../Common/NativeCombat.cs)、[NativeMining](../Common/NativeMining.cs)、[NativeSurvival](../Common/NativeSurvival.cs)、[RegisteredRecipes](../Common/Crafting/RegisteredRecipes.cs)、[WorldChest](../Common/WorldChest.cs) 或 [WorldConstruction](../Common/Construction/WorldConstruction.cs)。执行层负责原生动作、权限和结果确认。组合任务放在其上，使用前置条件及执行后的实际库存、图格或命中推进。
 5. 最后读 [Python 宿主](../agent/run.py) 的 `host_tick`、`chat_interruptibly`、`execute_actions`，以及 [MultiplayerProfile](../Common/MultiplayerProfile.cs)。前者解释模型等待、身份校验和回执重查，后者解释哪些角色事实可以跨世界离开恢复。原生复用证据和问题分级见 [本轮架构审查](review-fixes.md#基础架构审查)。
 
