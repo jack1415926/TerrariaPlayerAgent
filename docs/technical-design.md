@@ -34,6 +34,35 @@ flowchart LR
 
 输入的持续状态由 `DemoPlayerSystem` 持有。同行、自卫、路线和任务执行器可以请求输入，`MultiplayerTasks` 决定当前工作、任务取消和安全让位。装备与背包以权威 Player 为准，世界物品、箱和图格以服务端 Terraria 状态为准。库存、施工和共享访问经各技能的复核及事务入口写入。任务进度、设施记忆、命中记录及客户端显示都是有特定生命周期的观察数据。设施记忆使用前重查世界及站点，箱授权另绑定控制者、角色和箱实例。
 
+### 箱务与施工的公共生命周期
+
+`MultiplayerTasks.WorldWork` 以一个前台槽位承载两种任务。接单绑定现有 Goal 和具体订单，校验当前引用、世界、控制者、角色代次及停止版本。箱务和施工各有固定总期限。角色失效、超时或替换时释放该槽位。完成时先摘下旧实例，再记录终态和发布回执。过期实例无法再次推进或发布结果。
+
+| 状态 | 进入和退出条件 |
+| --- | --- |
+| `accepted` | 玩家接单且前置条件成立，尚未推进实际执行。 |
+| `running` | 服务器校验授权并开始寻找站位、等待原生冷却或执行。每次推进及提交前重查必要的权限和目标条件。 |
+| `paused` | 近敌、环境危险或用药触发 `SafetyPause`，释放旧路线。危险期间刷新安全窗口。解除后等待 90 tick 且移动、物品动画和冷却均空闲，再复核原任务。总期限持续计时。 |
+| `succeeded`、`failed`、`cancelled`、`partial`、`unknown` | 由实际效果、任务失效或异常确定。取消保留已发生的合法变化。未知结果须先核对库存和目标，不自动重放写入。 |
+
+结构化结果包含目标 ID、任务类型、状态、原因码、描述、期限、执行时间和提交证据。`committed` 为 `null` 时效果未确认。箱务证据包含动作、目标和请求号及确认转移数量，沿用数值请求号和自然语言收据。施工证据保留图格变化、耗料、箱索引与掉落，仍由原生操作后核对。自主制作继续通过原有父子契约调用箱务和施工执行器，父任务有固定总期限，局部子步骤按已有规则补足避险时间。
+
+#### 施工遭遇两波危险
+
+1. `QueueConstruction` 通过身份和施工前置检查后调用 `StartWorldWork`，新目标替换旧任务并进入 `accepted`。
+2. `UpdateOwnershipAndCompanion` 先检查任务身份，再处理治疗和安全条件。发现近敌时 `SafetyPause` 标记 `hostile`、重置施工路线并清除旧移动。满足禁攻、范围和冷却条件时，`MultiplayerCompanion` 使用原生输入自卫。处于暂停的 `AdvanceWorldWork` 只处理失权和到期。
+3. 第二波危险更新安全窗口，使用原来同一目标的施工期限。危险消失后，满 90 tick 且无动作占用，才重新寻路和校验图格、材料及授权。原生操作后发布实际结果。期间如果收到停止，新 Tick 只能继续独立自卫，旧施工实例已摘除。
+
+### 模型动作与本地安全输入
+
+`MultiplayerTasks.Behaviors` 使用互斥的粗粒度输入意图。治疗优先。处于暂停的世界工作和采集允许紧急防卫，普通同行仍用既有追随与自卫规则。活跃模型短动作在当前计时内保有输入，模型等待阶段只允许必要的紧急防卫。防卫拥有射击意图或原生动画、冷却时拒绝模型写动作。授权、禁攻及原生使用条件独立校验，输入归属本身无法授权物资转移或施工。
+
+#### 模型已接管后等待下一轮
+
+1. 宿主下发合法短移动，服务端激活目标并记录模型确实占用输入。宿主等待这次短动作结束，下一次模型请求在网络线程运行。
+2. 限时移动结束后，目标 ID 和宿主租约继续有效。若有迫近敌人，仲裁允许独立防卫，`modelInputActive` 为假，`inputOwner` 显示 `defense`。模型收到的等待状态以自己的动作占用为准。模型收尾的停止只释放自己拥有的输入。
+3. 防卫原生动作结束后，同一模型任务可以发出下一条合法动作。玩家的新指令或停止仍可撤销全部旧意图。过期模型输入和回执按原目标与租约拒绝。若治疗中断仍在执行的模型移动，宿主收到 `modelActionInterrupted` 并记录动作受阻，不能把已经走过的一小段当成完成。
+
 ## 多人角色与显示
 
 `Commands/MultiplayerProbeCommand.cs` 提供独立 `/tpamp` 命令，经 Mod.HandlePacket 转交 `Common/MultiplayerProbe.cs`。服务器执行生成、限时移动、队伍和清理，每 6 tick 向客户端发送位置、速度、方向、队伍、生命、魔力、手持物、功能装备和物品动画。客户端据此创建显示镜像。虚拟槽位走专用服务器清理保护，发往该空连接槽位的原生聊天消息被过滤。IL 分支按运行时 ILLabel 处理，模式变化则拒绝加载，需核对 tML 版本。
@@ -179,6 +208,7 @@ API请求在网络线程运行，游戏请求由宿主串行处理。等待API�
 
 1. 先读 [MultiplayerProbe](../Common/MultiplayerProbe.cs) 的命令分派、控制者校验和镜像，再读 [DemoPlayerSystem](../Common/DemoPlayerSystem.cs) 的生成、`PreUpdatePlayers` 和 `Stop`。这里能定位命令是否到达服务端、角色是否有权执行，以及是否发出了原生输入。
 2. 读 [MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs) 的更新顺序，然后跟读 [MultiplayerTasks](../Common/Multiplayer/MultiplayerTasks.cs) 的 `QueueGoal`、`SubmitModelGoal`、`ExecuteAction`、`UpdateOwnershipAndCompanion` 与 `Advance`。新入口应复用这里的身份检查和取消语义。定位任务问题时先对照当前与待接管身份，再查具体任务的状态。
+   箱务与施工顺着 [WorldWork](../Common/Multiplayer/MultiplayerTasks.WorldWork.cs) 读接单、推进和终态，再对照 [订单契约](../Common/Multiplayer/WorldWorkOrder.cs)。接入同类任务时实现领域执行、路线重置和证据，登记一个完成回调；期限、暂停和清理复用公共流程。若目标仍有效但没动，先看 [行为协调](../Common/Multiplayer/MultiplayerTasks.Behaviors.cs) 的 `inputOwner`、暂停原因、冷却和安全窗口，再查具体执行器与原生钩子。后续结构化技能可以从此取任务身份、取消以及结果语义，原生写入仍应走对应执行器。
 3. 读 [MultiplayerCompanion](../Common/MultiplayerCompanion.cs)、[GroundNavigation](../Common/GroundNavigation.cs)、[LocalTerrain](../Common/LocalTerrain.cs) 和 [TerrainRoute](../Common/TerrainRoute.cs)。站位与绕行放在路线层，具体按键由输入层控制。战斗、拾取、采集和施工应先复用现有站位及结果反馈。
 4. 按技能读 [NativeCombat](../Common/NativeCombat.cs)、[NativeMining](../Common/NativeMining.cs)、[NativeSurvival](../Common/NativeSurvival.cs)、[RegisteredRecipes](../Common/Crafting/RegisteredRecipes.cs)、[WorldChest](../Common/WorldChest.cs) 或 [WorldConstruction](../Common/Construction/WorldConstruction.cs)。执行层负责原生动作、权限和结果确认。组合任务放在其上，使用前置条件及执行后的实际库存、图格或命中推进。
 5. 最后读 [Python 宿主](../agent/run.py) 的 `host_tick`、`chat_interruptibly`、`execute_actions`，以及 [MultiplayerProfile](../Common/MultiplayerProfile.cs)。前者解释模型等待、身份校验和回执重查，后者解释哪些角色事实可以跨世界离开恢复。原生复用证据和问题分级见 [本轮架构审查](review-fixes.md#基础架构审查)。
