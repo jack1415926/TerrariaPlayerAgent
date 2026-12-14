@@ -21,7 +21,7 @@ public sealed partial class MultiplayerTasks
 
         internal object Snapshot(SafetyPause pause, WorldWorkResult? result = null, object? evidence = null) => new
         {
-            id = goal.id, kind = order.Kind,
+            id = goal.id, kind = order.Kind, source = goal.hostSession.Length == 0 ? "player" : "agent",
             status = result?.Status ?? (pause.Active ? "paused" : started.HasValue ? "running" : "accepted"),
             reasonCode = result?.ReasonCode ?? pause.Reason, description = result?.Description ?? order.Activity,
             acceptedTick = accepted, startedTick = started, deadlineTick = order.Deadline,
@@ -32,12 +32,17 @@ public sealed partial class MultiplayerTasks
     }
 
     private bool AuthorizedWork(WorldWorkOrder order, Goal goal) =>
-        ReferenceEquals(worldWork?.Order, order) && ReferenceEquals(activeGoal, goal) && Matches(goal) && CanControlWorker(order.Actor) &&
+        ReferenceEquals(worldWork?.Order, order) && ReferenceEquals(activeGoal, goal) && Matches(goal) && HostValid(goal) &&
+        ValidWorldWorker(order);
+
+    private bool ValidWorldWorker(WorldWorkOrder order) => CanControlWorker(order.Actor) &&
         Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead;
 
-    private void StartWorldWork(Goal goal, WorldWorkOrder order, Action<Goal, WorldWorkResult, object> publish)
+    private void StartWorldWork(Goal goal, WorldWorkOrder order, Action<Goal, WorldWorkResult, object> publish,
+        PendingModel? pending = null)
     {
-        StopGoal();
+        if (pending == null) StopGoal();
+        else ActivateModelGoal(goal, pending.target);
         activeGoal = goal;
         worldWork = new(goal, order, () => AuthorizedWork(order, goal), publish);
     }

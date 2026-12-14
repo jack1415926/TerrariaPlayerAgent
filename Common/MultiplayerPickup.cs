@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
@@ -93,13 +94,16 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         reason = result?.Description ?? "", approaches
     };
 
-    private static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
+    internal static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
         Math.Abs(actor.Center.X - item.Center.X) <= 12 * 16 && Math.Abs(actor.Center.Y - item.Center.Y) <= 8 * 16;
+
+    internal static IEnumerable<int> NearbySlots(Player actor) => Enumerable.Range(0, Main.maxItems)
+        .Where(slot => IsNearby(actor, Main.item[slot]))
+        .OrderBy(slot => Vector2.DistanceSquared(actor.Center, Main.item[slot].Center));
 
     internal static string DescribeNearby(Player actor)
     {
-        var nearby = Enumerable.Range(0, Main.maxItems).Where(slot => IsNearby(actor, Main.item[slot]))
-            .OrderBy(slot => Vector2.DistanceSquared(actor.Center, Main.item[slot].Center)).Take(8).ToArray();
+        var nearby = NearbySlots(actor).Take(8).ToArray();
         return nearby.Length == 0 ? "[TPA] AI 附近没有地面掉落物。" : "[TPA] " +
             string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}" +
                 $"（{RelativePosition(actor, Main.item[slot])}）"));

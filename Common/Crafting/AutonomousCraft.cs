@@ -28,8 +28,10 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private int outputPrefix, outputSlot;
     private RegisteredRecipes.CraftResult? final;
     private EquipmentCheck? worn;
+    private WoodCollection.Result? latestHarvest;
 
     internal Player Actor => actor;
+    internal ulong Deadline => deadline;
     internal bool Expired => Main.GameUpdateCount >= deadline;
     internal bool HasProgress => committed.Count != 0;
     internal string Activity => $"{(replenish ? "整备补给" : "自主制作")} {Lang.GetItemNameValue(type)}×{count} · " +
@@ -37,9 +39,10 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
 
     internal void RecordHarvest(WoodCollection.Result result)
     {
+        latestHarvest = result;
         gathering = false;
         gatherFailed |= result.status != "succeeded";
-        if (result.acquired > 0) committed.Add(new { action = "gather", count = result.acquired, result.reason });
+        if (result.acquired > 0) committed.Add(new { action = "gather", taskId = result.id, count = result.acquired, result.reason });
         step = null;
     }
 
@@ -96,16 +99,17 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             return null;
         }
         if (gathering) return null;
-        if (chest != null)
+        if (chest is { } visit)
         {
             var access = grant!;
-            var result = chest.Advance(demo, () => owns() && access.Active &&
+            var result = visit.Advance(demo, () => ReferenceEquals(chest, visit) && owns() && access.Active &&
                 (refresh ? access.Remaining > 0 : access.Allows(step!.Type, step.Count)));
             if (result == null) return null;
             if (!refresh && result.Value.Success)
             {
                 access.Spend(step!.Count);
-                committed.Add(new { action = "take", item = step.Type, count = step.Count, x = step.Target.X, y = step.Target.Y });
+                committed.Add(new { action = "take", taskId = visit.ChildId, item = step.Type, count = step.Count,
+                    x = step.Target.X, y = step.Target.Y });
             }
             else if (!result.Value.Success && (refresh || !result.Value.Reason.Contains("数量不足")))
                 failedVisits[(access.Target.Tile, access.Type)] = result.Value.Reason;
@@ -116,11 +120,11 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             step = null;
             return null;
         }
-        if (placement != null)
+        if (placement is { } edit)
         {
-            var result = placement.Advance(demo, owns);
+            var result = edit.Advance(demo, () => ReferenceEquals(placement, edit) && owns());
             if (result == null) return null;
-            if (result.Value.Changed) committed.Add(new { action = "deploy", result.Value.Status, result.Value.Used });
+            if (result.Value.Changed) committed.Add(new { action = "deploy", taskId = edit.ChildId, result.Value.Status, result.Value.Used });
             if (result.Value.Status != "succeeded") return ("failed", result.Value.Reason);
             deployed = true;
             placement = null;
@@ -161,15 +165,16 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 grant = uncheckedBox;
                 refresh = true;
                 chest = new ChestOrder(actor, grant.Target, "view", grant.Type, 0, 0);
+                chest.BindChild(Guid.NewGuid().ToString("N"), id, deadline);
                 return null;
             }
             if (plan == null)
             {
                 if (deploy != null && !deployed && bench == null && gap.Contains("工作台"))
                     gap += "，授权格目前无法安放工作台";
-                var visit = failedVisits.FirstOrDefault(entry => needed.Contains(entry.Key.Type));
-                if (visit.Value != null)
-                    gap += $"。共享箱 ({visit.Key.Tile.X}, {visit.Key.Tile.Y}) 未完成交互，{visit.Value}";
+                var failedVisit = failedVisits.FirstOrDefault(entry => needed.Contains(entry.Key.Type));
+                if (failedVisit.Value != null)
+                    gap += $"。共享箱 ({failedVisit.Key.Tile.X}, {failedVisit.Key.Tile.Y}) 未完成交互，{failedVisit.Value}";
                 return ("failed", gap);
             }
             step = plan[0];
@@ -178,14 +183,17 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 case CraftPlan.Kind.Take:
                     grant = nearbyGrants.Single(g => g.Target.Tile == step.Target && g.Type == step.Type);
                     chest = new ChestOrder(actor, grant.Target, "take", step.Type, step.Count, 0);
+                    chest.BindChild(Guid.NewGuid().ToString("N"), id, deadline);
                     return null;
                 case CraftPlan.Kind.Wood:
                     gathering = true;
                     gather(step.Count);
                     return null;
                 case CraftPlan.Kind.DeployBench:
-                    placement = ConstructionOrder.Prepare(id, actor,
+                    string childId = Guid.NewGuid().ToString("N");
+                    placement = ConstructionOrder.Prepare(childId, actor,
                         new ConstructionRequest(ConstructionAction.PlaceTile, step.Target, ItemID.WorkBench), 0, out string? failure);
+                    placement?.BindChild(childId, id, deadline);
                     return placement == null ? ("failed", failure ?? "工作台部署位置不可用") : null;
             }
         }
@@ -275,5 +283,6 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     }
 
     internal object Snapshot(string status = "running", string reason = "") =>
-        new { id, type, count, equip, replenish, status, reason, activity = Activity, completed = committed.ToArray(), final };
+        new { id, type, count, equip, replenish, status, reason, deadline, activity = Activity,
+            child = chest?.ChildState() ?? placement?.ChildState(), latestHarvest, completed = committed.ToArray(), final };
 }

@@ -137,7 +137,8 @@ static void Run()
         Call(tasks, "Advance");
         Call(demo, "PreUpdatePlayers");
     }
-    JsonElement Pipe(string command, JsonElement goal = default, string? status = null)
+    JsonElement Pipe(string command, JsonElement goal = default, string? status = null,
+        Dictionary<string, object?>? extra = null)
     {
         var envelope = new Dictionary<string, object?> {
             ["id"] = Guid.NewGuid(), ["command"] = command, ["hostSession"] = host,
@@ -150,10 +151,20 @@ static void Run()
             foreach (string key in new[] { "worldSession", "actorGeneration", "controllerToken" })
                 envelope[key] = goal.GetProperty(key);
         }
+        if (extra != null)
+            foreach (var field in extra) envelope.Add(field.Key, field.Value);
         return JsonSerializer.SerializeToElement(Call(bridge, "ProcessRequest", JsonSerializer.SerializeToElement(envelope)));
     }
     bool Accepted(JsonElement response) => response.GetProperty("accepted").GetBoolean();
     JsonElement Poll() => Pipe("host-poll").GetProperty("goal");
+    JsonElement Skill(string name, JsonElement goal, object arguments) => Pipe("skill-call", goal, extra: new()
+    {
+        ["version"] = 1, ["skill"] = name, ["arguments"] = arguments
+    });
+    JsonElement SkillTask(string command, JsonElement goal) => Pipe(command, goal, extra: new()
+    {
+        ["version"] = 1, ["task_id"] = goal.GetProperty("id")
+    });
     JsonElement TaskState() => Pipe("status").GetProperty("state");
 
     actor.gravDir = owner.gravDir = 1;
@@ -285,6 +296,11 @@ static void Run()
         "same job resumes on remaining resources with exactly the native pickup and original deadline");
     actor.inventory[1].stack = 17;
 
+    var retiredDrop = new Item(ItemID.Wood) { stack = 2, active = true };
+    Terraria.Main.item[dropIndex] = retiredDrop;
+    Call(tasks, "ObserveWoodDrop", retiredDrop, (Point)harvest.GetType().GetField("tree", all)!.GetValue(harvest)!);
+    Check(ReferenceEquals(Call(tasks, "TrackWoodPickup", actor, retiredDrop, 2), harvest),
+        "the dropped stack is attributable before retiring its collection");
     threat.active = true;
     Step();
     Order("跟随我");
@@ -293,6 +309,12 @@ static void Run()
     Check(Activity().Contains("跟随") && (int)Property(mining, "Ticks")! == 0, "a replacement order retires paused work");
 
     Order("收集10个木材");
+    Check(Call(tasks, "TrackWoodPickup", actor, retiredDrop, 2) == null,
+        "a new collection cannot claim the previous goal's still-existing drop");
+    Call(harvest, "ConfirmPickup", retiredDrop, new Item(), 2, 17, 19, dropIndex);
+    Check(JsonSerializer.SerializeToElement(Property(harvest, "Outcome")).GetProperty("acquired").GetInt32() == 4,
+        "a late pickup callback cannot update a retired collection");
+    Terraria.Main.item[dropIndex] = new Item();
     threat.active = true;
     Step();
     threat.active = false;
@@ -314,7 +336,11 @@ static void Run()
     var woodGoal = Poll();
     threat.active = false;
     Step();
-    Check(Accepted(Pipe("collect-wood 10", woodGoal)), "authorized model harvest takes control");
+    Check(!Accepted(Skill("collect_wood", woodGoal, new { quantity = 11 })) &&
+        Accepted(Skill("collect_wood", woodGoal, new { quantity = 10 })),
+        "structured harvesting accepts only the quantity granted by the player");
+    Check(Pipe("collect-wood 10", woodGoal).GetProperty("skill").GetProperty("id").GetString() ==
+        woodGoal.GetProperty("id").GetString(), "legacy harvesting observes the same structured invocation");
     threat.active = true;
     Step();
     Check(Activity().Contains("暂停"), "authorized model harvest pauses");
@@ -423,7 +449,7 @@ static void Run()
     var craft = Poll();
     Check(!Accepted(Pipe("goal-result", craft, "succeeded")) && actor.inventory[1].stack == 17,
         "cannot report a craft before commit");
-    var output = Pipe("wooden-sword-craft", craft);
+    var output = Skill("craft_item", craft, new { item_id = ItemID.WoodenSword, quantity = 1 });
     Check(Accepted(output) && output.GetProperty("skill").GetProperty("completed").GetBoolean(),
         "authorized craft commits");
     int newSlot = output.GetProperty("skill").GetProperty("output").GetProperty("inventorySlot").GetInt32();
@@ -435,6 +461,9 @@ static void Run()
         "failed transport report cannot undo the committed output");
     Check(Pipe("goal-result", craft, "failed").GetProperty("recorded").GetBoolean(),
         "repeat result finds the receipt without changing inventory");
+    Check(SkillTask("skill-status", craft).GetProperty("task").GetProperty("output")
+        .GetProperty("inventorySlot").GetInt32() == newSlot && actor.inventory[1].stack == balance,
+        "a structured status read reconciles the committed craft after its goal has closed");
     Order("换上木剑");
     Check(newSlot != 0 && actor.selectedItem == newSlot, "select crafted sword over older copy");
     actor.selectedItem = 0;
@@ -1096,6 +1125,11 @@ static void Run()
     Step();
     var autoHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
     var autoRequest = JsonSerializer.SerializeToElement(Property(autoHarvest, "Outcome"));
+    var childHarvest = JsonSerializer.SerializeToElement(Call(autoHarvest, "Snapshot"));
+    Check(childHarvest.GetProperty("parentTaskId").GetString() == (string?)Property(tasks, "CurrentGoalId") &&
+        childHarvest.GetProperty("deadlineTick").GetUInt64() <= Auto().GetProperty("deadline").GetUInt64() &&
+        autoRequest.GetProperty("id").GetString() != childHarvest.GetProperty("parentTaskId").GetString(),
+        "a harvest subtask has its own identity and a deadline bounded by its actual parent");
     Check(autoRequest.GetProperty("requested").GetInt32() == 4, "autonomous material preparation starts a bounded native wood subtask");
     var autoDrop = new Item(ItemID.Wood) { stack = 4, active = true };
     Terraria.Main.item[dropIndex] = autoDrop;
@@ -1788,6 +1822,64 @@ static void Run()
     Terraria.Main.item[chosenDrop] = new Item();
     Order("停止");
     PutFeet(groundFeet);
+
+    Pipe("host-heartbeat");
+    Order("跟随我");
+    Order("让模型拾取木材");
+    var delegatedPickup = Poll();
+    var catalog = Pipe("skill-list", delegatedPickup, extra: new() { ["version"] = 1 });
+    Check(Accepted(catalog) && catalog.GetProperty("skills").EnumerateArray().Count(entry =>
+        entry.GetProperty("allowed").GetBoolean() && entry.GetProperty("mode").GetString() != "read") == 1 &&
+        delegatedPickup.GetProperty("pickupItemType").GetInt32() == ItemID.Wood,
+        "skill discovery exposes only the write operation scoped to the player goal");
+    Check(!Accepted(Pipe("skill-list", delegatedPickup, extra: new() { ["version"] = 2 })) &&
+        !Accepted(Skill("unknown", delegatedPickup, new { })) &&
+        !Accepted(Skill("query_recipe", delegatedPickup, new { item_id = true })) &&
+        !Accepted(Skill("query_recipe", delegatedPickup, new { item_id = int.MaxValue })) &&
+        !Accepted(Skill("query_state", delegatedPickup, new { extra = true })) &&
+        !Accepted(Skill("craft_item", delegatedPickup, new { item_id = ItemID.WoodenSword, quantity = 1 })),
+        "unsupported versions, unknown skills, malformed arguments and unauthorized writes are refused");
+    Check(Accepted(Skill("query_state", delegatedPickup, new { })) &&
+        Accepted(Skill("query_inventory", delegatedPickup, new { })) &&
+        Accepted(Skill("query_recipe", delegatedPickup, new { item_id = ItemID.WoodenSword })) &&
+        !Skill("query_facilities", delegatedPickup, new { }).GetProperty("data").GetRawText().Contains("stock") &&
+        Activity().Contains("跟随"), "structured reads preserve local work and do not disclose chest contents");
+
+    DropAt(chosenDrop, actor.Center + new Vector2(24, 0));
+    Terraria.Main.item[chosenDrop + 1] = new Item(ItemID.Gel) { stack = 2, active = true, position = actor.Center };
+    JsonElement Nearby() => Skill("query_nearby_items", delegatedPickup, new { }).GetProperty("data").GetProperty("items");
+    string Target(JsonElement list, int type) => list.EnumerateArray().First(item => item.GetProperty("type").GetInt32() == type)
+        .GetProperty("target_id").GetString()!;
+    var nearby = Nearby();
+    string staleTarget = Target(nearby, ItemID.Wood);
+    Check(Skill("pickup_item", delegatedPickup, new { target_id = Target(nearby, ItemID.Gel) })
+        .GetProperty("reasonCode").GetString() == "not_authorized", "an observed drop cannot expand pickup authorization");
+    DropAt(chosenDrop, actor.Center);
+    Check(Skill("pickup_item", delegatedPickup, new { target_id = staleTarget }).GetProperty("reasonCode").GetString() == "stale_target",
+        "server references reject a new object reusing the same slot and type");
+    string expiredTarget = Target(Nearby(), ItemID.Wood);
+    Step(1800);
+    Check(Skill("pickup_item", delegatedPickup, new { target_id = expiredTarget }).GetProperty("reasonCode").GetString() == "stale_target",
+        "an expired reference is rejected even while the same object still exists");
+    string authorizedTarget = Target(Nearby(), ItemID.Wood);
+    int pickupBalance = WoodCount(actor);
+    var acceptedPickup = Skill("pickup_item", delegatedPickup, new { target_id = authorizedTarget });
+    Check(Accepted(acceptedPickup) && acceptedPickup.GetProperty("task").GetProperty("status").GetString() == "accepted" &&
+        Accepted(Skill("pickup_item", delegatedPickup, new { target_id = authorizedTarget })) &&
+        !Accepted(Pipe("goal-result", delegatedPickup, "succeeded")) && WoodCount(actor) == pickupBalance,
+        "a repeated pickup start returns acceptance without another task or a fabricated commit");
+    Call(actor, "GrabItems", actor.whoAmI);
+    Order("停止");
+    var settledPickup = SkillTask("skill-status", delegatedPickup).GetProperty("task");
+    Check(settledPickup.GetProperty("status").GetString() == "succeeded" &&
+        settledPickup.GetProperty("evidence").GetProperty("received").GetInt32() == 4 && WoodCount(actor) == pickupBalance + 4 &&
+        Accepted(SkillTask("skill-cancel", delegatedPickup)) &&
+        !Accepted(Skill("pickup_item", delegatedPickup, new { target_id = authorizedTarget })),
+        "a player stop after native entry leaves the exact pickup receipt and rejects write replay");
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    Check(Accepted(Pipe("host-heartbeat")) && !Accepted(SkillTask("skill-status", delegatedPickup)),
+        "a renewed host with identical session text cannot retrieve old structured receipts");
+    Terraria.Main.item[chosenDrop + 1] = new Item();
 
     var requestType = asm.GetType("TerrariaPlayerAgent.Common.CraftingRequest")!;
     int[] ResolveItem(string name) => (int[])requestType.GetMethod("ResolveItem", all)!.Invoke(null, [name])!;

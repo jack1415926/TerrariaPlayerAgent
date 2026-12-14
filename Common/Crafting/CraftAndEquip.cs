@@ -35,6 +35,7 @@ internal sealed class CraftAndEquip(string id, Player actor, int itemType, int m
     internal Player Actor => actor;
     internal bool Crafted => craft?.completed == true;
     internal bool Expired => Main.GameUpdateCount >= deadline;
+    internal ulong Deadline => deadline;
     internal bool MayInterruptForDanger => step is Step.Station or Step.Equip or Step.Verify;
     internal string Activity => step switch
     {

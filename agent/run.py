@@ -23,6 +23,7 @@ RECIPE_COMMAND = re.compile(r"(recipe-query|recipe-craft) ([1-9][0-9]{0,9})(?: (
 WOOD_COLLECTION_COMMAND = re.compile(r"collect-wood ([1-9][0-9]{0,2})")
 WOOD_COLLECTION_WAIT_SECONDS = 180
 WOOD_COLLECTION_POLL_SECONDS = 0.5
+SKILL_PROTOCOL_VERSION = 1
 MULTIPLAYER_COMMAND = re.compile(r"(?:status|/tpa stop|/tpa (?:left|right)(?: [0-9]+(?:\.[0-9]+)?)?"
                                  r"|/tpa (?:approach|retreat)|/tpa select [0-9]{1,2}|/tpa attack (?:left|right)(?: 1)?)")
 MULTIPLAYER_TOOL = {
@@ -229,6 +230,7 @@ def observation(result):
                 "attackTargetSlot", "attackTarget", "attackTargetKind", "attackWeapon", "attackHit", "woodCollection",
                 "recipeAction", "woodAmount", "woodSkill", "woodSkillResult", "goalAcknowledged", "craftResult", "activity",
                 "modelInputActive", "modelActionInterrupted", "inputOwner")}
+    compact.update(skillProtocol=state.get("skillProtocol"), pickupItemType=state.get("pickupItemType"))
     if compact["actor"]:
         compact["actor"] = dict(compact["actor"])
         compact["actor"]["combatEvents"] = compact["actor"].get("combatEvents", [])[-12:]
@@ -238,7 +240,7 @@ def observation(result):
 def multiplayer_model_state(state):
     actor = state.get("actor") or {}
     return {"tick": state["tick"], "recipeAction": state.get("recipeAction"), "woodAmount": state.get("woodAmount"),
-            "inputOwner": state.get("inputOwner"),
+            "inputOwner": state.get("inputOwner"), "pickupItemType": state.get("pickupItemType"),
             "attackTarget": state.get("attackTarget"),
             "attackTargetKind": state.get("attackTargetKind"), "attackWeapon": state.get("attackWeapon"),
             "attackHit": state.get("attackHit"), "actor": {
@@ -263,6 +265,8 @@ class TaskControl:
         self.target_hit = None
         self.last_model_observation = None
         self.model_requests_remaining = None
+        self.tools = [MULTIPLAYER_TOOL]
+        self.skills = {}
         actor = state.get("actor") or {}
         self.actor_slot = actor.get("slot")
         self.actor_death = (actor.get("deathCount"), actor.get("respawnCount"))
@@ -288,8 +292,8 @@ class TaskControl:
             raise GameSuspended("The game is paused; no new command was dispatched.")
         return self.state
 
-    def request(self, command, revision=None):
-        return mode_request(SERVER_MODE, command, revision, self.identity)
+    def request(self, command, revision=None, arguments=None):
+        return mode_request(SERVER_MODE, command, revision, {**(arguments or {}), **self.identity})
 
     def resume(self):
         """Wait out a pause or outage, then prove this task still owns the AI."""
@@ -465,7 +469,7 @@ def chat_interruptibly(messages, control):
 
     def fetch():
         try:
-            result["reply"] = chat(messages, [MULTIPLAYER_TOOL])
+            result["reply"] = chat(messages, control.tools)
         except Exception as exc:
             result["error"] = exc
         finally:
@@ -479,6 +483,114 @@ def chat_interruptibly(messages, control):
     if "error" in result:
         raise result["error"]
     return result["reply"]
+
+
+def prepare_skill_tools(control, messages):
+    if control.state.get("skillProtocol") != SKILL_PROTOCOL_VERSION:
+        return
+    reply = control.request("skill-list", control.revision, {"version": SKILL_PROTOCOL_VERSION})
+    if not reply.get("accepted") or reply.get("version") != SKILL_PROTOCOL_VERSION:
+        raise TaskInterrupted("服务器未确认当前目标的技能目录。")
+    advertised = reply["skills"]
+    control.skills = {skill["id"]: skill for skill in advertised if skill["allowed"]}
+    structured = {"type": "function", "function": {
+        "name": "game_skill", "description": "按当前服务端目录调用一项技能。",
+        "parameters": {"type": "object", "properties": {
+            "skill": {"type": "string", "enum": list(control.skills)},
+            "arguments": {"type": "object"}
+        }, "required": ["skill", "arguments"], "additionalProperties": False}
+    }}
+    control.tools = [structured] if control.state.get("pickupItemType") is not None else [structured, MULTIPLAYER_TOOL]
+    messages[0]["content"] += "\n当前服务端已授权技能及参数：" + json.dumps(
+        {"authorization": reply["authorization"], "skills": list(control.skills.values())}, ensure_ascii=False)
+
+
+def valid_recipe_result(skill, action, item_type, quantity):
+    if not isinstance(skill, dict) or skill.get("itemType") != item_type:
+        raise OutcomeUnknown("服务器未返回可核对的配方或制作结果。")
+    if skill.get("completed") is True and action == "recipe-craft":
+        output = skill.get("output")
+        if (not isinstance(output, dict) or output.get("itemType") != item_type or
+                type(output.get("quantity")) is not int or output["quantity"] <= 0 or
+                (output["quantity"] != quantity if quantity is not None else skill.get("executions") != 1)):
+            raise OutcomeUnknown("服务器未确认授权产量实际入包。")
+
+
+def read_skill_task(control):
+    reply = control.request("skill-status", control.revision,
+                            {"version": SKILL_PROTOCOL_VERSION, "task_id": control.identity["goalId"]})
+    if not reply.get("accepted") or reply.get("taskId") != control.identity["goalId"]:
+        raise OutcomeUnknown("没有可确认的技能记录，未重发写入请求。")
+    if not isinstance(reply.get("task"), dict):
+        raise OutcomeUnknown("服务器未返回可核对的技能执行状态。")
+    return reply["task"]
+
+
+def wait_for_pickup(control, task):
+    until = time.monotonic() + 30
+    while task.get("id") == control.identity["goalId"] and task.get("kind") == "pickup":
+        status = task.get("status")
+        if status not in ("accepted", "running", "paused"):
+            if status not in ("succeeded", "partial", "failed", "cancelled", "unknown"):
+                break
+            if status in ("succeeded", "partial"):
+                evidence = task.get("evidence") or {}
+                if (task.get("committed") is not True or evidence.get("item") != control.state["pickupItemType"]
+                        or type(evidence.get("received")) is not int or evidence["received"] <= 0):
+                    break
+            return task
+        if time.monotonic() >= until:
+            break
+        time.sleep(0.25)
+        task = read_skill_task(control)
+    raise OutcomeUnknown("未能确认拾取终态，请核对实际库存。")
+
+
+def execute_game_skill(arguments, control, requested_recipe):
+    if (not isinstance(arguments, dict) or set(arguments) != {"skill", "arguments"} or
+            not isinstance(arguments["skill"], str) or arguments["skill"] not in control.skills or
+            not isinstance(arguments["arguments"], dict)):
+        raise ValueError("技能及参数必须符合当前服务端目录。")
+    skill = arguments["skill"]
+    parameters = arguments["arguments"]
+    definition = control.skills[skill]
+    started = time.monotonic()
+    try:
+        reply = control.request("skill-call", control.revision, {"version": SKILL_PROTOCOL_VERSION, **arguments})
+    except OutcomeUnknown:
+        if definition["mode"] == "read":
+            raise
+        # The write may have reached the server. Reconcile the goal's receipt instead of replaying it.
+        receipt = read_skill_task(control)
+        reply = {"accepted": True, "task": receipt, "skill": receipt}
+        if skill == "collect_wood" and receipt.get("status") in ("running", "paused"):
+            control.observe()
+    result = {"skill": skill, "accepted": reply.get("accepted", False),
+              "reasonCode": reply.get("reasonCode"), "description": reply.get("reply"),
+              "elapsedMs": round((time.monotonic() - started) * 1000)}
+    if not result["accepted"]:
+        return result
+    if "state" in reply:
+        control.update(reply)
+    if skill == "pickup_item":
+        receipt = wait_for_pickup(control, reply.get("task") or {})
+        result.update(terminal={"succeeded": "goal_succeeded", "cancelled": "interrupted", "unknown": "unknown"}
+                      .get(receipt["status"], "failed"), data=receipt, description=receipt["description"])
+    elif skill == "collect_wood":
+        receipt = control.wait_for_wood(parameters["quantity"], reply["skill"])
+        result.update(terminal={"succeeded": "goal_succeeded", "cancelled": "interrupted"}.get(receipt["status"], "failed"),
+                      data=receipt, description=receipt["reason"])
+    elif skill in ("query_recipe", "craft_item"):
+        action = "recipe-query" if skill == "query_recipe" else "recipe-craft"
+        item_type, quantity = parameters["item_id"], parameters.get("quantity")
+        receipt = reply["skill"]
+        valid_recipe_result(receipt, action, item_type, quantity)
+        result.update(data=receipt, description=receipt.get("message", reply.get("reply")))
+        if requested_recipe == (action, item_type, quantity):
+            result["terminal"] = "goal_succeeded" if receipt.get("completed") is True else "failed"
+    else:
+        result["data"] = reply.get("data")
+    return result
 
 
 def execute_actions(commands, wait, control):
@@ -549,14 +661,7 @@ def _execute_actions(commands, wait, control, actions):
             if skill is None and reply.get("accepted") is False:
                 entry.update(status="rejected", reason=reply["reply"], end_tick=control.state["tick"], state=control.state)
                 return {"ok": False, "actions": actions, "state": control.state}
-            if not isinstance(skill, dict) or skill.get("itemType") != item_type:
-                raise OutcomeUnknown("服务器未返回可核对的配方或制作结果。")
-            if skill.get("completed") is True and action == "recipe-craft":
-                output = skill.get("output")
-                if (not isinstance(output, dict) or output.get("itemType") != item_type or
-                        type(output.get("quantity")) is not int or output["quantity"] <= 0 or
-                        (output["quantity"] != quantity if quantity is not None else skill.get("executions") != 1)):
-                    raise OutcomeUnknown("服务器未确认授权产量实际入包。")
+            valid_recipe_result(skill, action, item_type, quantity)
             completed = reply.get("accepted") is True and skill.get("completed") is True
             entry.update(skill=skill, status="completed" if completed else "rejected",
                          reason=None if completed else reply["reply"], end_tick=control.state["tick"], state=control.state)
@@ -669,24 +774,38 @@ def run(args, report, expected=None):
         {"role": "user", "content": goal},
     ]
     try:
+        prepare_skill_tools(control, messages)
         for turn in range(1, max_turns + 1):
             control.model_requests_remaining = max_turns - turn
             print(f"Model request {turn}/{max_turns}", flush=True)
+            request_started = time.monotonic()
             reply = chat_interruptibly(messages, control)
             choice = reply["choices"][0]
             message = choice["message"]
             entry = {"model": reply.get("model"), "usage": reply.get("usage"), "assistant": message, "tools": [],
-                     "finish_reason": choice.get("finish_reason")}
+                     "finish_reason": choice.get("finish_reason"),
+                     "modelElapsedMs": round((time.monotonic() - request_started) * 1000)}
             entry["observation"] = control.last_model_observation
             report["turns"].append(entry)
             messages.append(message)
-            if message.get("content"):
+            if message.get("content") and initial["pickupItemType"] is None:
                 print(message["content"], flush=True)
             calls = message.get("tool_calls", [])
             if choice.get("finish_reason") == "length":
                 report.update(outcome="model_truncated", summary="模型回复达到长度上限，未确认任务完成。")
                 break
             if not calls:
+                if initial["pickupItemType"] is not None:
+                    observed = next((tool["result"].get("data")
+                                     for past in reversed(report["turns"]) for tool in reversed(past["tools"])
+                                     if tool["result"].get("skill") == "query_nearby_items"
+                                     and tool["result"].get("accepted")), None)
+                    matching = [item for item in (observed or {}).get("items", []) if item.get("matchesAuthorization")]
+                    summary = ("最近一次附近观察没有找到已授权类型的掉落物。" if observed is not None and not matching
+                               else "附近有匹配掉落物，但背包没有空间。" if matching and not any(i.get("spaceAvailable") for i in matching)
+                               else "尚未取得服务器确认的拾取结果。")
+                    report.update(outcome="task_unconfirmed", summary=summary)
+                    break
                 moved = any(action["status"] == "completed" and action["command"].startswith(("/tpa left", "/tpa right"))
                             for past in report["turns"] for tool in past["tools"]
                             for action in tool["result"].get("actions", []))
@@ -707,20 +826,27 @@ def run(args, report, expected=None):
                 try:
                     if len(calls) != 1:
                         raise ValueError("Choose exactly one multiplayer action per observation.")
-                    if call["function"]["name"] != "game_actions":
+                    tool_name = call["function"]["name"]
+                    arguments = json.loads(call["function"]["arguments"])
+                    if tool_name == "game_skill" and control.skills:
+                        result = execute_game_skill(arguments, control, requested_recipe)
+                        commands = None
+                    elif tool_name == "game_actions" and initial["pickupItemType"] is None:
+                        commands, wait = validate_actions(arguments)
+                    else:
                         raise ValueError("Unknown tool.")
-                    commands, wait = validate_actions(json.loads(call["function"]["arguments"]))
                 except (ValueError, TypeError) as exc:
                     result = {"ok": False, "error": str(exc)}
                 else:
-                    print(f"Model actions: {commands}; wait={wait}s", flush=True)
-                    result = execute_actions(commands, wait, control)
-                    for action in result["actions"]:
-                        hits = len(action.get("item_hits", [])) + int("projectile_hit" in action)
-                        print(f"Action {action['command']}: {action['status']}; "
-                              f"deltaX={action.get('deltaX')}, hits={hits}", flush=True)
-                    actor = result["state"].get("actor") or {}
-                    print(f"Observed: item={actor.get('item')}, hits={actor.get('hitCount')}, life={actor.get('life')}", flush=True)
+                    if commands is not None:
+                        print(f"Model actions: {commands}; wait={wait}s", flush=True)
+                        result = execute_actions(commands, wait, control)
+                        for action in result["actions"]:
+                            hits = len(action.get("item_hits", [])) + int("projectile_hit" in action)
+                            print(f"Action {action['command']}: {action['status']}; "
+                                  f"deltaX={action.get('deltaX')}, hits={hits}", flush=True)
+                        actor = result["state"].get("actor") or {}
+                        print(f"Observed: item={actor.get('item')}, hits={actor.get('hitCount')}, life={actor.get('life')}", flush=True)
                 entry["tools"].append({"call_id": call["id"], "result": result})
                 model_result = result
                 if "state" in result:
@@ -728,6 +854,10 @@ def run(args, report, expected=None):
                                     "actions": [{k: v for k, v in action.items() if k not in ("state", "observationBefore")}
                                                 for action in result.get("actions", [])]}
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(model_result, ensure_ascii=False)})
+                if result.get("terminal"):
+                    report.update(outcome=result["terminal"], skill=result["data"],
+                                  summary=result.get("description") or "服务器已返回本次技能终态。")
+                    return
                 if result.get("outcome") in ("interrupted", "unknown"):
                     report.update(outcome=result["outcome"], error=result["error"],
                                   summary=result["error"],
@@ -769,6 +899,9 @@ def run(args, report, expected=None):
                     report.update(outcome="budget_exhausted", summary="已用完三次攻击尝试，未确认命中指定目标。")
                     return
     except INTERRUPTIONS as exc:
+        if initial["pickupItemType"] is not None and isinstance(exc, (OutcomeUnknown, Unreachable)):
+            report.update(outcome="unknown", error=str(exc), summary=str(exc))
+            return
         record = control.recover(exc)
         report.update(outcome="interrupted" if record["kind"] == "cancelled" else "unknown",
                       error=record["error"], summary=record["error"], interruption=record["kind"],
@@ -779,7 +912,8 @@ def run(args, report, expected=None):
         # Preserve the actor and default respawn; only cancel active input.
         try:
             # Never let an old task's cleanup stop a newer task after a user cancellation.
-            report["final_state"] = (control.state if report["outcome"] == "goal_succeeded" else
+            report["final_state"] = (control.state if report["outcome"] == "goal_succeeded" or
+                                     initial["pickupItemType"] is not None else
                                      observation(control.request("/tpa stop", control.revision)))
         except TaskInterrupted as exc:
             report["final_state"] = exc.state or control.state

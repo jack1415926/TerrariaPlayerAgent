@@ -335,6 +335,112 @@ def server_state(**overrides):
     return state
 
 
+class StructuredSkillTests(unittest.TestCase):
+    def pickup(self, drops, lose_reply=False):
+        state = server_state(goalId="pickup-goal", hostSession="lease", controllerToken="controller",
+                             pickupItemType=9, skillProtocol=1)
+        commands = []
+        submitted = []
+
+        def request(command, revision=None, context=None):
+            commands.append(command)
+            if command == "status":
+                return {"state": state}
+            self.assertEqual(revision, state["stopRevision"])
+            self.assertEqual(context["version"], 1)
+            self.assertEqual(context["hostSession"], "lease")
+            if command == "skill-list":
+                return {"accepted": True, "version": 1, "authorization": {"pickupItemType": 9}, "skills": [
+                    {"id": "query_nearby_items", "allowed": True, "mode": "read"},
+                    {"id": "pickup_item", "allowed": True, "mode": "continuous"},
+                    {"id": "craft_item", "allowed": False, "mode": "transaction"},
+                ]}
+            if command == "skill-call" and context["skill"] == "query_nearby_items":
+                return {"accepted": True, "data": {"items": drops}}
+            if command == "skill-call" and context["skill"] == "pickup_item":
+                submitted.append(context["arguments"]["target_id"])
+                if lose_reply:
+                    raise agent.OutcomeUnknown("lost start reply")
+                return {"accepted": True, "taskId": "pickup-goal",
+                        "task": {"id": "pickup-goal", "kind": "pickup", "status": "accepted"}}
+            self.assertEqual(command, "skill-status")
+            self.assertEqual(context["task_id"], "pickup-goal")
+            return {"accepted": True, "taskId": "pickup-goal",
+                    "task": {"id": "pickup-goal", "kind": "pickup", "status": "succeeded",
+                             "committed": True, "description": "已确认入包 3 个木材。",
+                             "evidence": {"item": 9, "received": 3}}}
+
+        def model(messages, tools):
+            self.assertEqual([tool["function"]["name"] for tool in tools], ["game_skill"])
+            self.assertEqual(tools[0]["function"]["parameters"]["properties"]["skill"]["enum"],
+                             ["query_nearby_items", "pickup_item"])
+            prior = next((json.loads(msg["content"]) for msg in messages if msg["role"] == "tool"), None)
+            if prior is None:
+                arguments = {"skill": "query_nearby_items", "arguments": {}}
+            else:
+                item = next((item for item in prior["data"]["items"]
+                             if item["matchesAuthorization"] and item["spaceAvailable"]), None)
+                if item is None:
+                    return {"choices": [{"message": {"role": "assistant", "content": "已拾取木材。"}}]}
+                arguments = {"skill": "pickup_item", "arguments": {"target_id": item["target_id"]}}
+            return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                {"id": "tool", "function": {"name": "game_skill", "arguments": json.dumps(arguments)}}
+            ]}}]}
+
+        report = {}
+        expected = {**agent.multiplayer_identity(state), "stopRevision": 3}
+        with (patch.object(agent, "game_request", side_effect=request),
+              patch.object(agent, "chat", side_effect=model), patch.object(agent.time, "sleep")):
+            agent.run(SimpleNamespace(check_api=False, goal="让模型拾取木材", max_turns=3), report, expected)
+        return report, commands, submitted
+
+    def test_model_selects_matching_observed_drop_and_waits_for_server_result(self):
+        report, commands, submitted = self.pickup([
+            {"target_id": "gel", "type": 23, "matchesAuthorization": False, "spaceAvailable": True},
+            {"target_id": "wood", "type": 9, "matchesAuthorization": True, "spaceAvailable": True},
+        ])
+        self.assertEqual(submitted, ["wood"])
+        self.assertEqual(report["outcome"], "goal_succeeded")
+        self.assertEqual(report["skill"]["evidence"]["received"], 3)
+        self.assertIn("skill-status", commands)
+
+    def test_model_cannot_claim_a_missing_drop(self):
+        report, _, submitted = self.pickup([
+            {"target_id": "gel", "type": 23, "matchesAuthorization": False, "spaceAvailable": True},
+        ])
+        self.assertEqual(submitted, [])
+        self.assertEqual(report["outcome"], "task_unconfirmed")
+        self.assertIn("没有找到", report["summary"])
+
+    def test_lost_start_reply_checks_receipt_without_replaying_write(self):
+        report, commands, submitted = self.pickup([
+            {"target_id": "wood", "type": 9, "matchesAuthorization": True, "spaceAvailable": True},
+        ], lose_reply=True)
+        self.assertEqual(submitted, ["wood"])
+        self.assertEqual(commands.count("skill-status"), 1)
+        self.assertEqual(report["outcome"], "goal_succeeded")
+
+    def test_lost_craft_reply_can_confirm_the_receipt_after_goal_replacement(self):
+        calls = []
+        control = agent.TaskControl(server_state(goalId="craft", hostSession="lease", controllerToken="controller"))
+        control.skills = {"craft_item": {"mode": "transaction"}}
+
+        def request(command, revision, context):
+            calls.append(command)
+            if command == "skill-call":
+                raise agent.OutcomeUnknown("lost commit reply")
+            if command == "skill-status":
+                return {"accepted": True, "taskId": "craft", "task": {"itemType": 24, "completed": True,
+                        "output": {"itemType": 24, "quantity": 1}, "message": "已确认实际制作。"}}
+            raise AssertionError("The committed receipt is enough even when the original goal is closed.")
+
+        with patch.object(control, "request", side_effect=request):
+            result = agent.execute_game_skill({"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}},
+                                              control, ("recipe-craft", 24, 1))
+        self.assertEqual(calls, ["skill-call", "skill-status"])
+        self.assertEqual(result["terminal"], "goal_succeeded")
+
+
 class AgentModeTests(unittest.TestCase):
     """Batch 1: the probe must only trust snapshots from the configured game role."""
 

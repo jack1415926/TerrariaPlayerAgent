@@ -254,7 +254,7 @@ public sealed partial class MultiplayerTasks
             if (workPause.Active || Demo.AttackInputActive) return;
             if (task.Advance(Demo, () => autonomous == task && Matches(goal) && CanControlWorker(task.Actor) &&
                 Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, taskGrants ?? shared.ToArray(),
-                n => BeginCollection(Guid.NewGuid().ToString("N"), task.Actor, n)) is { } terminal)
+                n => BeginCollection(goal, task.Actor, n, parentDeadline: task.Deadline, deliver: task.RecordHarvest)) is { } terminal)
                 EndAutonomous(terminal.Status, terminal.Reason);
         }
         catch (Exception ex)

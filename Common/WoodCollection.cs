@@ -15,6 +15,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     {
         public bool accepted => started;
         public bool started => status != "rejected";
+        public bool committed => acquired > 0;
     }
 
     internal const int MaxTicks = 7200;
@@ -42,12 +43,15 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     private int acquired, acquiredBeforeSwing;
 
     internal Player Actor => actor;
+    internal string? ParentTaskId { get; init; }
+    internal ulong? ParentDeadline { get; init; }
+    private ulong Deadline => Math.Min(deadline, ParentDeadline ?? ulong.MaxValue);
     internal Point Origin { get; } = miningArea?.Center ?? actor.Bottom.ToTileCoordinates();
     internal bool Delegated { get; init; }
     internal bool Paused => pausedAt.HasValue;
-    internal bool Expired => Main.GameUpdateCount >= deadline;
+    internal bool Expired => Main.GameUpdateCount >= Deadline;
     internal int Remaining => Math.Max(1, requested - acquired);
-    internal Result Outcome => new(id, ItemType, requested, acquired, status, reason, deadline);
+    internal Result Outcome => new(id, ItemType, requested, acquired, status, reason, Deadline);
     private int Depth => miningArea == null ? 0 : Math.Max(0, (int)((actor.Bottom.Y + 2) / 16) - miningArea.Center.Y);
     internal bool Complete => miningArea is { DepthTarget: > 0 } dig ? !Paused && acquired > 0 && Depth >= dig.DepthTarget : acquired >= requested;
     internal string Progress => miningArea is { DepthTarget: > 0 } dig ? $"{acquired} 个{dig.Name}，已下挖 {Depth}/{dig.DepthTarget} 层" :
@@ -345,13 +349,17 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     internal void Finish(string outcome, string detail)
     {
+        if (status is not ("running" or "paused")) return;
         status = outcome;
         reason = detail;
+        drops.Clear();
     }
 
     internal object Snapshot() => new
     {
-        id, resource = ItemType, source = Delegated ? "model" : "player", status, reason, requested, acquired, startingInventory, startingWood = startingInventory,
+        id, parentTaskId = ParentTaskId, deadlineTick = Deadline, resource = ItemType,
+        source = Delegated ? "model" : ParentTaskId != null ? "child" : "player", status, reason, requested, acquired,
+        committed = acquired > 0, startingInventory, startingWood = startingInventory,
         depth = Depth, requestedDepth = miningArea?.DepthTarget, phase = phase.ToString(), treesTried = visited.Count, events = events.ToArray()
     };
 }

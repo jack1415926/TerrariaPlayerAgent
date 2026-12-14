@@ -56,6 +56,11 @@ public sealed class FacilityMemory : ModSystem
     internal void Survey(Player actor)
     {
         foreach (WorldChest chest in WorldChest.Nearby(actor)) Observe(chest);
+        foreach (Point tile in VisibleStations(actor)) ObserveStation(tile);
+    }
+
+    private static IEnumerable<Point> VisibleStations(Player actor)
+    {
         Point p = actor.Center.ToTileCoordinates();
         for (int x = p.X - 24; x <= p.X + 24; x++)
         for (int y = p.Y - 10; y <= p.Y + 10; y++)
@@ -66,9 +71,21 @@ public sealed class FacilityMemory : ModSystem
             if (!tile.HasTile || tile.IsActuated || !Station(tile.TileType) ||
                 !WorldConstruction.Visible(actor, actor.position, point)) continue;
             var top = TileObjectData.TopLeft(x, y);
-            ObserveStation(new Point(top.X, top.Y));
+            yield return new Point(top.X, top.Y);
         }
     }
+
+    internal object DescribeForSkill(Player actor) => new
+    {
+        observedTick = Main.GameUpdateCount,
+        stations = VisibleStations(actor).Distinct().Take(16).Select(tile =>
+            new { x = tile.X, y = tile.Y, type = Main.tile[tile.X, tile.Y].TileType,
+                name = StationLabel(Main.tile[tile.X, tile.Y].TileType) }).ToArray(),
+        chests = WorldChest.Nearby(actor).Take(12).Select(chest =>
+            new { x = chest.Tile.X, y = chest.Tile.Y, chest.Name, chest.Locked, chest.Busy }).ToArray(),
+        remembered = Known.Where(e => Near(actor.Center, e.Tile)).OrderByDescending(e => e.Seen).Take(16)
+            .Select(e => new { x = e.Tile.X, y = e.Tile.Y, e.Type, e.Name, observedUtcTicks = e.Seen }).ToArray()
+    };
 
     private Entry Record(Point p, int type, int style, string name)
     {
