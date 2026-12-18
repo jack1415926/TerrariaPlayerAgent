@@ -1,10 +1,10 @@
 # 构建与调试
 
-更新于 2026-12-13。安装与启动见 [运行说明](agent-setup.md)，验收动作见 [测试入口](testing.md)。
+更新于 2026-12-18。安装与启动见 [运行说明](agent-setup.md)，验收动作见 [测试入口](testing.md)。
 
 ## 多人 Demo 快速定位
 
-1. 正常开荒通过 `scripts/play.ps1 -NormalPlay` 启动。辅助复现用 `-MultiplayerAgent`。使用项目独立测试档，两端加载同一模组包。产物在 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod`。 [候选包哈希](validation.md#角色成长与生存整备离线回归)
+1. 辅助复现直接运行 `scripts/play.ps1`，正常开荒使用 `-NormalPlay`。两端加载同一个项目模组包。产物在 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod`，使用前对照源码提交并记录哈希。 [新包复验步骤](testing.md#首轮修复定向复验)
 2. 用 `/tpamp status` 确认 AI 已生成。外部管道连通时可用 `./scripts/run-agent.ps1 -Probe` 核对世界会话、角色代次、槽位和生命。`hostOnline` 表示 Python 宿主租约。
 3. 本地任务失败先查 `server.log` 的接单和终态。模型目标另外查 `.local/test-results/goal-<ID>.json`；对话或模型宿主离线时看 `host-*.stdout.log`、`host-*.stderr.log`。连续模型任务省略 `-MaxGoals 1`。
 4. 画面问题同时保留客户端和服务器日志。用 `/tpamp diag` 读取显示统计，或 `/tpamp combat` 开启 20 秒选敌、位置和姿势采样。
