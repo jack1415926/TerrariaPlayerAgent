@@ -3,18 +3,23 @@ using Mono.Cecil.Cil;
 using MonoMod.Cil;
 using Terraria;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
 public sealed class NativePlayerInteractions : ModSystem
 {
+    [ThreadStatic]
+    private static bool updatingServerDoors;
+
     public override void Load()
     {
         IL_Player.UpdateBuffs += TickBuffs;
         IL_Player.Update += RemoveExpiredBuffs;
         IL_Player.GrabItems += GrabItems;
         On_Player.PickupItem += PickupItem;
+        On_NetMessage.SendData += SkipDoorHelperLocalControls;
     }
 
     public override void Unload()
@@ -23,10 +28,30 @@ public sealed class NativePlayerInteractions : ModSystem
         IL_Player.Update -= RemoveExpiredBuffs;
         IL_Player.GrabItems -= GrabItems;
         On_Player.PickupItem -= PickupItem;
+        On_NetMessage.SendData -= SkipDoorHelperLocalControls;
     }
 
     private static bool IsServerActor(Player player) => Main.netMode == NetmodeID.Server &&
         !player.dead && NativeCombat.IsAuthoritativeActor(player);
+
+    internal static void UpdateAutomaticDoors(Player player)
+    {
+        if (!IsServerActor(player) || player.noBuilding || !ModContent.GetInstance<MultiplayerProbe>().ControllerValid)
+            return;
+        updatingServerDoors = true;
+        try { player.doorHelper.Update(player); }
+        finally { updatingServerDoors = false; }
+    }
+
+    private static void SkipDoorHelperLocalControls(On_NetMessage.orig_SendData original, int type, int remoteClient,
+        int ignoreClient, NetworkText text, int number, float number2, float number3, float number4,
+        int number5, int number6, int number7)
+    {
+        // Native auto-close sends the local player's controls before broadcasting the door change.
+        // A dedicated server has no local player at Main.myPlayer.
+        if (updatingServerDoors && type == MessageID.PlayerControls && number == Main.myPlayer) return;
+        original(type, remoteClient, ignoreClient, text, number, number2, number3, number4, number5, number6, number7);
+    }
 
     private static void TickBuffs(ILContext il)
     {
@@ -80,12 +105,29 @@ public sealed class NativePlayerInteractions : ModSystem
     {
         int stack = item.stack;
         int type = item.type;
-        var pickup = IsServerActor(player)
-            ? ModContent.GetInstance<MultiplayerTasks>().TrackPickup(player, item, itemIndex) : null;
+        var tasks = IsServerActor(player) ? ModContent.GetInstance<MultiplayerTasks>() : null;
+        var pickup = tasks?.TrackPickup(player, item, itemIndex);
         int beforePickup = pickup == null ? 0 : MultiplayerPickup.Count(player, type);
-        var collection = IsServerActor(player)
-            ? ModContent.GetInstance<MultiplayerTasks>().TrackWoodPickup(player, item, stack) : null;
+        var collection = tasks?.TrackWoodPickup(player, item, stack);
+        int? limit = tasks?.PlanWoodPickupLimit(player, item);
+        if (limit == 0) return item;
         int before = collection == null ? 0 : WoodCollection.Count(player, type);
+        if (limit is int allowed && collection != null && allowed < stack)
+        {
+            Item portion = ItemLoader.TransferWithLimit(item.Clone(), allowed);
+            try { orig(player, slot, itemIndex, portion); }
+            finally
+            {
+                // Native pickup writes its remainder to the slot. Restore the part
+                // held back by this order along with anything that did not enter inventory.
+                int after = WoodCollection.Count(player, type);
+                item.stack = stack - Math.Clamp(after - before, 0, allowed);
+                Main.item[itemIndex] = item;
+                collection.ConfirmPickup(item, item, stack, before, after, itemIndex);
+                if (item.stack != stack) SyncPickup(player, itemIndex);
+            }
+            return item;
+        }
         Item remainder = orig(player, slot, itemIndex, item);
         pickup?.Confirm(beforePickup, type, stack, remainder);
         collection?.ConfirmPickup(item, remainder, stack, before, WoodCollection.Count(player, type), itemIndex);

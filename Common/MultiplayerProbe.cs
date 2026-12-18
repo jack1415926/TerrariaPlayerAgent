@@ -32,7 +32,7 @@ public sealed class MultiplayerProbe : ModSystem
     private int mirrorItemSlot = -1;
     private HeldItemWire mirrorHeld;
     private bool hasMirrorHeld;
-    private int mirrorController = -1, mirrorLife, mirrorMaxLife, mirrorRespawnTicks;
+    private int mirrorController = -1, mirrorLife, mirrorMaxLife, mirrorMana, mirrorMaxMana, mirrorRespawnTicks;
     private bool mirrorTestControls;
     private readonly DisplaySync display = new();
     private uint stateSequence;
@@ -54,8 +54,8 @@ public sealed class MultiplayerProbe : ModSystem
     internal int PanelLife => mirrorLife;
     internal bool PanelDead => mirrorPose.Corpse.HasValue;
     internal int PanelMaxLife => mirrorMaxLife;
-    internal int PanelMana => mirror?.statMana ?? 0;
-    internal int PanelMaxMana => mirror?.statManaMax2 ?? 0;
+    internal int PanelMana => mirrorMana;
+    internal int PanelMaxMana => mirrorMaxMana;
     internal HeldItemWire[] PanelInventory { get; private set; } = [];
     internal HeldItemWire[] PanelEquipment { get; private set; } = [];
     internal int PanelRespawnTicks => mirrorRespawnTicks;
@@ -373,6 +373,8 @@ public sealed class MultiplayerProbe : ModSystem
             mirror.direction = direction; mirror.team = team;
             bool wasDead = PanelDead;
             mirrorLife = life;
+            mirrorMana = mana;
+            mirrorMaxMana = maxMana;
             mirrorController = controllerSlot;
             mirrorMaxLife = maxLife;
             mirrorRespawnTicks = respawnTicks;
@@ -444,7 +446,7 @@ public sealed class MultiplayerProbe : ModSystem
             if (controller >= 0 && Main.GameUpdateCount % 6 == 0) SendState();
             return;
         }
-        ApplyDisplay();
+        ApplyDisplay(Now);
         if (Main.netMode == NetmodeID.MultiplayerClient && displayDiagnosticTicks > 0 &&
             --displayDiagnosticTicks % 30 == 0 && mirror is { } player)
             Mod.Logger.Info($"[TPA-Display] serverTick={mirrorServerTick}, serverAnimation={mirrorServerAnimation}, " +
@@ -474,20 +476,26 @@ public sealed class MultiplayerProbe : ModSystem
     }
 
     // Called after native player updates, before drawing: the mirror is positioned for this frame.
-    private void ApplyDisplay()
+    private void ApplyDisplay(double now)
     {
         if (mirror == null || mirrorSlot < 0) return;
         if (!ReferenceEquals(Main.player[mirrorSlot], mirror)) { ClearMirror(); return; }
         ApplyMirrorLife();
-        if (!display.TrySample(Now, out DisplaySample sample))
+        if (!display.TrySample(now, out DisplaySample sample))
         {
             ApplyMirrorAnimation();
             return;
         }
-        float correction = Vector2.Distance(mirror.position, new Vector2(sample.X, sample.Y));
-        if (correction > 0.01f) display.RecordCorrection(correction, Now);
-        mirror.position.X = sample.X;
-        mirror.position.Y = sample.Y;
+        Vector2 position = new(sample.X, sample.Y);
+        if (!mirror.dead)
+        {
+            position = KeepDisplayOutOfTiles(mirror, position, sample);
+            if (mirror.gfxOffY != 0 && DisplayOverlapsTerrain(mirror, position + Vector2.UnitY * mirror.gfxOffY))
+                mirror.gfxOffY = 0;
+        }
+        float correction = Vector2.Distance(mirror.position, position);
+        if (correction > 0.01f) display.RecordCorrection(correction, now);
+        mirror.position = position;
         if (display.TryGetLatest(out SyncSnapshot latest))
         {
             // Keep the authoritative velocity; only the displayed position is smoothed.
@@ -495,6 +503,50 @@ public sealed class MultiplayerProbe : ModSystem
             mirror.velocity.Y = latest.VelocityY;
         }
         ApplyMirrorAnimation();
+    }
+
+    private static Vector2 KeepDisplayOutOfTiles(Player player, Vector2 position, in DisplaySample sample)
+    {
+        if (!DisplayOverlapsTerrain(player, position)) return position;
+
+        Vector2 before = new(sample.Before.X, sample.Before.Y);
+        Vector2 after = new(sample.After.X, sample.After.Y);
+        // Drawing diagonally between two clear snapshots can cut through a step.
+        Vector2 aboveStep = new(position.X, Math.Min(before.Y, after.Y));
+        if (!DisplayOverlapsTerrain(player, aboveStep)) return aboveStep;
+
+        if (Vector2.DistanceSquared(position, after) < Vector2.DistanceSquared(position, before))
+            (before, after) = (after, before);
+        if (!DisplayOverlapsTerrain(player, before)) return before;
+        return DisplayOverlapsTerrain(player, after) ? position : after;
+    }
+
+    private static bool DisplayOverlapsTerrain(Player player, Vector2 position)
+    {
+        if (!Collision.SolidCollision(position, player.width, player.height)) return false;
+
+        // The broad test treats a slope as a whole tile. Check the corners of each
+        // clipped rectangle against Terraria's actual tile shape, including half blocks.
+        const float inset = 0.25f;
+        Vector2 min = position + new Vector2(inset);
+        Vector2 max = position + new Vector2(player.width - inset, player.height - inset);
+        Point first = min.ToTileCoordinates();
+        Point last = max.ToTileCoordinates();
+        for (int x = first.X; x <= last.X; x++)
+        for (int y = first.Y; y <= last.Y; y++)
+        {
+            if (!WorldGen.InWorld(x, y, 1) || Main.tileSolidTop[Main.tile[x, y].TileType]) continue;
+            float left = Math.Max(min.X, x * 16);
+            float top = Math.Max(min.Y, y * 16);
+            float right = Math.Min(max.X, MathF.BitDecrement((x + 1) * 16f));
+            float bottom = Math.Min(max.Y, MathF.BitDecrement((y + 1) * 16f));
+            if (Collision.IsWorldPointSolid(new Vector2(left, top), true) ||
+                Collision.IsWorldPointSolid(new Vector2(right, top), true) ||
+                Collision.IsWorldPointSolid(new Vector2(left, bottom), true) ||
+                Collision.IsWorldPointSolid(new Vector2(right, bottom), true))
+                return true;
+        }
+        return false;
     }
 
     private void ApplyMirrorLife()
@@ -571,7 +623,14 @@ public sealed class MultiplayerProbe : ModSystem
 
     private void SendState()
     {
-        var packet = Mod.GetPacket(); packet.Write(StateKind);
+        var packet = Mod.GetPacket();
+        WriteState(packet);
+        packet.Send();
+    }
+
+    private void WriteState(BinaryWriter packet)
+    {
+        packet.Write(StateKind);
         var actor = Demo.Actor;
         packet.Write((short)(actor?.whoAmI ?? -1));
         if (actor != null)
@@ -589,14 +648,16 @@ public sealed class MultiplayerProbe : ModSystem
             packet.Write((byte)(teleported ? 1 : 0));
             Item held = actor.HeldItem;
             new HeldItemWire(actor.selectedItem, held.type, held.prefix, held.stack).Write(packet);
-            packet.Write(actor.itemAnimation);
-            packet.Write(actor.itemAnimationMax);
+            var tasks = ModContent.GetInstance<MultiplayerTasks>();
+            var (constructionRemaining, constructionDuration) = tasks.ConstructionAnimation;
+            packet.Write(constructionRemaining > 0 ? constructionRemaining : actor.itemAnimation);
+            packet.Write(constructionRemaining > 0 ? constructionDuration : actor.itemAnimationMax);
             packet.Write((short)ControllerSlot);
             packet.Write(actor.statLifeMax2);
             packet.Write(actor.dead ? actor.respawnTimer : 0);
             packet.Write(TestControlsEnabled);
             CapturePose(actor, held).Write(packet);
-            packet.Write(ModContent.GetInstance<MultiplayerTasks>().Activity);
+            packet.Write(tasks.Activity);
             packet.Write(actor.statMana);
             packet.Write(actor.statManaMax2);
             for (int i = 0; i < 10; i++)
@@ -606,7 +667,6 @@ public sealed class MultiplayerProbe : ModSystem
             }
         }
         else hasSentPosition = false;
-        packet.Send();
     }
 
     // The mirror only carries the displayed held item; the server remains authoritative.
@@ -647,7 +707,7 @@ public sealed class MultiplayerProbe : ModSystem
         mirrorItemSlot = -1;
         hasMirrorHeld = false;
         mirrorController = -1;
-        mirrorLife = mirrorMaxLife = mirrorRespawnTicks = 0;
+        mirrorLife = mirrorMaxLife = mirrorMana = mirrorMaxMana = mirrorRespawnTicks = 0;
         mirrorTestControls = false;
         PanelActivity = "";
         PanelInventory = PanelEquipment = [];

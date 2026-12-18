@@ -60,9 +60,9 @@ public sealed class MultiplayerControlPanel : ModSystem
         private static readonly string[] Teams = { "无", "红", "绿", "蓝", "黄", "粉" };
         private readonly List<(UIPanel button, Func<bool> enabled)> buttons = new();
         private UIPanel box = null!, launcher = null!;
-        private UIPanel inventoryPanel = null!;
+        private readonly UIElement controls = new(), inventory = new();
         private readonly UIText[] itemLabels = new UIText[6];
-        private UIText inventoryTitle = null!;
+        private UIText inventoryTitle = null!, pageButtonText = null!;
         private int page, selectedSlot = -1;
         private bool viewingEquipment;
         private HeldItemWire[] visibleItems = [];
@@ -78,115 +78,131 @@ public sealed class MultiplayerControlPanel : ModSystem
             box.Left.Set(24, 0);
             box.Top.Set(136, 0);
             box.Width.Set(366, 0);
-            box.Height.Set(232, 0);
+            foreach (var content in new[] { controls, inventory })
+            {
+                content.Top.Set(36, 0);
+                content.Width.Set(0, 1);
+                content.Height.Set(-36, 1);
+            }
             launcher = MakeButton("AI 面板", 24, 102, 110);
             launcher.OnLeftClick += (_, _) => Toggle();
             Append(launcher);
-            Label("AI 控制面板", 12, 12);
-            actorStatus = Label("", 12, 43);
-            Button("关闭", 298, 7, 56, Toggle, () => true);
-            Button("物品", 230, 7, 56, ToggleInventory, Owner);
-            Button("新建", 12, 71, 62, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
-            Button("恢复", 81, 71, 62, () => Probe.Request("spawn"), () => !Probe.HasActor);
-            Button("停止", 150, 71, 62, () => Probe.Request("stop"), Owner);
-            Button("状态", 219, 71, 62, () => Probe.Request("status"), () => true);
-            Button("诊断", 288, 71, 66, () =>
+            Label(box, "AI 控制面板", 12, 12);
+            Button(box, "关闭", 298, 7, 56, Toggle, () => true);
+            var pageButton = Button(box, "物品", 230, 7, 56, ToggleInventory, () => ShowingInventory || Owner());
+            pageButtonText = (UIText)pageButton.Children.First();
+            actorStatus = Label(controls, "", 12, 7);
+            Button(controls, "新建", 12, 35, 62, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
+            Button(controls, "恢复", 81, 35, 62, () => Probe.Request("spawn"), () => !Probe.HasActor);
+            Button(controls, "停止", 150, 35, 62, () => Probe.Request("stop"), Owner);
+            Button(controls, "状态", 219, 35, 62, () => Probe.Request("status"), () => true);
+            Button(controls, "诊断", 288, 35, 66, () =>
             {
                 Probe.StartDisplayDiagnostics();
                 Probe.Request("combat");
             }, Owner);
-            Button("跟随", 12, 106, 109, () => Probe.RequestGoal("跟随我"), Alive);
-            Button("等候", 128, 106, 109, () => Probe.RequestGoal("原地等候"), Alive);
-            Button("回来", 244, 106, 110, () => Probe.RequestGoal("回来"), Alive);
+            Button(controls, "跟随", 12, 70, 109, () => Probe.RequestGoal("跟随我"), Alive);
+            Button(controls, "等候", 128, 70, 109, () => Probe.RequestGoal("原地等候"), Alive);
+            Button(controls, "回来", 244, 70, 110, () => Probe.RequestGoal("回来"), Alive);
 
-            activity = Label("", 12, 143);
-            teamStatus = Label("", 12, 170);
+            activity = Label(controls, "", 12, 107);
+            teamStatus = Label(controls, "", 12, 134);
             for (int i = 0; i < Teams.Length; i++)
             {
                 int team = i;
-                Button(Teams[i], 12 + 58 * i, 191, 52, () => Probe.Request("team", team), Owner);
+                Button(controls, Teams[i], 12 + 58 * i, 155, 52, () => Probe.Request("team", team), Owner);
             }
 
             int testStart = buttons.Count;
-            healthStatus = Label("", 12, 231);
-            Button("−", 12, 252, 39, () => Adjust(-1), TestAlive);
-            Button("+", 57, 252, 39, () => Adjust(1), TestAlive);
-            Button("应用", 102, 252, 58, () => Probe.Request("test_health", health), TestAlive);
-            Button("10 HP", 166, 252, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
-            Button("满血", 228, 252, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
-            Button("测试死亡", 12, 290, 165, () => Probe.Request("test_death"), TestAlive);
-            Button("立即重生", 185, 290, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
+            healthStatus = Label(controls, "", 12, 195);
+            Button(controls, "−", 12, 216, 39, () => Adjust(-1), TestAlive);
+            Button(controls, "+", 57, 216, 39, () => Adjust(1), TestAlive);
+            Button(controls, "应用", 102, 216, 58, () => Probe.Request("test_health", health), TestAlive);
+            Button(controls, "10 HP", 166, 216, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
+            Button(controls, "满血", 228, 216, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
+            Button(controls, "测试死亡", 12, 254, 165, () => Probe.Request("test_death"), TestAlive);
+            Button(controls, "立即重生", 185, 254, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
             testControls.Add(healthStatus);
             for (int i = testStart; i < buttons.Count; i++) testControls.Add(buttons[i].button);
             foreach (var element in testControls) element.Remove();
 
-            inventoryPanel = new UIPanel { BackgroundColor = box.BackgroundColor, BorderColor = box.BorderColor };
-            inventoryPanel.SetPadding(0);
-            inventoryPanel.Left.Set(396, 0);
-            inventoryPanel.Top.Set(136, 0);
-            inventoryPanel.Width.Set(350, 0);
-            inventoryPanel.Height.Set(348, 0);
-            inventoryTitle = new UIText("", 0.82f);
-            inventoryTitle.Left.Set(12, 0);
-            inventoryTitle.Top.Set(15, 0);
-            inventoryPanel.Append(inventoryTitle);
-            InventoryButton("背包", 153, 6, 53, () => ChangeInventoryTab(false));
-            InventoryButton("装备", 212, 6, 53, () => ChangeInventoryTab(true));
-            InventoryButton("关闭", 271, 6, 65, ToggleInventory);
+            inventoryTitle = Label(inventory, "", 12, 10);
+            InventoryButton("背包", 212, 4, 68, () => ChangeInventoryTab(false));
+            InventoryButton("装备", 286, 4, 68, () => ChangeInventoryTab(true));
             for (int row = 0; row < itemLabels.Length; row++)
             {
                 int index = row;
-                var entry = InventoryButton("", 12, 43 + 31 * row, 324, () =>
+                var entry = InventoryButton("", 12, 36 + 29 * row, 342, () =>
                 {
                     int i = page * itemLabels.Length + index;
                     if (i < visibleItems.Length) selectedSlot = visibleItems[i].Slot;
                 });
                 itemLabels[row] = (UIText)entry.Children.First();
             }
-            InventoryButton("上一页", 12, 234, 67, () => ChangePage(-1));
-            InventoryButton("下一页", 85, 234, 67, () => ChangePage(1));
-            InventoryButton("刷新", 274, 234, 62, RefreshInventory);
-            InventoryButton("手持", 12, 273, 60, () => ItemAction("hand"));
-            InventoryButton("穿戴", 78, 273, 60, () => ItemAction("equip"));
-            InventoryButton("使用", 144, 273, 60, () => ItemAction("use"));
-            InventoryButton("卸下", 210, 273, 60, () => ItemAction("remove"));
-            InventoryButton("取一件", 276, 273, 60, () => ItemAction("drop"));
-            InventoryButton("共享权限", 12, 309, 125, () => Probe.RequestGoal("共享授权"));
-            InventoryButton("撤销共享", 144, 309, 125, () => Probe.RequestGoal("撤销共享授权"));
+            InventoryButton("上一页", 12, 212, 67, () => ChangePage(-1));
+            InventoryButton("下一页", 85, 212, 67, () => ChangePage(1));
+            InventoryButton("刷新", 292, 212, 62, RefreshInventory);
+            InventoryButton("手持", 12, 242, 62, () => ItemAction("hand"));
+            InventoryButton("穿戴", 82, 242, 62, () => ItemAction("equip"));
+            InventoryButton("使用", 152, 242, 62, () => ItemAction("use"));
+            InventoryButton("卸下", 222, 242, 62, () => ItemAction("remove"));
+            InventoryButton("取一件", 292, 242, 62, () => ItemAction("drop"));
+            InventoryButton("共享权限", 12, 272, 125, () => Probe.RequestGoal("共享授权"));
+            InventoryButton("撤销共享", 144, 272, 125, () => Probe.RequestGoal("撤销共享授权"));
+            ShowPage(false);
         }
 
         private static bool Owner() => Probe.CanControlActor;
         private static bool Alive() => Owner() && !Probe.PanelDead;
         private static bool TestAlive() => Probe.PanelTestControls && Alive();
+        private bool ShowingInventory => inventory.Parent == box;
         private void Adjust(int delta) => health = Math.Clamp(health + delta, 1, Math.Max(1, Probe.PanelMaxLife));
         internal void Toggle()
         {
             if (box.Parent == null) Append(box);
-            else { box.Remove(); inventoryPanel.Remove(); }
+            else
+            {
+                box.Remove();
+                if (ShowingInventory) ShowPage(false);
+            }
         }
 
         private void ToggleInventory()
         {
-            if (inventoryPanel.Parent != null) inventoryPanel.Remove();
+            if (ShowingInventory) ShowPage(false);
             else if (Owner())
             {
-                Append(inventoryPanel);
+                ShowPage(true);
                 ChangeInventoryTab(false);
                 RefreshInventory();
             }
         }
+
+        private void ShowPage(bool showInventory)
+        {
+            controls.Remove();
+            inventory.Remove();
+            box.Height.Set(showInventory ? 344 : ControlHeight, 0);
+            box.Append(showInventory ? inventory : controls);
+            pageButtonText.SetText(showInventory ? "返回" : "物品");
+            if (box.Parent != null) box.Recalculate();
+        }
+
+        private static int ControlHeight => Probe.PanelTestControls ? 334 : 232;
 
         private void ChangeInventoryTab(bool equipment)
         {
             viewingEquipment = equipment;
             page = 0;
             selectedSlot = -1;
+            UpdateInventory();
         }
 
         private void ChangePage(int delta)
         {
             page = Math.Clamp(page + delta, 0, Math.Max(0, (visibleItems.Length - 1) / itemLabels.Length));
             selectedSlot = -1;
+            UpdateInventory();
         }
 
         private static void RefreshInventory() => Probe.Request("inventory_view");
@@ -205,22 +221,13 @@ public sealed class MultiplayerControlPanel : ModSystem
         private UIPanel InventoryButton(string caption, int x, int y, int width, Action action)
         {
             var button = MakeButton(caption, x, y, width);
-            button.OnLeftClick += (_, _) => action();
-            inventoryPanel.Append(button);
+            button.OnLeftClick += (_, _) => { if (Owner()) action(); };
+            inventory.Append(button);
             return button;
         }
 
         private void UpdateInventory()
         {
-            if (inventoryPanel.Parent == null) return;
-            if (!Owner()) { inventoryPanel.Remove(); return; }
-            float left = Main.screenWidth / Main.UIScale >= 750 ? 396 : 24;
-            if (inventoryPanel.Left.Pixels != left)
-            {
-                inventoryPanel.Left.Set(left, 0);
-                inventoryPanel.Recalculate();
-            }
-            if (inventoryPanel.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             visibleItems = (viewingEquipment ? Probe.PanelEquipment : Probe.PanelInventory)
                 .Where(entry => entry.Type > ItemID.None && entry.Stack > 0).ToArray();
             int last = Math.Max(0, (visibleItems.Length - 1) / itemLabels.Length);
@@ -240,14 +247,22 @@ public sealed class MultiplayerControlPanel : ModSystem
             base.Update(gameTime);
             if (launcher.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             if (box.Parent == null) return;
+            if (box.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
+            if (ShowingInventory && !Owner()) ShowPage(false);
+            if (ShowingInventory) UpdateInventory(); else UpdateControls();
+            foreach (var (button, enabled) in buttons)
+                button.BackgroundColor = !enabled() ? DisabledColor : button.IsMouseHovering ? new Color(67, 94, 136) : ButtonColor;
+        }
+
+        private void UpdateControls()
+        {
             if (Probe.PanelTestControls != (healthStatus.Parent != null))
             {
-                box.Height.Set(Probe.PanelTestControls ? 334 : 232, 0);
+                box.Height.Set(ControlHeight, 0);
                 foreach (var element in testControls)
-                    if (Probe.PanelTestControls) box.Append(element); else element.Remove();
+                    if (Probe.PanelTestControls) controls.Append(element); else element.Remove();
                 box.Recalculate();
             }
-            if (box.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             actorStatus.SetText(!Probe.HasActor ? "尚未生成 AI" : Probe.PanelDead
                 ? $"已死亡 · 重生倒计时 {Math.Max(0, (Probe.PanelRespawnTicks + 59) / 60)} 秒"
                 : $"生命 {Probe.PanelLife}/{Probe.PanelMaxLife}  魔力 {Probe.PanelMana}/{Probe.PanelMaxMana}" + (Owner() ? "" : " · 仅观察"));
@@ -256,26 +271,24 @@ public sealed class MultiplayerControlPanel : ModSystem
             teamStatus.SetText($"队伍  {(Probe.HasActor ? Teams[Math.Clamp(Probe.PanelTeam, 0, 5)] : "—")}");
             health = Math.Clamp(health, 1, Probe.HasActor ? Math.Max(1, Probe.PanelMaxLife) : 100);
             if (Probe.PanelTestControls) healthStatus.SetText($"测试操作 · 设定 {health} HP");
-            UpdateInventory();
-            foreach (var (button, enabled) in buttons)
-                button.BackgroundColor = !enabled() ? DisabledColor : button.IsMouseHovering ? new Color(67, 94, 136) : ButtonColor;
         }
 
-        private UIText Label(string caption, int x, int y)
+        private static UIText Label(UIElement parent, string caption, int x, int y)
         {
             var label = new UIText(caption, 0.85f) { IgnoresMouseInteraction = true };
             label.Left.Set(x, 0);
             label.Top.Set(y, 0);
-            box.Append(label);
+            parent.Append(label);
             return label;
         }
 
-        private void Button(string caption, int x, int y, int width, Action action, Func<bool> enabled)
+        private UIPanel Button(UIElement parent, string caption, int x, int y, int width, Action action, Func<bool> enabled)
         {
             var button = MakeButton(caption, x, y, width);
             button.OnLeftClick += (_, _) => { if (enabled()) action(); };
-            box.Append(button);
+            parent.Append(button);
             buttons.Add((button, enabled));
+            return button;
         }
 
         private static UIPanel MakeButton(string caption, int x, int y, int width)

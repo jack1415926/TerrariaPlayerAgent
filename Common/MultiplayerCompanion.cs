@@ -355,7 +355,15 @@ internal sealed class MultiplayerCompanion
             return;
         }
         MovementDecision = "chasing";
-        float step = Math.Min(clear || distanceX > FollowMovement.ChaseDistance ? chaseDistance - 36f : distanceX, 96f);
+        bool paceOnFlatGround = !returning && owner.velocity.X * direction >= 0.25f && Math.Abs(offset.Y) < 2f &&
+            LocalTerrain.Grounded(owner) && LocalTerrain.Grounded(actor) &&
+            TerrainRoute.CanWalkStraight(actor, actor.Bottom, Math.Min(distanceX, 96f) * direction);
+        float targetVelocity = paceOnFlatGround ? owner.velocity.X : 0;
+        // Leave room for native braking if the controller stops abruptly.
+        float safeGap = FollowMovement.SettleDistance + GroundNavigation.BrakingDistance(actor,
+            Math.Min(Math.Abs(targetVelocity), actor.accRunSpeed));
+        float step = paceOnFlatGround ? Math.Clamp(distanceX - safeGap, 0, 96f) :
+            Math.Min(clear || distanceX > FollowMovement.ChaseDistance ? chaseDistance - 36f : distanceX, 96f);
         float targetX = actor.position.X + direction * step;
         if (waypoint is float currentTarget && demo.NavigationActive)
         {
@@ -363,8 +371,10 @@ internal sealed class MultiplayerCompanion
             float oldStep = (currentTarget - actor.position.X) * direction;
             if (oldStep >= -GroundNavigation.Tolerance && oldStep <= distanceX + GroundNavigation.Tolerance)
             {
-                // A moving controller should not make the AI stop at an endpoint that has fallen behind.
-                if (step - oldStep >= 24f && demo.ExtendMoveTo(targetX, 90)) waypoint = targetX;
+                // Refresh the moving destination every tick, including the first tick it stops.
+                if ((paceOnFlatGround || demo.NavigationTracksMotion || step - oldStep >= 24f) &&
+                    demo.ExtendMoveTo(targetX, 90, targetVelocity))
+                    waypoint = targetX;
                 return;
             }
         }
@@ -380,7 +390,7 @@ internal sealed class MultiplayerCompanion
             Finish(demo, probe, $"{reason}，AI 已停下等候。");
             return;
         }
-        if (demo.MoveTo(targetX, 90, out _)) waypoint = targetX;
+        if (demo.MoveTo(targetX, 90, out _, targetVelocity: targetVelocity)) waypoint = targetX;
         else Finish(demo, probe, "找不到可走的位置，AI 已停下等候。");
     }
 

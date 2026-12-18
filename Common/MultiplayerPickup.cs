@@ -10,9 +10,11 @@ namespace TerrariaPlayerAgent.Common;
 internal sealed class MultiplayerPickup(string id, Player actor, int slot) : WorldWorkOrder(actor, 480)
 {
     private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:拾取|捡起|捡|把)\s*(?:附近(?:的)?|地上(?:的)?)?(?<name>.+?)\s*(?:捡起来|捡起|起来)?$");
+    private const int SearchWidth = 12 * 16, SearchHeight = 8 * 16, ApproachMargin = 2 * 16;
     private readonly Item target = Main.item[slot];
     private readonly int targetType = Main.item[slot].type;
     private readonly int requested = Main.item[slot].stack;
+    private readonly Vector2 approachOrigin = actor.Center;
     private readonly TerrainRoute route = new();
     private int received;
     private Vector2? waypoint;
@@ -46,15 +48,18 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (received > 0) return ConfirmedReceipt();
-        if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.type != targetType)
+        if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.IsAir || target.type != targetType)
             return new("failed", "drop_changed", "指定掉落物已消失或被拾取，未确认 AI 入包。");
-        if (!IsNearby(Actor, target)) return new("failed", "drop_out_of_range", "指定掉落物超出接近范围。");
+        // Discovery uses the current position. An accepted drop gets a small local margin
+        // rooted at acceptance so brief detours or drop motion do not immediately end the order.
+        if (!InRange(Actor.Center, target.Center, 0) && !InRange(approachOrigin, target.Center, ApproachMargin))
+            return new("failed", "drop_out_of_range", "指定掉落物超出接近范围。");
         if (PlanOrigin is { } origin && !MultiplayerTasks.InPlanRange(origin, target.Center))
             return new("failed", "drop_out_of_range", "指定掉落物已移出计划范围。");
         if (target.stack > QuantityLimit)
             return new("failed", "stack_budget", "整堆数量变化，超出计划许可。");
         if (!Actor.ItemSpace(target).CanTakeItemToPersonalInventory) return new("failed", "inventory_full", "背包没有可用空间。");
-        var dropFeet = new Vector2(target.Center.X, target.Bottom.Y - 8);
+        Vector2 dropFeet = target.Bottom;
         if (waypoint == null || Vector2.DistanceSquared(lastDropFeet, dropFeet) > 8 * 8 ||
             Main.GameUpdateCount >= recheckAfter && !TerrainRoute.Standable(Actor, waypoint.Value))
         {
@@ -78,12 +83,14 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
 
     private Vector2 FindApproach(Vector2 itemFeet)
     {
-        // Check slightly above the sprite-bottom estimate for items sunk into slopes/half blocks.
-        // Match the two-pixel contact band used by navigation.
-        for (int offset = -16; offset <= 48; offset += 2)
+        // Prefer the surface nearest the actual drop. A platform above a drop on
+        // the ground must not win just because it was scanned first.
+        for (int offset = 0; offset <= 40; offset += 2)
         {
-            var feet = new Vector2(itemFeet.X, itemFeet.Y + offset);
-            if (TerrainRoute.Standable(Actor, feet)) return feet;
+            Vector2 below = itemFeet + Vector2.UnitY * offset;
+            if (TerrainRoute.Standable(Actor, below)) return below;
+            Vector2 above = itemFeet - Vector2.UnitY * offset;
+            if (offset is > 0 and <= 24 && TerrainRoute.Standable(Actor, above)) return above;
         }
         return itemFeet;
     }
@@ -102,7 +109,10 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     };
 
     internal static bool IsNearby(Player actor, Item item) => item.active && !item.IsAir &&
-        Math.Abs(actor.Center.X - item.Center.X) <= 12 * 16 && Math.Abs(actor.Center.Y - item.Center.Y) <= 8 * 16;
+        InRange(actor.Center, item.Center, 0);
+
+    private static bool InRange(Vector2 origin, Vector2 target, int margin) =>
+        Math.Abs(origin.X - target.X) <= SearchWidth + margin && Math.Abs(origin.Y - target.Y) <= SearchHeight + margin;
 
     internal static IEnumerable<int> NearbySlots(Player actor) => Enumerable.Range(0, Main.maxItems)
         .Where(slot => IsNearby(actor, Main.item[slot]))

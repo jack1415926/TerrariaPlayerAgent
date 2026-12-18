@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
@@ -19,6 +20,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     private int approach;
     private ulong approachDeadline;
     private bool observingDrops, started;
+    private (Item Item, int Type, int Prefix, ulong Start, int Duration)? animation;
 
     private ConstructionOrder(string id, Player actor, ConstructionRequest request, Rectangle area) : base(actor, 1500)
     {
@@ -39,8 +41,17 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     private bool Placing => Request.Action is ConstructionAction.PlaceTile or ConstructionAction.PlaceWall;
     private bool UsesItem => UsingTool || Placing;
 
+    internal (int Remaining, int Duration) DisplayAnimation =>
+        SameAnimationItem(Actor.HeldItem) && animation is { } current &&
+        Main.GameUpdateCount - current.Start < (ulong)current.Duration
+            ? (current.Duration - (int)(Main.GameUpdateCount - current.Start), current.Duration) : default;
+
+    private bool SameAnimationItem(Item item) => animation is { } current &&
+        ReferenceEquals(current.Item, item) && item.type == current.Type && item.prefix == current.Prefix;
+
     internal override void ResetRoute()
     {
+        animation = null;
         route.Clear();
         approaches = null;
         approach = 0;
@@ -77,10 +88,15 @@ internal sealed class ConstructionOrder : WorldWorkOrder
         if (!WorldConstruction.InBounds(area)) return null;
         if ((reason = WorldConstruction.CheckTarget(request, area)) != null) return null;
         var order = new ConstructionOrder(id, actor, request, area) { NextEdit = nextEdit };
-        if (order.UsesItem && order.FindSlot() < 0)
+        if (order.UsesItem)
         {
-            reason = order.MissingItem();
-            return null;
+            int slot = order.FindSlot();
+            if (slot < 0)
+            {
+                reason = order.MissingItem();
+                return null;
+            }
+            if ((reason = WorldConstruction.PlacementSupportFailure(request, actor.inventory[slot])) != null) return null;
         }
         return order;
     }
@@ -121,11 +137,14 @@ internal sealed class ConstructionOrder : WorldWorkOrder
         if (!WorldConstruction.InReach(Actor, Request, item) ||
             Placing && WorldConstruction.WorkerOccupiesPlacement(Actor, Request, item!))
         {
+            animation = null;
             if (Approach(demo)) return null;
             return new("failed", "未找到合法且可达的施工位置");
         }
         demo.Stop();
         if (Main.GameUpdateCount < NextEdit || Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
+        if (animation is { } pending && !ReferenceEquals(Actor.HeldItem, pending.Item)) animation = null;
+        if (item != null && SameAnimationItem(item) && DisplayAnimation.Remaining > 0) return null;
         if (item != null && (!demo.SelectItem(slot) || !ReferenceEquals(Actor.HeldItem, item)))
             return new("failed", "无法选中施工材料或工具");
         if (item != null && !ItemLoader.CanUseItem(item, Actor))
@@ -135,8 +154,22 @@ internal sealed class ConstructionOrder : WorldWorkOrder
             return new("failed", "目前的镐力不足以破坏目标");
         if (!authorized()) return new("cancelled", "执行前施工授权已失效");
 
+        int facing = Math.Sign(Request.Target.X * 16 + 8 - Actor.Center.X);
+        if (facing != 0) Actor.direction = facing;
+        if (item != null)
+        {
+            if (!SameAnimationItem(item) || animation is not { } current)
+            {
+                float speed = item.createTile >= TileID.Dirt ? Actor.tileSpeed : item.createWall >= WallID.None ? Actor.wallSpeed : 1f;
+                // Leave at least one six-tick display snapshot before committing a fast edit.
+                int duration = Math.Max(7, CombinedHooks.TotalAnimationTime(item.useAnimation * speed, Actor, item));
+                animation = (item, item.type, item.prefix, Main.GameUpdateCount, duration);
+                return null;
+            }
+            NextEdit = current.Start + (ulong)Math.Max(1, item.useTime);
+            animation = null;
+        }
         started = true;
-        if (item != null) NextEdit = Main.GameUpdateCount + (ulong)Math.Max(1, item.useTime);
         if (Placing) return WorldConstruction.Place(Actor, Request, item!, slot, authorized);
         if (!UsingTool) return WorldConstruction.OperateDoor(Actor, Request, area);
 

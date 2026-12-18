@@ -121,8 +121,10 @@ internal static class WorldConstruction
     internal static bool Visible(Player actor, Vector2 position, Point p)
     {
         Tile tile = Main.tile[p.X, p.Y];
-        if (!tile.HasTile || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])
-            return Collision.CanHit(position, actor.width, actor.height, p.ToWorldCoordinates(4, 4), 8, 8);
+        bool passable = !tile.HasTile || tile.IsActuated || !Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType];
+        if (passable && Collision.CanHit(position, actor.width, actor.height, p.ToWorldCoordinates(4, 4), 8, 8))
+            return true;
+        // A recessed target can be reached through an exposed face even if its center is hidden by the lip.
         return Sides.Any(side => Main.tile[p.X + side.X, p.Y + side.Y] is var neighbor &&
             (!neighbor.HasTile || neighbor.IsActuated || !Main.tileSolid[neighbor.TileType]) &&
             Collision.CanHit(position, actor.width, actor.height,
@@ -176,6 +178,14 @@ internal static class WorldConstruction
         (wall ? tile.HasTile || tile.WallType != WallID.None :
             tile.HasTile && !tile.IsActuated && (Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])));
 
+    internal static string? PlacementSupportFailure(ConstructionRequest request, Item item) => request.Action switch
+    {
+        ConstructionAction.PlaceTile when !Furniture(item.createTile) && !Attached(request.Target, wall: false) =>
+            "方块需要相邻支撑，请标记紧贴实心方块或平台的空格",
+        ConstructionAction.PlaceWall when !Attached(request.Target, wall: true) => "背景墙需要连接相邻墙或方块",
+        _ => null
+    };
+
     internal static Edit Place(Player actor, ConstructionRequest request, Item item, int slot, Func<bool> owns)
     {
         int x = request.Target.X, y = request.Target.Y;
@@ -190,8 +200,8 @@ internal static class WorldConstruction
             if (!FindObjectPlacement(actor, request.Target, item, out placement, out area))
                 return new("failed", "原生放置检查拒绝。请检查物体原点、支撑、空间和朝向");
         }
-        else if (!Attached(request.Target, wall))
-            return new("failed", wall ? "背景墙需要连接相邻墙或方块" : "方块需要相邻支撑");
+        else if (PlacementSupportFailure(request, item) is { } supportFailure)
+            return new("failed", supportFailure);
 
         if (request.AllowedArea is Rectangle allowed && !allowed.Contains(area))
             return new("failed", "家具完整占地已超出施工选区");

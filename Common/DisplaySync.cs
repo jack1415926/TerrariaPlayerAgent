@@ -22,6 +22,7 @@ public struct DisplaySample
     public bool Extrapolated;
     public bool Stale;
     public bool Correcting;
+    internal SyncSnapshot Before, After;
 }
 
 public enum SnapshotResult { Accepted, Duplicate, OutOfOrder }
@@ -116,13 +117,15 @@ public sealed class DisplaySync
         if (snapshots.Count == 0) return false;
 
         SyncSnapshot latest = snapshots[^1];
+        SyncSnapshot before = latest, after = latest;
         double renderTime = now - InterpolationDelay;
         float x, y;
         bool extrapolated = false, stale = false;
 
         if (renderTime <= snapshots[0].ReceivedAt)
         {
-            x = snapshots[0].X; y = snapshots[0].Y;
+            before = after = snapshots[0];
+            x = before.X; y = before.Y;
         }
         else if (renderTime >= latest.ReceivedAt)
         {
@@ -151,11 +154,12 @@ public sealed class DisplaySync
         {
             int index = 1;
             while (index < snapshots.Count && snapshots[index].ReceivedAt <= renderTime) index++;
-            SyncSnapshot from = snapshots[index - 1], to = snapshots[index];
-            double span = to.ReceivedAt - from.ReceivedAt;
-            float t = span <= 0 ? 1f : (float)((renderTime - from.ReceivedAt) / span);
-            x = from.X + (to.X - from.X) * t;
-            y = from.Y + (to.Y - from.Y) * t;
+            before = snapshots[index - 1];
+            after = snapshots[index];
+            double span = after.ReceivedAt - before.ReceivedAt;
+            float t = span <= 0 ? 1f : (float)((renderTime - before.ReceivedAt) / span);
+            x = before.X + (after.X - before.X) * t;
+            y = before.Y + (after.Y - before.Y) * t;
         }
 
         // Normal playback assigns the target directly. Only a post-outage resync eases the display
@@ -193,7 +197,8 @@ public sealed class DisplaySync
         sample = new DisplaySample
         {
             X = displayX, Y = displayY,
-            Extrapolated = extrapolated, Stale = stale, Correcting = correcting
+            Extrapolated = extrapolated, Stale = stale, Correcting = correcting,
+            Before = before, After = after
         };
         return true;
     }

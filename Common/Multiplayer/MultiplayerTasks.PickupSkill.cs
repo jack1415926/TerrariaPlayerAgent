@@ -36,10 +36,14 @@ public sealed partial class MultiplayerTasks
         dropReferences.Clear();
         ulong tick = Main.GameUpdateCount;
         ulong expires = tick + DropReferenceTicks;
+        int? requestedType = goal.pickupItemType;
+        int[] nearby = MultiplayerPickup.NearbySlots(actor).ToArray();
         return new
         {
             observedTick = tick, expiresTick = expires,
-            items = MultiplayerPickup.NearbySlots(actor).Take(12).Select(slot =>
+            hasAuthorizedDrop = requestedType.HasValue ? nearby.Any(slot => Main.item[slot].type == requestedType) : (bool?)null,
+            requestedItemName = requestedType is int type ? Lang.GetItemNameValue(type) : null,
+            items = nearby.Take(12).Select(slot =>
             {
                 Item item = Main.item[slot];
                 string reference = Guid.NewGuid().ToString("N");
@@ -133,6 +137,16 @@ public sealed partial class MultiplayerTasks
             }
             if (command == "skill-status" && goal.RecipeRequest != null && committedCraft != null)
                 return new { request.id, ok = true, accepted = true, taskId = goal.id, task = committedCraft };
+            if (goal.RecipeRequest != null && worldWork is { Order: RecipeCraftOrder recipe } crafting &&
+                ReferenceEquals(crafting.Goal, goal))
+            {
+                if (command == "skill-cancel")
+                {
+                    FinishWorldWork(crafting, new("cancelled", "host_cancelled", "已停止本次制作。"));
+                    return new { request.id, ok = true, accepted = true, taskId = goal.id, task = craftReceipt!.Evidence };
+                }
+                return new { request.id, ok = true, accepted = true, taskId = goal.id, task = recipe.Pending };
+            }
         }
         if (command == "skill-status")
         {

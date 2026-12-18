@@ -239,6 +239,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
+        {
+            message = ConstructionRequest.Usage;
+            return false;
+        }
         if (QueueSurvival(text, normalized, sender, actor, out string survivalReply) is bool acceptedSurvival)
         {
             message = survivalReply;
@@ -267,11 +272,11 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return QueueConstruction(text, sender, actor,
                     new ConstructionRequest(ConstructionAction.RemoveTile, box.Tile, TargetKind: "宝箱")
                     { BoundChest = box }, out message);
-            message = boxes.Length == 0 ? "[TPA] 附近没有同名宝箱。" : "[TPA] 有多个同名宝箱，请用光标指定要拆的那个。";
+            message = boxes.Length == 0 ? "[TPA] 附近没有同名宝箱。" : "[TPA] 有多个同名宝箱，请用施工魔杖标记要拆的宝箱，再说「拆除标记处的宝箱」。";
             return false;
         }
         if (normalized.StartsWith("在", StringComparison.Ordinal) && normalized.Contains("放置", StringComparison.Ordinal) ||
-            normalized.StartsWith("拆除", StringComparison.Ordinal) || normalized.Contains("光标处", StringComparison.Ordinal))
+            normalized.StartsWith("拆除", StringComparison.Ordinal))
         {
             message = ConstructionRequest.Usage;
             return false;
@@ -321,6 +326,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (normalized.StartsWith("plan ", StringComparison.Ordinal))
             return QueuePlan(text, normalized, actor, out message);
+        if (QueueNaturalCraftPlan(text, normalized, actor, out string planReply) is bool acceptedPlan)
+        {
+            message = planReply;
+            return acceptedPlan;
+        }
         if (normalized.StartsWith("让模型拾取", StringComparison.Ordinal))
             return TryQueuePickupDelegation(text, normalized, actor, out message);
         if (CraftAndEquip.TryParse(text, out bool onlyWood))
@@ -775,6 +785,12 @@ public sealed partial class MultiplayerTasks : ModSystem
         OwnsHarvest &&
         collection.Tracks(item, stack) ? collection : null;
 
+    internal int? PlanWoodPickupLimit(Player player, Item item) =>
+        item.type == ItemID.Wood && activeGoal is { Plan: not null, hostSession.Length: 0 } &&
+        NativeCombat.IsAuthoritativeActor(player)
+            ? OwnsHarvest && woodCollection is { } collection ? collection.BudgetedPickupLimit(item) : 0
+            : null;
+
     internal MultiplayerPickup? TrackPickup(Player player, Item item, int slot) =>
         worldWork is { Order: MultiplayerPickup target } work && target.Tracks(player, item, slot) &&
         work.Authorized() ? target : null;
@@ -788,6 +804,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 previous.controllerToken, Main.GameUpdateCount) : null;
         woodCollection = null;
         harvestBinding = null;
+        if (binding?.Goal is { Plan: not null, hostSession.Length: 0 } boundedGoal && MatchesIdentity(boundedGoal) &&
+            Probe.ControllerSlot is int controller and >= 0)
+            collection.ReserveRemainingWood(controller);
         collection.Finish(outcome, reason);
         if (!collection.Paused && ReferenceEquals(Demo.Actor, collection.Actor) && NativeCombat.IsAuthoritativeActor(collection.Actor))
             Demo.Stop();
@@ -933,6 +952,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (goal.RecipeRequest != null && !ack)
         {
+            if (pending == null && worldWork?.Order is RecipeCraftOrder) return false;
             if (goal.RecipeRequest.Action == CraftingRequest.Query && goal.QueryReply != null)
             {
                 detail = goal.QueryReply;
@@ -972,7 +992,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (status == "succeeded") return false;
             if (pending != null) EndPendingPlan(pending, "failed", "planning_ended", "宿主未提交可执行计划。");
             else if (activePlanning.Status == "replanning")
-                EndActivePlan("failed", "planning_ended", "宿主未提交可继续的计划。");
+                EndActivePlan("failed", "planning_ended", activePlanning.Reason);
             else return false;
             return true;
         }
@@ -1167,11 +1187,19 @@ public sealed partial class MultiplayerTasks : ModSystem
         // One inventory transaction per goal. Repeated requests return the original commit.
         if (pending == null && committedCraft is { } previous)
             return new { id, ok = true, accepted = true, reply = previous.message, skill = previous, state = Snapshot() };
+        if (pending == null && worldWork?.Order is RecipeCraftOrder ongoing)
+            return RecipeApproachReply(request, ongoing);
 
         var result = RegisteredRecipes.TryCraft(actor, Demo, recipeRequest.ItemType, recipeRequest.Quantity,
             () => NativeCombat.IsAuthoritativeActor(actor) &&
                 (pending != null ? MatchesPendingRequest(pending, request) : OwnsRequest(request)),
-            pending == null ? null : () => ActivateModelGoal(pending.goal, pending.target));
+            pending == null ? null : () => ActivateModelGoal(pending.goal, pending.target), findStation: true);
+        if (RecipeCraftOrder.Prepare(actor, recipeRequest, result.StationPlan) is { } approach)
+        {
+            if (pending == null) AttachWorldWork(goal, approach, PublishApproachedCraft);
+            else StartWorldWork(goal, approach, PublishApproachedCraft, pending);
+            return RecipeApproachReply(request, approach);
+        }
         if (result.completed)
         {
             committedCraft = result;
@@ -1183,6 +1211,18 @@ public sealed partial class MultiplayerTasks : ModSystem
         else goal.RecipeFailure = result.message;
         return new { id, ok = true, accepted = result.accepted, reply = result.message, skill = result,
             state = Snapshot(result.completed ? null : pending) };
+    }
+
+    private object RecipeApproachReply(Request request, RecipeCraftOrder order) =>
+        new { request.id, ok = true, accepted = true, reply = order.Activity, skill = order.Pending, state = Snapshot() };
+
+    private void PublishApproachedCraft(Goal goal, WorldWorkResult result, object evidence)
+    {
+        var craft = (RegisteredRecipes.CraftResult)evidence;
+        craftReceipt = new(goal, craft, Environment.TickCount64 + 90_000);
+        Remember(craft.message);
+        if (Probe.ControllerValid && goal.controllerToken == Probe.ControllerToken)
+            Probe.NotifyController(craft.message);
     }
 
     private bool OwnsRequest(Request request) => woodCollection == null && pickup == null && localCombat == null && OwnsModelGoal(request);

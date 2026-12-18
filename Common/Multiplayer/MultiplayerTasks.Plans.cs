@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -16,6 +17,9 @@ public sealed partial class MultiplayerTasks
     private const int PlanLifetimeMs = 210000;
     private const int PlanObservationTicks = 3600;
     private const int PlanRadiusPixels = 48 * 16;
+    private static readonly Regex NaturalCraftPlan = new(
+        $@"^(?:请(?:你)?\s*)?(?:帮我\s*)?(?:先\s*)?(?:(?:最多|至多)\s*(?:砍|采集|收集)|(?:砍|采集|收集)\s*(?:最多|至多))\s*(?<budget>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份)?\s*木材\s*[,，;；]?\s*(?:然后(?:再)?|再)\s*(?<craft>.+)$",
+        RegexOptions.CultureInvariant);
     internal sealed record PlanGrant(string kind, int itemId, int quantity, int woodBudget);
     internal sealed record PlanStep(string Skill, int Quantity, string? Target = null);
     private sealed record StepReceipt(int version, int step, string taskId, string skill, string status,
@@ -92,6 +96,52 @@ public sealed partial class MultiplayerTasks
 
     private SkillReceipt<object>? planReceipt;
     private PlanRun? ActivePlan => activeGoal?.Plan;
+
+    private bool? QueueNaturalCraftPlan(string text, string normalized, Player actor, out string message)
+    {
+        Match match = NaturalCraftPlan.Match(normalized);
+        message = "";
+        if (!match.Success) return null;
+
+        int budget = WoodCollectionPolicy.ParseQuantity(match.Groups["budget"].Value);
+        if (text.Contains('?') || text.Contains('？') || budget is < 1 or > WoodCollectionPolicy.MaxQuantity ||
+            !CraftingRequest.TryParsePlayer(match.Groups["craft"].Value, out var craft, out bool delegated, out _) ||
+            delegated || craft is not { Action: CraftingRequest.Craft, Quantity: null or 1 })
+        {
+            message = $"[TPA] 请明确采木上限（1–{WoodCollectionPolicy.MaxQuantity}）及一件成品，例如「最多砍十个木材，然后做一把木剑」。";
+            return false;
+        }
+        if (!CanOrderChest(Probe.ControllerSlot, actor))
+        {
+            message = "[TPA] 复合委托需要存活的控制者和 AI。";
+            return false;
+        }
+        if (ActivePlan is { } existing && activeGoal is { hostSession.Length: 0 } current &&
+            existing.Grant.itemId == craft.ItemType && existing.Grant.woodBudget == budget)
+        {
+            message = $"[TPA {current.id[..6]}] 已在执行该制作计划。";
+            return true;
+        }
+        if (RegisteredRecipes.PlanEquipment(actor, craft.ItemType, ItemID.Wood, ItemID.Wood) is not { } recipe)
+        {
+            message = "[TPA] 当前计划只支持可用单一木材配方制作的一件装备。";
+            return false;
+        }
+        int missing = recipe.Missing(actor);
+        if (missing > budget)
+        {
+            message = $"[TPA] 制作还缺 {missing} 个木材，超过允许采集的 {budget} 个。";
+            return false;
+        }
+
+        var plan = new PlanRun(new("craft", craft.ItemType, 1, budget), actor.Center);
+        plan.Install(Guid.NewGuid().ToString("N"), "", [new("collect_wood", budget), new("craft_item", 1)]);
+        Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs };
+        StopGoal();
+        activeGoal = goal;
+        message = $"[TPA {goal.id[..6]}] 已接单。最多补采 {budget} 个木材，然后制作「{Lang.GetItemNameValue(craft.ItemType)}」一件。";
+        return true;
+    }
 
     private bool QueuePlan(string text, string normalized, Player actor, out string message)
     {
@@ -291,7 +341,9 @@ public sealed partial class MultiplayerTasks
         }
         if (plan.CommittedCraft || (plan.Grant.kind == "wood" && missing <= 0))
         {
-            EndActivePlan("succeeded", "goal_confirmed", "已按实际库存或成品确认目标。");
+            EndActivePlan("succeeded", "goal_confirmed", goal.hostSession.Length == 0 && plan.CommittedCraft
+                ? $"已制作「{Lang.GetItemNameValue(plan.Grant.itemId)}」一件。"
+                : "已按实际库存或成品确认目标。");
             return;
         }
         if (!plan.HasMore)
@@ -316,7 +368,7 @@ public sealed partial class MultiplayerTasks
                     else
                     {
                         plan.WoodSpent += quantity;
-                        BeginCollection(goal, actor, quantity, delegated: true, parentDeadline: plan.DeadlineTick,
+                        BeginCollection(goal, actor, quantity, delegated: goal.hostSession.Length > 0, parentDeadline: plan.DeadlineTick,
                             taskId: taskId, harvestOrigin: plan.Origin, deliver: result =>
                             {
                                 plan.WoodSpent += Math.Max(0, result.acquired - quantity);
@@ -335,7 +387,16 @@ public sealed partial class MultiplayerTasks
                     else
                     {
                         var craft = RegisteredRecipes.TryCraft(actor, Demo, plan.Grant.itemId, 1,
-                            () => OwnsPlan(goal, plan) && plan.TaskId == taskId, Demo.Stop, recipe);
+                            () => OwnsPlan(goal, plan) && plan.TaskId == taskId, Demo.Stop, recipe, findStation: true);
+                        var request = new CraftingRequest(CraftingRequest.Craft, plan.Grant.itemId, 1);
+                        if (RecipeCraftOrder.Prepare(actor, request, craft.StationPlan, point => InPlanRange(plan, point)) is { } approach)
+                        {
+                            approach.BindChild(taskId, goal.id, plan.DeadlineTick);
+                            AttachWorldWork(goal, approach, (_, result, evidence) =>
+                                CompletePlanStep(goal, plan, taskId, result with { Evidence = evidence }),
+                                () => OwnsPlan(goal, plan) && plan.TaskId == taskId);
+                            break;
+                        }
                         CompletePlanStep(goal, plan, taskId, new(craft.completed ? "succeeded" : "failed",
                             craft.code, craft.message, craft.completed, craft));
                     }
@@ -394,6 +455,11 @@ public sealed partial class MultiplayerTasks
 
     private void RequirePlanRevision(PlanRun plan, string code, string description)
     {
+        if (activeGoal is { hostSession.Length: 0 })
+        {
+            EndActivePlan("failed", code, description);
+            return;
+        }
         if (plan.Version >= MaxPlanVersions)
         {
             EndActivePlan("failed", "replan_limit", $"已达到重规划上限。{description}");

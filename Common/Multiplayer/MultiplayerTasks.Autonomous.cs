@@ -67,7 +67,7 @@ public sealed partial class MultiplayerTasks
         }
         if (sharing) return QueueShare(text, normalized, actor, out message);
 
-        message = "[TPA] 可说「自主制作两把木剑」或「自主制作一把木剑并装备，允许在 120 80 放置工作台」。";
+        message = "[TPA] 可说「自主制作两把木剑」。要部署工作台，请先用施工魔杖标记位置，再说「自主制作一把木剑并装备，允许在标记处放置工作台」。";
         if (text.Contains('?') || text.Contains('？')) return false;
         var clauses = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
         var authorizations = clauses.Skip(1).Where(clause => clause.StartsWith("授权从", StringComparison.Ordinal)).ToArray();

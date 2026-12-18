@@ -35,6 +35,7 @@ internal static class RegisteredRecipes
         CraftOutput? output = null, MaterialUsed[]? consumed = null, int executions = 0)
     {
         public bool completed => output != null;
+        internal EquipmentPlan? StationPlan { get; init; }
     }
 
     internal sealed record EquipmentPlan(Recipe Recipe, int? MaterialLimit, IReadOnlyDictionary<int, int>? Allocation = null)
@@ -136,7 +137,7 @@ internal static class RegisteredRecipes
     }
 
     internal static CraftResult TryCraft(Player actor, DemoPlayerSystem demo, int itemType, int? quantity,
-        Func<bool> ownsActor, Action? beforeCommit, EquipmentPlan? plan = null)
+        Func<bool> ownsActor, Action? beforeCommit, EquipmentPlan? plan = null, bool findStation = false)
     {
         CraftResult Failure(string code, string message, bool accepted = true, bool started = true) =>
             new(itemType, accepted, started, code, message);
@@ -153,6 +154,7 @@ internal static class RegisteredRecipes
         if (recipes.Length == 0) return Failure("no_recipe", $"[TPA] 没有启用的{name}配方。");
 
         CraftResult? failure = null;
+        CraftResult? stationCandidate = null;
         Item[]? inventoryAfter = null;
         CraftResult? prepared = null;
         try
@@ -192,6 +194,9 @@ internal static class RegisteredRecipes
                         .Select(tile => StationName(tile) ?? $"#{tile}"));
                     failure = Failure(stationError, stationError == "missing_station"
                         ? $"[TPA] 请让 AI 靠近制作站（{stations}）。" : "[TPA] 当前无法检查 AI 的制作站。");
+                    if (findStation && stationError == "missing_station" && recipe.requiredTile.Count == 1 &&
+                        plan?.Allocation == null && ReserveIngredients(recipe, before, stacks, executions, out _, plan?.MaterialLimit) != null)
+                        stationCandidate ??= failure with { StationPlan = plan ?? new EquipmentPlan(recipe, null) };
                     continue;
                 }
 
@@ -258,7 +263,7 @@ internal static class RegisteredRecipes
             demo.Mod.Logger.Error($"[TPA-MP] Craft preparation failed for item {itemType}: {ex}");
             return Failure("preparation_failed", "[TPA] 准备制作失败，材料未扣除。");
         }
-        if (inventoryAfter == null) return failure!;
+        if (inventoryAfter == null) return (stationCandidate ?? failure)!;
         Array.Copy(inventoryAfter, actor.inventory, MainInventorySlots);
         if (prepared!.output!.placements.Length == 1)
             demo.TrackCraft(actor.inventory[prepared.output.inventorySlot]);

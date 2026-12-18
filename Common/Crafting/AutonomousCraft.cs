@@ -15,14 +15,12 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private readonly Dictionary<(Point Tile, int Type), string> failedVisits = new();
     private readonly HashSet<Point> surveyed = new();
     private readonly HashSet<Point> blockedStations = new();
-    private readonly TerrainRoute route = new();
+    private CraftingStationApproach? stationApproach;
     private CraftPlan.Step? step;
     private ChestOrder? chest;
     private SharedChest? grant;
     private ConstructionOrder? placement;
-    private (Point Tile, Vector2 Feet)[]? approaches;
-    private ulong approachDeadline;
-    private int approach, decisions;
+    private int decisions;
     private bool refresh, gathering, gatherFailed, deployed, equipped;
     private Item? output;
     private int outputPrefix, outputSlot;
@@ -31,6 +29,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private WoodCollection.Result? latestHarvest;
 
     internal Player Actor => actor;
+    internal (int Remaining, int Duration) ConstructionAnimation => placement?.DisplayAnimation ?? default;
     internal ulong Deadline => deadline;
     internal bool Expired => Main.GameUpdateCount >= deadline;
     internal bool HasProgress => committed.Count != 0;
@@ -48,10 +47,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
 
     internal void Pause()
     {
-        route.Clear();
-        approaches = null;
-        approach = 0;
-        approachDeadline = 0;
+        stationApproach?.Clear();
         chest?.ResetRoute();
         placement?.ResetRoute();
         equipped = false;
@@ -206,7 +202,8 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         }
         if (recipe.requiredTile.Count == 1 && !Adjacent(recipe.requiredTile[0], RegisteredRecipes.RefreshStations(actor)))
         {
-            if (Approach(demo, recipe.requiredTile[0])) return null;
+            stationApproach ??= new(actor, blockedStations);
+            if (stationApproach.Advance(demo, recipe.requiredTile[0], Stations(recipe.requiredTile[0]))) return null;
             foreach (var candidate in Stations(recipe.requiredTile[0])) blockedStations.Add(candidate.Tile);
             ResetStep(demo);
             return null;
@@ -242,43 +239,10 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         FacilityMemory.Current.Known.Where(e => e.Type == station && WithinFacilityRange(e.Tile) &&
             !blockedStations.Contains(e.Tile));
 
-    private bool Approach(DemoPlayerSystem demo, int station)
-    {
-        approaches ??= Stations(station).SelectMany(e => new[] { -48, -24, 24, 48 }
-                .Select(x => (e.Tile, LocalTerrain.GroundNear(e.Tile.ToWorldCoordinates() + new Vector2(x, -24)))))
-            .Where(p => Math.Abs(p.Item2.Y - p.Tile.Y * 16) <= 72 && TerrainRoute.Standable(actor, p.Item2))
-            .OrderBy(p => Vector2.DistanceSquared(actor.Bottom, p.Item2)).Take(16).ToArray();
-        while (approach < approaches.Length)
-        {
-            var entry = approaches[approach];
-            if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 300;
-            if (FacilityMemory.Near(actor.Center, entry.Tile) && WorldConstruction.Visible(actor, actor.position, entry.Tile))
-            {
-                Tile tile = Main.tile[entry.Tile.X, entry.Tile.Y];
-                if (!tile.HasTile || tile.IsActuated || tile.TileType != station)
-                {
-                    FacilityMemory.Current.Forget(entry.Tile);
-                    blockedStations.Add(entry.Tile);
-                }
-            }
-            if (!blockedStations.Contains(entry.Tile) && Main.GameUpdateCount < approachDeadline &&
-                TerrainRoute.Standable(actor, entry.Feet) &&
-                route.Advance(demo, actor, entry.Feet, findDetour: true) == RouteProgress.Moving) return true;
-            approach++;
-            approachDeadline = 0;
-            route.Clear();
-            demo.Stop();
-        }
-        return false;
-    }
-
     private void ResetStep(DemoPlayerSystem demo)
     {
         step = null;
-        approach = 0;
-        approachDeadline = 0;
-        approaches = null;
-        route.Clear();
+        stationApproach?.Clear();
         demo.Stop();
     }
 

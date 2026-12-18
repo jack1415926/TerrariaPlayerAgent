@@ -82,6 +82,13 @@ static void Run()
     ((Terraria.ModLoader.ModSystem)New("NativeCombat")).Load();
     ((Terraria.ModLoader.ModSystem)New("NativeSurvival")).Load();
     ((Terraria.ModLoader.ModSystem)mining).Load();
+    var autoDoorPackets = new List<(int Type, int Number, int X, int Y)>();
+    On_NetMessage.SendData += (orig, type, client, ignore, text, number, n2, n3, n4, n5, n6, n7) =>
+    {
+        if (type == MessageID.ToggleDoorState || type == MessageID.PlayerControls && number == Terraria.Main.myPlayer)
+            autoDoorPackets.Add((type, number, (int)n2, (int)n3));
+        orig(type, client, ignore, text, number, n2, n3, n4, n5, n6, n7);
+    };
     ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
     ((Terraria.ModLoader.ModSystem)demo).Load();
 
@@ -831,6 +838,11 @@ static void Run()
     for (int x = 19; x <= 85; x++) ConstructionTile(x, 105, TileID.Stone);
     void Stand(int x) => actor.position = new Vector2(x * 16, 105 * 16 - actor.height);
     Stand(36);
+    long revisionBeforeCursorOrder = (long)Property(demo, "StopRevision")!;
+    foreach (string obsolete in new[] { "在光标处放置木材", "自主制作四个木墙，允许在光标处放置工作台" })
+        Check(Goal(obsolete, out string wandHint) is false && wandHint.Contains("施工魔杖") &&
+            (long)Property(demo, "StopRevision")! == revisionBeforeCursorOrder,
+            $"an obsolete cursor order points to the construction wand without taking over: {obsolete}");
     var redirected = New("TerrainRoute");
     Check(Call(redirected, "Advance", demo, actor, actor.Bottom + new Vector2(80, 0), 10f, 16f, false)?.ToString() == "Moving" &&
         (bool)Property(demo, "NavigationActive")!, "a ground route owns the old horizontal input");
@@ -844,12 +856,16 @@ static void Run()
     actor.inventory[6] = new Item(ItemID.WoodenHammer);
     JsonElement Construction() => Pipe("status").GetProperty("state").GetProperty("construction");
     string BuildStatus() => Construction().GetProperty("status").GetString()!;
+    void CompleteConstruction(string command, string expected = "succeeded")
+    {
+        for (int i = 0; i < 16 && Property(tasks, "CurrentGoalId") != null; i++) Step(34);
+        if (BuildStatus() != expected)
+            throw new InvalidOperationException($"{command}: {Construction()}, actor={actor.position}, {Player.tileRangeX}/{Player.tileRangeY}");
+    }
     void Work(string command)
     {
         Order(command);
-        for (int i = 0; i < 16 && Property(tasks, "CurrentGoalId") != null; i++) Step(34);
-        if (BuildStatus() != "succeeded")
-            throw new InvalidOperationException($"{command}: {Construction()}, actor={actor.position}, {Player.tileRangeX}/{Player.tileRangeY}");
+        CompleteConstruction(command);
     }
     bool Has(int x, int y, int type) => Terraria.Main.tile[x, y] is { HasTile: true } t && t.TileType == type;
     Order($"build place 39 104 {ItemID.Wood}");
@@ -863,7 +879,57 @@ static void Run()
     Step(100);
     Check(BuildStatus() == "cancelled" && actor.inventory[3].stack == 5 && !Has(39, 104, TileID.WoodBlock),
         "cancelled construction cannot edit or debit after takeover");
-    Work("在 39 104 放置木材");
+    void CheckConstructionPresentation(string command, int heldType)
+    {
+        Order(command);
+        Step(3);
+        for (int i = 0; i < 10 && actor.HeldItem.type != heldType && Property(tasks, "CurrentGoalId") != null; i++) Step(3);
+        using var state = new MemoryStream();
+        using var writer = new BinaryWriter(state);
+        Call(probe, "WriteState", writer);
+        state.Position = 0;
+        using var reader = new BinaryReader(state);
+        var replica = New("MultiplayerProbe");
+        Terraria.Main.player[actor.whoAmI] = new Player { whoAmI = actor.whoAmI };
+        Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+        Terraria.Main.myPlayer = 0;
+        try
+        {
+            Call(replica, "Receive", reader, 256);
+            Player mirror = Terraria.Main.player[actor.whoAmI];
+            Check(mirror.HeldItem.type == heldType && mirror.lastVisualizedSelectedItem.type == heldType &&
+                mirror.itemAnimation > 0 && !mirror.controlUseItem && !actor.controlUseItem && actor.itemAnimation == 0,
+                $"construction presents the selected item and native animation to the mirror without a second use: {command}");
+            Item visualItem = mirror.lastVisualizedSelectedItem;
+            mirror.itemLocation = Vector2.Zero;
+            Terraria.Main.dedServ = false;
+            mirror.ItemCheck_ApplyUseStyle(0, visualItem, new Rectangle(0, 0, visualItem.width, visualItem.height));
+            Check(Vector2.Distance(mirror.itemLocation, mirror.Center) < 80,
+                $"native client use style positions the construction item beside the mirror: {command}");
+        }
+        finally
+        {
+            Call(replica, "ClearMirror");
+            Terraria.Main.player[actor.whoAmI] = actor;
+            Terraria.Main.dedServ = true;
+            Terraria.Main.netMode = NetmodeID.Server;
+            Terraria.Main.myPlayer = 255;
+        }
+    }
+
+    CheckConstructionPresentation("在 39 104 放置木材", ItemID.Wood);
+    Check(!Has(39, 104, TileID.WoodBlock) && actor.inventory[3].stack == 5 &&
+        !Construction().GetProperty("started").GetBoolean(),
+        "seeing the held material does not claim the construction has committed");
+    Order("停止");
+    Step(60);
+    Check(BuildStatus() == "cancelled" && !Has(39, 104, TileID.WoodBlock) && actor.inventory[3].stack == 5 &&
+        (ValueTuple<int, int>)Property(tasks, "ConstructionAnimation")! == default,
+        "stopping during the displayed swing clears the pose and prevents any later edit or debit");
+    actor.direction = -1;
+    CheckConstructionPresentation("在 39 104 放置木材", ItemID.Wood);
+    CompleteConstruction("在 39 104 放置木材");
+    Check(actor.direction == 1, "placing a block on the right turns an actor that was facing left");
     Check(Has(39, 104, TileID.WoodBlock) && actor.inventory[3].stack == 4 &&
         Construction().GetProperty("used").GetInt32() == 1 &&
         buildPackets.Contains((MessageID.TileSquare, 38, 103, 3, 0)) &&
@@ -872,11 +938,37 @@ static void Run()
     Check(Goal($"build place 38 104 {ItemID.StoneBlock}", out _) is false &&
         Goal($"build place 99999 104 {ItemID.Wood}", out _) is false,
         "construction rejects absent material and out-of-world coordinates");
-    Order($"build place 38 100 {ItemID.Wood}");
-    Step(34);
-    Check(BuildStatus() == "failed" && actor.inventory[3].stack == 4 && !Terraria.Main.tile[38, 100].HasTile,
-        "unsupported placement produces no foreground or debit");
-    Work("拆除 39 104 的方块");
+    Stand(67);
+    ConstructionTile(69, 104, TileID.Grass);
+    ConstructionTile(71, 104, TileID.Grass);
+    for (int x = 69; x <= 71; x++) ConstructionTile(x, 103, TileID.Stone);
+    Order("在 70 104 放置木材");
+    CompleteConstruction("sealed one-tile pocket", "failed");
+    Check(!Has(70, 104, TileID.WoodBlock) && actor.inventory[3].stack == 4,
+        "a fully sealed pocket remains unreachable and cannot debit material");
+    for (int x = 69; x <= 71; x++)
+    {
+        Tile cap = Terraria.Main.tile[x, 103];
+        cap.HasTile = false;
+    }
+    Work("在 70 104 放置木材");
+    Check(Has(70, 104, TileID.WoodBlock) && actor.inventory[3].stack == 3,
+        "a one-tile pocket with a clear opening above can be filled from the nearby floor");
+    for (int x = 69; x <= 71; x++)
+    {
+        Tile pocket = Terraria.Main.tile[x, 104];
+        pocket.HasTile = false;
+    }
+    actor.inventory[3].stack = 4;
+    ConstructionTile(71, 103, TileID.TargetDummy);
+    Check(Goal("在 70 103 放置木材", out string supportHint) is false && supportHint.Contains("相邻支撑") &&
+        actor.inventory[3].stack == 4 && !Terraria.Main.tile[70, 103].HasTile,
+        "a target dummy does not provide block support and the unsupported order is rejected before approach");
+    Tile dummyTile = Terraria.Main.tile[71, 103];
+    dummyTile.HasTile = false;
+    Stand(36);
+    CheckConstructionPresentation("拆除 39 104 的方块", ItemID.CopperPickaxe);
+    CompleteConstruction("拆除 39 104 的方块");
     Check(!Terraria.Main.tile[39, 104].HasTile && actor.inventory[3].stack == 4 &&
         Construction().GetProperty("used").GetInt32() == 0 &&
         Construction().GetProperty("drops").EnumerateArray().Any(d => d.GetProperty("type").GetInt32() == ItemID.Wood &&
@@ -887,7 +979,8 @@ static void Run()
     Check(Terraria.Main.tile[39, 104].WallType == WallID.Wood && actor.inventory[5].stack == 2 &&
         Goal("拆除 39 104 的背景墙", out _) is false, "wall placement uses the background layer and removal requires a usable hammer");
     actor.inventory[6].favorited = false;
-    Work("拆除 39 104 的背景墙");
+    CheckConstructionPresentation("拆除 39 104 的背景墙", ItemID.WoodenHammer);
+    CompleteConstruction("拆除 39 104 的背景墙");
     Check(Terraria.Main.tile[39, 104].WallType == WallID.None && !Terraria.Main.tile[39, 104].HasTile,
         "native hammer removes the authorized background without changing foreground");
 
@@ -901,7 +994,10 @@ static void Run()
         Check(Enumerable.Range(0, data.Width).All(dx => Enumerable.Range(0, data.Height).All(dy => Has(top.X + dx, top.Y + dy, type))) &&
             actor.inventory[7].IsAir, $"native furniture {type} footprint confirmed with one item consumed");
     }
+    Stand(44);
+    actor.direction = 1;
     PlaceFurniture(41, ItemID.WorkBench, TileID.WorkBenches);
+    Check(actor.direction == -1, "placing a workbench on the left turns an actor that was facing right");
     Stand(19);
     PlaceFurniture(22, ItemID.WoodenTable, TileID.Tables);
     Stand(23);
@@ -939,6 +1035,57 @@ static void Run()
     Check(Has(64, 103, TileID.OpenDoor), "door executes native open state transition");
     Work("关闭 64 103 的门");
     Check(Has(64, 103, TileID.ClosedDoor), "door executes native close state transition");
+
+    Vector2 actorAtDoor = new(64 * 16 - actor.width, 105 * 16 - actor.height);
+    Vector2 ownerBeyondDoor = new(69 * 16, 105 * 16 - owner.height);
+    owner.position = new Vector2(64 * 16 - owner.width, ownerBeyondDoor.Y);
+    owner.controlRight = true;
+    owner.doorHelper.Update(owner);
+    Check(Has(64, 103, TileID.OpenDoor), "native player door helper opens the supported door from walking input");
+    owner.controlRight = false;
+    owner.position = ownerBeyondDoor;
+    owner.doorHelper.Update(owner);
+    Check(Has(64, 103, TileID.ClosedDoor) && autoDoorPackets.Any(packet => packet.Type == MessageID.PlayerControls),
+        "the unadapted native helper closes after exit and sends local player controls");
+
+    autoDoorPackets.Clear();
+    actor.position = actorAtDoor;
+    actor.velocity = owner.velocity = Vector2.Zero;
+    Order("跟随我");
+    Step();
+    Check(actor.controlRight && !actor.controlJump && Has(64, 103, TileID.OpenDoor) &&
+        Collision.TileCollision(actor.position, new Vector2(4, 0), actor.width, actor.height).X == 4,
+        "server companion opens a closed door from the normal follow input without jumping");
+    Order("停止");
+    actor.position = new Vector2(64 * 16, actorAtDoor.Y);
+    Step();
+    Check(Has(64, 103, TileID.OpenDoor), "automatic closure waits while the companion occupies the doorway");
+    actor.position = ownerBeyondDoor + new Vector2(32, 0);
+    Step();
+    Check(Has(64, 103, TileID.ClosedDoor), "the native server door closes after the companion leaves a clear doorway");
+    Check(autoDoorPackets.Count(packet => packet is (MessageID.ToggleDoorState, 0, 64, _)) == 1 &&
+        autoDoorPackets.Count(packet => packet is (MessageID.ToggleDoorState, 1, 64, _)) == 1 &&
+        autoDoorPackets.All(packet => packet.Type != MessageID.PlayerControls),
+        "server automatic doors broadcast their open and close states without a local player controls packet");
+
+    Vector2 actorAtRightOfDoor = new(65 * 16, actorAtDoor.Y);
+    Vector2 ownerLeftOfDoor = new(60 * 16, ownerBeyondDoor.Y);
+    actor.position = actorAtRightOfDoor;
+    owner.position = ownerLeftOfDoor;
+    Order("跟随我");
+    Step();
+    Check(actor.controlLeft && !actor.controlJump && Has(64, 103, TileID.OpenDoor) &&
+        Collision.TileCollision(actor.position, new Vector2(-4, 0), actor.width, actor.height).X == -4,
+        "server companion also opens and can walk through the door from right to left");
+    Order("停止");
+    actor.position = ownerLeftOfDoor - new Vector2(32, 0);
+    owner.position = new Vector2(64 * 16, ownerBeyondDoor.Y);
+    Step();
+    Check(Has(64, 103, TileID.OpenDoor), "automatic closure does not close a door occupied by a real player");
+    owner.position = ownerBeyondDoor;
+    Stand(61);
+    Work("关闭 64 103 的门");
+
     ConstructionTile(65, 103, TileID.Stone);
     Order("打开 64 103 的门");
     Step(34);
@@ -975,13 +1122,13 @@ static void Run()
         actor.inventory[8].stack == 2 && (actor.controlLeft || actor.controlRight),
         "the worker moves clear of its own placement instead of placing inside its body");
     Stand(75);
-    Step(34);
+    CompleteConstruction("placing the stored stone after stepping aside");
     Order($"build place 78 104 {ItemID.DirtBlock}");
     Stand(80); // Use the side where the newly placed stone does not block the sightline.
     Step();
     Check(Has(77, 104, TileID.Stone) && actor.inventory[8].stack == 1 && !Terraria.Main.tile[78, 104].HasTile,
-        "a replacement construction order observes the previous material use interval");
-    Step(34);
+        "a new construction order does not commit during its initial swing");
+    CompleteConstruction("placing dirt after the stone edit");
     Check(Has(78, 104, TileID.Dirt) && actor.inventory[9].stack == 1,
         "stone and dirt use their own registered block types and one material per edit");
 
@@ -1182,6 +1329,8 @@ static void Run()
     Step(89);
     Check(!Has(22, 40, TileID.WoodBlock), "the second danger cannot leave the old resume time valid");
     Step();
+    Check(!Has(22, 40, TileID.WoodBlock), "construction starts a fresh swing before editing when the safe window ends");
+    CompleteConstruction("construction after the safe window");
     Check(Has(22, 40, TileID.WoodBlock) && Stock(ItemID.Wood) == 6 && BuildStatus() == "succeeded",
         "construction resumes the same edit once after the safe window");
     var buildTerminal = TaskState().GetProperty("lastWorldWork");
@@ -1389,6 +1538,7 @@ static void Run()
         "automatic recovery commits exactly one native potion");
     FinishItemUse();
     Step(90);
+    CompleteConstruction("construction after emergency recovery");
     Check(Has(62, 86, TileID.WoodBlock) && actor.inventory[4].stack == 2,
         "construction resumes after emergency recovery");
     actor.inventory[6] = new Item(ItemID.LesserManaPotion);
@@ -1628,6 +1778,40 @@ static void Run()
     Check(up == "Moving" && upInput && down == "Moving" && actor.controlDown,
         $"aligned six-tile platform routes request native jump and down inputs (up={up}/{upInput}, down={down}/{actor.controlDown})");
 
+    for (int x = testColumn - 2; x <= testColumn + 2; x++)
+    {
+        Tile previousGround = Terraria.Main.tile[x, groundRow];
+        previousGround.HasTile = false;
+        Tile ground = Terraria.Main.tile[x, groundRow + 1];
+        ground.HasTile = true;
+        ground.TileType = TileID.Dirt;
+    }
+    Call(demo, "Stop");
+    Call(route, "Clear");
+    PutFeet(platformFeet);
+    Vector2 lowerFeet = groundFeet + new Vector2(0, 16);
+    owner.position = lowerFeet - new Vector2(owner.width / 2f, owner.height);
+    owner.velocity = Vector2.Zero;
+    Order("跟随我");
+    Step();
+    var descent = TaskState().GetProperty("actor").GetProperty("route");
+    Check(actor.controlDown && !actor.controlJump && descent.GetProperty("motion").GetString() == "Drop",
+        $"follow descends through a dry platform with a clear seven-tile landing (route={descent})");
+    Vector2 falling = new(0, 2);
+    Vector2 floorPosition = lowerFeet - new Vector2(actor.width / 2f, actor.height);
+    Check(Collision.TileCollision(actor.position, falling, actor.width, actor.height).Y == 0 &&
+        Collision.TileCollision(actor.position, falling, actor.width, actor.height, actor.controlDown, actor.controlDown).Y > 0 &&
+        Collision.TileCollision(floorPosition, falling, actor.width, actor.height, true, true).Y == 0,
+        "the native collision path lets Down through the platform while the solid landing still stops the player");
+    Order("停止");
+    for (int x = testColumn - 2; x <= testColumn + 2; x++)
+    {
+        Tile lowerGround = Terraria.Main.tile[x, groundRow + 1];
+        lowerGround.HasTile = false;
+        Tile ground = Terraria.Main.tile[x, groundRow];
+        ground.HasTile = true;
+    }
+
     Call(demo, "Stop");
     actor.velocity.Y = -2;
     Check((bool)Call(demo, "TryGroundJump", 18)! == false, "automatic route jump cannot start during ascent");
@@ -1695,6 +1879,245 @@ static void Run()
     Check(TaskState().GetProperty("actor").GetProperty("movement").GetProperty("jumpHoldTicks").ValueKind == JsonValueKind.Null,
         "an old jump sample does not supply a current capability");
 
+    typeof(Terraria.ModLoader.ExtraJumpLoader).GetMethod("ResizeArrays", all)!.Invoke(null, null);
+    (float Peak, int HeldTicks, bool Landed) TracePlatformJump(int riseTiles)
+    {
+        const int column = 111;
+        int destinationRow = groundRow - riseTiles;
+        ConstructionTile(column, groundRow, TileID.Dirt);
+        ConstructionTile(column, destinationRow, TileID.Platforms);
+        Tile destination = Terraria.Main.tile[column, destinationRow];
+        Vector2 startFeet = new(column * 16 + 8, groundRow * 16);
+        float destinationY = destinationRow * 16;
+        PutFeet(startFeet);
+        owner.position = new Vector2(startFeet.X - owner.width / 2f, destinationY - owner.height);
+        actor.velocity = owner.velocity = Vector2.Zero;
+        actor.jump = 0;
+        actor.gravity = 0.4f;
+        actor.releaseJump = true;
+        Player.jumpSpeed = 5.01f;
+        Player.jumpHeight = 15;
+        Call(actor, "JumpMovement");
+        Order("跟随我");
+        float peak = 0;
+        int held = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            Step();
+            if (actor.controlJump) held++;
+            Call(actor, "JumpMovement");
+            actor.velocity.Y += actor.gravity;
+            actor.velocity = Collision.TileCollision(actor.position, actor.velocity, actor.width, actor.height);
+            actor.position += actor.velocity;
+            peak = Math.Max(peak, startFeet.Y - actor.Bottom.Y);
+            if (peak > 0 && actor.velocity.Y == 0) break;
+        }
+        bool landed = Math.Abs(actor.Bottom.Y - destinationY) < 0.01f && actor.velocity.Y == 0;
+        Order("停止");
+        destination.HasTile = false;
+        Tile floor = Terraria.Main.tile[column, groundRow];
+        floor.HasTile = false;
+        return (peak, held, landed);
+    }
+
+    var lowestRise = TracePlatformJump(2);
+    var shortRise = TracePlatformJump(3);
+    var tallRise = TracePlatformJump(6);
+    Check(tallRise.Landed && tallRise.Peak >= 96, $"normal follow can still land on a six-tile platform ({tallRise})");
+    Check(shortRise.Landed && shortRise.Peak is >= 48 and <= 64 && shortRise.HeldTicks < tallRise.HeldTicks,
+        $"normal follow lets go earlier for a three-tile platform and still lands ({shortRise}, six tiles={tallRise})");
+    Check(lowestRise.Landed && lowestRise.Peak is >= 32 and <= 48 && lowestRise.HeldTicks < shortRise.HeldTicks,
+        $"normal follow uses a shorter hop for a two-tile platform ({lowestRise})");
+
+    const int contactColumn = 111, contactRow = groundRow - 3;
+    ConstructionTile(contactColumn, contactRow, TileID.Platforms);
+    ConstructionTile(contactColumn, contactRow - 3, TileID.Platforms);
+    Vector2 nearPlatformFeet = new(contactColumn * 16 + 8, contactRow * 16);
+    PutFeet(nearPlatformFeet - Vector2.UnitY);
+    owner.position = nearPlatformFeet - new Vector2(owner.width / 2f, owner.height + 48);
+    actor.velocity = owner.velocity = Vector2.Zero;
+    actor.jump = 0;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    Call(actor, "JumpMovement");
+    Check(actor.velocity.Y == 0 && !actor.controlJump,
+        $"follow cannot start another ordinary jump while still one pixel above a platform (vy={actor.velocity.Y}, input={actor.controlJump})");
+    actor.velocity = Collision.TileCollision(actor.position, new Vector2(0, 2), actor.width, actor.height);
+    actor.position += actor.velocity;
+    actor.velocity = Collision.TileCollision(actor.position, new Vector2(0, 2), actor.width, actor.height);
+    Step();
+    Call(actor, "JumpMovement");
+    Check(actor.Bottom.Y == nearPlatformFeet.Y && actor.velocity.Y < 0 && actor.controlJump,
+        "the same follow order can jump again after native collision lands on the platform");
+    Order("停止");
+
+    actor.velocity = Vector2.Zero;
+    actor.jump = 0;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    bool queuedJump = actor.controlJump;
+    PutFeet(nearPlatformFeet - Vector2.UnitY);
+    Call(actor, "JumpMovement");
+    Check(queuedJump && actor.jump == 0 && actor.velocity.Y == 0 && !actor.controlJump,
+        "native jump entry drops a prepared follow press if the AI is no longer in contact");
+    Order("停止");
+
+    Tile contactPlatform = Terraria.Main.tile[contactColumn, contactRow];
+    contactPlatform.HasTile = false;
+    Tile contactDestination = Terraria.Main.tile[contactColumn, contactRow - 3];
+    contactDestination.HasTile = false;
+
+    var groundedCheck = asm.GetType("TerrariaPlayerAgent.Common.LocalTerrain")!.GetMethod("Grounded", all)!;
+    const int slopeColumn = 117, slopeRow = 115;
+    ConstructionTile(slopeColumn, slopeRow, TileID.Dirt);
+    Tile slopeTile = Terraria.Main.tile[slopeColumn, slopeRow];
+    slopeTile.Slope = SlopeType.SlopeDownRight;
+    Vector2 slopeTop = new(slopeColumn * 16 + 16, slopeRow * 16);
+    PutFeet(slopeTop + new Vector2(0, 6));
+    actor.velocity = Vector2.Zero;
+    actor.velocity.Y += actor.gravity;
+    Call(actor, "DryCollision", false, false);
+    Call(actor, "SlopingCollision", false, false);
+    Check(actor.velocity.Y == 0 && (bool)groundedCheck.Invoke(null, [actor])!,
+        $"original slope contact still counts as grounded (offset={actor.Bottom.Y - slopeTop.Y}, vy={actor.velocity.Y})");
+    slopeTile.Slope = SlopeType.Solid;
+    slopeTile.HasTile = false;
+    PutFeet(groundFeet);
+    actor.velocity = Vector2.Zero;
+
+    const int ledgeEdge = 93, ledgeRow = 114;
+    for (int x = ledgeEdge - 2; x <= ledgeEdge + 4; x++)
+    {
+        ConstructionTile(x, x <= ledgeEdge ? ledgeRow : ledgeRow + 2, TileID.Dirt);
+        if (x > ledgeEdge) ConstructionTile(x, ledgeRow - 5, TileID.Platforms);
+    }
+    Vector2 ledgeStart = new(ledgeEdge * 16 + 8, ledgeRow * 16);
+    Vector2 ledgeGoal = ledgeStart + new Vector2(48, 32);
+    PutFeet(ledgeStart);
+    owner.position = ledgeGoal - new Vector2(owner.width / 2f, owner.height);
+    actor.velocity = owner.velocity = Vector2.Zero;
+    actor.jump = 0;
+    actor.releaseJump = true;
+    Order("跟随我");
+    bool walkedDown = true;
+    for (int i = 0; i < 90; i++)
+    {
+        Step();
+        walkedDown &= !actor.controlJump && !actor.controlDown;
+        if (!walkedDown) break;
+        Call(actor, "JumpMovement");
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y += actor.gravity;
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+        if (actor.Bottom.Y == ledgeGoal.Y && actor.velocity.Y == 0) break;
+    }
+    var ledgeRoute = TaskState().GetProperty("actor").GetProperty("route");
+    Check(walkedDown && actor.Bottom.Y == ledgeGoal.Y && actor.velocity.Y == 0,
+        $"follow walks off the two-tile ledge and lands below the platform without jumping (feet={actor.Bottom}, route={ledgeRoute})");
+    Order("停止");
+
+    Tile gapLeft = Terraria.Main.tile[ledgeEdge + 1, ledgeRow + 2];
+    Tile gapRight = Terraria.Main.tile[ledgeEdge + 2, ledgeRow + 2];
+    gapLeft.HasTile = gapRight.HasTile = false;
+    PutFeet(ledgeStart);
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    Check(actor.controlJump && TaskState().GetProperty("actor").GetProperty("route").GetProperty("motion").GetString() == "Jump",
+        "follow keeps a jump route when the downhill corridor has a gap and only the far ledge supports landing");
+    Order("停止");
+    for (int x = ledgeEdge - 2; x <= ledgeEdge + 4; x++)
+    {
+        Tile floor = Terraria.Main.tile[x, x <= ledgeEdge ? ledgeRow : ledgeRow + 2];
+        floor.HasTile = false;
+        if (x > ledgeEdge)
+        {
+            Tile overhead = Terraria.Main.tile[x, ledgeRow - 5];
+            overhead.HasTile = false;
+        }
+    }
+    PutFeet(groundFeet);
+    actor.velocity = Vector2.Zero;
+
+    var priorMotion = (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration,
+        actor.runSlowdown, actor.gfxOffY, actor.stepSpeed);
+    (int Leaps, Vector2 Feet, bool Crossed) TraceTorchFollow(int riseTiles, bool withTorch)
+    {
+        const int obstacleColumn = 96, floorRow = 67;
+        int direction = riseTiles == 2 ? -1 : 1;
+        int torchColumn = obstacleColumn + (riseTiles == 2 ? -5 : 0);
+        for (int x = obstacleColumn - 12; x <= obstacleColumn + 12; x++)
+        {
+            ConstructionTile(x, floorRow, TileID.Dirt);
+            if ((x - obstacleColumn) * direction < 0) continue;
+            for (int y = floorRow - riseTiles; y < floorRow; y++) ConstructionTile(x, y, TileID.Grass);
+        }
+        if (riseTiles == 2) ConstructionTile(obstacleColumn, floorRow - 1, TileID.Vines);
+        if (withTorch) ConstructionTile(torchColumn, floorRow - riseTiles - 1, TileID.Torches);
+
+        float stepX = (obstacleColumn + (direction < 0 ? 1 : 0)) * 16;
+        Vector2 startFeet = new(stepX - direction * 20, floorRow * 16);
+        Vector2 ownerFeet = new(stepX + direction * 160, (floorRow - riseTiles) * 16);
+        PutFeet(startFeet);
+        owner.position = ownerFeet - new Vector2(owner.width / 2f, owner.height);
+        actor.velocity = owner.velocity = Vector2.Zero;
+        actor.jump = 0;
+        actor.releaseJump = true;
+        actor.maxRunSpeed = actor.accRunSpeed = 3f;
+        actor.runAcceleration = 0.08f;
+        actor.runSlowdown = 0.2f;
+        actor.gfxOffY = actor.stepSpeed = 0;
+        Order("跟随我");
+        int leaps = 0;
+        bool crossed = false;
+        for (int i = 0; i < 100; i++)
+        {
+            Step();
+            if (actor.controlJump && actor.releaseJump) leaps++;
+            Call(actor, "JumpMovement");
+            Call(actor, "HorizontalMovement");
+            if (actor.velocity.Y == 0)
+                Collision.StepUp(ref actor.position, ref actor.velocity, actor.width, actor.height,
+                    ref actor.stepSpeed, ref actor.gfxOffY, 1);
+            actor.velocity.Y += actor.gravity;
+            Call(actor, "DryCollision", false, false);
+            Call(actor, "SlopingCollision", false, false);
+            crossed = (actor.Bottom.X - stepX) * direction >= 24 &&
+                actor.Bottom.Y == ownerFeet.Y && actor.velocity.Y == 0;
+            if (crossed) break;
+        }
+        Order("停止");
+        for (int x = obstacleColumn - 12; x <= obstacleColumn + 12; x++)
+        for (int y = floorRow - 3; y <= floorRow; y++)
+        {
+            Tile tile = Terraria.Main.tile[x, y];
+            tile.HasTile = false;
+        }
+        return (leaps, actor.Bottom, crossed);
+    }
+
+    var flatTorch = TraceTorchFollow(0, true);
+    var flatBare = TraceTorchFollow(0, false);
+    Check(flatTorch == flatBare && flatTorch is { Leaps: 0, Crossed: true },
+        $"flat follow crosses identically with the torch placed or removed ({flatTorch}, {flatBare})");
+    var ledgeTorch = TraceTorchFollow(1, true);
+    var ledgeBare = TraceTorchFollow(1, false);
+    Check(ledgeTorch == ledgeBare && ledgeTorch.Crossed,
+        $"one-tile rise has identical native movement and jump input with or without the torch ({ledgeTorch}, {ledgeBare})");
+    var highTorch = TraceTorchFollow(2, true);
+    var highBare = TraceTorchFollow(2, false);
+    Check(highTorch == highBare && highTorch is { Leaps: 1, Crossed: true },
+        $"the logged two-tile rise above vines still needs the same jump with or without the torch ({highTorch}, {highBare})");
+    Check(ledgeTorch.Leaps == 0, $"follow gives native StepUp time to walk the one-tile rise ({ledgeTorch})");
+    PutFeet(groundFeet);
+    actor.velocity = Vector2.Zero;
+    (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration,
+        actor.runSlowdown, actor.gfxOffY, actor.stepSpeed) = priorMotion;
+
     Player Runner(bool shoes)
     {
         // Defaults are those initialized by Player.Update before functional equipment is applied.
@@ -1718,7 +2141,7 @@ static void Run()
     int DirectionAt(Player runner, float remaining, float tolerance = 8)
     {
         var navigation = New("GroundNavigation");
-        Call(navigation, "Start", runner, runner.position.X + remaining, tolerance);
+        Call(navigation, "Start", runner, runner.position.X + remaining, tolerance, 0f);
         return (int)Call(navigation, "Direction", runner)!;
     }
     Check(DirectionAt(barefoot, 36) > 0 && DirectionAt(boots, 36) == 0,
@@ -1740,6 +2163,115 @@ static void Run()
         "the follow entry uses the shared platform route rather than a separate jump controller");
     Order("停止");
 
+    const int platformTestLeft = 109, platformTestRight = 117;
+    int lowPlatformRow = groundRow - 3;
+    for (int x = platformTestLeft; x <= platformTestRight; x++)
+    {
+        ConstructionTile(x, groundRow, TileID.Dirt);
+        if (x <= 112 || x >= 115)
+            ConstructionTile(x, x <= 112 ? lowPlatformRow : platformRow, TileID.Platforms);
+    }
+    Vector2 highFeet = new(116 * 16 + 8, platformRow * 16);
+    Vector2 lowFeet = new(112 * 16 + 8, lowPlatformRow * 16);
+    owner.position = lowFeet - new Vector2(owner.width / 2f, owner.height);
+    PutFeet(highFeet);
+    actor.velocity = owner.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    JsonElement CurrentRoute() => TaskState().GetProperty("actor").GetProperty("route");
+    Check(CurrentRoute().GetProperty("motion").GetString() == "Jump" && actor.controlJump,
+        $"follow starts a jump from the six-tile platform toward the left three-tile platform ({CurrentRoute()})");
+    void LandInPlatformGap()
+    {
+        PutFeet(new Vector2(114 * 16 + 8, highFeet.Y + 24));
+        actor.velocity = new Vector2(0, 4);
+        Step();
+        for (int i = 0; i < 24 && actor.velocity.Y != 0; i++)
+        {
+            actor.velocity = Collision.TileCollision(actor.position, new Vector2(0, 4), actor.width, actor.height);
+            actor.position += actor.velocity;
+        }
+        Check(actor.Bottom.Y == groundRow * 16 && actor.velocity.Y == 0,
+            "native collision lands the missed jump on solid ground in the platform gap");
+        actor.releaseJump = true;
+        Step();
+    }
+    LandInPlatformGap();
+    Check(CurrentRoute().GetProperty("motion").GetString() == "Jump" && actor.controlJump,
+        $"the original follow replans from the actual grounded landing toward the lower platform ({CurrentRoute()})");
+    LandInPlatformGap();
+    Check(CurrentRoute().GetProperty("reason").GetString() == "landing_missed" && !actor.controlJump,
+        "a repeated miss stops the original route instead of starting an endless jump loop");
+    Order("停止");
+    for (int x = platformTestLeft; x <= platformTestRight; x++)
+    {
+        Tile floor = Terraria.Main.tile[x, groundRow];
+        floor.HasTile = false;
+        if (x <= 112 || x >= 115)
+        {
+            Tile platform = Terraria.Main.tile[x, x <= 112 ? lowPlatformRow : platformRow];
+            platform.HasTile = false;
+        }
+    }
+
+    // Saved terrain: two empty columns between three lower and eight upper platform tiles.
+    const int lowerStart = 107, upperRow = 41;
+    for (int x = 0; x <= 12; x++)
+    {
+        ConstructionTile(lowerStart + x, upperRow + 5, TileID.Dirt);
+        if (x < 3 || x >= 5)
+            ConstructionTile(lowerStart + x, x < 3 ? upperRow + 2 : upperRow, TileID.Platforms);
+    }
+    float ledgeOrigin = lowerStart * 16;
+    Vector2 initialUpperFeet = new(ledgeOrigin + 112, upperRow * 16);
+    Vector2 destinationFeet = new(ledgeOrigin + 24, (upperRow + 2) * 16);
+    var savedRun = (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration,
+        actor.runSlowdown, actor.gfxOffY, actor.stepSpeed);
+    PutFeet(initialUpperFeet);
+    owner.position = destinationFeet - new Vector2(owner.width / 2f, owner.height);
+    actor.velocity = new Vector2(3, 0);
+    actor.maxRunSpeed = actor.accRunSpeed = 3;
+    actor.runAcceleration = 0.08f;
+    actor.runSlowdown = 0.2f;
+    actor.jump = 0;
+    actor.releaseJump = true;
+    Order("跟随我");
+    Step();
+    Check(actor.controlLeft && !actor.controlJump && CurrentRoute().GetProperty("motion").GetString() == "Walk",
+        "cross-platform follow turns on the upper platform before jumping when moving away from the ledge");
+    bool tookOff = false;
+    int jumps = 0;
+    for (int tick = 0; tick < 140; tick++)
+    {
+        if (actor.releaseJump && actor.controlJump) jumps++;
+        Call(actor, "JumpMovement");
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y += actor.gravity;
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+        tookOff |= actor.velocity.Y < 0;
+        if (tookOff && actor.velocity.Y == 0) break;
+        Step();
+    }
+    Check(jumps == 1 && actor.velocity.Y == 0 && actor.Bottom.Y == destinationFeet.Y &&
+        actor.Bottom.X >= ledgeOrigin && actor.Bottom.X < ledgeOrigin + 48,
+        $"first native landing is on the lower platform after moving to the ledge (feet={actor.Bottom}, jumps={jumps})");
+    Order("停止");
+    (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration, actor.runSlowdown, actor.gfxOffY, actor.stepSpeed) = savedRun;
+    for (int x = 0; x <= 12; x++)
+    {
+        Tile floor = Terraria.Main.tile[lowerStart + x, upperRow + 5];
+        floor.HasTile = false;
+        if (x < 3 || x >= 5)
+        {
+            Tile platform = Terraria.Main.tile[lowerStart + x, x < 3 ? upperRow + 2 : upperRow];
+            platform.HasTile = false;
+        }
+    }
+    PutFeet(groundFeet);
+    owner.position = platformFeet - new Vector2(owner.width / 2f, owner.height);
+
     int chosenDrop = 175;
     Item DropAt(int slot, Vector2 position) => Terraria.Main.item[slot] = new Item(ItemID.Wood) { active = true, stack = 4,
         position = position, width = 12, height = 12, playerIndexTheItemIsReservedFor = actor.whoAmI };
@@ -1751,6 +2283,95 @@ static void Run()
     DropAt(chosenDrop, raisedFeet + new Vector2(-6, -12));
     var countPickup = asm.GetType("TerrariaPlayerAgent.Common.MultiplayerPickup")!.GetMethod("Count", all)!;
     int WoodCount(Player player) => (int)countPickup.Invoke(null, [player, ItemID.Wood])!;
+
+    const int pickupRow = 76, pickupBench = 100;
+    for (int x = 87; x <= 113; x++) ConstructionTile(x, pickupRow, TileID.Dirt);
+    Vector2 pickupStart = new(pickupBench * 16 - 100, pickupRow * 16);
+    var oldMovement = (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration, actor.runSlowdown);
+    void ResetPickupRun()
+    {
+        Order("停止");
+        PutFeet(pickupStart);
+        actor.velocity = Vector2.Zero;
+        actor.maxRunSpeed = actor.accRunSpeed = 3;
+        actor.runAcceleration = 0.08f;
+        actor.runSlowdown = 0.2f;
+        actor.itemAnimation = actor.itemTime = 0;
+    }
+    Item GroundWood(float x) => DropAt(chosenDrop, new Vector2(pickupStart.X + x - 6, pickupStart.Y - 12));
+    bool DriveNativePickup(Item drop)
+    {
+        bool jumped = false;
+        for (int i = 0; i < 160 && TaskState().GetProperty("worldWork").ValueKind != JsonValueKind.Null; i++)
+        {
+            Step();
+            jumped |= actor.controlJump;
+            Call(actor, "JumpMovement");
+            Call(actor, "HorizontalMovement");
+            actor.velocity.Y += actor.gravity;
+            Call(actor, "DryCollision", false, false);
+            Call(actor, "SlopingCollision", false, false);
+            Call(actor, "GrabItems", actor.whoAmI);
+            if (drop.active && ReferenceEquals(drop, Terraria.Main.item[chosenDrop])) drop.UpdateItem(chosenDrop);
+        }
+        return jumped;
+    }
+    ResetPickupRun();
+    ConstructionTile(pickupBench, pickupRow - 1, TileID.WorkBenches);
+    ConstructionTile(pickupBench + 1, pickupRow - 1, TileID.WorkBenches);
+    Item shiftedWood = GroundWood(124);
+    Order("拾取木材");
+    Step();
+    shiftedWood.position.X += 20;
+    Step();
+    var shiftedPickup = TaskState().GetProperty("pickup");
+    Check(shiftedPickup.GetProperty("approaches").GetInt32() == 1,
+        $"a small shift out from beneath the bench stays on the same ground approach ({shiftedPickup})");
+
+    ResetPickupRun();
+    Item bait = GroundWood(100);
+    int woodBeforeWalk = WoodCount(actor);
+    Order("拾取木材");
+    bool jumpedForWood = DriveNativePickup(bait);
+    var walkedPickup = TaskState().GetProperty("lastWorldWork");
+    Check(WoodCount(actor) == woodBeforeWalk + 4 && !jumpedForWood &&
+        walkedPickup.GetProperty("evidence").GetProperty("approaches").GetInt32() == 1,
+        $"ground wood beneath a workbench is picked up with one walking approach (jumped={jumpedForWood}, {walkedPickup})");
+    Tile firstBench = Terraria.Main.tile[pickupBench, pickupRow - 1];
+    Tile secondBench = Terraria.Main.tile[pickupBench + 1, pickupRow - 1];
+    firstBench.HasTile = secondBench.HasTile = false;
+
+    ResetPickupRun();
+    Item driftingWood = GroundWood(188);
+    int woodBeforeDrift = WoodCount(actor);
+    Order("拾取木材");
+    Step();
+    driftingWood.position.X += 12;
+    DriveNativePickup(driftingWood);
+    var edgePickup = TaskState().GetProperty("lastWorldWork");
+    Check(WoodCount(actor) == woodBeforeDrift + 4 &&
+        edgePickup.GetProperty("reasonCode").GetString() == "pickup_confirmed",
+        $"a small drift past the discovery boundary preserves pickup of the same drop ({edgePickup})");
+
+    ResetPickupRun();
+    Item escapedWood = GroundWood(188);
+    Order("拾取木材");
+    Step();
+    escapedWood.position.X += 80;
+    Step();
+    Check(TaskState().GetProperty("lastWorldWork").GetProperty("reasonCode").GetString() == "drop_out_of_range",
+        "the accepted drop still fails if it moves outside the bounded local approach");
+    Order("停止");
+    (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration, actor.runSlowdown) = oldMovement;
+    for (int x = 87; x <= 113; x++)
+    {
+        Tile pickupFloor = Terraria.Main.tile[x, pickupRow];
+        pickupFloor.HasTile = false;
+    }
+    PutFeet(groundFeet);
+    actor.velocity = Vector2.Zero;
+    DropAt(chosenDrop, raisedFeet + new Vector2(-6, -12));
+
     int beforeGrab = WoodCount(actor);
     actor.itemAnimation = actor.itemTime = 0;
     Order($"拾取 #{chosenDrop}");
@@ -1845,7 +2466,24 @@ static void Run()
         !Skill("query_facilities", delegatedPickup, new { }).GetProperty("data").GetRawText().Contains("stock") &&
         Activity().Contains("跟随"), "structured reads preserve local work and do not disclose chest contents");
 
+    JsonElement ObserveDrops() => Skill("query_nearby_items", delegatedPickup, new { }).GetProperty("data");
+    for (int i = 0; i < 12; i++)
+        Terraria.Main.item[chosenDrop + 1 + i] = new Item(ItemID.Gel) { stack = 2, active = true, position = actor.Center };
+    var emptyObservation = ObserveDrops();
+    Check(!emptyObservation.GetProperty("hasAuthorizedDrop").GetBoolean() &&
+        emptyObservation.GetProperty("items").GetArrayLength() == 12 && Activity().Contains("跟随"),
+        "a full list of unrelated drops still proves absence without taking over follow");
+    Check(Accepted(Pipe("goal-result", delegatedPickup, "failed", new() { ["summary"] = "附近没有找到掉落的木材。" })) &&
+        Activity().Contains("跟随") && TaskState().GetProperty("worldWork").ValueKind == JsonValueKind.Null,
+        "a non-applied pickup report closes only the pending goal and preserves follow");
+    Order("让模型拾取木材");
+    delegatedPickup = Poll();
     DropAt(chosenDrop, actor.Center + new Vector2(24, 0));
+    var boundedObservation = ObserveDrops();
+    Check(boundedObservation.GetProperty("hasAuthorizedDrop").GetBoolean() &&
+        boundedObservation.GetProperty("items").EnumerateArray().All(item => item.GetProperty("type").GetInt32() != ItemID.Wood),
+        "an authorized drop beyond the twelve references still counts as present");
+    for (int i = 1; i < 12; i++) Terraria.Main.item[chosenDrop + 1 + i] = new Item();
     Terraria.Main.item[chosenDrop + 1] = new Item(ItemID.Gel) { stack = 2, active = true, position = actor.Center };
     JsonElement Nearby() => Skill("query_nearby_items", delegatedPickup, new { }).GetProperty("data").GetProperty("items");
     string Target(JsonElement list, int type) => list.EnumerateArray().First(item => item.GetProperty("type").GetInt32() == type)
@@ -1922,6 +2560,106 @@ static void Run()
     bool Aimed(int weapon) => (bool)fightType.GetMethod("CanAimAt", all)!.Invoke(null, [actor, farDummy, weapon, 1])!;
     Check(Aimed(ItemID.WoodenBow) && Aimed(ItemID.AmethystStaff),
         "an unobstructed twelve-tile ranged target with a four-tile height difference remains eligible");
+
+    for (int x = 18; x <= 48; x++) ConstructionTile(x, 116, TileID.Dirt);
+    const int rangedDummySlot = 70;
+    farDummy.whoAmI = rangedDummySlot;
+    farDummy.type = farDummy.netID = NPCID.TargetDummy;
+    Terraria.Main.npc[rangedDummySlot] = farDummy;
+    var dummyCombat = (Terraria.ModLoader.GlobalNPC)New("CombatHitProbe");
+    typeof(Terraria.ModLoader.GlobalType<Terraria.ModLoader.GlobalNPC>).GetProperty("PerEntityIndex", all)!
+        .SetValue(dummyCombat, (short)0);
+    Field(farDummy, "_globals", new[] { dummyCombat });
+    Call(dummyCombat, "OnSpawn", farDummy, null);
+    actor.position = new Vector2(28 * 16, 116 * 16 - actor.height);
+    Vector2 beforeRetreat = actor.position;
+    farDummy.position = actor.position + new Vector2(232, 0);
+    actor.inventory[5] = new Item(ItemID.WoodenBow);
+    actor.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 3 };
+    actor.selectedItem = 5;
+    actor.velocity = Vector2.Zero;
+    actor.itemAnimation = actor.itemTime = 0;
+    actor.releaseUseItem = true;
+    Order("站远一点，再用木弓射击傀儡");
+    Step();
+    Check(actor.controlLeft && !actor.controlUseItem,
+        $"a bow command near the range cap starts a shorter retreat before shooting ({Activity()})");
+    for (int i = 0; i < 35 && !actor.controlUseItem; i++)
+    {
+        Vector2 move = new(actor.controlLeft ? -2 : actor.controlRight ? 2 : 0, 0);
+        actor.velocity = Collision.TileCollision(actor.position, move, actor.width, actor.height);
+        actor.position += actor.velocity;
+        Step();
+    }
+    Check(actor.controlUseItem && beforeRetreat.X - actor.position.X is >= 8 and < 32 && Aimed(ItemID.WoodenBow),
+        "the bow releases its shot only after actual retreat to a legal station");
+    foreach (var projectile in Terraria.Main.projectile) projectile.active = false;
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.inventory[54].stack == 2 && Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI &&
+        p.type == ProjectileID.WoodenArrowFriendly && p.velocity.X > 0),
+        "the retreat is followed by a native shot in the correct direction and spends one arrow");
+    FinishItemUse();
+    Order("停止");
+    actor.position = beforeRetreat;
+    actor.velocity = Vector2.Zero;
+    farDummy.position = actor.position + new Vector2(250, 0);
+    Order("站远一点，再用木弓射击傀儡");
+    Step();
+    Check(!actor.controlLeft && !actor.controlRight && !actor.controlUseItem && actor.inventory[54].stack == 2 &&
+        ((string)Call(tasks, "DescribeActivity")!).Contains("超出当前远程武器的尝试距离"),
+        "a bow command with no room for a meaningful retreat stops without moving or spending arrows");
+
+    for (int x = 49; x <= 58; x++) ConstructionTile(x, 116, TileID.Dirt);
+    for (int i = 0; i < Terraria.Main.dust.Length; i++) Terraria.Main.dust[i] ??= new Dust();
+    void SetupOrdinaryShot(int weapon, int distance)
+    {
+        Order("停止");
+        actor.position = beforeRetreat;
+        actor.velocity = Vector2.Zero;
+        actor.statMana = 40;
+        actor.itemAnimation = actor.itemTime = 0;
+        actor.releaseUseItem = true;
+        actor.inventory[5] = new Item(weapon);
+        actor.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 3 };
+        actor.selectedItem = 5;
+        farDummy.position = actor.position + new Vector2(distance, 0);
+        farDummy.life = farDummy.lifeMax = 1000;
+        farDummy.immune[actor.whoAmI] = 0;
+        foreach (var projectile in Terraria.Main.projectile) projectile.active = false;
+    }
+    bool FireAndAdvanceNativeProjectile()
+    {
+        Call(actor, "ItemCheck_Inner");
+        var projectile = Terraria.Main.projectile.First(p => p.active && p.owner == actor.whoAmI);
+        for (int tick = 0; tick < 75 && projectile.active && farDummy.immune[actor.whoAmI] == 0; tick++)
+            projectile.Update(projectile.whoAmI);
+        return farDummy.immune[actor.whoAmI] > 0 || farDummy.life < 1000;
+    }
+
+    SetupOrdinaryShot(ItemID.WoodenBow, 20 * 16);
+    Call(demo, "Attack", 1, 1, farDummy.Center, null);
+    Step();
+    Check(!FireAndAdvanceNativeProjectile(), "a native wooden arrow aimed straight drops short of the dummy at twenty tiles");
+    foreach (var (weapon, distance) in new[] { (ItemID.WoodenBow, 24 * 16), (ItemID.AmethystStaff, 26 * 16) })
+    {
+        SetupOrdinaryShot(weapon, distance);
+        Order(weapon == ItemID.WoodenBow ? "用木弓攻击傀儡一次" : "用紫晶法杖攻击傀儡一次");
+        Step();
+        Check(actor.controlUseItem && !actor.controlRight && !actor.controlLeft && FireAndAdvanceNativeProjectile(),
+            $"ordinary ordered weapon {weapon} fires and lands its native hit from {distance / 16} tiles");
+        Check(weapon == ItemID.WoodenBow ? actor.inventory[54].stack == 2 : actor.statMana < 40,
+            "the native ranged hit still consumes the correct weapon resource");
+    }
+    SetupOrdinaryShot(ItemID.WoodenBow, 24 * 16);
+    ConstructionTile(40, 113, TileID.Stone);
+    Order("用木弓攻击傀儡一次");
+    Step();
+    Check(!actor.controlUseItem && actor.inventory[54].stack == 3,
+        "an obstruction along the compensated arrow arc prevents a long shot");
+    Tile arrowObstruction = Terraria.Main.tile[40, 113];
+    arrowObstruction.HasTile = false;
+    farDummy.active = false;
+    actor.position = new Vector2(20 * 16, 116 * 16 - 42);
 
     Order("停止");
     Terraria.Main.worldSurface = 116;
@@ -2021,6 +2759,151 @@ static void Run()
         "execution skips an unnecessary harvest and settles one actual native recipe");
     Check(Accepted(Propose(craftPlan, draft, firstSubmission, Collect(6), Craft())) && Swords() == 1,
         "lost plan write response reconciles after the parent finishes without duplicating the craft");
+
+    PreparePlanFixture(7);
+    ConstructionTile(104, 110, TileID.Stone);
+    PutFeet(new Vector2(104 * 16 + 8, 110 * 16));
+    var hiddenBenches = new List<Tile>();
+    for (int x = 56; x < 121; x++)
+    for (int y = 90; y < 126; y++)
+    {
+        Tile tile = Terraria.Main.tile[x, y];
+        if (!tile.HasTile || tile.TileType != TileID.WorkBenches || tile.IsActuated) continue;
+        tile.IsActuated = true;
+        hiddenBenches.Add(tile);
+    }
+    Order("plan craft 24 1 8");
+    var distantBenchPlan = Poll();
+    Check(Accepted(Propose(distantBenchPlan, ReadPlan(distantBenchPlan), NewSubmission(), Craft())),
+        "the workbench failure check starts a real recipe plan");
+    Step();
+    var missingBench = ReadPlan(distantBenchPlan);
+    Check(missingBench.GetProperty("status").GetString() == "replanning" &&
+        missingBench.GetProperty("reasonCode").GetString() == "missing_station",
+        "native station adjacency rejects crafting before the agent reaches the workbench");
+    Check(Accepted(Pipe("goal-result", distantBenchPlan, "unconfirmed")), "the host may end unsuccessful replanning");
+    var endedBench = ReadPlan(distantBenchPlan);
+    Check(endedBench.GetProperty("status").GetString() == "failed" &&
+        endedBench.GetProperty("description").GetString() == missingBench.GetProperty("description").GetString() &&
+        WoodCount(actor) == 7 && Swords() == 0,
+        "ending a failed replan preserves the native workbench explanation without touching the inventory");
+    foreach (Tile hiddenBench in hiddenBenches) hiddenBench.IsActuated = false;
+
+    for (int x = 80; x < 88; x++) ConstructionTile(x, 110, TileID.Stone);
+    Vector2 craftStart = new(82 * 16 + 8, 110 * 16);
+    JsonElement CraftReceipt(JsonElement goal) => Pipe("skill-status", goal,
+        extra: new() { ["version"] = 1, ["task_id"] = goal.GetProperty("id").GetString() }).GetProperty("task");
+    void WalkToCraft()
+    {
+        for (int tick = 0; tick < 100 && Swords() == 0 && Property(tasks, "CurrentGoalId") != null; tick++)
+        {
+            Step();
+            Vector2 input = new(actor.controlRight ? 2 : actor.controlLeft ? -2 : 0, 0);
+            actor.velocity = Collision.TileCollision(actor.position, input, actor.width, actor.height);
+            actor.position += actor.velocity;
+        }
+    }
+
+    PreparePlanFixture(7);
+    PutFeet(craftStart);
+    Order("让模型制作一把木剑");
+    var naturalCraft = Poll();
+    var craftArguments = new { item_id = 24, quantity = 1 };
+    Check(Skill("query_recipe", naturalCraft, new { item_id = 24 }).GetProperty("skill").GetProperty("recipes")[0]
+        .GetProperty("availability").GetString() == "missing_station", "the player starts within sight but outside native workbench adjacency");
+    var enRoute = Skill("craft_item", naturalCraft, craftArguments);
+    Check(Accepted(enRoute) && enRoute.GetProperty("skill").GetProperty("code").GetString() == "approaching_station" &&
+        WoodCount(actor) == 7 && Swords() == 0, "the natural model craft accepts travel without committing prematurely");
+    WalkToCraft();
+    Check(actor.Bottom.X > craftStart.X && Swords() == 1 && WoodCount(actor) == 0 &&
+        CraftReceipt(naturalCraft).GetProperty("completed").GetBoolean(),
+        "model recipe movement reaches a native workbench and receipts one actual craft");
+
+    PreparePlanFixture(7);
+    PutFeet(craftStart);
+    Order("让模型制作一把木剑");
+    var stoppedCraft = Poll();
+    Check(Accepted(Skill("craft_item", stoppedCraft, craftArguments)), "a second delegated craft starts its own approach");
+    Step();
+    Order("停止");
+    PutFeet(new Vector2(88 * 16 + 8, 110 * 16));
+    Step(40);
+    Check(WoodCount(actor) == 7 && Swords() == 0 && CraftReceipt(stoppedCraft).GetProperty("code").GetString() == "cancelled",
+        "stopping before reaching the workbench prevents the old craft even after the actor arrives");
+
+    PreparePlanFixture(7);
+    PutFeet(craftStart);
+    Order("plan craft 24 1 8");
+    var walkingPlan = Poll();
+    Check(Accepted(Propose(walkingPlan, ReadPlan(walkingPlan), NewSubmission(), Craft())), "a composite craft can use the same station path");
+    WalkToCraft();
+    Check(ReadPlan(walkingPlan).GetProperty("status").GetString() == "succeeded" &&
+        WoodCount(actor) == 0 && Swords() == 1, "the plan's craft child walks to the station and commits once");
+
+    PreparePlanFixture(0);
+    PutFeet(craftStart);
+    for (int y = 105; y < 110; y++) ConstructionTile(84, y, TileID.Trees);
+    ConstructionTile(84, 110, TileID.Grass);
+    Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
+    Check(Goal("最多砍六个木材，然后做一把木剑", out var budgetReply) is false && budgetReply.Contains("还缺 7") &&
+        Goal("最多砍10个木材，然后做两把木剑", out _) is false && Property(tasks, "CurrentGoalId") == null,
+        "natural compound crafting rejects insufficient permission and multiple outputs before taking over");
+    Order("最多砍10个木材，然后做一把木剑");
+    var localPlanId = Property(tasks, "CurrentGoalId");
+    Check(localPlanId != null && TaskState().GetProperty("hostSession").GetString() == "" &&
+        TaskState().GetProperty("planAuthorization").GetProperty("woodBudget").GetInt32() == 10 &&
+        OrderMatchesActiveLocalPlan(), "the natural two-part order installs a local plan without a model host");
+    bool OrderMatchesActiveLocalPlan()
+    {
+        Order("先最多采集十个木材，再制作一把木剑");
+        return Equals(localPlanId, Property(tasks, "CurrentGoalId"));
+    }
+    TickPlan(3);
+    var localHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+    Check(localHarvest != null && (int)Property(mining, "Ticks")! > 0 && Swords() == 0,
+        "the authorized natural plan starts the existing native chop before crafting");
+    var localDrop = DropAt(dropIndex, actor.Center);
+    localDrop.stack = 12;
+    Call(tasks, "ObserveWoodDrop", localDrop, (Point)localHarvest!.GetType().GetField("tree", all)!.GetValue(localHarvest)!);
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, localDrop);
+    Call(actor, "PickupItem", actor.whoAmI, dropIndex, localDrop);
+    Check(WoodCount(actor) == 7 && localDrop.stack == 5 && ReferenceEquals(Terraria.Main.item[dropIndex], localDrop),
+        "the native pickup consumes only the recipe deficit and leaves five in the original ground pile");
+    WalkToCraft();
+    TickPlan(2);
+    var localPlanReceipt = tasks.GetType().GetField("planReceipt", all)!.GetValue(tasks)!;
+    var localResult = JsonSerializer.SerializeToElement(Property(localPlanReceipt, "Evidence"));
+    Check(actor.Bottom.X > craftStart.X && Swords() == 1 && WoodCount(actor) == 0 &&
+        localResult.GetProperty("status").GetString() == "succeeded" &&
+        localResult.GetProperty("receipts")[0].GetProperty("skill").GetString() == "collect_wood" &&
+        localResult.GetProperty("receipts")[1].GetProperty("skill").GetString() == "craft_item" &&
+        localDrop.playerIndexTheItemIsReservedFor == owner.whoAmI,
+        "the local plan walks to the workbench after native wood intake and makes exactly one sword");
+    Terraria.Main.item[dropIndex] = new Item();
+    for (int y = 105; y < 110; y++)
+    {
+        Tile naturalPlanTree = Terraria.Main.tile[84, y];
+        naturalPlanTree.HasTile = false;
+    }
+
+    PreparePlanFixture(7);
+    Order("最多砍十个木材，然后做一把木剑");
+    TickPlan(4);
+    localPlanReceipt = tasks.GetType().GetField("planReceipt", all)!.GetValue(tasks)!;
+    Check(Swords() == 1 && WoodCount(actor) == 0 && JsonSerializer.SerializeToElement(Property(localPlanReceipt, "Evidence"))
+        .GetProperty("receipts")[0].GetProperty("reasonCode").GetString() == "already_supplied",
+        "the natural plan uses existing wood before asking the native harvester for more");
+
+    PreparePlanFixture(7);
+    PutFeet(craftStart);
+    Order("先最多收集十个木材，再制作一把木剑");
+    TickPlan(3);
+    Check(TaskState().GetProperty("worldWork").GetProperty("kind").GetString() == "recipe_craft",
+        "a second natural plan can be stopped while walking to the station");
+    Order("停止");
+    PutFeet(new Vector2(88 * 16 + 8, 110 * 16));
+    Step(40);
+    Check(Swords() == 0 && WoodCount(actor) == 7, "stopping the natural compound plan prevents a late craft");
 
     PreparePlanFixture(3);
     for (int y = 105; y < 110; y++) ConstructionTile(86, y, TileID.Trees);
@@ -2281,6 +3164,196 @@ static void Run()
         (int)Property(mining, "Ticks")! > 0 && TaskState().GetProperty("inputOwner").GetString() == "local_task",
         $"after the safety window the same version and native child regain the tool ({resumedPlan}, mining={Property(mining, "Ticks")})");
     Order("停止");
+
+    // Replay a server state packet, then let Terraria recalculate the client mirror's derived stats.
+    var displayProbe = New("MultiplayerProbe");
+    const short mirrorSlot = 253;
+    Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+    Terraria.Main.myPlayer = 0;
+    try
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write((byte)5); // StateKind
+        writer.Write(mirrorSlot);
+        writer.Write(actor.position.X);
+        writer.Write(actor.position.Y);
+        writer.Write(0f);
+        writer.Write(0f);
+        writer.Write((sbyte)1);
+        writer.Write((byte)0);
+        writer.Write(120);
+        writer.Write(1u);
+        writer.Write((long)Terraria.Main.GameUpdateCount);
+        writer.Write((byte)0);
+        void WriteEmptyItem(int slot) => Call(Activator.CreateInstance(asm.GetType("TerrariaPlayerAgent.Common.HeldItemWire")!,
+            slot, ItemID.None, 0, 0)!, "Write", writer);
+        WriteEmptyItem(0);
+        writer.Write(0);
+        writer.Write(0);
+        writer.Write((short)0);
+        writer.Write(120);
+        writer.Write(0);
+        writer.Write(false);
+        Call(New("AvatarPoseWire"), "Write", writer);
+        writer.Write("待命");
+        writer.Write(37);
+        writer.Write(40);
+        for (int i = 0; i < 10; i++) WriteEmptyItem(i);
+        packet.Position = 0;
+        using var reader = new BinaryReader(packet);
+        Call(displayProbe, "Receive", reader, 256);
+        var clientActor = Terraria.Main.player[mirrorSlot];
+        Check((int)Property(displayProbe, "PanelMana")! == 37 && (int)Property(displayProbe, "PanelMaxMana")! == 40,
+            "the client receives current and maximum mana from the server snapshot");
+        Call(clientActor, "ResetEffects");
+        Check(clientActor.statManaMax2 == 20, "the native mirror update derives mana capacity from the local default");
+        Check((int)Property(displayProbe, "PanelMana")! == 37 && (int)Property(displayProbe, "PanelMaxMana")! == 40,
+            "panel mana survives a native client update before the next state packet");
+
+        const int stepColumn = 105, stepRow = 45;
+        for (int x = stepColumn - 4; x <= stepColumn + 4; x++)
+        {
+            ConstructionTile(x, stepRow, TileID.Dirt);
+            if (x >= stepColumn) ConstructionTile(x, stepRow - 1, TileID.Dirt);
+        }
+        bool InDirt(Vector2 position) => Collision.SolidCollision(position, actor.width, actor.height);
+        var serverSteps = new List<(Vector2 Position, Vector2 Velocity, float DrawOffset)>();
+        Vector2 beforeMovement = actor.position;
+        Vector2 beforeVelocity = actor.velocity;
+        Terraria.Main.netMode = NetmodeID.Server;
+        actor.position = new Vector2(stepColumn * 16 - 44, stepRow * 16 - actor.height);
+        actor.gfxOffY = 0;
+        for (int tick = 0; tick < 20; tick++)
+        {
+            // Native step-up and dry collision run on the authoritative player.
+            actor.velocity = new Vector2(3, 0);
+            Collision.StepUp(ref actor.position, ref actor.velocity, actor.width, actor.height,
+                ref actor.stepSpeed, ref actor.gfxOffY, 1);
+            actor.velocity.Y += 0.4f;
+            Call(actor, "DryCollision", false, false);
+            serverSteps.Add((actor.position, actor.velocity, actor.gfxOffY));
+        }
+        Check(serverSteps.All(step => !InDirt(step.Position)) && serverSteps[^1].Position.Y < serverSteps[0].Position.Y,
+            "authoritative native player crosses the dirt step without entering a solid tile");
+        var clip = (from i in Enumerable.Range(0, serverSteps.Count - 6)
+                    from j in Enumerable.Range(1, 5)
+                    let candidate = Vector2.Lerp(serverSteps[i].Position, serverSteps[i + 6].Position, j / 6f)
+                    where InDirt(candidate)
+                    select (i, j, candidate)).First();
+        Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+        var playback = displayProbe.GetType().GetField("display", all)!.GetValue(displayProbe)!;
+        void AddDisplaySample(uint seq, long tick, double receivedAt, Vector2 pos, Vector2 velocity)
+        {
+            var snapshot = New("SyncSnapshot");
+            Field(snapshot, "Sequence", seq);
+            Field(snapshot, "ServerTick", tick);
+            Field(snapshot, "ReceivedAt", receivedAt);
+            Field(snapshot, "X", pos.X);
+            Field(snapshot, "Y", pos.Y);
+            Field(snapshot, "VelocityX", velocity.X);
+            Field(snapshot, "VelocityY", velocity.Y);
+            Call(playback, "Add", snapshot);
+        }
+        Call(playback, "Reset");
+        var beforeStep = serverSteps[clip.i];
+        var afterStep = serverSteps[clip.i + 6];
+        AddDisplaySample(1, 100, 1, beforeStep.Position, beforeStep.Velocity);
+        AddDisplaySample(2, 106, 1.1, afterStep.Position, afterStep.Velocity);
+        Call(displayProbe, "ApplyDisplay", 1.12 + clip.j / 60.0);
+        Check(!InDirt(clientActor.position) && clientActor.position.X > beforeStep.Position.X,
+            $"client interpolation across a native dirt step stays outside dirt without freezing (raw={clip.candidate}, shown={clientActor.position})");
+
+        Call(playback, "Reset");
+        var onStep = serverSteps[^1];
+        clientActor.gfxOffY = onStep.DrawOffset;
+        Check(clientActor.gfxOffY > 0 && InDirt(onStep.Position + Vector2.UnitY * clientActor.gfxOffY),
+            "the native step draw offset can overlap dirt even with a clear hitbox");
+        AddDisplaySample(1, 110, 2, onStep.Position, onStep.Velocity);
+        Call(displayProbe, "ApplyDisplay", 2.12);
+        Check(clientActor.position == onStep.Position && clientActor.gfxOffY == 0,
+            "the client clears a native draw offset that would hide the mirror inside the step");
+
+        Call(playback, "Reset");
+        Vector2 aboveLanding = onStep.Position - new Vector2(0, 2);
+        AddDisplaySample(1, 120, 3, aboveLanding, new Vector2(2, 3));
+        Call(displayProbe, "ApplyDisplay", 3.17);
+        Check(!InDirt(clientActor.position) && clientActor.position.X > aboveLanding.X,
+            "short client prediction stays above solid ground while moving horizontally");
+
+        Call(playback, "Reset");
+        const int rampColumn = 117;
+        ConstructionTile(rampColumn, stepRow, TileID.Dirt);
+        Tile ramp = Terraria.Main.tile[rampColumn, stepRow];
+        ramp.Slope = SlopeType.SlopeDownRight;
+        Vector2 aboveRamp = new(rampColumn * 16 - actor.width + 6, stepRow * 16 - actor.height + 2);
+        Check(InDirt(aboveRamp), "the broad collision check includes the open part of a slope");
+        AddDisplaySample(1, 130, 4, aboveRamp - new Vector2(1, 4), Vector2.Zero);
+        AddDisplaySample(2, 136, 4.1, aboveRamp + new Vector2(1, 4), Vector2.Zero);
+        Call(displayProbe, "ApplyDisplay", 4.17);
+        Check(Vector2.Distance(clientActor.position, aboveRamp) < 0.01f,
+            $"client smoothing accepts an unobstructed position in the open part of a slope (expected={aboveRamp}, shown={clientActor.position})");
+        actor.position = beforeMovement;
+        actor.velocity = beforeVelocity;
+        Call(displayProbe, "ClearMirror");
+        Check((int)Property(displayProbe, "PanelMana")! == 0 && (int)Property(displayProbe, "PanelMaxMana")! == 0,
+            "clearing the mirror also clears the displayed mana snapshot");
+    }
+    finally
+    {
+        Call(displayProbe, "ClearMirror");
+        Terraria.Main.netMode = NetmodeID.Server;
+        Terraria.Main.myPlayer = 255;
+    }
+
+    const int flatRow = 54;
+    for (int x = 16; x <= 110; x++) ConstructionTile(x, flatRow, TileID.Dirt);
+    void AdvanceFlatFollow()
+    {
+        Step();
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y += actor.gravity;
+        Call(actor, "DryCollision", false, false);
+    }
+    foreach ((int direction, float speed) in new[] { (1, 1f), (-1, 2f) })
+    {
+        Order("停止");
+        actor.position = new Vector2(60 * 16, flatRow * 16 - actor.height);
+        owner.position = new Vector2(actor.position.X + direction * 65, flatRow * 16 - owner.height);
+        actor.velocity = Vector2.Zero;
+        owner.velocity = new Vector2(direction * speed, 0);
+        actor.maxRunSpeed = actor.accRunSpeed = 3;
+        actor.runAcceleration = 0.08f;
+        actor.runSlowdown = 0.2f;
+        actor.itemAnimation = actor.itemTime = 0;
+        Order("跟随我");
+        float smallestStride = float.PositiveInfinity;
+        for (int tick = 0; tick < 240; tick++)
+        {
+            owner.position.X += owner.velocity.X;
+            float previousX = actor.position.X;
+            AdvanceFlatFollow();
+            if (tick >= 45) smallestStride = Math.Min(smallestStride, (actor.position.X - previousX) * direction);
+        }
+        Check(smallestStride >= speed - 0.25f && !actor.controlJump,
+            $"flat follow keeps native forward stride at controller speed {speed} (direction={direction}, minimum={smallestStride:F2})");
+        owner.velocity = Vector2.Zero;
+        for (int tick = 0; tick < 90; tick++) AdvanceFlatFollow();
+        float finalGap = (owner.Bottom.X - actor.Bottom.X) * direction;
+        Check(Math.Abs(actor.velocity.X) <= 0.15f && finalGap is >= 24 and <= 64,
+            $"flat follow settles on the same side when the controller stops (gap={finalGap:F2})");
+    }
+    owner.velocity.X = -2;
+    for (int tick = 0; tick < 50; tick++)
+    {
+        owner.position.X += owner.velocity.X;
+        AdvanceFlatFollow();
+    }
+    Check(actor.controlLeft || actor.velocity.X < -0.15f, "flat follow resumes when the controller walks away");
+    Order("停止");
+    AdvanceFlatFollow();
+    Check(!actor.controlLeft && !actor.controlRight && !(bool)Property(demo, "NavigationActive")!,
+        "stop cancels the moving follow waypoint without later direction input");
 }
 
 static void Check(bool passed, string label)

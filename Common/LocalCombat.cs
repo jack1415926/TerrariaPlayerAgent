@@ -15,11 +15,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private readonly bool single = target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
         instruction.Contains("一次") || instruction.Contains("一箭") || IsRetreatOrder(instruction);
     private readonly bool retreat = IsRetreatOrder(instruction);
-    private readonly float minimumShotDistance = (weapon == ItemID.WoodenBow ||
+    private readonly bool retreatBeforeShot = (weapon == ItemID.WoodenBow ||
         actor.inventory.Take(50).Any(item => item.type == weapon && NativeCombat.IsAimed(item))) &&
         (instruction.Contains("远一点") || instruction.Contains("先退") || instruction.Contains("退远") ||
-         instruction.Contains("拉开距离") || instruction.Contains("后退") && instruction.Contains("再"))
-            ? Math.Abs(target.Center.X - actor.Center.X) + 32 : 0;
+         instruction.Contains("拉开距离") || instruction.Contains("后退") && instruction.Contains("再"));
+    private readonly float initialShotDistance = Math.Abs(target.Center.X - actor.Center.X);
     private readonly int initialDirection = target.Center.X < actor.Center.X ? -1 : 1;
     private int selectedWeapon = weapon;
     private int attackWeapon, sequence, hitSequence, lastDamage, attacks;
@@ -73,11 +73,10 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return target.life <= 0 && HitCount > 0 && !single ? HitSummary() + "目标已击败。" : Fail("目标已失效，无法继续攻击。");
         if (Math.Abs(actor.Bottom.X - origin.X) > 480 || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
-        if (minimumShotDistance > ShotRange(selectedWeapon) - 12) return Fail("再退远会超出当前远程武器的尝试距离。");
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
         if (sequence != hitSequence && now < confirmUntil) return null;
         int craftedSlot = demo.CraftedSlot(actor, selectedWeapon);
-        int slot = flexible && minimumShotDistance == 0
+        int slot = flexible && !retreatBeforeShot
             ? SurvivalEquipment.WeaponSlot(actor, current)
             : craftedSlot >= 0 && NativeCombat.CanAttack(actor, actor.inventory[craftedSlot]) ? craftedSlot :
                 Array.FindIndex(actor.inventory, 0, 50, item => item.type == selectedWeapon && NativeCombat.CanAttack(actor, item));
@@ -94,19 +93,38 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
         float dx = current.Center.X - actor.Center.X;
         int direction = dx < 0 ? -1 : 1;
-        if (minimumShotDistance > 0 && (actor.Bottom.X - origin.X) * -initialDirection >= 24 && Math.Abs(dx) >= minimumShotDistance)
+        const float retreatTolerance = 4;
+        float minimumShotDistance = 0, minimumRetreat = 0, retreatStandOff = 0;
+        if (retreatBeforeShot)
+        {
+            float range = ShotRange(selectedWeapon);
+            float height = current.Center.Y - actor.Center.Y;
+            float horizontalRange = MathF.Sqrt(Math.Max(0, range * range - height * height));
+            retreatStandOff = Math.Min(initialShotDistance + 32, horizontalRange - retreatTolerance);
+            minimumRetreat = Math.Min(24, retreatStandOff - initialShotDistance - retreatTolerance);
+            if (minimumRetreat < 8) return Fail("再退远会超出当前远程武器的尝试距离。");
+            minimumShotDistance = initialShotDistance + minimumRetreat;
+        }
+        if (retreatBeforeShot && (actor.Bottom.X - origin.X) * -initialDirection >= minimumRetreat && Math.Abs(dx) >= minimumShotDistance)
             positioned = true;
-        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && CanStrike(actor, current, selectedWeapon, direction))
+        bool ordinaryRanged = !retreatBeforeShot && !flexible && selectedWeapon is ItemID.WoodenBow or ItemID.AmethystStaff;
+        bool ReadyToFire(out Vector2 aim)
+        {
+            aim = current.Center;
+            return ordinaryRanged ? TryOrdinaryAim(actor, current, selectedWeapon, direction, out aim) :
+                CanStrike(actor, current, selectedWeapon, direction);
+        }
+        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim))
         {
             route.Clear();
             blockedSince = 0;
             attackDirection = direction;
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
-            demo.Attack(direction, 1, bow ? current.Center : null, () =>
+            demo.Attack(direction, 1, bow ? aim : null, () =>
                 ReferenceEquals(Main.npc[current.whoAmI], current) &&
                 ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) &&
                 (minimumShotDistance == 0 || Math.Abs(current.Center.X - actor.Center.X) >= minimumShotDistance) &&
-                CanStrike(actor, current, selectedWeapon, direction));
+                ReadyToFire(out _));
             sequence = demo.AttackSequence;
             attackWeapon = selectedWeapon;
             attacks++;
@@ -115,12 +133,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return null;
         }
 
-        float standOff = bow ? Math.Max(ShotRange(selectedWeapon) * 0.65f, minimumShotDistance + 8) : 20;
+        float standOff = retreatBeforeShot ? retreatStandOff : bow ? ShotRange(selectedWeapon) * 0.65f : 20;
         int side = minimumShotDistance > 0 && !positioned ? initialDirection : direction;
         Vector2 goal = LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0));
-        if (minimumShotDistance > 0 && !positioned && (goal.X - origin.X) * -initialDirection < 32)
-            goal.X = origin.X - initialDirection * 32;
-        RouteProgress progress = route.Advance(demo, actor, goal, 8, 16);
+        if (retreatBeforeShot && !positioned && (goal.X - origin.X) * -initialDirection < minimumRetreat + retreatTolerance)
+            goal.X = origin.X - initialDirection * (minimumRetreat + retreatTolerance);
+        RouteProgress progress = route.Advance(demo, actor, goal, retreatBeforeShot ? retreatTolerance : 8, 16);
         if (progress == RouteProgress.Moving) blockedSince = 0;
         else
         {
@@ -152,10 +170,47 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     // Attempt budgets for native projectiles, not a replacement for their actual trajectory or hit checks.
     private static float ShotRange(int weapon) => weapon == ItemID.WoodenBow ? 16 * 16 : 15 * 16;
 
-    internal static bool CanAimAt(Player player, NPC npc, int weapon, int direction)
+    private static bool TryOrdinaryAim(Player player, NPC npc, int weapon, int direction, out Vector2 aim)
+    {
+        aim = npc.Center;
+        if (CanStrike(player, npc, weapon, direction)) return true;
+        if (!npc.active || npc.life <= 0 || player.dead || player.wet || npc.wet || player.HeldItem.type != weapon ||
+            !NativeCombat.CanAttack(player, player.HeldItem, out Item? ammo)) return false;
+        if (weapon == ItemID.AmethystStaff) return CanAimWithin(player, npc, direction, 26 * 16);
+        if (ammo?.type != ItemID.WoodenArrow || !CanAimWithin(player, npc, direction, 24 * 16) ||
+            !player.PickAmmo(player.HeldItem, out int projectile, out float speed, out _, out _, out _, dontConsume: true) ||
+            projectile != ProjectileID.WoodenArrowFriendly || !float.IsFinite(speed) || speed <= 0) return false;
+
+        Vector2 start = player.MountedCenter;
+        float flightTicks = Vector2.Distance(start, npc.Center) / speed;
+        if (flightTicks > 70) return false;
+        aim -= new Vector2(0, WoodenArrowDrop(flightTicks));
+        // Check the lifted trajectory as well as the direct line so a low ceiling does not invite a long shot.
+        Vector2 previous = start;
+        Vector2 inset = new(2, 2);
+        for (int sample = 1; sample <= 4; sample++)
+        {
+            float fraction = sample / 4f;
+            Vector2 point = Vector2.Lerp(start, aim, fraction) + new Vector2(0, WoodenArrowDrop(flightTicks * fraction));
+            if (!Collision.CanHitLine(previous - inset, 4, 4, point - inset, 4, 4)) return false;
+            previous = point;
+        }
+        return true;
+    }
+
+    private static float WoodenArrowDrop(float flightTicks)
+    {
+        // Installed Terraria 1.4.4.9: the plain arrow adds 0.1 px/tick to Y velocity from its 15th update.
+        float fallingTicks = Math.Max(0, flightTicks - 14);
+        return 0.05f * fallingTicks * (fallingTicks + 1);
+    }
+
+    internal static bool CanAimAt(Player player, NPC npc, int weapon, int direction) =>
+        CanAimWithin(player, npc, direction, ShotRange(weapon));
+
+    private static bool CanAimWithin(Player player, NPC npc, int direction, float range)
     {
         Vector2 offset = npc.Center - player.Center;
-        float range = ShotRange(weapon);
         return offset.X * direction >= 0 && offset.LengthSquared() <= range * range &&
             Collision.CanHitLine(player.position, player.width, player.height, npc.position, npc.width, npc.height);
     }

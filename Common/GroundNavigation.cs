@@ -10,8 +10,9 @@ internal sealed class GroundNavigation
     internal bool Active { get; private set; }
     internal bool Failed => status is "blocked" or "timeout" or "unsupported";
     internal bool Bounded { get; private set; }
+    internal bool MovingTarget => targetVelocity != 0;
     internal float HomeX { get; private set; }
-    private float minX, maxX, targetX, startX, endX;
+    private float minX, maxX, targetX, targetVelocity, startX, endX;
     private string status = "idle", reason = "";
     private int sequence, inputTicks;
     private float tolerance = Tolerance;
@@ -35,10 +36,10 @@ internal sealed class GroundNavigation
         return null;
     }
 
-    internal void Start(Player player, float x, float arrivalTolerance = Tolerance)
+    internal void Start(Player player, float x, float arrivalTolerance = Tolerance, float velocity = 0)
     {
         sequence++;
-        targetX = x;
+        Extend(x, velocity);
         startX = player.position.X;
         tolerance = arrivalTolerance;
         started = Main.GameUpdateCount;
@@ -48,11 +49,16 @@ internal sealed class GroundNavigation
         reason = "";
     }
 
-    internal void Extend(float x) => targetX = x;
+    internal void Extend(float x, float velocity)
+    {
+        targetX = x;
+        targetVelocity = velocity;
+    }
 
     internal void Finish(string outcome, string detail, float positionX)
     {
         Active = false;
+        targetVelocity = 0;
         ended = Main.GameUpdateCount;
         endX = positionX;
         status = outcome;
@@ -67,18 +73,29 @@ internal sealed class GroundNavigation
     internal void Clear()
     {
         Active = Bounded = false;
-        HomeX = minX = maxX = targetX = startX = 0;
+        HomeX = minX = maxX = targetX = targetVelocity = startX = 0;
         status = "idle";
         reason = "";
         inputTicks = 0;
     }
 
-    private static float BrakingDistance(Player player) =>
-        player.velocity.X * player.velocity.X / (2 * Math.Max(0.05f, player.runSlowdown));
+    internal static float BrakingDistance(Player player, float speed) =>
+        speed * speed / (2 * Math.Max(0.05f, player.runSlowdown));
 
     internal int Direction(Player player)
     {
         float error = targetX - player.position.X;
+        if (MovingTarget)
+        {
+            int forward = Math.Sign(targetVelocity);
+            float remaining = error * forward;
+            float closingSpeed = (player.velocity.X - targetVelocity) * forward;
+            // The waypoint advances even inside the normal stop tolerance.
+            if (remaining <= 0 || closingSpeed >= 0 && remaining <= tolerance + BrakingDistance(player, closingSpeed))
+                return 0;
+            inputTicks++;
+            return forward;
+        }
         if (Math.Abs(error) <= tolerance)
         {
             if (Math.Abs(player.velocity.X) <= 0.15f && LocalTerrain.Grounded(player))
@@ -86,7 +103,7 @@ internal sealed class GroundNavigation
             return 0;
         }
         // Release early so native friction stops the player instead of cutting velocity/teleporting.
-        if (Math.Sign(error) == Math.Sign(player.velocity.X) && Math.Abs(error) <= BrakingDistance(player) + 4)
+        if (Math.Sign(error) == Math.Sign(player.velocity.X) && Math.Abs(error) <= BrakingDistance(player, player.velocity.X) + 4)
             return 0;
         int direction = Math.Sign(error);
         if (direction != 0) inputTicks++;
@@ -98,7 +115,7 @@ internal sealed class GroundNavigation
         if (!Bounded || direction == 0) return false;
         if (player.position.X < minX && direction > 0 || player.position.X > maxX && direction < 0) return false;
         // A goal already brakes toward its validated target. Timed input needs an earlier fence.
-        float margin = targetMove ? 1 : (player.velocity.X * direction > 0 ? BrakingDistance(player) : 0) + 4;
+        float margin = targetMove ? 1 : (player.velocity.X * direction > 0 ? BrakingDistance(player, player.velocity.X) : 0) + 4;
         return direction < 0 && player.position.X - minX <= margin ||
             direction > 0 && maxX - player.position.X <= margin;
     }

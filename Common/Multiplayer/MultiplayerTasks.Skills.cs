@@ -85,7 +85,7 @@ public sealed partial class MultiplayerTasks
         new("collect_wood", "Collect the exact wood quantity delegated by the player.", "continuous",
             [new("quantity", 1, WoodCollectionPolicy.MaxQuantity)], goal => goal.woodAmount.HasValue,
             (tasks, call) => tasks.ExecuteWoodSkill(call.Request, call.Int("quantity"), call.Pending)),
-        new("craft_item", "Commit the exact item and optional output quantity delegated by the player.", "transaction",
+        new("craft_item", "Craft the exact delegated item and quantity. The server can approach a known crafting station before committing.", "transaction",
             [new("item_id", 1), new("quantity", 1, CraftingRequest.MaxQuantity, Optional: true)],
             goal => goal.RecipeRequest?.Action == CraftingRequest.Craft,
             (tasks, call) => tasks.ExecuteRecipeSkill(call.Request,

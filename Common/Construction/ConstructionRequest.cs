@@ -16,7 +16,7 @@ internal sealed record ConstructionRequest(ConstructionAction Action, Point Targ
         $@"^(?:请\s*)?(?:帮我\s*)?在\s*{Coordinates}\s*(?<work>放置背景墙|铺背景墙|放置|摆放)\s*(?<item>[^。！？!?；;，,]+)$");
     private static readonly Regex Use = new(
         $@"^(?:请\s*)?(?:帮我\s*)?(?<work>拆除|移除|敲掉|打开|关闭)\s*{Coordinates}\s*(?:的)?\s*(?<kind>背景墙|墙|前景方块|方块|家具|宝箱|门)$");
-    internal const string Usage = "[TPA] 请把游戏光标对准目标，再说「在光标处放置木材」「拆除光标处的方块」或「打开光标处的门」。";
+    internal const string Usage = "[TPA] 请先用施工魔杖标记目标，再说「在标记处放置木材」「拆除标记处的方块」或「打开标记处的门」。";
 
     internal static bool TryParse(string text, out ConstructionRequest? request, out string message)
     {

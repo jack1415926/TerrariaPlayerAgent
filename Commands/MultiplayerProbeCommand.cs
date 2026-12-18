@@ -49,12 +49,6 @@ public sealed class MultiplayerProbeCommand : ModCommand
                     { caller.Reply("先用施工魔杖点选并标记目标。"); return; }
                     text = text.Replace("标记处", $" {mark.X} {mark.Y} ", StringComparison.Ordinal);
                 }
-                if (text.Contains("光标处", StringComparison.Ordinal))
-                {
-                    var tile = Main.MouseWorld.ToTileCoordinates();
-                    if (!WorldGen.InWorld(tile.X, tile.Y, 4)) { caller.Reply("请将光标移到世界内的目标图格。"); return; }
-                    text = text.Replace("光标处", $" {tile.X} {tile.Y} ", StringComparison.Ordinal);
-                }
                 probe.RequestGoal(text);
             }
             return;

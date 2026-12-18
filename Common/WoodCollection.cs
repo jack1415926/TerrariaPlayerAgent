@@ -259,7 +259,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     private void GatherDrops(DemoPlayerSystem demo)
     {
-        var item = Main.item.Take(Main.maxItems).Where(i => i.active && i.type == ItemType && Tracks(i, i.stack))
+        var item = Main.item.Take(Main.maxItems).Where(i => i.active && i.type == ItemType &&
+                (PlanOrigin.HasValue && !Delegated ? BudgetedPickupLimit(i) > 0 : Tracks(i, i.stack)))
             .OrderBy(i => Vector2.DistanceSquared(i.Center, actor.Center)).FirstOrDefault();
         if (item == null || Main.GameUpdateCount >= pickupDeadline)
         {
@@ -309,6 +310,26 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     }
 
     internal bool Tracks(Item item, int stack) => InScope(item.Center) && OwnWood(item, stack) > 0;
+
+    internal int BudgetedPickupLimit(Item item) => !Paused && InScope(item.Center) && OwnWood(item, item.stack) == item.stack
+        ? Math.Max(0, requested - acquired) : 0;
+
+    internal void ReserveRemainingWood(int controller)
+    {
+        for (int slot = 0; slot < Main.maxItems; slot++)
+        {
+            Item item = Main.item[slot];
+            if (!item.active || item.IsAir || item.type != ItemType ||
+                !drops.TryGetValue(item, out var tracked) || tracked != (item.stack, item.stack) ||
+                item.playerIndexTheItemIsReservedFor != actor.whoAmI &&
+                item.playerIndexTheItemIsReservedFor != Main.myPlayer &&
+                item.playerIndexTheItemIsReservedFor != controller) continue;
+            item.playerIndexTheItemIsReservedFor = controller;
+            item.timeSinceTheItemHasBeenReservedForSomeone = 0;
+            item.beingGrabbed = false;
+            NetMessage.SendData(MessageID.ItemOwner, number: slot);
+        }
+    }
 
     internal void TrackStack(Item destination, Item source, int quantity)
     {
@@ -370,6 +391,9 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
 public sealed class WoodDropProbe : GlobalItem
 {
+    public override bool CanPickup(Item item, Player player) =>
+        Main.netMode != NetmodeID.Server || ModContent.GetInstance<MultiplayerTasks>().PlanWoodPickupLimit(player, item) != 0;
+
     public override void OnSpawn(Item item, IEntitySource source)
     {
         if (Main.netMode == NetmodeID.Server && source is EntitySource_TileBreak tileBreak)

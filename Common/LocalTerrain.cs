@@ -7,7 +7,8 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class LocalTerrain
 {
-    internal const int DryPlatformHeight = 6 * 16;
+    internal const int DryPlatformRise = 6 * 16;
+    internal const int DryPlatformDescent = 8 * 16;
 
     internal static string PlayerLiquid(Player player) => player.shimmerWet ? "shimmer" : player.lavaWet ? "lava" :
         player.honeyWet ? "honey" : player.wet ? "water" : "dry";
@@ -15,8 +16,28 @@ internal static class LocalTerrain
     internal static string? UnsupportedGroundMovement(Player player) => player.gravDir != 1 ? "inverted_gravity" :
         player.mount.Active ? "mounted" : PlayerLiquid(player) != "dry" ? "liquid_movement" : null;
 
-    internal static bool Grounded(Player player) => player.gravDir == 1 && player.velocity.Y == 0 &&
-        HasSupport(player.Bottom, player.width);
+    internal static bool Grounded(Player player)
+    {
+        if (player.gravDir != 1 || player.velocity.Y != 0 || !HasSupport(player.Bottom, player.width))
+            return false;
+
+        // The planning probe accepts nearby tiles. Actual contact requires zero downward travel.
+        // Native collision helpers also write global flags, so leave those as the live update set them.
+        var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping);
+        try
+        {
+            bool drop = player.controlDown;
+            Vector2 fall = Collision.TileCollision(player.position, Vector2.UnitY, player.width, player.height, drop, drop);
+            if (fall.Y == 0) return true;
+            Vector4 slope = Collision.SlopeCollision(player.position + fall, fall, player.width, player.height,
+                player.gravity, drop || player.stairFall);
+            return slope.Y == player.position.Y && slope.W == 0;
+        }
+        finally
+        {
+            (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping) = flags;
+        }
+    }
 
     internal static bool HasSupport(Vector2 feet, int width) =>
         Collision.SolidCollision(feet - new Vector2(width / 2f, 0), width, 2, true);
@@ -61,7 +82,7 @@ internal static class LocalTerrain
     internal static bool CanDropBetween(Player player, Vector2 from, Vector2 to)
     {
         float drop = to.Y - from.Y;
-        if (drop is < 24 or > DryPlatformHeight || player.gravDir != 1) return false;
+        if (drop is < 24 or > DryPlatformDescent || player.gravDir != 1) return false;
         int x = (int)(from.X / 16), y = (int)((from.Y + 2) / 16);
         if (!WorldGen.InWorld(x, y, 2)) return false;
         Tile support = Main.tile[x, y];
