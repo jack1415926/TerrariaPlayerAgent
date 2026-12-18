@@ -70,7 +70,7 @@ notepad .env
 ## 多人启动与固定傀儡 Demo
 
 ```powershell
-.\scripts\play.ps1 -MultiplayerAgent -TmlPath $tml
+.\scripts\play.ps1 -TmlPath $tml
 ```
 
 通过「开服并游玩」进入独立测试世界。需要模型对话或委托模型执行目标时，用下面的命令启动宿主。
