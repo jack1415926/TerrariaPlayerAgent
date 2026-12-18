@@ -499,7 +499,7 @@ def prepare_skill_tools(control, messages):
     advertised = reply["skills"]
     control.skills = {skill["id"]: skill for skill in advertised if skill["allowed"]}
     structured = {"type": "function", "function": {
-        "name": "game_skill", "description": "按当前服务端目录调用一项技能。",
+        "name": "game_skill", "description": "按服务端目录调用一项技能。只读技能可在同一轮一起查询。",
         "parameters": {"type": "object", "properties": {
             "skill": {"type": "string", "enum": list(control.skills)},
             "arguments": {"type": "object"}
@@ -585,6 +585,16 @@ def read_skill_task(control):
     return reply["task"]
 
 
+def wait_for_recipe(control, receipt):
+    until = time.monotonic() + 30
+    while receipt.get("code") == "approaching_station":
+        if time.monotonic() >= until:
+            raise OutcomeUnknown("未能确认到站制作的终态，请核对实际库存。")
+        time.sleep(0.25)
+        receipt = read_skill_task(control)
+    return receipt
+
+
 def wait_for_pickup(control, task):
     until = time.monotonic() + 30
     while task.get("id") == control.identity["goalId"] and task.get("kind") == "pickup":
@@ -644,12 +654,41 @@ def execute_game_skill(arguments, control, requested_recipe):
         item_type, quantity = parameters["item_id"], parameters.get("quantity")
         receipt = reply["skill"]
         valid_recipe_result(receipt, action, item_type, quantity)
+        if action == "recipe-craft":
+            receipt = wait_for_recipe(control, receipt)
+            valid_recipe_result(receipt, action, item_type, quantity)
         result.update(data=receipt, description=receipt.get("message", reply.get("reply")))
         if requested_recipe == (action, item_type, quantity):
-            result["terminal"] = "goal_succeeded" if receipt.get("completed") is True else "failed"
+            result["terminal"] = ("goal_succeeded" if receipt.get("completed") is True else
+                                  "interrupted" if receipt.get("code") == "cancelled" else "failed")
     else:
         result["data"] = reply.get("data")
+        data = result["data"]
+        if (skill == "query_nearby_items" and control.state.get("pickupItemType") is not None
+                and isinstance(data, dict)
+                and (data.get("hasAuthorizedDrop") is False
+                     or ("hasAuthorizedDrop" not in data and data.get("items") == []))):
+            item = data.get("requestedItemName") or "指定物品"
+            result.update(terminal="failed", reasonCode="no_target", description=f"附近没有找到掉落的{item}。")
     return result
+
+
+def prepare_tool_batch(calls, skills):
+    """Classify from the authorized server catalog before dispatching any action."""
+    reads, actions = [], []
+    for call in calls:
+        name = arguments = parse_error = None
+        try:
+            function = call["function"]
+            name = function["name"]
+            arguments = json.loads(function["arguments"])
+        except (KeyError, TypeError, ValueError) as exc:
+            parse_error = str(exc)
+        skill = arguments.get("skill") if name == "game_skill" and isinstance(arguments, dict) else None
+        read_only = isinstance(skill, str) and skills.get(skill, {}).get("mode") == "read"
+        (reads if read_only else actions).append((call["id"], name, arguments, read_only, parse_error))
+    # Legacy actions and plan submissions can write even without a skill catalog entry.
+    return reads + actions, len(actions) > 1
 
 
 def execute_actions(commands, wait, control):
@@ -693,10 +732,16 @@ def _execute_actions(commands, wait, control, actions):
             if not recipe or recipe[0] != "recipe-craft":
                 raise
             # Recover the server commit by identity. Never repeat the write on a timeout.
-            observed = control.observe()
-            commit = observed.get("craftResult")
-            if not commit or not commit.get("completed"):
-                raise
+            try:
+                observed = control.observe()
+            except TaskInterrupted:
+                observed, commit = control.state, read_skill_task(control)
+            else:
+                commit = observed.get("craftResult")
+                if not commit or not commit.get("completed"):
+                    if (observed.get("worldWork") or {}).get("kind") != "recipe_craft":
+                        raise
+                    commit = read_skill_task(control)
             reply = {"accepted": True, "state": observed, "skill": commit, "reply": commit["message"]}
         control.update(reply)
         if command == "/tpa stop":
@@ -721,9 +766,14 @@ def _execute_actions(commands, wait, control, actions):
                 entry.update(status="rejected", reason=reply["reply"], end_tick=control.state["tick"], state=control.state)
                 return {"ok": False, "actions": actions, "state": control.state}
             valid_recipe_result(skill, action, item_type, quantity)
+            if action == "recipe-craft":
+                skill = wait_for_recipe(control, skill)
+                valid_recipe_result(skill, action, item_type, quantity)
             completed = reply.get("accepted") is True and skill.get("completed") is True
-            entry.update(skill=skill, status="completed" if completed else "rejected",
-                         reason=None if completed else reply["reply"], end_tick=control.state["tick"], state=control.state)
+            entry.update(skill=skill, reply=skill.get("message", reply["reply"]), status="completed" if completed else
+                         "interrupted" if skill.get("code") == "cancelled" else "rejected",
+                         reason=None if completed else skill.get("message", reply["reply"]),
+                         end_tick=control.state["tick"], state=control.state)
             return {"ok": completed, "actions": actions, "state": control.state}
         if not reply.get("accepted", False):
             entry.update(status="rejected", state=control.state)
@@ -865,8 +915,7 @@ def run(args, report, expected=None):
                                      if tool["result"].get("skill") == "query_nearby_items"
                                      and tool["result"].get("accepted")), None)
                     matching = [item for item in (observed or {}).get("items", []) if item.get("matchesAuthorization")]
-                    summary = ("最近一次附近观察没有找到已授权类型的掉落物。" if observed is not None and not matching
-                               else "附近有匹配掉落物，但背包没有空间。" if matching and not any(i.get("spaceAvailable") for i in matching)
+                    summary = ("附近有匹配掉落物，但背包没有空间。" if matching and not any(i.get("spaceAvailable") for i in matching)
                                else "尚未取得服务器确认的拾取结果。")
                     report.update(outcome="task_unconfirmed", summary=summary)
                     break
@@ -886,12 +935,16 @@ def run(args, report, expected=None):
                 break
             if len(calls) > 4:
                 raise RuntimeError("Too many tool batches in one response.")
-            for call in calls:
+            batch, multiple_writes = prepare_tool_batch(calls, control.skills)
+            terminal = None
+            for call_id, tool_name, arguments, read_only, parse_error in batch:
                 try:
-                    if len(calls) != 1:
-                        raise ValueError("Choose exactly one multiplayer action per observation.")
-                    tool_name = call["function"]["name"]
-                    arguments = json.loads(call["function"]["arguments"])
+                    if parse_error is not None:
+                        raise ValueError(parse_error)
+                    if not read_only and multiple_writes:
+                        raise ValueError("同一轮最多提交一个写操作。本轮写操作均未执行。")
+                    if not read_only and terminal is not None:
+                        raise ValueError("只读查询已确认目标终态，本轮写操作未执行。")
                     if tool_name == "game_skill" and control.skills:
                         result = execute_game_skill(arguments, control, requested_recipe)
                         commands = None
@@ -914,18 +967,16 @@ def run(args, report, expected=None):
                                   f"deltaX={action.get('deltaX')}, hits={hits}", flush=True)
                         actor = result["state"].get("actor") or {}
                         print(f"Observed: item={actor.get('item')}, hits={actor.get('hitCount')}, life={actor.get('life')}", flush=True)
-                entry["tools"].append({"call_id": call["id"], "result": result})
+                entry["tools"].append({"call_id": call_id, "result": result})
                 model_result = result
                 if "state" in result:
                     model_result = {**result, "state": multiplayer_model_state(result["state"]),
                                     "actions": [{k: v for k, v in action.items() if k not in ("state", "observationBefore")}
                                                 for action in result.get("actions", [])]}
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(model_result, ensure_ascii=False)})
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": json.dumps(model_result, ensure_ascii=False)})
                 if result.get("terminal"):
-                    key = "plan" if tool_name == "submit_plan" else "skill"
-                    report.update(outcome=result["terminal"], **{key: result["data"]},
-                                  summary=result.get("description") or "服务器已返回本次技能终态。")
-                    return
+                    terminal = terminal or (tool_name, result)
+                    continue
                 if result.get("outcome") in ("interrupted", "unknown"):
                     report.update(outcome=result["outcome"], error=result["error"],
                                   summary=result["error"],
@@ -937,8 +988,8 @@ def run(args, report, expected=None):
                     skill_action = next((action for action in result.get("actions", [])
                                          if recipe_command(action["command"]) == requested_recipe and "skill" in action), None)
                     if skill_action is not None:
-                        completed = skill_action["status"] == "completed"
-                        report.update(outcome="goal_succeeded" if completed else "failed",
+                        outcome = {"completed": "goal_succeeded", "interrupted": "interrupted"}.get(skill_action["status"], "failed")
+                        report.update(outcome=outcome,
                                       summary=skill_action["reply"], skill=skill_action["skill"])
                         return
                 if initial["woodAmount"] is not None:
@@ -966,6 +1017,14 @@ def run(args, report, expected=None):
                 if combat_trial and control.target_hit is None and control.attack_attempts >= MAX_COMBAT_ATTACKS:
                     report.update(outcome="budget_exhausted", summary="已用完三次攻击尝试，未确认命中指定目标。")
                     return
+            if terminal is not None:
+                tool_name, result = terminal
+                key = "plan" if tool_name == "submit_plan" else "skill"
+                report.update(outcome=result["terminal"], **{key: result["data"]},
+                              summary=result.get("description") or "服务器已返回本次技能终态。")
+                if result.get("reasonCode"):
+                    report["reasonCode"] = result["reasonCode"]
+                return
     except INTERRUPTIONS as exc:
         if (initial["pickupItemType"] is not None or initial["planAuthorization"] is not None) and +                isinstance(exc, (OutcomeUnknown, Unreachable)):
             report.update(outcome="unknown", error=str(exc), summary=str(exc))
@@ -1206,7 +1265,8 @@ def conversation_tick(host_session):
         try:
             messages = [
                 {"role": "system", "content": (
-                    "你在 Terraria 队友的普通对话频道。用简短中文交流或提出建议，不执行任务。"
+                    "你是玩家在 Terraria 世界里的 AI 队友。用简短中文交流或提出建议，不执行任务。"
+                    "称自己为「我」，称当前玩家为「你」，谈共同的据点或行动用「我们」。"
                     "你没有实时状态，不得声称看到了库存、位置、敌怪、历史行动或执行结果。"
                     "若需实时信息，请让玩家查看 /tpamp status 或询问库存。"
                     "玩家提出行动时，建议用 /tpamp goal 明确下达。"

@@ -336,7 +336,7 @@ def server_state(**overrides):
 
 
 class StructuredSkillTests(unittest.TestCase):
-    def pickup(self, drops, lose_reply=False):
+    def pickup(self, drops, lose_reply=False, **metadata):
         state = server_state(goalId="pickup-goal", hostSession="lease", controllerToken="controller",
                              pickupItemType=9, skillProtocol=1)
         commands = []
@@ -356,7 +356,7 @@ class StructuredSkillTests(unittest.TestCase):
                     {"id": "craft_item", "allowed": False, "mode": "transaction"},
                 ]}
             if command == "skill-call" and context["skill"] == "query_nearby_items":
-                return {"accepted": True, "data": {"items": drops}}
+                return {"accepted": True, "data": {"items": drops, **metadata}}
             if command == "skill-call" and context["skill"] == "pickup_item":
                 submitted.append(context["arguments"]["target_id"])
                 if lose_reply:
@@ -404,13 +404,37 @@ class StructuredSkillTests(unittest.TestCase):
         self.assertEqual(report["skill"]["evidence"]["received"], 3)
         self.assertIn("skill-status", commands)
 
-    def test_model_cannot_claim_a_missing_drop(self):
+    def test_missing_drop_finishes_after_the_server_observation(self):
         report, _, submitted = self.pickup([
             {"target_id": "gel", "type": 23, "matchesAuthorization": False, "spaceAvailable": True},
-        ])
+        ], hasAuthorizedDrop=False, requestedItemName="木材")
+        self.assertEqual(submitted, [])
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reasonCode"], "no_target")
+        self.assertEqual(report["summary"], "附近没有找到掉落的木材。")
+        self.assertEqual(len(report["turns"]), 1)
+
+    def test_empty_legacy_observation_can_also_confirm_no_target(self):
+        report, _, submitted = self.pickup([])
+        self.assertEqual(submitted, [])
+        self.assertEqual(report["outcome"], "failed")
+        self.assertEqual(report["reasonCode"], "no_target")
+
+    def test_authorized_drop_filtered_out_of_list_does_not_become_no_target(self):
+        report, _, submitted = self.pickup([
+            {"target_id": "gel", "type": 23, "matchesAuthorization": False, "spaceAvailable": True},
+        ] * 12, hasAuthorizedDrop=True)
         self.assertEqual(submitted, [])
         self.assertEqual(report["outcome"], "task_unconfirmed")
-        self.assertIn("没有找到", report["summary"])
+        self.assertNotIn("reasonCode", report)
+
+    def test_full_inventory_does_not_become_no_target(self):
+        report, _, submitted = self.pickup([
+            {"target_id": "wood", "type": 9, "matchesAuthorization": True, "spaceAvailable": False},
+        ], hasAuthorizedDrop=True)
+        self.assertEqual(submitted, [])
+        self.assertEqual(report["outcome"], "task_unconfirmed")
+        self.assertIn("背包没有空间", report["summary"])
 
     def test_lost_start_reply_checks_receipt_without_replaying_write(self):
         report, commands, submitted = self.pickup([
@@ -440,6 +464,111 @@ class StructuredSkillTests(unittest.TestCase):
         self.assertEqual(calls, ["skill-call", "skill-status"])
         self.assertEqual(result["terminal"], "goal_succeeded")
 
+    def test_model_craft_waits_for_server_station_approach(self):
+        state = server_state(goalId="craft", hostSession="lease", controllerToken="controller")
+        control = agent.TaskControl(state)
+        control.skills = {"craft_item": {"mode": "transaction"}}
+        pending = {"itemType": 24, "code": "approaching_station", "completed": False}
+        result = {"itemType": 24, "code": "crafted", "completed": True,
+                  "output": {"itemType": 24, "quantity": 1}}
+        with patch.object(control, "request", side_effect=[
+            {"accepted": True, "skill": pending},
+            {"accepted": True, "taskId": "craft", "task": pending},
+            {"accepted": True, "taskId": "craft", "task": result},
+        ]) as requests, patch.object(agent.time, "sleep"):
+            reply = agent.execute_game_skill({"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}},
+                                             control, ("recipe-craft", 24, 1))
+        self.assertEqual([call.args[0] for call in requests.call_args_list], ["skill-call", "skill-status", "skill-status"])
+        self.assertEqual(reply["terminal"], "goal_succeeded")
+
+    def test_legacy_model_craft_reports_terminal_message_after_station_approach(self):
+        state = server_state(goalId="craft", hostSession="lease", controllerToken="controller")
+        control = agent.TaskControl(state)
+        pending = {"itemType": 24, "code": "approaching_station", "completed": False}
+        crafted = {"itemType": 24, "code": "crafted", "completed": True,
+                   "output": {"itemType": 24, "quantity": 1}, "message": "已制作木剑。"}
+        with patch.object(control, "request", side_effect=[
+            {"state": state},
+            {"accepted": True, "state": state, "skill": pending, "reply": "正在前往工作台。"},
+            {"accepted": True, "taskId": "craft", "task": crafted},
+        ]) as requests, patch.object(agent.time, "sleep"):
+            result = agent.execute_actions([agent.WOODEN_SWORD_CRAFT], 0, control)
+        self.assertEqual([call.args[0] for call in requests.call_args_list],
+                         ["status", agent.WOODEN_SWORD_CRAFT, "skill-status"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["actions"][0]["reply"], "已制作木剑。")
+
+
+class ToolBatchTests(unittest.TestCase):
+    @staticmethod
+    def tool(name, arguments, call_id=None):
+        return {"id": call_id or arguments.get("skill") or name,
+                "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+    def run_batch(self, calls, recipe_action="recipe-craft 24 1"):
+        state = server_state(goalId="craft", hostSession="host", controllerToken="owner", skillProtocol=1,
+                             recipeAction=recipe_action)
+        executed = []
+
+        def request(command, revision=None, context=None):
+            if command in ("status", "/tpa stop"):
+                return {"state": state}
+            if command == "skill-list":
+                return {"accepted": True, "version": 1, "authorization": {}, "skills": [
+                    {"id": "query_recipe", "mode": "read", "allowed": True},
+                    {"id": "query_inventory", "mode": "read", "allowed": True},
+                    {"id": "craft_item", "mode": "transaction", "allowed": True},
+                ]}
+            self.assertEqual(command, "skill-call")
+            skill = context["skill"]
+            executed.append(skill)
+            if skill == "query_inventory":
+                return {"accepted": True, "data": [{"type": 9, "usable": 7}]}
+            if skill == "query_recipe":
+                return {"accepted": True, "skill": {"itemType": 24, "completed": True}, "reply": "配方已查询。"}
+            self.assertEqual(skill, "craft_item")
+            return {"accepted": True, "skill": {"itemType": 24, "completed": True,
+                                               "output": {"itemType": 24, "quantity": 1}}}
+
+        report = {}
+        expected = {**agent.multiplayer_identity(state), "stopRevision": 3}
+        with (patch.object(agent, "game_request", side_effect=request),
+              patch.object(agent, "chat", return_value={"choices": [{"message": {"tool_calls": calls}}]})):
+            agent.run(SimpleNamespace(check_api=False, goal="检查木剑制作", max_turns=1), report, expected)
+        return report, executed
+
+    def test_recipe_and_inventory_run_before_a_single_write(self):
+        report, executed = self.run_batch([
+            self.tool("game_skill", {"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}}),
+            self.tool("game_skill", {"skill": "query_recipe", "arguments": {"item_id": 24}}),
+            self.tool("game_skill", {"skill": "query_inventory", "arguments": {}}),
+        ])
+        self.assertEqual(executed, ["query_recipe", "query_inventory", "craft_item"])
+        self.assertEqual(report["outcome"], "goal_succeeded")
+        self.assertEqual(len(report["turns"][0]["tools"]), 3)
+
+    def test_two_possible_writes_are_denied_without_discarding_inventory(self):
+        report, executed = self.run_batch([
+            self.tool("game_skill", {"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}}),
+            self.tool("game_actions", {"commands": [agent.WOODEN_SWORD_CRAFT]}),
+            self.tool("game_skill", {"skill": "query_inventory", "arguments": {}}),
+        ])
+        self.assertEqual(executed, ["query_inventory"])
+        results = {tool["call_id"]: tool["result"] for tool in report["turns"][0]["tools"]}
+        self.assertTrue(results["query_inventory"]["accepted"])
+        self.assertIn("均未执行", results["craft_item"]["error"])
+        self.assertIn("均未执行", results["game_actions"]["error"])
+
+    def test_terminal_recipe_query_finishes_remaining_reads_and_skips_write(self):
+        report, executed = self.run_batch([
+            self.tool("game_skill", {"skill": "query_recipe", "arguments": {"item_id": 24}}),
+            self.tool("game_skill", {"skill": "query_inventory", "arguments": {}}),
+            self.tool("game_skill", {"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}}),
+        ], recipe_action="recipe-query 24")
+        self.assertEqual(executed, ["query_recipe", "query_inventory"])
+        self.assertEqual(report["outcome"], "goal_succeeded")
+        self.assertIn("目标终态", report["turns"][0]["tools"][-1]["result"]["error"])
+
 
 class PlanHostTests(unittest.TestCase):
     def drive_craft(self, wood, lose_submission=False, lose_receipt=False):
@@ -454,10 +583,14 @@ class PlanHostTests(unittest.TestCase):
             self.assertEqual(context["controllerToken"], "owner")
             if command == "skill-list":
                 return {"accepted": True, "version": 1, "authorization": {},
-                        "skills": [{"id": "query_inventory", "allowed": True},
+                        "skills": [{"id": "query_inventory", "mode": "read", "allowed": True},
+                                   {"id": "query_recipe", "mode": "read", "allowed": True},
                                    {"id": "collect_wood", "allowed": False, "planAllowed": True},
                                    {"id": "craft_item", "allowed": False, "planAllowed": True}]}
             if command == "skill-call":
+                if context["skill"] == "query_recipe":
+                    self.assertEqual(context["arguments"], {"item_id": 24})
+                    return {"accepted": True, "skill": {"itemType": 24, "recipes": []}}
                 self.assertEqual(context["skill"], "query_inventory")
                 return {"accepted": True, "data": [{"type": 9, "usable": wood}]}
             if command == "plan-submit":
@@ -475,17 +608,19 @@ class PlanHostTests(unittest.TestCase):
 
         def model(messages, tools):
             self.assertEqual([tool["function"]["name"] for tool in tools], ["game_skill", "submit_plan"])
-            inventory = next((json.loads(m["content"]) for m in messages if m["role"] == "tool"), None)
-            if inventory is None:
-                name, args = "game_skill", {"skill": "query_inventory", "arguments": {}}
+            results = {m["tool_call_id"]: json.loads(m["content"]) for m in messages if m["role"] == "tool"}
+            if not results:
+                calls = [
+                    ToolBatchTests.tool("game_skill", {"skill": "query_recipe", "arguments": {"item_id": 24}}),
+                    ToolBatchTests.tool("game_skill", {"skill": "query_inventory", "arguments": {}}),
+                ]
             else:
-                missing = 7 - inventory["data"][0]["usable"]
+                self.assertTrue(results["query_recipe"]["accepted"])
+                missing = 7 - results["query_inventory"]["data"][0]["usable"]
                 steps = ([{"skill": "collect_wood", "arguments": {"quantity": missing}}] if missing > 0 else [])
                 steps.append({"skill": "craft_item", "arguments": {"item_id": 24, "quantity": 1}})
-                name, args = "submit_plan", {"steps": steps}
-            return {"choices": [{"message": {"role": "assistant", "tool_calls": [
-                {"id": name, "function": {"name": name, "arguments": json.dumps(args)}}
-            ]}}]}
+                calls = [ToolBatchTests.tool("submit_plan", {"steps": steps})]
+            return {"choices": [{"message": {"role": "assistant", "tool_calls": calls}}]}
 
         report = {}
         expected = {**agent.multiplayer_identity(model_state), "stopRevision": 3}
@@ -635,6 +770,9 @@ class MultiplayerHostTests(unittest.TestCase):
         with patch.object(agent, 'pipe_exchange', side_effect=[pending, {}]) as exchange, \
                 patch.object(agent, 'chat', return_value=answer) as model:
             agent.conversation_tick('host')
+        prompt = model.call_args.args[0][0]['content']
+        self.assertIn('你是玩家在 Terraria 世界里的 AI 队友', prompt)
+        self.assertIn('谈共同的据点或行动用「我们」', prompt)
         self.assertEqual(model.call_args.kwargs, {'max_tokens': 160, 'timeout': 12})
         self.assertEqual([call.args[0] for call in exchange.call_args_list], ['chat-poll', 'chat-result'])
         self.assertEqual(exchange.call_args.kwargs['context'],
