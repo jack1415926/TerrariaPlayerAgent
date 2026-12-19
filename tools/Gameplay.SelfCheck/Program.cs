@@ -1095,8 +1095,10 @@ static void Run()
     Stand(61);
     Order($"build place 73 104 {ItemID.Wood}");
     Step();
+    for (int tick = 0; tick < 180 && TaskState().GetProperty("actor").GetProperty("route")
+        .GetProperty("status").GetString() == "planning"; tick++) Step();
     Check(Property(tasks, "CurrentGoalId") != null && !Terraria.Main.tile[73, 104].HasTile && actor.controlRight,
-        "distant construction first produces normal movement input");
+        $"distant construction first produces normal movement input ({TaskState().GetProperty("actor").GetProperty("route")})");
     Order("停止");
     Stand(71);
     Step();
@@ -3405,6 +3407,8 @@ static void Run()
     Check(FallTo(shaftMiddle) > 0 && !actor.controlDown,
         "follow drops thirteen tiles, releases Down and lands on the first intervening platform");
     Step();
+    for (int tick = 0; tick < 180 && TaskState().GetProperty("actor").GetProperty("route")
+        .GetProperty("status").GetString() == "planning"; tick++) Step();
     var blockedDrop = TaskState().GetProperty("actor").GetProperty("route");
     Check(!actor.controlDown && blockedDrop.GetProperty("reason").GetString() == "fall_damage_risk",
         $"a deeper drop from the intermediate platform reports damage risk and remains on the platform ({blockedDrop})");
@@ -3428,9 +3432,24 @@ static void Run()
     Order("停止");
     Call(route, "Clear");
     Vector2 beyondSearch = ShaftFeet(shaftBottom - 36);
-    Check(Call(route, "Advance", demo, actor, beyondSearch, 8f, 8f, true, false)?.ToString() == "Blocked" &&
-        (string?)Property(route, "LastFailure") == "local_search_budget",
-        "a local search window that cannot reach a distant higher target reports its budget boundary");
+    string? SearchUntil(Vector2 target, int limit, out int cycles, out double peakMs)
+    {
+        string? result = null;
+        peakMs = 0;
+        for (cycles = 0; cycles < limit; cycles++)
+        {
+            Step();
+            Call(actor, "JumpMovement");
+            long routeClock = System.Diagnostics.Stopwatch.GetTimestamp();
+            result = Call(route, "Advance", demo, actor, target, 8f, 8f, true, false)?.ToString();
+            peakMs = Math.Max(peakMs, System.Diagnostics.Stopwatch.GetElapsedTime(routeClock).TotalMilliseconds);
+            if (result != "Moving" || !(bool)Property(route, "Planning")!) break;
+        }
+        return result;
+    }
+    string? distantResult = SearchUntil(beyondSearch, 181, out int distantCycles, out double distantPeak);
+    Check(distantResult == "Blocked" && (string?)Property(route, "LastFailure") == "local_search_window" && distantCycles > 0,
+        $"a local search window that cannot reach a distant higher target reports its boundary after {distantCycles + 1} slices (peak {distantPeak:F3} ms)");
     Call(route, "Clear");
 
     const int cliffX = 137, cliffTop = 86, cliffBottom = 99;
@@ -3461,6 +3480,15 @@ static void Run()
     actor.equippedWings = previousWings;
     // Each fixture uses player input selected through the ordinary follow command.
     JsonElement MovementRoute() => TaskState().GetProperty("actor").GetProperty("route");
+    void StepToMotion()
+    {
+        Step();
+        for (int tick = 0; tick < 179 && MovementRoute().GetProperty("status").GetString() == "planning"; tick++)
+        {
+            Call(actor, "JumpMovement");
+            Step();
+        }
+    }
     void PlaceForFollow(Vector2 start, Vector2 destination)
     {
         PutFeet(start);
@@ -3487,13 +3515,19 @@ static void Run()
     Vector2 ropeStart = new(ropeX * 16 + 8, ropeFloor * 16);
     Vector2 ropeLanding = ropeStart + new Vector2(32, (ropeExit - ropeFloor) * 16);
     PlaceForFollow(ropeStart, ropeLanding);
-    Step();
+    StepToMotion();
     Check(actor.controlUp && MovementRoute().GetProperty("motion").GetString() == "Rope",
         $"follow selects a rope edge and presses native Up ({MovementRoute()})");
     Call(actor, "FindPulley");
     Check(actor.pulley, "the installed Player enters its native pulley state from route input");
     Step();
     Check(actor.controlUp && !actor.controlJump, "attached rope movement continues with Up and leaves Jump released");
+    PutFeet(ropeStart with { Y = ropeLanding.Y });
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Step();
+    Check(actor.controlRight && actor.controlJump,
+        "a wide rope exit requests the native pulley jump and steers toward the intermediate landing");
     Order("停止");
     Step();
     Check(!actor.controlUp && !actor.controlDown && !actor.controlJump, "stopping a rope route releases active controls");
@@ -3573,7 +3607,7 @@ static void Run()
     Terraria.Main.projHook[ProjectileID.Hook] = true;
     actor.miscEquips[4] = new Item(ItemID.GrapplingHook);
     PlaceForFollow(hookStart, hookGoal);
-    Step();
+    StepToMotion();
     var routeHook = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.Hook);
     Check(routeHook != null && routeHook.velocity.Y < 0 && MovementRoute().GetProperty("motion").GetString() == "Grapple",
         $"normal follow launches the equipped native grapple under the AI slot ({MovementRoute()})");
@@ -3589,7 +3623,7 @@ static void Run()
     Step();
     Check(!routeHook.active && actor.grapCount == 0 && !actor.controlHook, "stop releases the native hook and clears its route input");
     PlaceForFollow(hookStart, hookGoal);
-    Step();
+    StepToMotion();
     var travelHook = Terraria.Main.projectile.First(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.Hook);
     bool didAttach = false;
     for (int tick = 0; tick < 150; tick++)
@@ -3639,7 +3673,7 @@ static void Run()
     actor.GetJumpState(flipperJump).Enable();
     Call(actor, "RefreshDoubleJumps");
     actor.velocity.Y = 1;
-    Step();
+    StepToMotion();
     bool swimInput = MovementRoute().GetProperty("motion").GetString() == "Swim" && actor.controlJump;
     Call(actor, "JumpMovement");
     Check(swimInput && actor.velocity.Y < 0, "ordinary water follow uses the original flipper's native upward jump");
@@ -3681,7 +3715,7 @@ static void Run()
     actor.GetJumpState(flipperJump).Available = false;
     PlaceForFollow(flightStart, flightGoal);
     Call(actor, "JumpMovement");
-    Step();
+    StepToMotion();
     Check(actor.rocketBoots > 0 && actor.controlJump && MovementRoute().GetProperty("motion").GetString() == "Flight",
         $"the rocket boot's equipped effect provides a flight route and native Jump ({MovementRoute()})");
     PutFeet(flightStart - new Vector2(0, 52));
@@ -3699,7 +3733,7 @@ static void Run()
     actor.wingTime = actor.wingTimeMax;
     PlaceForFollow(flightStart, flightGoal);
     Call(actor, "JumpMovement");
-    Step();
+    StepToMotion();
     PutFeet(flightStart - new Vector2(0, 52));
     actor.velocity.Y = 1;
     actor.jump = 0;
@@ -3712,6 +3746,181 @@ static void Run()
     Order("停止");
     Step();
     Check(!actor.controlJump && !actor.controlLeft && !actor.controlRight, "stopping flight clears Jump and aerial steering");
+
+
+    // A high shelf is only reachable using the equipped cloud after a walk.
+    // The planner must discover intermediate actions before pressing any input.
+    const int mixedFloor = 101, mixedShelf = 91;
+    Vector2 MixedFeet(int column, int row) => new(column * 16 + 8, row * 16);
+    for (int x = 218; x <= 230; x++) ConstructionTile(x, mixedFloor, TileID.Dirt);
+    for (int x = 228; x <= 240; x++) ConstructionTile(x, mixedShelf, TileID.Platforms);
+    actor.miscEquips[4].TurnToAir();
+    actor.wingsLogic = 0;
+    actor.wingTime = 0;
+    actor.equippedWings = null;
+    actor.rocketBoots = 0;
+    actor.GetJumpState(cloud).Enable();
+    actor.GetJumpState(flipperJump).Available = false;
+    Call(actor, "RefreshDoubleJumps");
+    actor.GetJumpState(flipperJump).Available = false;
+    Vector2 mixedStart = MixedFeet(223, mixedFloor), mixedGoal = MixedFeet(238, mixedShelf);
+    PutFeet(mixedStart);
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Call(route, "Clear");
+    var plannedMotions = new List<string>();
+    string[]? initialPlanModes = null;
+    int planningCycles = 0;
+    bool noInputWhilePlanning = true, mixedArrived = false, spentBeforeLanding = false, requestedSpentJump = false;
+    double peakRouteAdvance = 0;
+    string? mixedProgress = null;
+    for (int tick = 0; tick < 520; tick++)
+    {
+        Step();
+        long routeClock = System.Diagnostics.Stopwatch.GetTimestamp();
+        mixedProgress = Call(route, "Advance", demo, actor, mixedGoal, 8f, 8f, true, false)?.ToString();
+        peakRouteAdvance = Math.Max(peakRouteAdvance, System.Diagnostics.Stopwatch.GetElapsedTime(routeClock).TotalMilliseconds);
+        Call(demo, "PreUpdatePlayers");
+        JsonElement sample = MovementRoute();
+        if (sample.GetProperty("status").GetString() == "planning")
+        {
+            planningCycles++;
+            noInputWhilePlanning &= !actor.controlLeft && !actor.controlRight && !actor.controlJump && !actor.controlDown;
+        }
+        if (sample.GetProperty("motion").GetString() is { } motionName)
+        {
+            if (plannedMotions.Count == 0 || plannedMotions[^1] != motionName) plannedMotions.Add(motionName);
+            if (initialPlanModes == null && sample.GetProperty("plan").GetString() == "complete")
+            {
+                var queued = (System.Collections.IEnumerable)route.GetType().GetField("remaining", all)!.GetValue(route)!;
+                initialPlanModes = queued.Cast<object>().Select(edge => Property(edge, "Motion")!.ToString()!)
+                    .Prepend(motionName).ToArray();
+            }
+        }
+        if (mixedProgress == "Arrived") { mixedArrived = true; break; }
+        if (mixedProgress == "Blocked") break;
+        bool wasSpent = !actor.GetJumpState(cloud).Available;
+        if (wasSpent && actor.velocity.Y > 0 && actor.controlJump) requestedSpentJump = true;
+        NativeJumpAndCollision();
+        spentBeforeLanding |= !actor.GetJumpState(cloud).Available && actor.Bottom.Y != mixedShelf * 16;
+    }
+    Check(planningCycles > 0 && noInputWhilePlanning,
+        $"mixed route pauses across {planningCycles} planning cycles without owning input (Advance peak {peakRouteAdvance:F3} ms)");
+    int airborneEdge = Array.IndexOf(initialPlanModes ?? Array.Empty<string>(), "ExtraJump");
+    Check(airborneEdge > 0 && initialPlanModes!.Skip(airborneEdge + 1).Contains("Walk"),
+        "the initial search stores walking and extra jump edges together before the first takeoff");
+    Check(mixedArrived && plannedMotions.SequenceEqual(new[] { "Walk", "ExtraJump", "Walk" }),
+        $"the same route executes Walk, ExtraJump and Walk through native movement ({string.Join(", ", plannedMotions)}, {mixedProgress}, feet={actor.Bottom}, {MovementRoute()})");
+    Check(spentBeforeLanding && !requestedSpentJump,
+        "the mixed route observes the cloud jump consumption and does not request another jump with the spent resource");
+
+    // On this floor the only entry onto the higher shelf is to the actor's left.
+    // The solid roof on the right makes the straight approach impossible.
+    const int detourFloor = 125, detourShelf = 115;
+    for (int x = 218; x <= 240; x++) ConstructionTile(x, detourFloor, TileID.Dirt);
+    for (int x = 221; x <= 246; x++) ConstructionTile(x, detourShelf, x <= 226 ? TileID.Platforms : TileID.Dirt);
+    for (int y = detourShelf + 1; y < detourFloor - 3; y++)
+        ConstructionTile(232, y, TileID.Dirt);
+    Vector2 detourStart = MixedFeet(233, detourFloor), detourGoal = MixedFeet(239, detourShelf);
+    Call(demo, "Stop");
+    Call(route, "Clear");
+    PutFeet(detourStart);
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Call(actor, "RefreshDoubleJumps");
+    actor.GetJumpState(flipperJump).Available = false;
+    Call(actor, "JumpMovement");
+    string? detourResult = SearchUntil(detourGoal, 180, out int detourCycles, out double detourPeak);
+    Call(demo, "PreUpdatePlayers");
+    Check(detourResult == "Moving" && detourCycles > 0 && actor.controlLeft &&
+        MovementRoute().GetProperty("plan").GetString() == "complete",
+        $"a route can initially walk away from the target ({detourCycles + 1} slices, peak {detourPeak:F3} ms, {MovementRoute()})");
+
+    // Remove the entry platforms before reaching the planned airborne edge.
+    for (int x = 221; x <= 226; x++)
+    {
+        Tile removedPlatform = Terraria.Main.tile[x, detourShelf];
+        removedPlatform.HasTile = false;
+    }
+    bool editedReplanned = false, issuedStaleJump = false;
+    string? editedResult = null;
+    for (int tick = 0; tick < 360; tick++)
+    {
+        Step();
+        editedResult = Call(route, "Advance", demo, actor, detourGoal, 8f, 8f, true, false)?.ToString();
+        Call(demo, "PreUpdatePlayers");
+        editedReplanned |= (bool)Property(route, "Planning")!;
+        var editedSample = MovementRoute();
+        int jumpColumn = (int)(editedSample.GetProperty("stepOrObservedX").GetSingle() / 16);
+        issuedStaleJump |= actor.controlJump && jumpColumn is >= 221 and <= 226 &&
+            editedSample.GetProperty("stepOrObservedY").GetSingle() == detourShelf * 16;
+        if (editedResult != "Moving") break;
+        NativeJumpAndCollision();
+    }
+    Check(editedReplanned && !issuedStaleJump && editedResult == "Blocked" && actor.Bottom.Y == detourFloor * 16,
+        $"removing a queued takeoff destination causes a fresh search without the obsolete jump ({editedResult}, replanned={editedReplanned}, staleJump={issuedStaleJump}, {MovementRoute()})");
+    for (int x = 221; x <= 226; x++) ConstructionTile(x, detourShelf, TileID.Platforms);
+
+    Call(demo, "Stop");
+    Call(route, "Clear");
+    PutFeet(mixedStart);
+    actor.velocity = Vector2.Zero;
+    Call(actor, "RefreshDoubleJumps");
+    actor.GetJumpState(flipperJump).Available = false;
+    string? planningResult = SearchUntil(mixedGoal + new Vector2(0, -400), 1, out _, out _);
+    var searchField = route.GetType().GetField("search", all)!;
+    object? searchBefore = searchField.GetValue(route);
+    string? retargeted = SearchUntil(mixedGoal + new Vector2(4, -400), 1, out _, out _);
+    Check(planningResult == "Moving" && retargeted == "Moving" && searchBefore != null &&
+        ReferenceEquals(searchBefore, searchField.GetValue(route)),
+        "a small goal movement reuses the frontier and the unfinished expansion");
+    Call(demo, "Move", -1, 30);
+    SearchUntil(mixedGoal + new Vector2(4, -400), 1, out _, out _);
+    Call(demo, "PreUpdatePlayers");
+    Check(searchField.GetValue(route) == null && actor.controlLeft && !actor.controlRight &&
+        !actor.controlJump, "a replacement input discards an unfinished search without taking over movement");
+    Call(demo, "RequestStop");
+    Call(route, "Clear");
+
+    PutFeet(detourStart);
+    actor.velocity = Vector2.Zero;
+    string? deadlinePending = SearchUntil(detourGoal, 1, out _, out _);
+    Step(180);
+    Call(actor, "JumpMovement");
+    string? deadline = Call(route, "Advance", demo, actor, detourGoal, 8f, 8f, true, false)?.ToString();
+    Check(deadlinePending == "Moving" && deadline == "Blocked" &&
+        (string?)Property(route, "LastFailure") == "local_search_budget",
+        "the overall search deadline ends an unfinished in-window search with a budget result");
+
+    // The goal is outside the horizontal and vertical search window.
+    // A supported forward boundary is available even though the rest is outside this search.
+    const int prefixFloor = 140;
+    for (int x = 156; x <= 199; x++) ConstructionTile(x, prefixFloor, TileID.Dirt);
+    Call(route, "Clear");
+    PutFeet(MixedFeet(177, prefixFloor));
+    actor.velocity = Vector2.Zero;
+    string? prefixResult = SearchUntil(MixedFeet(218, 105), 181, out int prefixCycles, out double prefixPeak);
+    Call(demo, "PreUpdatePlayers");
+    Check(prefixResult == "Moving" && actor.controlRight && MovementRoute().GetProperty("plan").GetString() == "partial",
+        $"an out-of-window request can yield a supported route prefix ({prefixCycles + 1} slices, peak {prefixPeak:F3} ms, {MovementRoute()})");
+
+    int searchCount = MovementRoute().GetProperty("searches").GetInt32();
+    var flatTimes = new List<double>();
+    for (int trial = 0; trial < 24; trial++)
+    {
+        Call(demo, "Stop");
+        Call(route, "Clear");
+        PutFeet(MixedFeet(177, prefixFloor));
+        actor.velocity = Vector2.Zero;
+        SearchUntil(MixedFeet(183, prefixFloor), 1, out _, out double flatMs);
+        flatTimes.Add(flatMs);
+    }
+    flatTimes.Sort();
+    Check(MovementRoute().GetProperty("searches").GetInt32() == searchCount &&
+        MovementRoute().GetProperty("motion").GetString() == "Walk",
+        $"24 flat advances retain the walking shortcut without a search slice (median {flatTimes[12]:F3} ms, peak {flatTimes[^1]:F3} ms)");
+    Call(demo, "RequestStop");
+
 
 
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -10,6 +11,7 @@ internal sealed partial class TerrainRoute
     private Vector2 modePosition;
     private ulong modeProgress;
     private bool modeDetached;
+    private ulong modeDetachTick;
     private bool modeLaunched;
     private bool modeAttached;
     private bool modeLeftGround;
@@ -18,42 +20,31 @@ internal sealed partial class TerrainRoute
     private static bool IsSpecial(Motion motion) =>
         motion is Motion.Rope or Motion.ExtraJump or Motion.Grapple or Motion.Flight or Motion.Swim;
 
-    private static bool TrySpecial(Player actor, NativeMotion? motion, Vector2 goal, out Step result)
+    private static bool CanExtraJump(Player actor, Capabilities capabilities, Vector2 from, Vector2 to,
+        out bool shortOfRise)
     {
-        if (TryRope(actor, goal, out result) || TrySwim(actor, goal, out result)) return true;
-        Vector2 from = actor.Bottom;
-        float rise = from.Y - goal.Y;
-        if (rise > 0 && Math.Abs(goal.X - from.X) <= 32 && Standable(actor, goal) &&
-            ClearSweep(actor, from, new(from.X, goal.Y - 4)) &&
-            ClearSweep(actor, new(from.X, goal.Y - 4), goal))
-        {
-            if (motion is { CanPredictJump: true } sample && !sample.JumpFits(rise, sample.MaximumPress) &&
-                sample.PeakRise(sample.MaximumPress) + sample.ExtraRise(actor) >= rise + 8 &&
-                LocalTerrain.AllowsDryFall(actor, goal - new Vector2(0, sample.ExtraRise(actor)), goal))
-            {
-                result = new(goal, Motion.ExtraJump);
-                return true;
-            }
-        }
-        if (motion is { CanPredictJump: true } flight && Standable(actor, goal) &&
-            CanReachByAir(actor, flight, from, goal))
-        {
-            result = new(goal, Motion.Flight);
-            return true;
-        }
-        return TryGrapple(actor, goal, out result);
+        shortOfRise = false;
+        float rise = from.Y - to.Y;
+        if (rise <= 0 || Math.Abs(to.X - from.X) > 32 || capabilities.Motion is not { CanPredictJump: true } sample ||
+            sample.JumpFits(rise, sample.MaximumPress) ||
+            !ClearSweep(actor, from, new(from.X, to.Y - 4)) ||
+            !ClearSweep(actor, new(from.X, to.Y - 4), to)) return false;
+        shortOfRise = sample.PeakRise(sample.MaximumPress) + capabilities.ExtraRise < rise + 8;
+        return !shortOfRise && LocalTerrain.AllowsDryFall(actor, to - new Vector2(0, capabilities.ExtraRise), to);
     }
 
-    private static bool CanReachByAir(Player actor, NativeMotion motion, Vector2 from, Vector2 goal)
+    private static bool CanReachByAir(Player actor, Capabilities capabilities, Vector2 from, Vector2 goal)
     {
+        if (capabilities.Motion is not { CanPredictJump: true } motion) return false;
         float rise = from.Y - goal.Y;
         float dx = goal.X - from.X;
-        int fuel = NativeMotion.PropulsionTicks(actor);
-        bool glide = actor.wingsLogic > 0 && rise < 0;
+        int fuel = capabilities.Fuel;
+        bool glide = capabilities.Glide && rise < 0;
         if (fuel == 0 && !glide || rise > motion.PeakRise(motion.MaximumPress) + fuel * motion.JumpSpeed)
             return false;
         int budget = Math.Min(240, motion.LandingTicks(rise < 0 ? rise : 0, motion.MaximumPress) + fuel);
-        if (motion.ForwardDistance(actor.velocity.X * Math.Sign(dx), budget) + 8 < Math.Abs(dx)) return false;
+        float velocity = from == actor.Bottom ? actor.velocity.X * Math.Sign(dx) : 0;
+        if (motion.ForwardDistance(velocity, budget) + 8 < Math.Abs(dx)) return false;
         float crossing = Math.Min(from.Y, goal.Y) - 8;
         return LocalTerrain.AllowsDryFall(actor, from, goal) &&
             ClearSweep(actor, from, new(from.X, crossing)) &&
@@ -61,38 +52,51 @@ internal sealed partial class TerrainRoute
             ClearSweep(actor, new(goal.X, crossing), goal);
     }
 
-    private static bool TryRope(Player actor, Vector2 goal, out Step step)
+    private static bool TryRope(Player actor, NativeMotion? motion, Node from, Vector2 goal, Contact end, out Step step)
     {
         step = default;
-        Vector2 feet = actor.Bottom;
+        if (from.Contact == Contact.Water || end == Contact.Water || actor.frozen || actor.webbed ||
+            actor.stoned || actor.tongued || from.Contact != Contact.Rope && actor.ropeCount > 0) return false;
+        Vector2 feet = from.Feet;
         float delta = goal.Y - feet.Y;
-        if (!actor.pulley && (Math.Abs(delta) < 24 || actor.ropeCount > 0 || actor.frozen ||
-            actor.webbed || actor.stoned || actor.tongued)) return false;
-        int row = (int)((actor.position.Y - 8) / 16);
+        if (Math.Abs(delta) > 192 || from.Contact != Contact.Rope && Math.Abs(delta) < 24) return false;
+        int row = (int)((feet.Y - actor.height - 8) / 16);
         int column = (int)(feet.X / 16);
-        // Probe at most five nearby rope columns, then only a local vertical segment.
-        for (int offset = 0; offset <= (actor.pulley ? 0 : 2); offset++)
+        int reach = from.Contact == Contact.Ground ? 2 : 0;
+        for (int offset = 0; offset <= reach; offset++)
         for (int side = offset == 0 ? 1 : -1; side <= 1; side += 2)
         {
             int x = column + offset * side;
-            if (!RopeAt(x, row)) continue;
-            Vector2 entry = new(x * 16 + 8, feet.Y);
-            if (!actor.pulley && Math.Abs(entry.X - feet.X) > 4 &&
-                (!LocalTerrain.Grounded(actor) || !CanWalkStraight(actor, feet, entry.X - feet.X))) continue;
-            float segmentY = feet.Y + Math.Clamp(delta, -192, 192);
-            int targetRow = (int)((segmentY - actor.height - 8) / 16);
+            float centerX = x * 16 + 8;
+            if (!RopeAt(x, row) || Math.Abs(goal.X - centerX) > 48) continue;
+            if (Math.Abs(centerX - feet.X) > 4 && from.Contact != Contact.Rope &&
+                (from.Contact != Contact.Ground || !CanWalkStraight(actor, feet, centerX - feet.X))) continue;
+            int targetRow = (int)((goal.Y - actor.height - 8) / 16);
             int direction = Math.Sign(targetRow - row);
             int current = row;
             while (current != targetRow && RopeAt(x, current + direction))
             {
                 float nextY = feet.Y + (current + direction - row) * 16;
-                if (!ClearBody(actor, new(entry.X, nextY))) break;
+                if (!ClearBody(actor, new(centerX, nextY))) break;
                 current += direction;
             }
-            // A platform may end the rope one tile below the exit height.
-            float endY = current == targetRow ? segmentY : feet.Y + (current - row) * 16;
-            if (Math.Abs(endY - feet.Y) < 8 && !actor.pulley) continue;
-            step = new(new(entry.X, endY), Motion.Rope, Anchor: new(x, row));
+            if (end == Contact.Rope && current != targetRow) continue;
+            float exitY = current == targetRow ? goal.Y : feet.Y + (current - row) * 16;
+            int press = 0;
+            if (end == Contact.Ground)
+            {
+                if (Math.Abs(current - targetRow) > 1) continue;
+                Vector2 exit = new(centerX, exitY);
+                if (Math.Abs(goal.X - centerX) > 16 || exitY > goal.Y)
+                {
+                    // Native Player.Update can jump directly out of a pulley.
+                    // A lateral exit across a gap needs upward clearance.
+                    if (!CanJump(actor, motion, exit, goal, out press)) continue;
+                }
+                else if (!ClearSweep(actor, exit, goal)) continue;
+            }
+            step = new(new(end == Contact.Rope ? centerX : goal.X, goal.Y), Motion.Rope, press,
+                Anchor: new(x, row), End: end, RopeExitY: end == Contact.Ground ? exitY : null);
             return true;
         }
         return false;
@@ -100,34 +104,30 @@ internal sealed partial class TerrainRoute
 
     private static bool RopeAt(int x, int y) => WorldGen.InWorld(x, y, 2) && WorldGen.IsRope(x, y);
 
-    private static bool TryGrapple(Player actor, Vector2 goal, out Step step)
+    private static IEnumerable<Step?> GrappleEdges(Player actor, Vector2 from, Vector2 goal, float range)
     {
-        step = default;
-        float range = NativeGrapple.Range(actor);
-        Vector2 from = actor.Bottom;
-        if (range <= 0 || Math.Abs(from.Y - goal.Y) < 24 || actor.grapCount != 0 || !Standable(actor, goal))
-            return false;
+        if (range <= 0 || Math.Abs(from.Y - goal.Y) < 24 || actor.grapCount != 0 ||
+            Vector2.DistanceSquared(from, goal) > (range + 128) * (range + 128)) yield break;
+        Vector2 bodyCenter = from - new Vector2(0, actor.height / 2f);
+        Vector2 hookOrigin = bodyCenter + actor.MountedCenter - actor.Center;
         int column = (int)(goal.X / 16);
         int goalRow = (int)(goal.Y / 16);
         for (int row = goalRow - 4; row >= goalRow - 10; row--)
         for (int x = column - 2; x <= column + 2; x++)
         {
+            yield return null;
             var anchor = new Point(x, row);
             if (!SolidAnchor(anchor)) continue;
             Vector2 center = anchor.ToWorldCoordinates();
-            // The solid anchor itself limits how high the body can be pulled.
-            // Allow room to steer across before falling back to the landing.
             float clearance = goal.Y - ((row + 1) * 16 + actor.height);
             if (clearance < 16 + Math.Abs(center.X - goal.X) * 1.5f) continue;
-            Vector2 approach = center + new Vector2(0, 12 * Math.Sign(actor.Center.Y - center.Y));
-            if (Vector2.DistanceSquared(actor.Center, center) > range * range ||
+            Vector2 approach = center + new Vector2(0, 12 * Math.Sign(bodyCenter.Y - center.Y));
+            if (Vector2.DistanceSquared(bodyCenter, center) > range * range ||
                 !LocalTerrain.AllowsDryFall(actor, center, goal) ||
-                !Collision.CanHitLine(actor.Center, 1, 1, approach, 1, 1) ||
-                !ClearHookLine(actor.MountedCenter, center, anchor)) continue;
-            step = new(goal, Motion.Grapple, Anchor: anchor);
-            return true;
+                !Collision.CanHitLine(bodyCenter, 1, 1, approach, 1, 1) ||
+                !ClearHookLine(hookOrigin, center, anchor)) continue;
+            yield return new Step(goal, Motion.Grapple, Anchor: anchor);
         }
-        return false;
     }
 
     private static bool ClearHookLine(Vector2 from, Vector2 target, Point anchor)
@@ -153,18 +153,16 @@ internal sealed partial class TerrainRoute
         return tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType];
     }
 
-    private static bool TrySwim(Player actor, Vector2 goal, out Step step)
+    private static bool TrySwim(Player actor, Node from, Vector2 goal, Contact end, bool canSwimUp, out Step step)
     {
         step = default;
-        Vector2 from = actor.Bottom;
-        string liquid = LocalTerrain.PlayerLiquid(actor);
-        if (liquid is not ("dry" or "water") || Vector2.DistanceSquared(from, goal) > 128 * 128 ||
-            !ClearSweep(actor, from, goal)) return false;
-        bool water = liquid == "water";
-        int samples = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(from, goal) / 8));
+        if (from.Contact == Contact.Rope || Vector2.DistanceSquared(from.Feet, goal) > 128 * 128 ||
+            goal.Y < from.Feet.Y - 4 && !canSwimUp || !ClearSweep(actor, from.Feet, goal)) return false;
+        bool water = from.Contact == Contact.Water;
+        int samples = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(from.Feet, goal) / 8));
         for (int i = 1; i <= samples; i++)
         {
-            Vector2 center = Vector2.Lerp(actor.Center, goal - new Vector2(0, actor.height / 2f), i / (float)samples);
+            Vector2 center = Vector2.Lerp(from.Feet, goal, i / (float)samples) - new Vector2(0, actor.height / 2f);
             Point tile = center.ToTileCoordinates();
             if (!WorldGen.InWorld(tile.X, tile.Y, 2)) return false;
             Tile t = Main.tile[tile.X, tile.Y];
@@ -173,15 +171,16 @@ internal sealed partial class TerrainRoute
             water = true;
         }
         if (!water) return false;
-        step = new(goal, Motion.Swim);
+        step = new(goal, Motion.Swim, End: end);
         return true;
     }
 
-    private RouteProgress StartMode(DemoPlayerSystem demo, Player actor, Vector2 goal, Step mode)
+    private RouteProgress StartMode(DemoPlayerSystem demo, Player actor, Vector2 goal, Step mode, float horizontal, float vertical)
     {
         if (!demo.CanTargetRouteX(actor, mode.Feet.X) ||
             mode.Motion == Motion.Grapple && !demo.CanTargetRouteX(actor, mode.Anchor.ToWorldCoordinates().X))
             return RecordBlocked(demo, actor.Bottom, goal, "invalid_step_target");
+        if (remaining.TryPeek(out Step planned) && planned == mode) remaining.Dequeue();
         demo.Stop();
         running = mode;
         inputSequence = demo.InputSequence;
@@ -189,8 +188,8 @@ internal sealed partial class TerrainRoute
         started = modeProgress = Main.GameUpdateCount;
         modePosition = actor.Bottom;
         modeDetached = modeLaunched = modeAttached = modeLeftGround = false;
-        demo.RecordRoute("moving", mode.Motion.ToString(), goal, mode.Feet);
-        return AdvanceMode(demo, actor, goal, mode, 10, 16);
+        demo.RecordRoute("moving", mode.Motion.ToString(), goal, mode.Feet, plan: planStatus);
+        return AdvanceMode(demo, actor, goal, mode, horizontal, vertical);
     }
 
     private RouteProgress AdvanceMode(DemoPlayerSystem demo, Player actor, Vector2 goal, Step step, float horizontal, float vertical)
@@ -206,48 +205,62 @@ internal sealed partial class TerrainRoute
             LocalTerrain.PlayerLiquid(actor) is not ("dry" or "water") ||
             actor.wet && step.Motion != Motion.Swim)
             return FinishMode(demo, feet, goal, "motion_conditions_changed");
-        if (Vector2.DistanceSquared(goal, plannedGoal) > 48 * 48)
-            return FinishMode(demo, feet, goal, null);
         if (now - modeProgress >= 75 || now - started >= 300)
             return FinishMode(demo, feet, goal, "motion_no_progress");
 
         bool grounded = LocalTerrain.Grounded(actor);
         modeLeftGround |= !grounded;
-        bool near = Math.Abs(feet.X - goal.X) <= horizontal && Math.Abs(feet.Y - goal.Y) <= vertical;
-        if (near && (step.Motion == Motion.Swim && actor.wet || grounded && !actor.pulley && actor.grapCount == 0))
-            return FinishMode(demo, feet, goal, null, arrived: true);
+        bool landed = grounded && !actor.pulley && actor.grapCount == 0;
+        bool atEndpoint = step.End switch
+        {
+            Contact.Rope => actor.pulley && Near(feet, step.Feet, 8, 6),
+            Contact.Water => actor.wet && Near(feet, step.Feet, 8, 8),
+            _ => landed && Near(feet, step.Feet, 10, 8)
+        };
+        if (atEndpoint && (step.Motion == Motion.Swim || modeLeftGround || modeAttached || modeDetached ||
+            step.Motion == Motion.Rope && step.End == Contact.Rope))
+            return FinishMode(demo, feet, goal, null,
+                arrived: step.End != Contact.Rope && Near(feet, goal, horizontal, vertical));
 
         int steer = GroundNavigation.Steer(actor, step.Feet.X - feet.X, 4);
         switch (step.Motion)
         {
             case Motion.Rope:
+                float ropeX = step.Anchor.X * 16 + 8;
+                int row = (int)((actor.position.Y - 8) / 16);
+                float ropeTargetY = step.RopeExitY ?? step.Feet.Y;
                 if (actor.pulley)
                 {
                     modeAttached = true;
-                    if (Math.Abs(feet.Y - step.Feet.Y) > 6)
-                        demo.SetRouteInput(vertical: Math.Sign(step.Feet.Y - feet.Y));
-                    else if (Math.Abs(step.Feet.Y - goal.Y) > vertical)
-                        return FinishMode(demo, feet, goal, null);
+                    if (Math.Abs(feet.Y - ropeTargetY) > 6)
+                    {
+                        int direction = Math.Sign(ropeTargetY - feet.Y);
+                        if (!RopeAt(step.Anchor.X, row) && !RopeAt(step.Anchor.X, row + direction))
+                            return FinishMode(demo, feet, goal, "rope_contact_lost");
+                        demo.SetRouteInput(vertical: direction);
+                    }
                     else
                     {
-                        int exit = Math.Sign(goal.X - feet.X);
-                        demo.SetRouteInput(horizontal: exit == 0 ? actor.direction : exit);
+                        if (step.Press > 0 && !actor.releaseJump) break;
+                        int exit = Math.Sign(step.Feet.X - ropeX);
+                        demo.SetRouteInput(horizontal: exit == 0 ? actor.direction : exit, jump: step.Press > 0);
                         modeDetached = true;
+                        modeDetachTick = now;
                     }
                 }
                 else if (modeDetached || modeAttached && Math.Abs(feet.Y - step.Feet.Y) <= 16)
                 {
                     modeDetached = true;
-                    if (grounded) return FinishMode(demo, feet, goal, null);
-                    demo.SetRouteInput(horizontal: GroundNavigation.Steer(actor, goal.X - feet.X, 4));
+                    if (grounded) return FinishMode(demo, feet, goal, "landing_missed");
+                    demo.SetRouteInput(steer, jump: step.Press > 0 && now - modeDetachTick < (ulong)step.Press &&
+                        actor.jump > 0 && actor.velocity.Y < 0);
                 }
                 else
                 {
-                    int row = (int)((actor.position.Y - 8) / 16);
                     if (!RopeAt(step.Anchor.X, row) || modeAttached)
                         return FinishMode(demo, feet, goal, "rope_contact_lost");
-                    demo.SetRouteInput(horizontal: steer, vertical: Math.Abs(step.Feet.X - feet.X) <= 6
-                        ? Math.Sign(step.Feet.Y - feet.Y) : 0);
+                    demo.SetRouteInput(horizontal: GroundNavigation.Steer(actor, ropeX - feet.X, 4),
+                        vertical: Math.Abs(ropeX - feet.X) <= 6 ? Math.Sign(ropeTargetY - feet.Y) : 0);
                 }
                 break;
             case Motion.ExtraJump:
@@ -278,7 +291,7 @@ internal sealed partial class TerrainRoute
                     modeAttached = true;
                     float roofFeet = (step.Anchor.Y + 1) * 16 + actor.height;
                     bool nearAnchor = Vector2.DistanceSquared(actor.Center, step.Anchor.ToWorldCoordinates()) <= 42 * 42;
-                    if (nearAnchor && feet.Y <= Math.Min(goal.Y - 6, roofFeet + 4) && Math.Abs(feet.X - goal.X) <= 36)
+                    if (nearAnchor && feet.Y <= Math.Min(step.Feet.Y - 6, roofFeet + 4) && Math.Abs(feet.X - step.Feet.X) <= 36)
                     {
                         demo.ReleaseRouteHook();
                         demo.SetRouteInput(steer);
@@ -297,8 +310,8 @@ internal sealed partial class TerrainRoute
                 break;
             case Motion.Swim:
                 if (!actor.wet && modeLeftGround && grounded)
-                    return FinishMode(demo, feet, goal, null);
-                demo.SetRouteInput(steer, feet.Y + 8 < goal.Y ? 1 : 0, jump: feet.Y > goal.Y + 4 &&
+                    return FinishMode(demo, feet, goal, "landing_missed");
+                demo.SetRouteInput(steer, feet.Y + 8 < step.Feet.Y ? 1 : 0, jump: feet.Y > step.Feet.Y + 4 &&
                     (actor.releaseJump || actor.jump > 0));
                 break;
         }
@@ -308,11 +321,12 @@ internal sealed partial class TerrainRoute
     private RouteProgress FinishMode(DemoPlayerSystem demo, Vector2 feet, Vector2 goal, string? reason, bool arrived = false)
     {
         demo.Stop();
+        inputSequence = demo.InputSequence;
         running = null;
-        remaining.Clear();
-        if (reason == null && !arrived) TrackProgress(feet, goal, completedStep: true);
-        if (reason != null) return RecordBlocked(demo, feet, goal, reason);
-        demo.RecordRoute(arrived ? "arrived" : "replanning", null, goal, feet);
+        if (reason != null) return ReplanAfterFailure(demo, feet, goal, reason);
+        landingReplans = 0;
+        if (arrived) Clear();
+        demo.RecordRoute(arrived ? "arrived" : "step_complete", null, goal, feet);
         return arrived ? RouteProgress.Arrived : RouteProgress.Moving;
     }
 

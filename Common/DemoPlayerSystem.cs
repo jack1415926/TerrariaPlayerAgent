@@ -41,7 +41,7 @@ public sealed class DemoPlayerSystem : ModSystem
     private long peakRouteSearch;
     private RouteSample? lastRoute;
     private readonly record struct RouteSample(string Status, string? Motion, Vector2 Goal, Vector2 Feet,
-        string? Reason, ulong Tick, long Sequence);
+        string? Reason, ulong Tick, long Sequence, string? Plan);
     private int updatesThisTick;
     private int lastUpdates;
     private long totalUpdates;
@@ -94,8 +94,8 @@ public sealed class DemoPlayerSystem : ModSystem
         Main.GameUpdateCount - sample.Tick <= 1 && sample.GravityDirection == player.gravDir && sample.Wet == player.wet &&
         sample.Mounted == player.mount.Active && sample.SlowFall == player.slowFall && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
 
-    internal void RecordRoute(string status, string? motion, Vector2 goal, Vector2 feet, string? reason = null) =>
-        lastRoute = new(status, motion, goal, feet, reason, Main.GameUpdateCount, InputSequence);
+    internal void RecordRoute(string status, string? motion, Vector2 goal, Vector2 feet, string? reason = null, string? plan = null) =>
+        lastRoute = new(status, motion, goal, feet, reason, Main.GameUpdateCount, InputSequence, plan);
 
     internal long BeginRouteSearch()
     {
@@ -747,11 +747,11 @@ public sealed class DemoPlayerSystem : ModSystem
     private object? ObserveRoute()
     {
         if (lastRoute is not { } r) return null;
-        bool replaced = r.Status == "moving" && r.Sequence != InputSequence;
+        bool replaced = r.Status is "moving" or "planning" && r.Sequence != InputSequence;
         return new
         {
             status = replaced ? "interrupted" : r.Status, motion = r.Motion,
-            reason = replaced ? "input_replaced" : r.Reason, tick = r.Tick,
+            reason = replaced ? "input_replaced" : r.Reason, tick = r.Tick, plan = replaced ? null : r.Plan,
             goalX = r.Goal.X, goalY = r.Goal.Y, stepOrObservedX = r.Feet.X, stepOrObservedY = r.Feet.Y,
             searches = routeSearches, searchPeakMs = measureRouteSearch ? peakRouteSearch * 1000d / Stopwatch.Frequency : (double?)null
         };

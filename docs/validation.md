@@ -4,6 +4,24 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 2026-12-19 第 8.1 批统一寻路离线回归
+
+基线为 `015f624`。本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。Debug 编译和 Release 打包均为零警告、零错误。项目隔离目录内 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `23FF3965D7A580835CDAD883D1FF54073956CAFE6B0CF47B3608DB1948123D65`。 [统一运动图设计](technical-design.md#第-81-批统一局部运动图)
+
+- Gameplay 448 项通过，保留第八批 436 项原有断言。施工、深井和特殊动作夹具允许等到增量规划返回，再核对原有输入、落点和事务断言。新增断言覆盖混合边在同一完整计划中的保存、实际 Walk → ExtraJump → Walk、原生云朵跳消耗、反向绕路、地形变化、移动目标复用、换令后的搜索和输入隔离、窗口外前缀、搜索期限及平地快路。绳索宽出口在受控攀爬位置确认发出原生离绳 Jump 和正确转向。
+- Combat 92 项、InventorySync 37 项、DisplaySync 102 项及 Python 宿主 72 项通过。当前改动通过实际游戏程序集的独立方法和受控物理夹具验证。完整 `Player.Update` 运行、Host & Play、实际图形与玩家交互、真实模型 API 等待集中验收。 [第 8.1 批定向场景](testing.md#第-81-批统一寻路定向验收)
+
+| 夹具场景 | 搜索结果 | 本机单次 `Advance` 实测 |
+| --- | --- | --- |
+| 24 次 96 像素平地起步 | Walk，图搜索切片 0 次 | 中位 0.012 ms，峰值 0.022 ms |
+| 步行、额外跳跃、落地步行 | 等待规划 9 个更新周期，原生移动夹具抵达 | 峰值 0.689 ms |
+| 先背离目标的绕路 | 28 个切片得到完整路线，第一步向左 | 峰值 0.411 ms |
+| 局部窗口外、存在可接续地面 | 9 个切片交付向右的部分路线 | 峰值 0.227 ms |
+| 局部窗口外、无可接续落脚点 | 23 个切片结束，返回 `local_search_window` | 峰值 7.735 ms |
+| 人工快进搜索期限 | 180 Tick 后返回 `local_search_budget` | 使用模拟时钟核对终态 |
+
+计时包含夹具反射入口、候选检查和当次路线推进，区分软件软切片与实际函数耗时。运行时可用 `TPA_MP_TIMING=1` 记录搜索切片数和峰值。
+
 ## 2026-12-19 第八批多运动模式离线回归
 
 基线为 `8d736bf`。在 Terraria 1.4.4.9／tModLoader 2026.10.3.1 上 Debug 编译并打包，零警告、零错误。`.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `5393DEC673F6325BAF30E25A2BE56B6747549D6D4A924B49F11FD4A58194FDCD`。本机核对了 `Player.Update` 的绳索、推进和翅膀调用段、`FindPulley`、额外跳跃消耗、`QuickGrapple`、原生钩 AI 和牵引逻辑。 [技术设计](technical-design.md#第八批多运动模式)
