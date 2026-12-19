@@ -4,6 +4,14 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 2026-12-19 第八批多运动模式离线回归
+
+基线为 `8d736bf`。在 Terraria 1.4.4.9／tModLoader 2026.10.3.1 上 Debug 编译并打包，零警告、零错误。`.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `5393DEC673F6325BAF30E25A2BE56B6747549D6D4A924B49F11FD4A58194FDCD`。本机核对了 `Player.Update` 的绳索、推进和翅膀调用段、`FindPulley`、额外跳跃消耗、`QuickGrapple`、原生钩 AI 和牵引逻辑。 [技术设计](technical-design.md#第八批多运动模式)
+
+- 实际程序集夹具 436 项通过，包含第七批原有 415 项。新增验证包括通过 Up/Down 原生入绳、保持攀爬输入及取消，云朵瓶消耗后实际落到十格平台并按原生刷新恢复，普通钩发射、抓附、牵引、主动释放和实际落台，中途取消撤销旧钩。深井验证了分 Tick 探查、默认风险拒绝、明确授权下穿以及靠近井底触发额外跳跃后再次着地。
+- 普通水体调用了脚蹼原生上浮，火箭靴通过原生装备效果被识别并验证余量耗尽后释放 Jump，翅膀经实际 `WingMovement` 观察到竖直速度变化。绳索完整攀爬与离绳、火箭燃料实际逐段扣除及恢复、连续滑翔和水岸转换继续留给完整游戏验证。无完整 tModLoader 启动的夹具直接调用整个 `Player.Update` 会在装备栏 ModPlayer 初始化处受阻，因此本轮使用可独立调用的原生方法和受控碰撞步进。
+- Combat 92 项、InventorySync 37 项、DisplaySync 102 项和 Python 宿主 72 项通过。本机命名管道的沙箱外重跑因自动审批用量限制未执行。此前通过的管道记录属于第七批。完整物理、Host & Play 和本次真实模型 API 尚待验证。 [三组联机验收](testing.md#第八批多运动模式定向验收)
+
 ## 2026-12-19 第七批原生运动离线回归
 
 从 `cc50eef` 开发，本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。候选源码 Debug 编译并打包成功，零警告、零错误。`.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `FA3CAE13EC49619360ED9AF1C75150FC4926017B15B95B5EAD0CDCA67EFE9EA1`。核对了安装版的 `Player.Update`、`UpdateJumpHeight`、`JumpMovement`、`HorizontalMovement` 及原生碰撞调用。 [运动专项审查](movement-navigation-review.md)
