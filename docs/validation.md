@@ -6,7 +6,7 @@
 
 ## 第 8.2 批动态搜索与连续空中运动离线回归
 
-基线为 `c66bb43`，使用本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。Debug 编译和 Release 打包均为 0 警告、0 错误。隔离包 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `BECEAFCD3A3F7F0C74B990DD7318877E62C020FF5DCE2D0589029CBBF4981BB0`。 [动态区域和运动状态设计](technical-design.md#第-82-批动态搜索区域与连续空中状态)
+实现提交为 `898a9d7`，基线为 `c66bb43`，使用本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。Debug 编译和 Release 打包均为 0 警告、0 错误。隔离包 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `BECEAFCD3A3F7F0C74B990DD7318877E62C020FF5DCE2D0589029CBBF4981BB0`。 [动态区域和运动状态设计](technical-design.md#第-82-批动态搜索区域与连续空中状态)
 
 - Gameplay 461 项通过，保留此前 448 项断言。新夹具让角色从低顶通道先向反方向走出初始窗口，沿甬道尽头跳上屋顶并实际抵达目标。目标在初始窗口内和窗口外各跑一组，起点到最远反向位置约 381 像素。
 - 独立程序集使用原生 `JumpMovement`、`QuickGrapple`、钩射弹 AI、`GrappleMovement` 及身体碰撞。空中方案在同一规划中保存 Walk → AirLaunch → HookAttach → HookRelease。发钩时角色处于上升，实际钩点挂住后按实时姿态解钩，保留原生牵引惯性并实际落台。在同一位置与速度比较云朵能力消耗前后的节点，已消耗节点无法按初始能力重复分配 `AirBoost`。装备切换使旧开放集失效。

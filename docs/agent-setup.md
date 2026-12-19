@@ -65,7 +65,7 @@ notepad .env
 .\scripts\play.ps1 -NormalPlay -TmlPath $tml
 ```
 
-进入「开服并游玩」，使用独立本地测试档。首次建档用 `/tpamp spawn new`，已有档案用 `/tpamp spawn`。可直接用游戏内 `/tpamp goal` 执行成长、宝箱、施工和补给，并用 `/tpamp status` 和服务端日志取证。本地流程可以保持宿主离线。原档问题的定向复验用默认启动模式，档案恢复专项使用副本。 [定向复验](testing.md#首轮修复定向复验)
+进入「开服并游玩」，使用独立本地测试档。首次建档用 `/tpamp spawn new`，已有档案用 `/tpamp spawn`。可直接用游戏内 `/tpamp goal` 执行成长、宝箱、施工和补给，并用 `/tpamp status` 和服务端日志取证。本地流程可以保持宿主离线。原档问题的定向复验用默认启动模式，档案恢复专项使用副本。 [第 8.2 批定向验收](testing.md#第-82-批动态搜索定向验收) · [首轮修复复验](testing.md#首轮修复定向复验)
 
 ## 多人启动与固定傀儡 Demo
 
@@ -79,7 +79,7 @@ notepad .env
 .\scripts\run-agent.ps1 -HostMode -Background -MaxTurns 6
 ```
 
-`-Background` 在 `.local/test-results` 保存 stdout 和 stderr。`-Probe` 在管道连通时输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。Windows 管道夹具在默认沙箱内报 `WinError 2`，同一测试在沙箱外通过。排查时保留宿主和服务器日志，本地任务可继续走游戏内入口。 [当前验证记录](validation.md#2026-12-14-基础架构治理回归)
+`-Background` 在 `.local/test-results` 保存 stdout 和 stderr。`-Probe` 在管道连通时输出 `hostOnline`。仅验收一条模型目标时可加 `-MaxGoals 1`。第七批的 Windows 管道夹具在默认沙箱内连接失败，沙箱外复跑通过。第 8.2 批的 Python 宿主回归与该独立管道夹具分开记录。排查时保留宿主和服务器日志，本地任务可继续走游戏内入口。 [命名管道复验](testing.md#命名管道复验)
 
 联机局内点左上方的 **AI 面板** 或按 **O**，可生成 AI、停止、跟随、等候、叫回、查看状态和设置队伍。生成者默认可调整 AI 血量，点击 **测试死亡** 施加一次原生致死伤害，再点 **立即重生** 跳过倒计时。受击、死亡和重生仍由游戏处理，软核 AI 重生后保留背包。需要关闭这些按钮时，启动脚本传入 `-MultiplayerTestControls:$false`。
 
@@ -105,8 +105,7 @@ notepad .env
 
 ### 模型木材采集
 
-按上节使用 `-MultiplayerAgent` 启动游戏并运行模型宿主。用 `.\scripts\run-agent.ps1 -Probe` 确认 `hostOnline=true`，再让已生成的 AI 带一把可用斧头，靠近可达的森林树。
-un-agent.ps1 -Probe` 确认 `hostOnline=true`，再让已生成的 AI 带一把可用斧头，靠近可达的森林树。
+按上节启动多人游戏和模型宿主。用 `.\scripts\run-agent.ps1 -Probe` 确认 `hostOnline=true`，再让已生成的 AI 带一把可用斧头，靠近可达的森林树。
 
 ```text
 /tpamp goal 让模型收集10个木材
