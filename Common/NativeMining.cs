@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using Terraria.DataStructures;
 using Microsoft.Xna.Framework;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
@@ -10,7 +12,7 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Swing pickaxes use the engine's item timing, range and PickTile rules.
+// Use the engine's tool timing, tile reach, mining damage and drop rules.
 public sealed class NativeMining : ModSystem
 {
     internal int Ticks { get; private set; }
@@ -18,6 +20,10 @@ public sealed class NativeMining : ModSystem
     private string status = "idle", reason = "";
     private readonly List<object> events = new();
     private Player? miner;
+    private Item? selectedTool;
+    private Point? coverFor;
+    private int currentType;
+    private (Projectile Entity, int Identity)? toolProjectile;
     private bool chopping, inChopCall;
     private SurfaceMining? surfaceMining;
     internal string Result => status;
@@ -28,16 +34,40 @@ public sealed class NativeMining : ModSystem
             ModContent.GetInstance<NativeMining>().Ticks > 0) || ActiveServerTool(player);
 
     internal static bool ActiveServerTool(Player player) =>
-        ActiveChop(player) || Main.netMode == NetmodeID.Server && !player.dead &&
-        SupportedPickaxe(player.HeldItem) && NativeCombat.IsAuthoritativeActor(player) &&
-        ModContent.GetInstance<NativeMining>() is { Ticks: > 0, surfaceMining: not null } mining &&
-        ReferenceEquals(mining.miner, player);
+        Main.netMode == NetmodeID.Server && !player.dead && NativeCombat.IsAuthoritativeActor(player) &&
+        ModContent.GetInstance<NativeMining>() is { Ticks: > 0 } mining && ReferenceEquals(mining.miner, player) &&
+        ReferenceEquals(mining.selectedTool, player.HeldItem) && mining.itemType == player.HeldItem.type;
 
-    internal static bool ActiveChop(Player player) =>
-        Main.netMode == NetmodeID.Server && !player.dead && SupportedAxe(player.HeldItem) &&
-        NativeCombat.IsAuthoritativeActor(player) &&
-        ModContent.GetInstance<NativeMining>() is { Ticks: > 0, chopping: true } mining &&
-        ReferenceEquals(mining.miner, player);
+    internal static bool ActiveChop(Player player) => ActiveServerTool(player) &&
+        ModContent.GetInstance<NativeMining>().chopping;
+
+    internal static Vector2? ToolAim(Player player, Item item)
+    {
+        if (!ChannelTool(item) || !ReferenceEquals(player.HeldItem, item) || !ActiveServerTool(player)) return null;
+        var mining = ModContent.GetInstance<NativeMining>();
+        return new Vector2(mining.targetX * 16 + 8, mining.targetY * 16 + 8);
+    }
+
+    internal static bool ValidateToolShot(Player player, Item item)
+    {
+        if (ToolAim(player, item) == null || !player.controlUseItem) return false;
+        var mining = ModContent.GetInstance<NativeMining>();
+        if (mining.LiveToolProjectile) return false;
+        return mining.chopping ? mining.ValidateChop(player) : mining.ValidateSurfacePick(player);
+    }
+
+    private bool LiveToolProjectile => toolProjectile is { } shot && shot.Entity.active &&
+        shot.Entity.identity == shot.Identity && shot.Entity.owner == miner?.whoAmI;
+
+    internal static void ObserveToolProjectile(IEntitySource source, Projectile projectile)
+    {
+        if (source is not EntitySource_ItemUse { Entity: Player player } use ||
+            projectile.owner != player.whoAmI || projectile.type != use.Item.shoot ||
+            ToolAim(player, use.Item) == null) return;
+        var mining = ModContent.GetInstance<NativeMining>();
+        mining.toolProjectile = (projectile, projectile.identity);
+        NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
+    }
 
     public override void Load()
     {
@@ -84,36 +114,37 @@ public sealed class NativeMining : ModSystem
         }
     }
 
-    private static bool InRange(Player player, int x, int y) => InBounds(x, y) &&
+    internal static bool InRange(Player player, int x, int y) => InBounds(x, y) &&
         InItemRange(player, player.HeldItem, x, y);
 
     internal static bool InItemRange(Player player, Item item, int x, int y) =>
         AtTarget(x, y, () => player.IsTargetTileInItemRange(item));
 
-    internal static bool SupportedAxe(Item item) => !item.IsAir && item.axe > 0 && item.pick == 0 &&
-        item.hammer == 0 && item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing;
+    private static bool ChannelTool(Item item) => item.ModItem == null && item.channel &&
+        item.shoot > ProjectileID.None && (ItemID.Sets.IsDrill[item.type] || ItemID.Sets.IsChainsaw[item.type]);
 
-    internal static bool SupportedPickaxe(Item item) => !item.IsAir && item.pick > 0 && item.axe == 0 &&
-        item.hammer == 0 && item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing;
+    private static bool SupportedTool(Item item) => !item.IsAir && item.useTime > 0 && item.useAnimation > 0 &&
+        (item.shoot <= ProjectileID.None && !item.channel && item.useStyle == ItemUseStyleID.Swing || ChannelTool(item));
 
-    internal static bool IsForestTree(int x, int y)
+    internal static bool SupportedAxe(Item item) => item.axe > 0 && SupportedTool(item);
+
+    internal static bool SupportedPickaxe(Item item) => item.pick > 0 && SupportedTool(item);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "GetPickaxeDamage")]
+    private static extern int NativePickDamage(Player player, int x, int y, int power, int hitIndex, Tile tile);
+
+    internal static int PickDamage(Player player, Item tool, int x, int y)
     {
-        if (!InBounds(x, y) || y < 2) return false;
-        Tile trunk = Main.tile[x, y], above = Main.tile[x, y - 1], ground = Main.tile[x, y + 1];
-        if (!trunk.HasTile || trunk.IsActuated || trunk.TileType != TileID.Trees ||
-            !above.HasTile || above.IsActuated || above.TileType != TileID.Trees ||
-            !ground.HasTile || ground.IsActuated || ground.TileType != TileID.Grass)
-            return false;
-        // Exclude side-root and branch frames before the native bottom lookup.
-        int frameX = trunk.TileFrameX / 22, frameY = trunk.TileFrameY / 22;
-        if (frameX == 3 && (frameY <= 2 || frameY >= 9) ||
-            frameX == 4 && frameY is >= 3 and <= 5 ||
-            frameX == 1 && frameY is >= 6 and <= 8 ||
-            frameX == 2 && frameY >= 6)
-            return false;
-        WorldGen.GetTreeBottom(x, y, out int bottomX, out int bottomY);
-        return bottomX == x && bottomY == y + 1 && WorldGen.CanKillTile(x, y);
+        Tile tile = Main.tile[x, y];
+        if (TileLoader.GetTile(tile.TileType) is { } modTile)
+            return tool.pick >= modTile.MinPick ? Math.Max(1, (int)(tool.pick / Math.Max(0.01f, modTile.MineResist))) : 0;
+        // Only the natural tile families and plants reach this query. Furniture branches can move the hit buffer.
+        return NativePickDamage(player, x, y, tool.pick, 0, tile);
     }
+
+    internal static bool IsForestTree(int x, int y) => ResourceTiles.TreeWood(x, y) == ItemID.Wood;
+
+    internal static bool UsesAxe(int x, int y) => Main.tileAxe[Main.tile[x, y].TileType];
 
     internal static bool CanReachTree(Player player, int x, int y) => InRange(player, x, y) &&
         Collision.CanHitLine(player.position, player.width, player.height, new Vector2(x * 16 + 4, y * 16 + 4), 8, 8);
@@ -132,7 +163,9 @@ public sealed class NativeMining : ModSystem
         bool SideVisible(int px) => Collision.CanHit(position, player.width, player.height,
             new Vector2(px, y * 16 + 4), 8, 8);
         return (SurfaceMining.OpenFace(Main.tile[x - 1, y]) && SideVisible(x * 16 - 8)) ||
-            (SurfaceMining.OpenFace(Main.tile[x + 1, y]) && SideVisible(x * 16 + 16));
+            (SurfaceMining.OpenFace(Main.tile[x + 1, y]) && SideVisible(x * 16 + 16)) ||
+            (SurfaceMining.OpenFace(Main.tile[x, y + 1]) && Collision.CanHit(position, player.width, player.height,
+                new Vector2(x * 16 + 4, y * 16 + 16), 8, 8));
     }
 
     internal bool StartChop(Player player, int x, int y)
@@ -144,13 +177,21 @@ public sealed class NativeMining : ModSystem
         return true;
     }
 
-    internal bool StartSurfacePick(Player player, int x, int y, SurfaceMining area)
+    internal bool StartSurfacePick(Player player, int x, int y, SurfaceMining area) =>
+        StartGather(player, x, y, area, null);
+
+    internal bool StartGather(Player player, int x, int y, SurfaceMining area, Point? opening)
     {
-        if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) || player.dead ||
-            player.noBuilding || !SupportedPickaxe(player.HeldItem) ||
-            !area.Allows(x, y) || !CanReachSurfaceTile(player, x, y)) return false;
-        Begin(player, x, y, 480, false);
+        if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) ||
+            player.dead || player.noBuilding ||
+            !(opening is Point goal ? area.AllowsCover(new(x, y), goal) && !SupportsPlayer(player, x, y) : area.Allows(x, y))) return false;
+        bool axe = UsesAxe(x, y) || area.Tree;
+        if (axe ? !SupportedAxe(player.HeldItem) : !SupportedPickaxe(player.HeldItem) ||
+            PickDamage(player, player.HeldItem, x, y) <= 0) return false;
+        if (area.Tree ? !CanReachTree(player, x, y) : !CanReachSurfaceTile(player, x, y)) return false;
+        Begin(player, x, y, axe ? 600 : 480, axe);
         surfaceMining = area;
+        coverFor = opening;
         return true;
     }
 
@@ -176,9 +217,11 @@ public sealed class NativeMining : ModSystem
         miner = player;
         chopping = chop;
         surfaceMining = null;
+        coverFor = null;
         targetX = x;
         targetY = y;
-        initialType = Main.tile[x, y].TileType;
+        initialType = currentType = Main.tile[x, y].TileType;
+        selectedTool = player.HeldItem;
         itemType = player.HeldItem.type;
         pickPower = player.HeldItem.pick;
         attempts = 0;
@@ -212,14 +255,24 @@ public sealed class NativeMining : ModSystem
         status = outcome;
         reason = detail;
         Ticks = 0;
-        if (miner != null) miner.controlUseItem = false;
+        if (miner != null)
+        {
+            miner.controlUseItem = false;
+            if (selectedTool is { channel: true }) miner.channel = false;
+        }
+        if (LiveToolProjectile && toolProjectile is { } shot)
+        {
+            shot.Entity.Kill();
+            NetMessage.SendData(MessageID.KillProjectile, number: shot.Identity, number2: shot.Entity.owner);
+        }
+        toolProjectile = null;
         Mod.Logger.Info($"[TPA] MiningResult {System.Text.Json.JsonSerializer.Serialize(Snapshot())}");
     }
 
     internal void PrepareInput(Player player)
     {
         if (chopping && Ticks > 0 && ReferenceEquals(miner, player) && !ValidateChop(player)) return;
-        if (surfaceMining != null && Ticks > 0 && ReferenceEquals(miner, player) && !ValidateSurfacePick(player)) return;
+        if (!chopping && surfaceMining != null && Ticks > 0 && ReferenceEquals(miner, player) && !ValidateSurfacePick(player)) return;
         if (!Active(player)) return;
         if (!InRange(player, targetX, targetY) || player.noBuilding)
         { Finish("blocked", "out_of_range_or_building_disabled"); return; }
@@ -234,8 +287,10 @@ public sealed class NativeMining : ModSystem
 
     private bool ValidateChop(Player player)
     {
-        if (ActiveChop(player) && player.HeldItem.type == itemType && !player.noBuilding &&
-            IsForestTree(targetX, targetY) && CanReachTree(player, targetX, targetY)) return true;
+        if (ActiveChop(player) && SupportedAxe(player.HeldItem) && !player.noBuilding &&
+            SameTile() && (surfaceMining?.Allows(targetX, targetY) ?? IsForestTree(targetX, targetY)) &&
+            (surfaceMining is { Tree: false } ? CanReachSurfaceTile(player, targetX, targetY) :
+                CanReachTree(player, targetX, targetY))) return true;
         Finish("blocked", "tree_tool_or_range_changed");
         return false;
     }
@@ -243,12 +298,24 @@ public sealed class NativeMining : ModSystem
     private bool ValidateSurfacePick(Player player)
     {
         if (ActiveServerTool(player) && player.HeldItem.type == itemType && player.HeldItem.pick == pickPower &&
-            !player.noBuilding && surfaceMining?.Allows(targetX, targetY) == true &&
+            SupportedPickaxe(player.HeldItem) && !player.noBuilding && SameTile() &&
+            (coverFor is Point goal ? surfaceMining?.AllowsCover(new(targetX, targetY), goal) == true &&
+                !SupportsPlayer(player, targetX, targetY) :
+                surfaceMining?.Allows(targetX, targetY) == true) &&
             CanReachSurfaceTile(player, targetX, targetY))
             return true;
         Finish("blocked", "mining_tile_tool_or_range_changed");
         return false;
     }
+
+    private static bool SupportsPlayer(Player player, int x, int y)
+    {
+        // A cover allowance does not authorize digging out the actor's current support.
+        return Math.Abs(player.Bottom.Y - y * 16) < 8 &&
+            player.Right.X > x * 16 && player.Left.X < (x + 1) * 16;
+    }
+
+    private bool SameTile() => Main.tile[targetX, targetY].HasTile && Main.tile[targetX, targetY].TileType == currentType;
 
     public override void PostUpdatePlayers()
     {
@@ -262,7 +329,7 @@ public sealed class NativeMining : ModSystem
         if (!Active(player)) return;
         var mining = ModContent.GetInstance<NativeMining>();
         if (mining.chopping && !mining.ValidateChop(player)) return;
-        if (mining.surfaceMining != null && !mining.ValidateSurfacePick(player)) return;
+        if (!mining.chopping && mining.surfaceMining != null && !mining.ValidateSurfacePick(player)) return;
         AtTarget(mining.targetX, mining.targetY, () => { orig(player, item); return true; });
     }
 
@@ -289,7 +356,7 @@ public sealed class NativeMining : ModSystem
         try { orig(player, item, out canHitWalls, x, y); }
         finally { mining.inChopCall = false; }
         mining.attempts++;
-        if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == TileID.Trees) return;
+        if (Main.tile[x, y].HasTile && Main.tile[x, y].TileType == mining.currentType) return;
         int left = Math.Max(0, x - 3), top = Math.Max(0, y - 32);
         NetMessage.SendTileSquare(-1, left, top, Math.Min(7, Main.maxTilesX - left),
             Math.Min(y + 3, Main.maxTilesY) - top);
@@ -298,7 +365,7 @@ public sealed class NativeMining : ModSystem
 
     internal void ObserveDrop(Item item, Point source)
     {
-        if (inChopCall || inSurfacePick && source.X == targetX && source.Y == targetY)
+        if (coverFor == null && (inChopCall || inSurfacePick && source.X == targetX && source.Y == targetY))
             ModContent.GetInstance<MultiplayerTasks>().ObserveWoodDrop(item, source);
     }
 
@@ -328,6 +395,7 @@ public sealed class NativeMining : ModSystem
             broken = hadTile && !after.HasTile };
         mining.events.Add(entry);
         ModContent.GetInstance<NativeMining>().Mod.Logger.Info($"[TPA] Mining {System.Text.Json.JsonSerializer.Serialize(entry)}");
+        if (after.HasTile) mining.currentType = after.TileType;
         if (entry.broken)
         {
             if (serverPick) NetMessage.SendTileSquare(-1, x, y, 3);

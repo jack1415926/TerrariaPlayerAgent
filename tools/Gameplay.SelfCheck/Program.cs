@@ -4398,6 +4398,264 @@ static void Run()
         stalledUpdates == 900 && actor.Bottom == MixedFeet(410, 175),
         $"repeated new search roots without physical travel still end after {stalledUpdates} consecutive updates");
 
+    // Use the public collection order and the installed ItemCheck/toolTime, tile drop and GrabItems paths.
+    void ResetHarvest(int tool, int column = 100)
+    {
+        Order("停止");
+        Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null,
+            new object[] { (ushort)Terraria.Main.maxTilesX, (ushort)Terraria.Main.maxTilesY }, null)!;
+        Terraria.Main.worldSurface = 48;
+        Terraria.Main.rockLayer = 90;
+        foreach (var enemy in Terraria.Main.npc) enemy.active = false;
+        foreach (var projectile in Terraria.Main.projectile) projectile.active = false;
+        for (int i = 0; i < Terraria.Main.item.Length; i++) Terraria.Main.item[i] = new Item();
+        for (int i = 0; i < 58; i++) actor.inventory[i] = new Item();
+        actor.inventory[0] = new Item(tool);
+        actor.selectedItem = 0;
+        actor.itemAnimation = actor.itemTime = actor.reuseDelay = 0;
+        Field(actor, "toolTime", 0);
+        actor.channel = actor.wet = actor.noBuilding = false;
+        actor.releaseUseItem = true;
+        actor.pickSpeed = 1;
+        actor.releaseJump = true;
+        actor.jump = 0;
+        actor.gravity = 0.4f;
+        actor.velocity = Vector2.Zero;
+        PutFeet(MixedFeet(column, 142));
+        owner.position = actor.position - new Vector2(48, 0);
+        for (int x = column - 12; x <= column + 12; x++) ConstructionTile(x, 142, TileID.Dirt);
+    }
+
+    foreach (string hookName in new[] { "HookOnSpawn", "HookOnStack" })
+    {
+        var hook = itemLoader.GetField(hookName, all)!.GetValue(null)!;
+        var perType = (Terraria.ModLoader.GlobalItem[][])hook.GetType().GetField("hookGlobalsByType", all)!.GetValue(hook)!;
+        foreach (int type in new[] { ItemID.CobaltOre, ItemID.IronOre, ItemID.BorealWood, ItemID.RichMahogany, ItemID.PalmWood,
+            ItemID.Daybloom, ItemID.DaybloomSeeds, ItemID.Mushroom, ItemID.Cactus, ItemID.SandBlock })
+            perType[type] = [dropHook];
+    }
+
+    (bool Press, bool ToolProjectile, int Attempts) TickHarvest(int count, bool collect = true, bool move = false)
+    {
+        bool press = false, toolProjectile = false;
+        int attempts = 0;
+        for (int tick = 0; tick < count; tick++)
+        {
+            Step();
+            press |= actor.controlUseItem;
+            if (move) NativeJumpAndCollision();
+            Call(actor, "ItemCheck_Inner");
+            if (Property(mining, "Result") is "active" or "broken")
+            {
+                var snapshot = JsonSerializer.SerializeToElement(Call(mining, "Snapshot"));
+                attempts = Math.Max(attempts, snapshot.GetProperty("attempts").GetInt32());
+            }
+            foreach (var projectile in Terraria.Main.projectile)
+            {
+                if (!projectile.active || projectile.owner != actor.whoAmI) continue;
+                toolProjectile |= projectile.type == actor.HeldItem.shoot;
+                projectile.Update(projectile.whoAmI);
+            }
+            Call(mining, "PostUpdatePlayers");
+            if (!collect) continue;
+            // Keep the item instance, stack, reservation and native transfer intact.
+            // This fixture has no full world-item physics, so bring nearby drops into grab range.
+            for (int index = 0; index < Terraria.Main.maxItems; index++)
+            {
+                Item drop = Terraria.Main.item[index];
+                if (!drop.active || Vector2.DistanceSquared(drop.Center, actor.Center) >= 100 * 100) continue;
+                drop.Center = actor.Center;
+                drop.noGrabDelay = 0;
+                drop.FindOwner(index);
+            }
+            Call(actor, "GrabItems", actor.whoAmI);
+        }
+        return (press, toolProjectile, attempts);
+    }
+
+    ResetHarvest(ItemID.CopperPickaxe);
+    Terraria.Main.tileSolid[TileID.Cobalt] = true;
+    for (int x = 102; x <= 103; x++) ConstructionTile(x, 141, TileID.Cobalt);
+    Order($"向右挖2块#{ItemID.CobaltOre}");
+    var weak = TickHarvest(45);
+    Check(!weak.Press && Has(102, 141, TileID.Cobalt) && Has(103, 141, TileID.Cobalt) && Stock(ItemID.CobaltOre) == 0,
+        "the native cobalt pick threshold prevents a copper tool press underground");
+    actor.inventory[1] = new Item(ItemID.CobaltDrill);
+    Order($"向右挖2块#{ItemID.CobaltOre}");
+    var drilled = TickHarvest(210);
+    Check(drilled.Press && drilled.ToolProjectile && !Has(102, 141, TileID.Cobalt) && !Has(103, 141, TileID.Cobalt) &&
+        Stock(ItemID.CobaltOre) == 2 && Terraria.Main.myPlayer == 255,
+        $"the scoped drill shoots natively and mines the underground cobalt vein into real inventory ({drilled})");
+    Check(!actor.channel && !Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI),
+        "completing a channel-tool order releases the drill projectile");
+    Call(actor, "ItemCheck_Shoot", actor.whoAmI, actor.HeldItem, actor.GetWeaponDamage(actor.HeldItem));
+    Check(!Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI),
+        "a drill cannot shoot through the same hook without a matching mining action");
+
+    foreach (var (tool, trunkType, substrate, product, resource) in new[]
+    {
+        (ItemID.CopperAxe, TileID.Trees, TileID.Grass, ItemID.Wood, "木材"),
+        (ItemID.CobaltChainsaw, TileID.Trees, TileID.SnowBlock, ItemID.BorealWood, "雪地木材"),
+        (ItemID.Picksaw, TileID.Trees, TileID.JungleGrass, ItemID.RichMahogany, "丛林木材"),
+        (ItemID.CopperAxe, TileID.PalmTree, TileID.Sand, ItemID.PalmWood, "棕榈木材")
+    })
+    {
+        ResetHarvest(tool);
+        Terraria.Main.tileAxe[trunkType] = true;
+        Terraria.Main.tileSolid[substrate] = true;
+        ConstructionTile(102, 142, substrate);
+        for (int y = 135; y <= 141; y++)
+        {
+            ConstructionTile(102, y, trunkType);
+            Tile harvestTrunk = Terraria.Main.tile[102, y];
+            harvestTrunk.TileFrameX = 0;
+            harvestTrunk.TileFrameY = (short)(trunkType == TileID.PalmTree ? 0 : 22);
+        }
+        Order($"收集1个{resource}");
+        var felled = TickHarvest(450);
+        Check(!Has(102, 141, trunkType) && Stock(product) >= 1 && felled.Press &&
+            (tool != ItemID.CobaltChainsaw || felled.ToolProjectile),
+            $"native tool {tool} yields the expected trunk resource {product} and actual intake ({felled})");
+    }
+
+    ResetHarvest(ItemID.GoldPickaxe);
+    Terraria.Main.tileFrameImportant[TileID.MatureHerbs] = Terraria.Main.tileFrameImportant[TileID.ImmatureHerbs] =
+        Terraria.Main.tileFrameImportant[TileID.Plants] = true;
+    ConstructionTile(101, 141, TileID.ImmatureHerbs);
+    ConstructionTile(102, 141, TileID.MatureHerbs);
+    Tile mature = Terraria.Main.tile[102, 141];
+    mature.TileFrameX = 0;
+    Order($"采集1个#{ItemID.Daybloom}");
+    TickHarvest(120);
+    Check(Has(101, 141, TileID.ImmatureHerbs) && !Has(102, 141, TileID.MatureHerbs) && Stock(ItemID.Daybloom) == 1,
+        "mature herb harvest uses its native item drop and leaves the immature plant");
+    ConstructionTile(102, 141, TileID.Plants);
+    Tile mushroom = Terraria.Main.tile[102, 141];
+    mushroom.TileFrameX = 144;
+    Order($"采集1个#{ItemID.Mushroom}");
+    TickHarvest(120);
+    Check(!Has(102, 141, TileID.Plants) && Stock(ItemID.Mushroom) == 1, "the surface mushroom frame gives a native harvest receipt");
+
+    ResetHarvest(ItemID.GoldPickaxe);
+    ConstructionTile(103, 139, TileID.Iron);
+    foreach (var point in new[] { new Point(102, 139), new Point(104, 139), new Point(103, 138), new Point(103, 140) })
+    {
+        ConstructionTile(point.X, point.Y, TileID.Stone);
+        Tile covering = Terraria.Main.tile[point.X, point.Y];
+        covering.WallType = WallID.CaveUnsafe;
+    }
+    Order($"挖1块#{ItemID.IronOre}");
+    TickHarvest(40);
+    Check(Has(102, 139, TileID.Stone) && Has(103, 139, TileID.Iron) && Stock(ItemID.StoneBlock) == 0,
+        "an ordinary ore order never removes its surrounding cover");
+    Check(Goal($"挖1块#{ItemID.IronOre}，允许开路5块", out _) is false, "the explicit cover allowance has an upper bound");
+    Tile wireCover = Terraria.Main.tile[102, 139];
+    wireCover.RedWire = true;
+    Order($"挖1块#{ItemID.IronOre}，允许开路1块");
+    TickHarvest(40);
+    Check(Has(102, 139, TileID.Stone) && Has(103, 139, TileID.Iron),
+        "an explicit cover allowance cannot authorize a wired site");
+    wireCover.RedWire = false;
+    Order($"挖1块#{ItemID.IronOre}，允许开路1块");
+    TickHarvest(220);
+    int coversLeft = new[] { new Point(102, 139), new Point(104, 139), new Point(103, 138), new Point(103, 140) }
+        .Count(tile => Has(tile.X, tile.Y, TileID.Stone));
+    Check(coversLeft == 3 && !Has(103, 139, TileID.Iron) && Stock(ItemID.IronOre) == 1,
+        $"an explicit bounded cover edit opens one face and credits only the mined ore (covers left {coversLeft})");
+
+    ResetHarvest(ItemID.CopperAxe);
+    Terraria.Main.tileAxe[TileID.Cactus] = true;
+    Terraria.Main.tileSolid[TileID.Sand] = true;
+    ConstructionTile(102, 142, TileID.Sand);
+    ConstructionTile(102, 141, TileID.Cactus);
+    ConstructionTile(102, 140, TileID.Cactus);
+    Tile protectedStem = Terraria.Main.tile[102, 140];
+    protectedStem.BlueWire = true;
+    Order($"采集1个#{ItemID.Cactus}");
+    Check(!TickHarvest(40).Press && Has(102, 141, TileID.Cactus),
+        "a protected upper cactus segment prevents cutting its base");
+    protectedStem.BlueWire = false;
+    Order($"采集1个#{ItemID.Cactus}");
+    TickHarvest(180);
+    Check(!Has(102, 141, TileID.Cactus) && Stock(ItemID.Cactus) >= 1,
+        "the native axe harvests a desert cactus rooted on sand");
+
+    ResetHarvest(ItemID.GoldPickaxe);
+    ConstructionTile(99, 141, TileID.Iron);
+    ConstructionTile(103, 141, TileID.Iron);
+    Check(Goal($"挖1块#{ItemID.IronOre}，区域 103 141 101 141", out _) is false,
+        "a reversed rectangular mining selection is rejected");
+    Order($"挖1块#{ItemID.IronOre}，区域 103 141 103 141");
+    TickHarvest(150);
+    Check(Has(99, 141, TileID.Iron) && !Has(103, 141, TileID.Iron) && Stock(ItemID.IronOre) == 1,
+        "a bounded rectangle leaves a closer matching ore outside the authorized cell");
+
+    ResetHarvest(ItemID.CobaltDrill);
+    ConstructionTile(102, 141, TileID.Cobalt);
+    Order($"挖1块#{ItemID.CobaltOre}");
+    TickHarvest(1);
+    Check(Has(102, 141, TileID.Cobalt) && actor.channel, "starting the drill applies only the first native hit");
+    Order("停止");
+    TickHarvest(60);
+    Check(Has(102, 141, TileID.Cobalt) && !actor.channel && !actor.controlUseItem && Stock(ItemID.CobaltOre) == 0,
+        "stopping an in-progress drill does not apply its next native hit");
+
+    ResetHarvest(ItemID.GoldPickaxe);
+    ConstructionTile(104, 141, TileID.Dirt);
+    ConstructionTile(108, 141, TileID.Iron);
+    float beforeApproach = actor.Center.X;
+    Order($"挖1块#{ItemID.IronOre}");
+    TickHarvest(250, move: true);
+    Check(actor.Center.X > beforeApproach + 40 && !Has(108, 141, TileID.Iron) && Stock(ItemID.IronOre) == 1,
+        $"native movement takes the shared terrain route past a step to mine and collect ore ({actor.Center.X - beforeApproach:F0}px, {Call(tasks, "DescribeActivity")})");
+
+    foreach (var (tileType, product) in new[]
+    {
+        (TileID.Dirt, ItemID.DirtBlock), (TileID.Stone, ItemID.StoneBlock), (TileID.Sand, ItemID.SandBlock)
+    })
+    {
+        ResetHarvest(ItemID.GoldPickaxe);
+        Terraria.Main.tileSolid[tileType] = true;
+        ConstructionTile(102, 141, tileType);
+        Order($"挖1块#{product}，区域 102 141 102 141");
+        TickHarvest(120);
+        Check(!Has(102, 141, tileType) && Stock(product) == 1,
+            $"native break and pickup confirm the ordinary terrain drop {product}");
+    }
+
+    ResetHarvest(ItemID.BugNet);
+    foreach (string hookName in new[] { "HookOnSpawn", "HookOnStack" })
+    {
+        var hook = itemLoader.GetField(hookName, all)!.GetValue(null)!;
+        var perType = (Terraria.ModLoader.GlobalItem[][])hook.GetType().GetField("hookGlobalsByType", all)!.GetValue(hook)!;
+        perType[ItemID.Bunny] = [dropHook];
+    }
+    NPC SpawnFixtureBunny(int slot, float dx)
+    {
+        var bunny = new NPC { whoAmI = slot, type = NPCID.Bunny, netID = NPCID.Bunny, catchItem = ItemID.Bunny,
+            active = true, life = 5, lifeMax = 5, friendly = true, width = 12, height = 16 };
+        bunny.Bottom = actor.Bottom + new Vector2(dx, 0);
+        var probe = (Terraria.ModLoader.GlobalNPC)New("CombatHitProbe");
+        typeof(Terraria.ModLoader.GlobalType<Terraria.ModLoader.GlobalNPC>).GetProperty("PerEntityIndex", all)!
+            .SetValue(probe, (short)0);
+        Field(bunny, "_globals", new[] { probe });
+        Call(probe, "OnSpawn", bunny, null);
+        return Terraria.Main.npc[slot] = bunny;
+    }
+    NPC rabbit = SpawnFixtureBunny(31, 14), otherRabbit = SpawnFixtureBunny(32, 19);
+    Order("捕捉兔子");
+    TickHarvest(90);
+    Check(!rabbit.active && otherRabbit.active && Stock(ItemID.Bunny) == 1 &&
+        ((string)Call(tasks, "DescribeActivity")!).Contains("已捕捉并入包"),
+        $"the native bug net catches only the bound NPC and confirms the real catch item ({Call(tasks, "DescribeActivity")})");
+    actor.itemAnimation = actor.itemTime = 0;
+    Order("捕捉兔子");
+    Step();
+    Order("停止");
+    TickHarvest(35);
+    Check(!actor.controlUseItem && otherRabbit.active && Stock(ItemID.Bunny) == 1,
+        "stopping a capture cancels the net input and cannot catch another creature");
+
 
 }
 

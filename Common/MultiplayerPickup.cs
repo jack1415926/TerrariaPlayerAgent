@@ -63,7 +63,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         if (waypoint == null || Vector2.DistanceSquared(lastDropFeet, dropFeet) > 8 * 8 ||
             Main.GameUpdateCount >= recheckAfter && !TerrainRoute.Standable(Actor, waypoint.Value))
         {
-            Vector2 feet = FindApproach(dropFeet);
+            Vector2 feet = FindApproach(Actor, dropFeet);
             if (waypoint == null || Vector2.DistanceSquared(waypoint.Value, feet) > 24 * 24)
             {
                 if (approaches >= 3) return new("failed", "drop_relocated", "掉落物多次移位，未确认 AI 入包。");
@@ -82,16 +82,16 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         return null;
     }
 
-    private Vector2 FindApproach(Vector2 itemFeet)
+    internal static Vector2 FindApproach(Player actor, Vector2 itemFeet)
     {
         // Prefer the surface nearest the actual drop. A platform above a drop on
         // the ground must not win just because it was scanned first.
         for (int offset = 0; offset <= 40; offset += 2)
         {
             Vector2 below = itemFeet + Vector2.UnitY * offset;
-            if (TerrainRoute.Standable(Actor, below)) return below;
+            if (TerrainRoute.Standable(actor, below)) return below;
             Vector2 above = itemFeet - Vector2.UnitY * offset;
-            if (offset is > 0 and <= 24 && TerrainRoute.Standable(Actor, above)) return above;
+            if (offset is > 0 and <= 24 && TerrainRoute.Standable(actor, above)) return above;
         }
         return itemFeet;
     }

@@ -254,6 +254,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = autonomousReply;
             return acceptedAutonomous;
         }
+        if (normalized.StartsWith("捕捉", StringComparison.Ordinal))
+        {
+            string name = normalized[2..].Trim().TrimStart('一', '只').Trim();
+            return QueueCapture(text, actor, name, out message);
+        }
         if (normalized is "施工位置" or "build where")
         {
             Point human = Main.player[sender].Center.ToTileCoordinates();
@@ -472,9 +477,24 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             else if (normalized == "再挖一次") mining = mining with { Quantity = 1, DepthTarget = 0 };
         }
-        else mining = woodAmount.HasValue ? null : SurfaceMining.Parse(normalized, feet);
+        else
+        {
+            mining = woodAmount is > 0 ? null : SurfaceMining.Parse(normalized, feet);
+            if (woodAmount == 0 && mining is { ItemType: > ItemID.None } named &&
+                (named.ItemType != ItemID.Wood || named.Direction != 0 || named.Region.HasValue)) woodAmount = null;
+        }
         if (mining != null)
         {
+            if (!mining.ValidRegion)
+            {
+                message = "[TPA] 请用「，区域 左 上 右 下」指定以接单点为中心、各轴 24 格内的有效图格范围。";
+                return false;
+            }
+            if (mining.OpeningLimit is < 0 or > SurfaceMining.MaxOpening)
+            {
+                message = "[TPA] 请指定矿物或自然方块，并在末尾写「，允许开路1块」至「，允许开路4块」。";
+                return false;
+            }
             if (mining.DepthTarget > 8)
             {
                 message = "[TPA] 单次向下挖最多 8 层。";
@@ -482,7 +502,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             if (mining.Quantity is < 1 or > 80)
             {
-                message = "[TPA] 浅层采集数量为 1–80。";
+                message = "[TPA] 采集数量为 1–80。";
                 return false;
             }
             if (mining.ItemType == 0)
@@ -491,9 +511,10 @@ public sealed partial class MultiplayerTasks : ModSystem
                     $"[TPA] 无法识别采集资源「{mining.Name}」。";
                 return false;
             }
-            if (WoodCollection.PickaxeSlot(actor) < 0)
+            if (mining.Tree ? WoodCollection.AxeSlot(actor) < 0 :
+                WoodCollection.PickaxeSlot(actor) < 0 && (mining.ItemType != ItemID.Cactus || WoodCollection.AxeSlot(actor) < 0))
             {
-                message = "[TPA] 背包没有可用的镐。";
+                message = mining.Tree ? "[TPA] 背包没有可用的斧头。" : "[TPA] 背包没有可用的镐。";
                 return false;
             }
         }
@@ -795,8 +816,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             : null;
 
     internal MultiplayerPickup? TrackPickup(Player player, Item item, int slot) =>
-        worldWork is { Order: MultiplayerPickup target } work && target.Tracks(player, item, slot) &&
-        work.Authorized() ? target : null;
+        worldWork is { } work && work.Authorized() ? work.Order switch
+        {
+            MultiplayerPickup target when target.Tracks(player, item, slot) => target,
+            CritterCapture capture => capture.Track(player, item, slot),
+            _ => null
+        } : null;
 
     private void EndWoodCollection(string outcome, string reason)
     {

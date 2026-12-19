@@ -48,6 +48,34 @@ public sealed partial class MultiplayerTasks
         AttachWorldWork(goal, order, publish);
     }
 
+    private bool QueueCapture(string text, Player actor, string name, out string message)
+    {
+        message = "[TPA] 附近没有可以捕捉的指定生物。可说「捕捉兔子」。";
+        if (actor.dead || text.Contains('?') || text.Contains('？') || CritterCapture.Choose(actor, name) is not { } target)
+            return false;
+        if (Array.FindIndex(actor.inventory, 0, 50, CritterCapture.Net) < 0)
+        {
+            message = "[TPA] 背包没有可用的原生捕虫网。";
+            return false;
+        }
+        var goal = CreateGoal(text, "");
+        var capture = new CritterCapture(goal.id, actor, target);
+        StartWorldWork(goal, capture, (finished, result, _) =>
+        {
+            if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
+            Remember(result.Description);
+            Probe.NotifyController($"[TPA] {result.Description}。");
+        });
+        message = $"[TPA] 已接收捕捉目标 {target.FullName}。";
+        return true;
+    }
+
+    internal CritterCapture? UsingCapture(Player player, Item item) =>
+        worldWork is { Order: CritterCapture capture } work && !workPause.Active && survivalUse == null &&
+        capture.Using(Demo, player, item) && work.Authorized() ? capture : null;
+
+    internal void PrepareCapture(Player player) => UsingCapture(player, player.HeldItem)?.Prepare(Demo, player);
+
     private void AttachWorldWork(Goal goal, WorldWorkOrder order, Action<Goal, WorldWorkResult, object> publish,
         Func<bool>? ownsChild = null) =>
         worldWork = new(goal, order, () => AuthorizedWork(order, goal) && (ownsChild?.Invoke() ?? true), publish);

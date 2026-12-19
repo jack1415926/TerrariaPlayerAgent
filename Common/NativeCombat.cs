@@ -132,11 +132,11 @@ public sealed class NativeCombat : ModSystem
     // The last chop can finish before the same swing reaches the native melee code.
     internal static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
         (CombatWeapon.UsesMeleeHitbox(item) && (player.itemAnimation > 0 || Demo.OwnsWeaponUse(item)) ||
-         NativeMining.SupportedAxe(item) || NativeMining.ActiveServerTool(player));
+         NativeMining.SupportedAxe(item) || NativeMining.ActiveServerTool(player) || NativePlayerInteractions.UsingCatch(player));
 
     private static void CheckShotResources(On_Player.orig_ItemCheck_Shoot orig, Player player, int slot, Item item, int damage)
     {
-        if (IsAuthoritativeActor(player))
+        if (IsAuthoritativeActor(player) && !NativeMining.ValidateToolShot(player, item))
         {
             if (!Demo.RefreshWeaponUse(item) || player.dead || !CanAttack(player, item, out Item? ammo)) return;
             Demo.ObserveAmmoBeforeShot(player, ammo);
@@ -147,7 +147,8 @@ public sealed class NativeCombat : ModSystem
     private static void PlayInstruments(On_Player.orig_ItemCheck_PlayInstruments orig, Player player, Item item)
     {
         // The server-side swing enters owner-only code, where instrument input expects a local client.
-        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveServerTool(player) || NativeSurvival.UsingGrowth(player)) &&
+        if (Main.dedServ && (IsServerSwing(player) || NativeMining.ActiveServerTool(player) ||
+            NativePlayerInteractions.UsingCatch(player) || NativeSurvival.UsingGrowth(player)) &&
             IsAuthoritativeActor(player)) return;
         orig(player, item);
     }
@@ -155,11 +156,13 @@ public sealed class NativeCombat : ModSystem
     private static bool AllowedByRule(Player player, OwnerRule rule) => rule switch
     {
         OwnerRule.Melee => CombatWeapon.UsesMeleeHitbox(player.HeldItem) && AuthorizedAttack(player, player.HeldItem) ||
-            NativeMining.Active(player) || NativeSurvival.UsingGrowth(player),
+            NativeMining.Active(player) || NativePlayerInteractions.UsingCatch(player) || NativeSurvival.UsingGrowth(player),
         OwnerRule.ServerSwing => HasServerSwingPose(player, player.HeldItem),
         // PickAmmo can already have consumed the last round at the owner gate.
-        OwnerRule.Ranged => AuthorizedAttack(player, player.HeldItem) && IsAimed(player.HeldItem),
-        OwnerRule.Supported => AuthorizedAttack(player, player.HeldItem) || NativeMining.Active(player),
+        OwnerRule.Ranged => NativeMining.ToolAim(player, player.HeldItem).HasValue ||
+            AuthorizedAttack(player, player.HeldItem) && IsAimed(player.HeldItem),
+        OwnerRule.Supported => AuthorizedAttack(player, player.HeldItem) || NativeMining.Active(player) ||
+            NativePlayerInteractions.UsingCatch(player),
         _ => true
     };
 
@@ -193,9 +196,9 @@ public sealed class NativeCombat : ModSystem
     }
 
     private static Vector2? ProjectileAim(Player player) =>
-        AuthorizedAttack(player, player.HeldItem)
+        NativeMining.ToolAim(player, player.HeldItem) ?? (AuthorizedAttack(player, player.HeldItem)
             ? Demo.AttackAim ?? player.MountedCenter + new Vector2(64f * player.direction, 0f)
-            : null;
+            : null);
 
     private static int TrackWeaponShot(
         On_Projectile.orig_NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float orig,
@@ -216,6 +219,7 @@ public sealed class NativeCombat : ModSystem
 
         Projectile projectile = Main.projectile[index];
         NativeGrapple.ObserveSpawn(source, projectile);
+        NativeMining.ObserveToolProjectile(source, projectile);
         if (Main.netMode != NetmodeID.Server) return index;
         projectileOwners.Remove(projectile);
         if (shot != null && IsCurrentShot(projectile, shot) && CombatWeapon.CombatProjectile(projectile.type))

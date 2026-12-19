@@ -2,6 +2,7 @@ using System;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
@@ -12,6 +13,8 @@ public sealed class NativePlayerInteractions : ModSystem
 {
     [ThreadStatic]
     private static bool updatingServerDoors;
+    [ThreadStatic]
+    private static CritterCapture? catching;
 
     public override void Load()
     {
@@ -19,6 +22,8 @@ public sealed class NativePlayerInteractions : ModSystem
         IL_Player.Update += RemoveExpiredBuffs;
         IL_Player.GrabItems += GrabItems;
         On_Player.PickupItem += PickupItem;
+        On_NPC.CheckCatchNPC += CheckCatch;
+        IL_Player.ItemCheck_OwnerOnlyCode += CatchOwner;
         On_NetMessage.SendData += SkipDoorHelperLocalControls;
     }
 
@@ -28,11 +33,46 @@ public sealed class NativePlayerInteractions : ModSystem
         IL_Player.Update -= RemoveExpiredBuffs;
         IL_Player.GrabItems -= GrabItems;
         On_Player.PickupItem -= PickupItem;
+        On_NPC.CheckCatchNPC -= CheckCatch;
+        IL_Player.ItemCheck_OwnerOnlyCode -= CatchOwner;
         On_NetMessage.SendData -= SkipDoorHelperLocalControls;
     }
 
     private static bool IsServerActor(Player player) => Main.netMode == NetmodeID.Server &&
         !player.dead && NativeCombat.IsAuthoritativeActor(player);
+
+    internal static bool UsingCatch(Player player) => IsServerActor(player) &&
+        ModContent.GetInstance<MultiplayerTasks>().UsingCapture(player, player.HeldItem) != null;
+
+    private static void CatchOwner(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(i => i.MatchCall<Player>("ItemCheck_CatchCritters")) ||
+            !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException("TPA could not locate the native critter catch owner check.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<int, Player, int>>((owner, player) =>
+            UsingCatch(player) ? player.whoAmI : owner);
+    }
+
+    private static bool CheckCatch(On_NPC.orig_CheckCatchNPC orig, NPC npc, Microsoft.Xna.Framework.Rectangle hitbox,
+        Item item, Player player, bool lavaProof)
+    {
+        if (!IsServerActor(player)) return orig(npc, hitbox, item, player, lavaProof);
+        var order = ModContent.GetInstance<MultiplayerTasks>().UsingCapture(player, item);
+        if (order == null || !order.Matches(npc)) return false;
+        var previous = catching;
+        catching = order;
+        try { return orig(npc, hitbox, item, player, lavaProof); }
+        finally { catching = previous; }
+    }
+
+    internal static void ObserveCatchDrop(Item item, IEntitySource source)
+    {
+        if (catching is { } order && source is EntitySource_Caught { Catcher: Player player, Entity: NPC npc } &&
+            ReferenceEquals(player, order.Actor) && order.Matches(npc))
+            order.ObserveDrop(item);
+    }
 
     internal static void UpdateAutomaticDoors(Player player)
     {

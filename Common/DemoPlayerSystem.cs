@@ -630,6 +630,7 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
+        if (Main.netMode == NetmodeID.Server) ModContent.GetInstance<MultiplayerTasks>().PrepareCapture(Actor);
         if (attackTicks > 0 && (!ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
             (!ReferenceEquals(pressedWeapon, Actor.HeldItem) && !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
         {

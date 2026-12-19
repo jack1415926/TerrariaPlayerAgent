@@ -392,7 +392,8 @@ internal static class Program
             combat.Contains("Main.netMode is NetmodeID.SinglePlayer or NetmodeID.Server", StringComparison.Ordinal));
         string weapon = File.ReadAllText(Path.Combine(root, "Common", "CombatWeapon.cs"));
         Check("rapiers use the native projectile gate",
-            combat.Contains("OwnerRule.Ranged => AuthorizedAttack", StringComparison.Ordinal) &&
+            combat.Contains("OwnerRule.Ranged => NativeMining.ToolAim", StringComparison.Ordinal) &&
+            combat.Contains("AuthorizedAttack(player, player.HeldItem) && IsAimed(player.HeldItem)", StringComparison.Ordinal) &&
             weapon.Contains("item.useStyle == ItemUseStyleID.Rapier", StringComparison.Ordinal));
         Check("native melee gate uses attack form and weapon hitbox properties",
             combat.Contains("OwnerRule.Melee => CombatWeapon.UsesMeleeHitbox", StringComparison.Ordinal) &&
