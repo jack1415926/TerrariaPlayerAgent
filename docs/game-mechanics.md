@@ -10,6 +10,8 @@
 
 站在平台上按向下键可下落。单人 `down` 和多人局部导航都能施加原生 `controlDown`；多人正向落地证据见验收清单。实心地面仍按原生碰撞规则处理。地形字符网格用于概览，液体种类和未知区域需另行判断。 [平台规则](https://terraria.wiki.gg/wiki/Platforms)
 
+本机 2026.10.3.1 的普通跳跃采样、平台首个落点和坠落伤害分支见 [第七批专项机制核对](movement-navigation-review.md#7a-现有链路与确认的问题)。
+
 ## 初始武器与测试武器
 
 原失败点(2103,295)的现场检查为Grass，上方(2103,294)是Trees，isTreeTrunk=true、frameX=0、frameY=132，CanKillTile=false。本机WorldGen.CanKillTile的树干支撑分支返回false；Player.PickTile随后将本次挖掘伤害置0，因此会按冷却挥镐但既不变泥土也不移除。该规则也见 [Official Terraria Wiki 方块说明](https://terraria.wiki.gg/wiki/Block)，API见 [WorldGen文档](https://docs.tmodloader.net/docs/stable/class_world_gen.html)。修复遵守该规则，未强制移除树或支撑。

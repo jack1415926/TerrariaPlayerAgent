@@ -4,6 +4,14 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 2026-12-19 第七批原生运动离线回归
+
+从 `cc50eef` 开发，本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。候选源码 Debug 编译并打包成功，零警告、零错误。`.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `FA3CAE13EC49619360ED9AF1C75150FC4926017B15B95B5EAD0CDCA67EFE9EA1`。核对了安装版的 `Player.Update`、`UpdateJumpHeight`、`JumpMovement`、`HorizontalMovement` 及原生碰撞调用。 [运动专项审查](movement-navigation-review.md)
+
+- 实际游戏程序集 `Gameplay.SelfCheck` 共 415 项通过。原 406 项覆盖平地跟随、台阶和门、正反向跨平台、实际着地、停令和新输入、拾取、战斗、采集及施工和制作。新增断言覆盖八格平台的普通与增强跳跃对照、十三格平台下穿到首个落点、裸装拒绝有伤害风险的深落差、下落中停止、受保护的 73 格下落 130 Tick、着地后确认到达、局部搜索预算结果及十三格实心边缘走落。
+- Combat 92 项、InventorySync 37 项、DisplaySync 102 项、Python 宿主 72 项和本机 Windows 命名管道互通 1 项通过。命名管道在沙箱内无法创建可连接的临时管道，沙箱外同一夹具通过。
+- 夹具调用安装版的部分原生运动及碰撞方法，长落差用受控重力步进并以实际原生碰撞位置确认着地。完整游戏物理、Host & Play 的显示观感和实际装备触发、真实模型 API 留待复验。 [三组定向验收](testing.md#第七批原生运动定向验收)
+
 ## 2026-12-18 原档修复合并回归
 
 以累计到 `8e7ebad` 的修复源码进行提交前回归。Debug 与 Release 编译均为零警告、零错误。实际游戏程序集 406 项、Python 宿主 72 项、战斗 92 项、库存同步 37 项和显示同步 102 项通过。模拟启动核对了默认带辅助模组、正常开荒和只读桥三个参数分支。上述数字对应源码验证。新版打包及受影响场景的原档联机验收仍待完成。 [当前验收清单](acceptance-checklist.md)
