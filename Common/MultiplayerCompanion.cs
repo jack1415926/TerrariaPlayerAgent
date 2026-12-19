@@ -319,7 +319,8 @@ internal sealed class MultiplayerCompanion
             }
             if (route == RouteProgress.Blocked)
             {
-                Finish(demo, probe, "附近地形没有可通行的路线，AI 已停下等候。");
+                string reason = terrainRoute.DescribeFailure("附近地形未找到可通行的路线");
+                Finish(demo, probe, $"{reason}，AI 已停下等候。");
                 return;
             }
         }

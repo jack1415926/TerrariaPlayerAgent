@@ -1848,7 +1848,7 @@ static void Run()
         "matching X and Y tolerance while airborne is not arrival");
     Step(75);
     Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString() == "Blocked" &&
-        Property(route, "LastFailure")?.ToString() == "waiting_for_ground_time_limit",
+        Property(route, "LastFailure")?.ToString() == "waiting_for_ground_no_progress",
         "an unsettled approach has a bounded wait for landing");
     PutFeet(groundFeet);
     actor.velocity = Vector2.Zero;
@@ -1880,7 +1880,7 @@ static void Run()
         "an old jump sample does not supply a current capability");
 
     typeof(Terraria.ModLoader.ExtraJumpLoader).GetMethod("ResizeArrays", all)!.Invoke(null, null);
-    (float Peak, int HeldTicks, bool Landed) TracePlatformJump(int riseTiles)
+    (float Peak, int HeldTicks, bool Landed) TracePlatformJump(int riseTiles, bool boost = false)
     {
         const int column = 111;
         int destinationRow = groundRow - riseTiles;
@@ -1897,6 +1897,12 @@ static void Run()
         actor.releaseJump = true;
         Player.jumpSpeed = 5.01f;
         Player.jumpHeight = 15;
+        if (boost)
+        {
+            actor.jumpBoost = true;
+            Call(actor, "UpdateJumpHeight");
+            actor.jumpBoost = false;
+        }
         Call(actor, "JumpMovement");
         Order("跟随我");
         float peak = 0;
@@ -1923,6 +1929,10 @@ static void Run()
     var lowestRise = TracePlatformJump(2);
     var shortRise = TracePlatformJump(3);
     var tallRise = TracePlatformJump(6);
+    var ordinaryHigh = TracePlatformJump(8);
+    var boostedHigh = TracePlatformJump(8, boost: true);
+    Check(!ordinaryHigh.Landed && boostedHigh.Landed,
+        $"a same-column eight-tile landing depends on the sampled native jump boost ({ordinaryHigh} vs {boostedHigh})");
     Check(tallRise.Landed && tallRise.Peak >= 96, $"normal follow can still land on a six-tile platform ({tallRise})");
     Check(shortRise.Landed && shortRise.Peak is >= 48 and <= 64 && shortRise.HeldTicks < tallRise.HeldTicks,
         $"normal follow lets go earlier for a three-tile platform and still lands ({shortRise}, six tiles={tallRise})");
@@ -3354,6 +3364,101 @@ static void Run()
     AdvanceFlatFollow();
     Check(!actor.controlLeft && !actor.controlRight && !(bool)Property(demo, "NavigationActive")!,
         "stop cancels the moving follow waypoint without later direction input");
+
+    // A column outside the other fixtures. Drive the normal follow entry and
+    // use native tile collision for each recorded fall, with a controlled gravity step.
+    Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null,
+        new object[] { (ushort)Terraria.Main.maxTilesX, (ushort)Terraria.Main.maxTilesY }, null)!;
+    const int shaftX = 120, shaftTop = 13, shaftMiddle = 26, shaftBottom = 99;
+    Vector2 ShaftFeet(int row) => new(shaftX * 16 + 8, row * 16);
+    for (int x = shaftX - 1; x <= shaftX + 1; x++)
+    {
+        ConstructionTile(x, shaftTop, TileID.Platforms);
+        ConstructionTile(x, shaftMiddle, TileID.Platforms);
+        ConstructionTile(x, shaftBottom, TileID.Dirt);
+    }
+    void ShaftGoal(int start)
+    {
+        PutFeet(ShaftFeet(start));
+        actor.velocity = owner.velocity = Vector2.Zero;
+        owner.position = ShaftFeet(shaftBottom) - new Vector2(owner.width / 2f, owner.height);
+        Order("跟随我");
+    }
+    int FallTo(int row)
+    {
+        for (int ticks = 1; ticks <= 210; ticks++)
+        {
+            Step();
+            actor.velocity.Y = Math.Min(10, actor.velocity.Y + 0.4f);
+            actor.velocity = Collision.TileCollision(actor.position, actor.velocity, actor.width, actor.height,
+                actor.controlDown, actor.controlDown);
+            actor.position += actor.velocity;
+            if (actor.Bottom.Y == ShaftFeet(row).Y && actor.velocity.Y == 0) return ticks;
+        }
+        return 0;
+    }
+    bool previousFallProtection = actor.noFallDmg;
+    Item? previousWings = actor.equippedWings;
+    actor.noFallDmg = false;
+    actor.equippedWings = null;
+    ShaftGoal(shaftTop);
+    Check(FallTo(shaftMiddle) > 0 && !actor.controlDown,
+        "follow drops thirteen tiles, releases Down and lands on the first intervening platform");
+    Step();
+    var blockedDrop = TaskState().GetProperty("actor").GetProperty("route");
+    Check(!actor.controlDown && blockedDrop.GetProperty("reason").GetString() == "fall_damage_risk",
+        $"a deeper drop from the intermediate platform reports damage risk and remains on the platform ({blockedDrop})");
+    Order("停止");
+    actor.noFallDmg = true;
+    ShaftGoal(shaftMiddle);
+    Step();
+    Check(actor.controlDown, "the protected deep drop initially owns Down");
+    actor.velocity = Collision.TileCollision(actor.position, Vector2.UnitY, actor.width, actor.height, true, true);
+    actor.position += actor.velocity;
+    Order("停止");
+    Step();
+    Check(!actor.controlDown && !actor.controlJump && !actor.controlLeft && !actor.controlRight,
+        "stopping the protected drop in flight clears old movement input");
+    ShaftGoal(shaftMiddle);
+    int longFall = FallTo(shaftBottom);
+    Check(longFall > 75 && !actor.controlDown, $"fall-protected follow reaches the bottom after a long native collision trace ({longFall} ticks)");
+    Step();
+    Check(TaskState().GetProperty("actor").GetProperty("route").GetProperty("status").GetString() == "arrived",
+        "a long protected fall records arrival only after actual landing");
+    Order("停止");
+    Call(route, "Clear");
+    Vector2 beyondSearch = ShaftFeet(shaftBottom - 36);
+    Check(Call(route, "Advance", demo, actor, beyondSearch, 8f, 8f, true)?.ToString() == "Blocked" &&
+        (string?)Property(route, "LastFailure") == "local_search_budget",
+        "a local search window that cannot reach a distant higher target reports its budget boundary");
+    Call(route, "Clear");
+
+    const int cliffX = 137, cliffTop = 86, cliffBottom = 99;
+    for (int x = cliffX - 2; x <= cliffX + 6; x++)
+        ConstructionTile(x, x <= cliffX ? cliffTop : cliffBottom, TileID.Dirt);
+    Vector2 cliffStart = new(cliffX * 16 + 8, cliffTop * 16);
+    Vector2 cliffGoal = cliffStart + new Vector2(48, (cliffBottom - cliffTop) * 16);
+    actor.noFallDmg = false;
+    actor.velocity = owner.velocity = Vector2.Zero;
+    PutFeet(cliffStart);
+    owner.position = cliffGoal - new Vector2(owner.width / 2f, owner.height);
+    Order("跟随我");
+    bool walkedOff = true;
+    for (int ticks = 0; ticks < 100 && (actor.Bottom.Y != cliffGoal.Y || actor.velocity.Y != 0); ticks++)
+    {
+        Step();
+        walkedOff &= !actor.controlJump && !actor.controlDown;
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y = Math.Min(10, actor.velocity.Y + 0.4f);
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+    }
+    Check(walkedOff && actor.Bottom.Y == cliffGoal.Y && actor.velocity.Y == 0 &&
+        Math.Abs(actor.Bottom.X - cliffGoal.X) <= 20,
+        $"follow walks off a thirteen-tile solid ledge and lands without Jump or Down (feet={actor.Bottom}, vy={actor.velocity.Y}, walked={walkedOff})");
+    Order("停止");
+    actor.noFallDmg = previousFallProtection;
+    actor.equippedWings = previousWings;
 }
 
 static void Check(bool passed, string label)

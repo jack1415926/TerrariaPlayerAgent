@@ -75,7 +75,8 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         }
         RouteProgress progress = route.Advance(demo, Actor, waypoint.Value, 8, 8, findDetour: true);
         if (progress == RouteProgress.Blocked)
-            return new("failed", route.LastFailure ?? "pickup_route_blocked", "地形阻挡，无法走到指定掉落物。");
+            return new("failed", route.LastFailure ?? "pickup_route_blocked",
+                route.DescribeFailure("未找到可接近指定掉落物的路线") + "。");
         if (progress == RouteProgress.Arrived && phase != "waiting_for_pickup") demo.Stop();
         phase = progress == RouteProgress.Arrived ? "waiting_for_pickup" : "approaching";
         return null;

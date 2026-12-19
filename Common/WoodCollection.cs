@@ -272,7 +272,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         if (miningArea != null)
         {
             RouteProgress progress = route.Advance(demo, actor, new Vector2(item.Center.X, item.position.Y + item.height), 10, 16);
-            if (progress == RouteProgress.Blocked) NextTree(demo, "掉落物所在位置不可达");
+            if (progress == RouteProgress.Blocked) NextTree(demo, route.DescribeFailure("未找到拾取掉落物的路线"));
         }
         else if (!demo.NavigationActive && Math.Abs(item.Center.X - actor.Center.X) > 12 &&
             Math.Abs(item.Center.X - originX) <= TaskRadius * 16 + 64 &&

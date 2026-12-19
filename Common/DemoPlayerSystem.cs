@@ -21,15 +21,14 @@ public sealed class DemoPlayerSystem : ModSystem
     private bool groundJumpInput;
     private int autoJumpCount;
     private int dropTicks, stalledTicks, recoveryJumps;
+    private bool allowRecoveryJump;
     private float progressX;
     private int progressDirection;
     private (Vector2 Start, int Direction, ulong Tick, bool LeftGround)? obstacleJump;
     private string blockedReason = "";
     internal string MovementBlockedReason => blockedReason;
     private readonly GroundNavigation navigation = new();
-    private NativeJumpSample? jumpSample;
-    private readonly record struct NativeJumpSample(ulong Tick, int Generation, int HoldTicks, float Speed,
-        float GravityDirection, float FallAcceleration, bool Wet, bool Mounted);
+    private NativeMotion? jumpSample;
     internal long InputSequence { get; private set; }
     private bool measureRouteSearch;
     private int routeSearches;
@@ -66,7 +65,8 @@ public sealed class DemoPlayerSystem : ModSystem
         if (!player.dead && NativeCombat.IsAuthoritativeActor(player))
         {
             jumpSample = new(Main.GameUpdateCount, ActorGeneration, Player.jumpHeight, Player.jumpSpeed,
-                player.gravDir, player.gravity, player.wet, player.mount.Active);
+                player.gravity, player.maxFallSpeed, player.gravDir, player.wet, player.mount.Active,
+                player.slowFall, Math.Max(player.maxRunSpeed, player.accRunSpeed), player.runAcceleration, player.runSlowdown);
             // Player.Update can change the actor's state after route input was prepared.
             if (groundJumpInput && player.controlJump && player.releaseJump &&
                 (LocalTerrain.UnsupportedGroundMovement(player) != null || !LocalTerrain.Grounded(player)))
@@ -78,10 +78,10 @@ public sealed class DemoPlayerSystem : ModSystem
         original(player);
     }
 
-    private NativeJumpSample? CurrentJumpSample(Player player) =>
+    internal NativeMotion? CurrentMotion(Player player) =>
         ReferenceEquals(player, Actor) && !player.dead && jumpSample is { } sample && sample.Generation == ActorGeneration &&
         Main.GameUpdateCount - sample.Tick <= 1 && sample.GravityDirection == player.gravDir && sample.Wet == player.wet &&
-        sample.Mounted == player.mount.Active && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
+        sample.Mounted == player.mount.Active && sample.SlowFall == player.slowFall && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
 
     internal void RecordRoute(string status, string? motion, Vector2 goal, Vector2 feet, string? reason = null) =>
         lastRoute = new(status, motion, goal, feet, reason, Main.GameUpdateCount, InputSequence);
@@ -178,6 +178,7 @@ public sealed class DemoPlayerSystem : ModSystem
         Stop();
         moveDirection = direction;
         moveTicks = ticks;
+        allowRecoveryJump = true;
         progressX = Actor?.position.X ?? 0;
         progressDirection = direction;
         if (Main.netMode == NetmodeID.Server && Actor != null)
@@ -211,7 +212,7 @@ public sealed class DemoPlayerSystem : ModSystem
     }
 
     internal bool MoveTo(float? x, int ticks, out string message, float tolerance = GroundNavigation.Tolerance,
-        float targetVelocity = 0)
+        float targetVelocity = 0, bool recoverObstacles = true)
     {
         message = "No living AI, or home requires an activity range first.";
         if (Actor == null || Actor.dead || (!x.HasValue && !navigation.Bounded)) return false;
@@ -221,6 +222,7 @@ public sealed class DemoPlayerSystem : ModSystem
         Stop();
         navigation.Start(Actor, goal, tolerance, targetVelocity);
         moveTicks = ticks;
+        allowRecoveryJump = recoverObstacles;
         progressX = Actor.position.X;
         message = $"Moving toward world pixel X={goal:F2}, tolerance={tolerance}, at most {ticks / 60.0:F2} simulation seconds.";
         return true;
@@ -241,33 +243,14 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Actor is not { } actor || jumpTicks > 0 || LocalTerrain.UnsupportedGroundMovement(actor) != null ||
             !LocalTerrain.Grounded(actor) || !actor.releaseJump)
             return false;
-        if (CurrentJumpSample(actor) is { } sample)
+        if (CurrentMotion(actor) is { } sample)
         {
-            if (sample.HoldTicks <= 0 || !float.IsFinite(sample.Speed) || sample.Speed <= 0) return false;
-            ticks = Math.Min(ticks, sample.HoldTicks + 2);
+            if (sample.HoldTicks <= 0 || !float.IsFinite(sample.JumpSpeed) || sample.JumpSpeed <= 0) return false;
+            ticks = Math.Min(ticks, sample.MaximumPress);
         }
         jumpTicks = ticks;
         groundJumpInput = true;
         return true;
-    }
-
-    internal bool TryPlatformJump(float rise)
-    {
-        const int maxInputTicks = 18;
-        if (Actor is not { slowFall: false } actor || CurrentJumpSample(actor) is not { HoldTicks: > 0 } sample)
-            return TryGroundJump(maxInputTicks);
-        double gravity = sample.FallAcceleration;
-        double heldRisePerTick = sample.Speed - gravity;
-        if (!double.IsFinite(gravity) || !double.IsFinite(heldRisePerTick) || gravity <= 0 || heldRisePerTick <= 0)
-            return TryGroundJump(maxInputTicks);
-
-        // Releasing Jump stops the speed refresh, but the remaining upward velocity still adds height.
-        double coastTicks = Math.Floor(heldRisePerTick / gravity);
-        double coastRise = coastTicks * (heldRisePerTick - gravity * (coastTicks + 1) / 2);
-        const float landingClearance = 4;
-        int nativeTicks = Math.Min(sample.HoldTicks, maxInputTicks - 1) + 1;
-        int ticks = (int)Math.Clamp(Math.Ceiling((rise + landingClearance - coastRise) / heldRisePerTick), 1, nativeTicks);
-        return TryGroundJump(ticks);
     }
 
     internal void Drop(int ticks)
@@ -275,6 +258,8 @@ public sealed class DemoPlayerSystem : ModSystem
         Stop();
         dropTicks = ticks;
     }
+
+    internal void ReleaseDrop() => dropTicks = 0;
 
     internal void Stop()
     {
@@ -599,8 +584,9 @@ public sealed class DemoPlayerSystem : ModSystem
         // frames without forward progress so StepUp can run at the obstacle first.
         stalledTicks = advance > 0.01f ? 0 : stalledTicks + 1;
         // Give native StepUp time to walk onto short ledges before trying to jump.
-        if (recoveryJumps < 2 && stalledTicks >= 6 && LocalTerrain.CanJumpObstacle(player, moveDirection) &&
-            TryGroundJump(18))
+        if (allowRecoveryJump && recoveryJumps < 2 && stalledTicks >= 6 &&
+            LocalTerrain.CanJumpObstacle(player, moveDirection, CurrentMotion(player)) &&
+            TryGroundJump(CurrentMotion(player)?.MaximumPress ?? 18))
         {
             recoveryJumps++;
             autoJumpCount++;
@@ -611,7 +597,8 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         if (stalledTicks < 45) return;
         blockedReason = !LocalTerrain.HeadClear(player) ? "blocked_with_low_ceiling" :
-            recoveryJumps >= 2 ? "no_progress_after_jump_attempts" : "no_reachable_jump_clearance";
+            recoveryJumps >= 2 ? "no_progress_after_jump_attempts" :
+            allowRecoveryJump ? "no_reachable_jump_clearance" : "route_walk_stalled";
         if (navigation.Active) navigation.Finish("blocked", blockedReason, player.position.X);
         moveTicks = jumpTicks = 0;
         Mod.Logger.Info($"[TPA] MovementBlocked tick={Main.GameUpdateCount}, reason={blockedReason}, position={player.position}");
@@ -714,13 +701,15 @@ public sealed class DemoPlayerSystem : ModSystem
 
     private object ObserveMovement(Player actor)
     {
-        var sample = CurrentJumpSample(actor);
+        var sample = CurrentMotion(actor);
         return new
         {
             tick = Main.GameUpdateCount, actor.gravDir, actor.width, actor.height, actor.maxRunSpeed, actor.accRunSpeed,
-            actor.runAcceleration, actor.runSlowdown, actor.releaseJump, actor.jump,
+            actor.runAcceleration, actor.runSlowdown, actor.releaseJump, actor.jump, velocityX = actor.velocity.X, velocityY = actor.velocity.Y, actor.direction,
+            actor.gravity, actor.maxFallSpeed, actor.noFallDmg, actor.extraFall, actor.slowFall,
+            grounded = LocalTerrain.Grounded(actor),
             liquid = LocalTerrain.PlayerLiquid(actor), unsupported = LocalTerrain.UnsupportedGroundMovement(actor),
-            jumpSampleTick = sample?.Tick, jumpHoldTicks = sample?.HoldTicks, jumpSpeed = sample?.Speed
+            jumpSampleTick = sample?.Tick, jumpHoldTicks = sample?.HoldTicks, jumpSpeed = sample?.JumpSpeed
         };
     }
 

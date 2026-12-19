@@ -7,31 +7,28 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class LocalTerrain
 {
-    internal const int DryPlatformRise = 6 * 16;
-    internal const int DryPlatformDescent = 8 * 16;
-
     internal static string PlayerLiquid(Player player) => player.shimmerWet ? "shimmer" : player.lavaWet ? "lava" :
         player.honeyWet ? "honey" : player.wet ? "water" : "dry";
 
     internal static string? UnsupportedGroundMovement(Player player) => player.gravDir != 1 ? "inverted_gravity" :
-        player.mount.Active ? "mounted" : PlayerLiquid(player) != "dry" ? "liquid_movement" : null;
+        player.mount.Active ? "mounted" : player.grapCount > 0 ? "grappling" : PlayerLiquid(player) != "dry" ? "liquid_movement" : null;
 
-    internal static bool Grounded(Player player)
+    internal static bool Grounded(Player player) =>
+        player.gravDir == 1 && player.velocity.Y == 0 && HasSupport(player.Bottom, player.width) &&
+        GroundContact(player, player.position, player.controlDown);
+
+    internal static bool GroundContact(Player player, Vector2 topLeft, bool drop = false)
     {
-        if (player.gravDir != 1 || player.velocity.Y != 0 || !HasSupport(player.Bottom, player.width))
-            return false;
-
-        // The planning probe accepts nearby tiles. Actual contact requires zero downward travel.
-        // Native collision helpers also write global flags, so leave those as the live update set them.
+        // Native collision queries write global flags. Leave those as the live
+        // update set them, including when a planning query probes another tile.
         var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping);
         try
         {
-            bool drop = player.controlDown;
-            Vector2 fall = Collision.TileCollision(player.position, Vector2.UnitY, player.width, player.height, drop, drop);
+            Vector2 fall = Collision.TileCollision(topLeft, Vector2.UnitY, player.width, player.height, drop, drop);
             if (fall.Y == 0) return true;
-            Vector4 slope = Collision.SlopeCollision(player.position + fall, fall, player.width, player.height,
+            Vector4 slope = Collision.SlopeCollision(topLeft + fall, fall, player.width, player.height,
                 player.gravity, drop || player.stairFall);
-            return slope.Y == player.position.Y && slope.W == 0;
+            return slope.Y == topLeft.Y && slope.W == 0;
         }
         finally
         {
@@ -59,43 +56,83 @@ internal static class LocalTerrain
     internal static bool Blocked(Player player, int direction, int distance = 16) => Collision.SolidCollision(
         player.position + new Vector2(direction * distance, 0), player.width, player.height);
 
-    internal static bool CanJumpObstacle(Player player, int direction) =>
-        CanJumpObstacle(player, direction, Blocked(player, direction), HeadClear(player));
+    internal static bool CanJumpObstacle(Player player, int direction, NativeMotion? motion = null) =>
+        CanJumpObstacle(player, direction, Blocked(player, direction), HeadClear(player), motion);
 
-    private static bool CanJumpObstacle(Player player, int direction, bool blocked, bool headClear)
+    private static bool CanJumpObstacle(Player player, int direction, bool blocked, bool headClear, NativeMotion? motion = null)
     {
         if (!blocked || !headClear) return false;
         Vector2 ahead = player.position + new Vector2(direction * 16, 0);
-        for (int rise = 16; rise <= 80; rise += 16)
+        // This is a bounded recovery probe for raw horizontal input. Route edges
+        // carry their own takeoff and landing expectations.
+        for (int rise = 16; rise <= 192; rise += 16)
+        {
+            if (motion is { CanPredictJump: true } sample ? !sample.JumpFits(rise, sample.MaximumPress) : rise > 80)
+                break;
             if (!Collision.SolidCollision(ahead - new Vector2(0, rise), player.width, player.height) &&
                 !Collision.SolidCollision(player.position - new Vector2(0, rise), player.width, player.height + rise))
                 return true;
+        }
         return false;
     }
 
-    internal static bool CanDropThroughPlatform(Player player, Vector2 targetFeet)
+    internal static bool IsPlatform(Player player, Vector2 feet)
     {
-        return Grounded(player) && !player.wet && Math.Abs(targetFeet.X - player.Center.X) <= 12 &&
-            CanDropBetween(player, player.Bottom, new Vector2(player.Bottom.X, targetFeet.Y));
+        int x = (int)(feet.X / 16), y = (int)((feet.Y + 2) / 16);
+        if (!WorldGen.InWorld(x, y, 2)) return false;
+        Tile tile = Main.tile[x, y];
+        return tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && Main.tileSolidTop[tile.TileType] &&
+            HasSupport(feet, player.width - 2);
     }
 
-    internal static bool CanDropBetween(Player player, Vector2 from, Vector2 to)
+    internal static bool TryLandingBelow(Player player, Vector2 from, float limitY, bool throughPlatform, out Vector2 landing)
     {
-        float drop = to.Y - from.Y;
-        if (drop is < 24 or > DryPlatformDescent || player.gravDir != 1) return false;
-        int x = (int)(from.X / 16), y = (int)((from.Y + 2) / 16);
-        if (!WorldGen.InWorld(x, y, 2)) return false;
-        Tile support = Main.tile[x, y];
-        if (!support.HasTile || support.IsActuated || !Main.tileSolidTop[support.TileType]) return false;
+        landing = from;
+        if (throughPlatform && !IsPlatform(player, from)) return false;
+        limitY = Math.Min(limitY, (Main.maxTilesY - 3) * 16);
+        Vector2 topLeft = from - new Vector2(player.width / 2f, player.height);
+        var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping);
+        try
+        {
+            while (landing.Y < limitY)
+            {
+                float requested = Math.Min(8, limitY - landing.Y);
+                // Ignore only the takeoff platform. Subsequent platforms are landings.
+                bool down = throughPlatform && landing.Y <= from.Y;
+                if (HasLiquid(topLeft, player.width, player.height + (int)Math.Ceiling(requested))) return false;
+                Vector2 travel = Collision.TileCollision(topLeft, new Vector2(0, requested), player.width, player.height,
+                    down, down);
+                landing.Y += travel.Y;
+                if (travel.Y < requested) return landing.Y > from.Y && TerrainRoute.Standable(player, landing);
+                topLeft.Y += travel.Y;
+            }
+            return TerrainRoute.Standable(player, landing);
+        }
+        finally
+        {
+            (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping) = flags;
+        }
+    }
 
-        var takeoff = from - new Vector2(player.width / 2f, player.height);
-        int left = Math.Max(0, (int)(takeoff.X / 16)), right = Math.Min(Main.maxTilesX - 1, (int)((takeoff.X + player.width) / 16));
-        int top = Math.Max(0, (int)(takeoff.Y / 16)), bottom = Math.Min(Main.maxTilesY - 1, (int)(to.Y / 16));
-        for (int column = left; column <= right; column++)
-            for (int row = top; row <= bottom; row++)
-                if (Main.tile[column, row].LiquidAmount != 0) return false;
-        return !Collision.SolidCollision(takeoff, player.width, player.height + (int)drop - 2) &&
-            HasSupport(to, player.width);
+    private static bool HasLiquid(Vector2 topLeft, int width, int height)
+    {
+        int left = (int)(topLeft.X / 16), right = (int)((topLeft.X + width - 1) / 16);
+        int top = (int)(topLeft.Y / 16), bottom = (int)((topLeft.Y + height - 1) / 16);
+        if (!WorldGen.InWorld(left, top, 1) || !WorldGen.InWorld(right, bottom, 1)) return true;
+        for (int x = left; x <= right; x++)
+            for (int y = top; y <= bottom; y++)
+                if (Main.tile[x, y].LiquidAmount != 0) return true;
+        return false;
+    }
+
+    internal static bool AllowsDryFall(Player player, Vector2 from, Vector2 landing)
+    {
+        if (!player.stoned && (player.noFallDmg || player.equippedWings != null)) return true;
+        // Player.Update measures tiles from the top of the body and adds extraFall
+        // to the native threshold. Default navigation avoids predicted damage.
+        int start = (int)((from.Y - player.height) / 16);
+        int end = (int)((landing.Y - player.height) / 16);
+        return end - start <= (player.stoned ? 2 : 25 + player.extraFall);
     }
 
     internal static object Observe(Player player)

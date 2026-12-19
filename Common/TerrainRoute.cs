@@ -10,9 +10,11 @@ internal enum RouteProgress { Moving, Arrived, Blocked }
 // Plans short paths over standing positions; native player input executes each step.
 internal sealed class TerrainRoute
 {
-    private const int MaxJumpSpan = 64, MaxJumpDescent = 48;
-    private enum Motion { Walk, Jump, Drop }
-    private readonly record struct Step(Vector2 Feet, Motion Motion);
+    private const int MaxSearchNodes = 160, MaxJumpChecks = 400, SearchColumns = 8, SearchUpRows = 24, SearchDownRows = 24;
+    private const int WalkStride = 96, NoVerticalProgressTicks = 75;
+    private const int UnmeasuredJumpSpan = 64, UnmeasuredJumpRise = 96;
+    private enum Motion { Walk, Jump, Drop, Fall }
+    private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0);
     private Step? running;
     private Vector2 plannedGoal;
     private Vector2 blockedAt, blockedGoal;
@@ -22,7 +24,15 @@ internal sealed class TerrainRoute
     private ulong? waitingForRelease;
     private long inputSequence;
     private bool airborne;
+    private bool hasHorizontalNavigation;
     private bool retriedLanding;
+    private float furthestY, takeoffY;
+    private ulong lastVerticalProgress;
+    private readonly Queue<Step> remaining = new();
+    private Vector2 searchGoal;
+    private Vector2 progressGoal;
+    private float bestRemaining = float.PositiveInfinity;
+    private int stepsWithoutProgress;
 
     internal bool InProgress => running != null;
     internal bool Dropping => running is { Motion: Motion.Drop };
@@ -38,6 +48,9 @@ internal sealed class TerrainRoute
         waitingForRelease = null;
         retryAfter = 0;
         LastFailure = null;
+        remaining.Clear();
+        stepsWithoutProgress = 0;
+        bestRemaining = float.PositiveInfinity;
     }
 
     internal RouteProgress Advance(DemoPlayerSystem demo, Player actor, Vector2 goal, float horizontal = 10, float vertical = 16,
@@ -59,78 +72,133 @@ internal sealed class TerrainRoute
         }
 
         bool grounded = LocalTerrain.Grounded(actor);
+        NativeMotion? motion = demo.CurrentMotion(actor);
+        bool replanningWalk = false;
         if (running is { } step)
         {
             airborne |= !grounded;
-            if (step.Motion != Motion.Walk && (airborne && !grounded || !airborne && now - started < 12) &&
-                now - started < 75) return RouteProgress.Moving;
+            bool navigationFailed = hasHorizontalNavigation && demo.NavigationFailed;
+            if (step.Motion != Motion.Walk)
+            {
+                if (step.Motion == Motion.Drop && feet.Y > takeoffY) demo.ReleaseDrop();
+                if (feet.Y > furthestY + 1)
+                {
+                    furthestY = feet.Y;
+                    lastVerticalProgress = now;
+                    if (step.Motion == Motion.Fall && demo.NavigationActive)
+                        demo.ExtendMoveTo(step.Feet.X - actor.width / 2f, 105);
+                }
+                bool preparing = step.Motion == Motion.Fall ? demo.NavigationActive : now - started < 16;
+                if ((!airborne && preparing || airborne && !grounded &&
+                    now - lastVerticalProgress < NoVerticalProgressTicks) && !navigationFailed)
+                    return RouteProgress.Moving;
+            }
             if (step.Motion == Motion.Walk && demo.NavigationActive)
             {
                 if (Vector2.DistanceSquared(goal, plannedGoal) < 32 * 32)
                     return RouteProgress.Moving;
                 demo.Stop();
+                remaining.Clear();
             }
-            if (demo.NavigationFailed || step.Motion != Motion.Walk &&
-                (!airborne || !grounded || Math.Abs(actor.Bottom.Y - step.Feet.Y) > 16 || Math.Abs(actor.Bottom.X - step.Feet.X) > 20))
+            if (navigationFailed || step.Motion != Motion.Walk &&
+                (!airborne || !grounded || Math.Abs(feet.Y - step.Feet.Y) > 16 || Math.Abs(feet.X - step.Feet.X) > 20))
             {
-                string failure = demo.NavigationFailed ? demo.MovementBlockedReason :
-                    now - started >= 75 ? "air_step_time_limit" : !airborne ? "no_takeoff" : "landing_missed";
-                // A missed platform can still leave the actor on a useful approach. Retry once from that landing.
-                bool canReplan = failure == "landing_missed" && !retriedLanding && grounded && Standable(actor, feet);
+                string failure = navigationFailed ? demo.MovementBlockedReason :
+                    !grounded ? "air_step_no_progress" : !airborne ? "no_takeoff" : "landing_missed";
+                bool canReplan = !retriedLanding && grounded && Standable(actor, feet) &&
+                    (failure is "landing_missed" or "route_walk_stalled");
                 Clear();
                 demo.Stop();
                 if (!canReplan) return RecordBlocked(demo, feet, goal, failure);
                 retriedLanding = true;
+                replanningWalk = failure == "route_walk_stalled";
             }
-            else Clear();
+            else
+            {
+                if (step.Motion != Motion.Walk) demo.Stop();
+                TrackProgress(feet, goal, completedStep: true);
+                running = null;
+                airborne = false;
+                retriedLanding = false;
+            }
         }
 
         if (!grounded)
         {
             if (!waitingForGround.HasValue)
+                demo.RecordRoute("waiting_for_ground", null, goal, feet);
+            if (!waitingForGround.HasValue || feet.Y > furthestY + 1)
             {
                 waitingForGround = now;
-                demo.RecordRoute("waiting_for_ground", null, goal, feet);
+                furthestY = feet.Y;
             }
-            return now - waitingForGround.Value >= 75
-                ? RecordBlocked(demo, feet, goal, "waiting_for_ground_time_limit") : RouteProgress.Moving;
+            return now - waitingForGround.Value >= NoVerticalProgressTicks
+                ? RecordBlocked(demo, feet, goal, "waiting_for_ground_no_progress") : RouteProgress.Moving;
         }
         waitingForGround = null;
         if (Math.Abs(feet.X - goal.X) <= horizontal && Math.Abs(feet.Y - goal.Y) <= vertical)
         {
+            Clear();
             demo.RecordRoute("arrived", null, goal, feet);
             return RouteProgress.Arrived;
         }
         if (now < retryAfter && Vector2.DistanceSquared(feet, blockedAt) < 8 * 8 &&
             Vector2.DistanceSquared(goal, blockedGoal) < 16 * 16) return RouteProgress.Blocked;
 
+        TrackProgress(feet, goal, completedStep: false);
+        if (stepsWithoutProgress >= 12)
+        {
+            remaining.Clear();
+            return RecordBlocked(demo, feet, goal, "route_no_progress");
+        }
         Step? next = null;
+        bool risk = false, budget = false;
         float offsetX = goal.X - feet.X;
-        float stepX = Math.Clamp(offsetX, -96f, 96f);
-        if (LocalTerrain.CanDropThroughPlatform(actor, goal)) next = new(new Vector2(feet.X, goal.Y), Motion.Drop);
-        else if (Math.Abs(feet.X - goal.X) <= 10 && goal.Y < feet.Y &&
-            CanJumpUpThroughPlatform(actor, feet, new Vector2(feet.X, goal.Y)))
-            next = new(new Vector2(feet.X, goal.Y), Motion.Jump);
-        else if (Math.Abs(feet.Y - goal.Y) <= vertical && Math.Abs(offsetX) > horizontal &&
-            CanWalkStraight(actor, feet, stepX))
+        float stepX = Math.Clamp(offsetX, -WalkStride, WalkStride);
+        if (remaining.TryPeek(out Step cached) && Vector2.DistanceSquared(goal, searchGoal) < 16 * 16 &&
+            CanReuse(actor, motion, feet, cached))
+            next = cached;
+        else
+            remaining.Clear();
+
+        if (next == null && Math.Abs(offsetX) <= 12 && goal.Y - feet.Y > vertical &&
+            LocalTerrain.TryLandingBelow(actor, feet, goal.Y + vertical, throughPlatform: true, out Vector2 below))
+        {
+            risk = !LocalTerrain.AllowsDryFall(actor, feet, below);
+            if (!risk) next = new(below, Motion.Drop);
+        }
+        if (next == null && Math.Abs(offsetX) <= 10 && goal.Y < feet.Y &&
+            CanJumpUpThroughPlatform(actor, motion, feet, new Vector2(feet.X, goal.Y), out int press))
+            next = new(new Vector2(feet.X, goal.Y), Motion.Jump, press);
+        if (next == null && !replanningWalk && Math.Abs(feet.Y - goal.Y) <= vertical &&
+            Math.Abs(offsetX) > horizontal && CanWalkStraight(actor, feet, stepX))
             next = new(feet + new Vector2(stepX, 0), Motion.Walk);
-        else if (Math.Abs(offsetX) > horizontal && stepX == offsetX && CanWalkDown(actor, feet, goal))
-            next = new(goal, Motion.Walk);
-        else if (TryApproachPlatformEdge(actor, feet, goal, out Vector2 takeoff))
+        if (next == null && !replanningWalk && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
+            CanWalkDown(actor, feet, goal))
+            next = new(goal, goal.Y - feet.Y > 48 ? Motion.Fall : Motion.Walk);
+        if (next == null && !replanningWalk && TryApproachPlatformEdge(actor, feet, goal, out Vector2 takeoff))
             next = new(takeoff, Motion.Walk);
-        else if (findDetour || Math.Abs(feet.Y - goal.Y) > vertical || LocalTerrain.Blocked(actor, Math.Sign(goal.X - feet.X)))
+        if (next == null && !risk && (findDetour || replanningWalk || Math.Abs(feet.Y - goal.Y) > vertical ||
+            LocalTerrain.Blocked(actor, Math.Sign(offsetX))))
         {
             long searchStarted = demo.BeginRouteSearch();
-            next = Search(actor, goal);
+            Search(actor, motion, goal, replanningWalk, out budget);
             demo.EndRouteSearch(searchStarted);
+            if (remaining.TryPeek(out Step first)) next = first;
         }
 
-        if (next == null && !findDetour && Math.Abs(feet.X - goal.X) > horizontal)
-        {
-            if (!LocalTerrain.Blocked(actor, Math.Sign(stepX)) || LocalTerrain.CanJumpObstacle(actor, Math.Sign(stepX)))
-                next = new(feet + new Vector2(stepX, 0), Motion.Walk);
-        }
-        if (next is not { } result) return RecordBlocked(demo, feet, goal, "no_local_path");
+        // A short raw walk can still let the engine handle a step or a door.
+        // Keep it on supported ground and let the route own any jump.
+        if (next == null && !risk && !findDetour && !replanningWalk && Math.Abs(offsetX) > horizontal &&
+            Math.Abs(feet.Y - goal.Y) <= vertical &&
+            Standable(actor, feet + new Vector2(Math.Sign(stepX) * 8, 0)))
+            next = new(feet + new Vector2(stepX, 0), Motion.Walk);
+        if (next is not { } result)
+            return RecordBlocked(demo, feet, goal, risk ? "fall_damage_risk" :
+                budget ? "local_search_budget" : "no_local_path");
+        if ((result.Motion == Motion.Drop || result.Motion == Motion.Jump && Math.Abs(result.Feet.X - feet.X) <= 4) &&
+            Math.Abs(actor.velocity.X) > 0.15f)
+            result = new(feet, Motion.Walk);
         if (result.Motion == Motion.Jump && !actor.releaseJump)
         {
             waitingForRelease ??= now;
@@ -138,20 +206,24 @@ internal sealed class TerrainRoute
                 ? RecordBlocked(demo, feet, goal, "jump_release_time_limit") : RouteProgress.Moving;
         }
         waitingForRelease = null;
+        hasHorizontalNavigation = result.Motion != Motion.Drop &&
+            (result.Motion != Motion.Jump || Math.Abs(result.Feet.X - feet.X) > 4);
         if (result.Motion == Motion.Drop) demo.Drop(12);
         else
         {
-            if (Math.Abs(result.Feet.X - feet.X) <= 4) demo.Stop();
+            if (!hasHorizontalNavigation) demo.Stop();
             else if (!demo.MoveTo(result.Feet.X - actor.width / 2f, 105, out _,
-                Math.Clamp(horizontal, 2, GroundNavigation.Tolerance)))
+                Math.Clamp(horizontal, 2, GroundNavigation.Tolerance), recoverObstacles: false))
                 return RecordBlocked(demo, feet, goal, "invalid_step_target");
-            if (result.Motion == Motion.Jump && !StartJump(demo, actor, feet, result.Feet))
+            if (result.Motion == Motion.Jump && !demo.TryGroundJump(result.Press))
             {
                 demo.Stop();
                 return RecordBlocked(demo, feet, goal, "ground_jump_unavailable");
             }
         }
-        started = now;
+        if (remaining.TryPeek(out Step planned) && planned == result) remaining.Dequeue();
+        started = lastVerticalProgress = now;
+        furthestY = takeoffY = feet.Y;
         plannedGoal = goal;
         running = result;
         inputSequence = demo.InputSequence;
@@ -161,9 +233,30 @@ internal sealed class TerrainRoute
         return RouteProgress.Moving;
     }
 
-    private static bool StartJump(DemoPlayerSystem demo, Player actor, Vector2 from, Vector2 to) =>
-        Math.Abs(from.X - to.X) <= 4 && to.Y < from.Y && IsPlatform(actor, to)
-            ? demo.TryPlatformJump(from.Y - to.Y) : demo.TryGroundJump(18);
+    private void TrackProgress(Vector2 feet, Vector2 goal, bool completedStep)
+    {
+        float distance = Math.Abs(goal.X - feet.X) + 1.5f * Math.Abs(goal.Y - feet.Y);
+        if (Vector2.DistanceSquared(goal, progressGoal) >= 32 * 32)
+        {
+            progressGoal = goal;
+            bestRemaining = float.PositiveInfinity;
+        }
+        if (distance < bestRemaining - 4)
+        {
+            bestRemaining = distance;
+            stepsWithoutProgress = 0;
+        }
+        else if (completedStep) stepsWithoutProgress++;
+    }
+
+    internal string DescribeFailure(string fallback) => LastFailure switch
+    {
+        "fall_damage_risk" => "预计下落可能造成伤害",
+        "local_search_budget" => "本次局部搜索未找到可继续的路线",
+        "route_no_progress" => "连续路线步骤没有缩短到目标的距离",
+        "landing_missed" => "连续未落到计划站位",
+        _ => fallback
+    };
 
     private RouteProgress RecordBlocked(DemoPlayerSystem demo, Vector2 feet, Vector2 goal, string reason, string status = "blocked")
     {
@@ -192,9 +285,8 @@ internal sealed class TerrainRoute
 
     private static bool CanWalkDown(Player actor, Vector2 from, Vector2 to)
     {
-        const int maxDescent = 3 * 16;
         float descent = to.Y - from.Y;
-        if (descent is <= 0 or > maxDescent || !Standable(actor, to)) return false;
+        if (descent <= 0 || !Standable(actor, to) || !LocalTerrain.AllowsDryFall(actor, from, to)) return false;
 
         // Trace a supported corridor in the walking direction. A missing floor must be
         // reachable by falling in place before the next horizontal sample.
@@ -209,17 +301,16 @@ internal sealed class TerrainRoute
                 if (!ClearBody(actor, feet)) return false;
                 if (LocalTerrain.HasSupport(feet, actor.width - 2)) break;
                 if (floorY >= to.Y) return false;
-                floorY = Math.Min(floorY + 2, to.Y);
+                if (descent > 48)
+                {
+                    if (!LocalTerrain.TryLandingBelow(actor, feet, to.Y + 1, throughPlatform: false, out Vector2 landing))
+                        return false;
+                    floorY = landing.Y;
+                }
+                else floorY = Math.Min(floorY + 2, to.Y);
             }
         }
         return to.Y - floorY < 2;
-    }
-
-    private static bool IsPlatform(Player actor, Vector2 feet)
-    {
-        if (!Standable(actor, feet)) return false;
-        Tile tile = Main.tile[(int)(feet.X / 16), (int)((feet.Y + 2) / 16)];
-        return tile.HasTile && !tile.IsActuated && Main.tileSolidTop[tile.TileType];
     }
 
     private static bool TryApproachPlatformEdge(Player actor, Vector2 from, Vector2 to, out Vector2 takeoff)
@@ -227,95 +318,180 @@ internal sealed class TerrainRoute
         takeoff = from;
         float offsetX = to.X - from.X;
         int direction = Math.Sign(offsetX);
-        if (direction == 0 || to.Y - from.Y is <= 0 or > MaxJumpDescent ||
-            Math.Abs(offsetX) <= MaxJumpSpan && actor.velocity.X * direction >= -0.15f ||
-            !IsPlatform(actor, from) || !IsPlatform(actor, to)) return false;
+        if (direction == 0 || to.Y <= from.Y ||
+            Math.Abs(offsetX) <= UnmeasuredJumpSpan && actor.velocity.X * direction >= -0.15f ||
+            !LocalTerrain.IsPlatform(actor, from) || !LocalTerrain.IsPlatform(actor, to)) return false;
 
         // Spend the direction change on the high platform. Stop at the centre
         // of its last usable tile, so normal braking has space before the edge.
         int column = (int)(from.X / 16) + direction;
-        for (int i = 0; i < MaxJumpSpan / 16; i++, column += direction)
+        for (int i = 0; i < UnmeasuredJumpSpan / 16; i++, column += direction)
         {
             Vector2 next = new(column * 16 + 8, from.Y);
-            if (!IsPlatform(actor, next) || !CanWalkStraight(actor, takeoff, next.X - takeoff.X)) break;
+            if (!LocalTerrain.IsPlatform(actor, next) || !CanWalkStraight(actor, takeoff, next.X - takeoff.X)) break;
             takeoff = next;
         }
         return Math.Abs(takeoff.X - from.X) > GroundNavigation.Tolerance;
     }
 
-    private static bool CanJumpUpThroughPlatform(Player actor, Vector2 from, Vector2 to)
+    private static bool CanJumpUpThroughPlatform(Player actor, NativeMotion? motion, Vector2 from, Vector2 to, out int press)
     {
         float rise = from.Y - to.Y;
-        if (actor.wet || rise is <= 0 or > LocalTerrain.DryPlatformRise || !IsPlatform(actor, to)) return false;
-        // A one-way platform only supports landing. A straight jump needs headroom
-        // along the column and clearance at the landing, not another tile above the apex.
+        press = motion is { CanPredictJump: true } sample ? sample.PressForRise(rise) : 18;
+        if (rise <= 0 || !LocalTerrain.IsPlatform(actor, to) ||
+            (motion is { CanPredictJump: true } actual ? !actual.JumpFits(rise, press) : rise > UnmeasuredJumpRise))
+            return false;
         return !Collision.SolidCollision(to - new Vector2(actor.width / 2f - 1, actor.height),
             actor.width - 2, actor.height + (int)rise - 1);
     }
 
-    private static bool CanJump(Player actor, Vector2 from, Vector2 to)
+    private static bool CanJump(Player actor, NativeMotion? motion, Vector2 from, Vector2 to, out int press)
     {
         float rise = from.Y - to.Y;
-        if (rise is < -MaxJumpDescent or > 80 || Math.Abs(from.X - to.X) > MaxJumpSpan) return false;
-        float apex = Math.Min(from.Y, to.Y) - 16;
-        // Sample clearance on takeoff, across the gap, and above the landing.
-        for (int i = 0; i <= 4; i++)
+        float dx = to.X - from.X;
+        if (dx == 0) return CanJumpUpThroughPlatform(actor, motion, from, to, out press);
+        press = 18;
+        float peakRise = UnmeasuredJumpRise;
+        if (motion is { CanPredictJump: true } sample)
         {
-            float t = i / 4f;
-            if (!ClearBody(actor, new(from.X, MathHelper.Lerp(from.Y, apex, t))) ||
-                !ClearBody(actor, new(MathHelper.Lerp(from.X, to.X, t), apex)) ||
-                !ClearBody(actor, new(to.X, MathHelper.Lerp(apex, to.Y, t)))) return false;
+            int maxPress = sample.MaximumPress;
+            if (!sample.JumpFits(Math.Max(0, rise), maxPress)) return false;
+            press = maxPress;
+            if (sample.MaxRunSpeed > 0 && sample.Acceleration > 0)
+            {
+                float velocity = from == actor.Bottom ? actor.velocity.X * Math.Sign(dx) : 0;
+                float Reach(int ticks) => sample.ForwardDistance(velocity, sample.LandingTicks(rise, ticks)) + 8;
+                if (Reach(maxPress) < Math.Abs(dx)) return false;
+                // Shorten an upward jump only if it still has time to clear
+                // the obstacle and travel sideways before it comes back down.
+                if (rise > 0)
+                {
+                    int shorter = sample.PressForRise(rise + 12);
+                    if (Reach(shorter) >= Math.Abs(dx) + 8) press = shorter;
+                }
+            }
+            peakRise = sample.PeakRise(press);
         }
+        else if (rise > UnmeasuredJumpRise || Math.Abs(dx) > UnmeasuredJumpSpan) return false;
+        if (!LocalTerrain.AllowsDryFall(actor, new Vector2(from.X, from.Y - peakRise), to)) return false;
+
+        // The envelope is a reachability filter. This corridor approximates
+        // obstacle clearance, with native contact used to validate the landing.
+        float apex = Math.Min(from.Y, to.Y) - 16;
+        return ClearSweep(actor, from, new(from.X, apex)) &&
+            ClearSweep(actor, new(from.X, apex), new(to.X, apex)) && ClearSweep(actor, new(to.X, apex), to);
+    }
+
+    private static bool ClearSweep(Player actor, Vector2 from, Vector2 to)
+    {
+        int samples = Math.Max(1, (int)Math.Ceiling(Vector2.Distance(from, to) / 8));
+        for (int i = 0; i <= samples; i++)
+            if (!ClearBody(actor, Vector2.Lerp(from, to, i / (float)samples))) return false;
         return true;
     }
 
-    private static Step? Search(Player actor, Vector2 goal)
+    private static bool CanReuse(Player actor, NativeMotion? motion, Vector2 from, Step step) =>
+        Standable(actor, step.Feet) && step.Motion switch
+        {
+            Motion.Walk => Math.Abs(from.Y - step.Feet.Y) <= 2 && CanWalkStraight(actor, from, step.Feet.X - from.X) ||
+                CanWalkDown(actor, from, step.Feet),
+            Motion.Jump => CanJump(actor, motion, from, step.Feet, out int press) && press == step.Press,
+            Motion.Drop => Math.Abs(from.X - step.Feet.X) <= 4 &&
+                LocalTerrain.TryLandingBelow(actor, from, step.Feet.Y + 2, throughPlatform: true, out Vector2 landing) &&
+                Math.Abs(landing.Y - step.Feet.Y) <= 2 && LocalTerrain.AllowsDryFall(actor, from, landing),
+            _ => false
+        };
+
+    private void Search(Player actor, NativeMotion? motion, Vector2 goal, bool skipFirstWalk, out bool budget)
     {
         Vector2 origin = actor.Bottom;
-        var queue = new Queue<(Point Cell, Step? First)>();
-        var visited = new HashSet<Point> { Point.Zero };
+        var queue = new Queue<Point>();
+        var reached = new Dictionary<Point, (Point Parent, Step Step)> { [Point.Zero] = default };
         var landing = new Dictionary<Point, bool>();
-        const int dropRows = LocalTerrain.DryPlatformDescent / 8;
-        queue.Enqueue((Point.Zero, null));
-        Step? best = null;
+        queue.Enqueue(Point.Zero);
+        Point best = Point.Zero;
         float Score(Vector2 feet) => Math.Abs(feet.X - goal.X) + Math.Abs(feet.Y - goal.Y) * 1.5f;
         float bestScore = Score(origin) - 1;
-        while (queue.TryDequeue(out var entry) && visited.Count < 160)
+        searchGoal = goal;
+        budget = Math.Abs(goal.X - origin.X) > SearchColumns * 16 ||
+            goal.Y < origin.Y - SearchUpRows * 8 || goal.Y > origin.Y + SearchDownRows * 8;
+        int jumpChecks = 0;
+        int span = motion is { CanPredictJump: true } ? SearchColumns : UnmeasuredJumpSpan / 16;
+        while (queue.TryDequeue(out Point at))
         {
-            Vector2 from = origin + new Vector2(entry.Cell.X * 16, entry.Cell.Y * 8);
-            for (int dx = -4; dx <= 4; dx++)
-            for (int dy = -10; dy <= (dx == 0 ? dropRows : 8); dy++)
+            Vector2 from = at == Point.Zero ? origin : reached[at].Step.Feet;
+            if (goal.Y > from.Y && LocalTerrain.TryLandingBelow(actor, from,
+                Math.Min(goal.Y + 8, origin.Y + SearchDownRows * 8), throughPlatform: true, out Vector2 below) &&
+                below.Y > from.Y + 2 && LocalTerrain.AllowsDryFall(actor, from, below))
             {
-                if (dx == 0 && dy == 0) continue;
-                var cell = new Point(entry.Cell.X + dx, entry.Cell.Y + dy);
-                if (Math.Abs(cell.X) > 8 || cell.Y is < -12 or > dropRows || visited.Contains(cell)) continue;
+                var cell = new Point(at.X, (int)MathF.Round((below.Y - origin.Y) / 8));
+                if (!reached.ContainsKey(cell))
+                {
+                    if (Enqueue(cell, at, new(below, Motion.Drop))) goto BuildPath;
+                    if (reached.Count >= MaxSearchNodes)
+                    {
+                        budget = true;
+                        goto BuildPath;
+                    }
+                }
+            }
+            for (int dx = -span; dx <= span; dx++)
+            for (int dy = -SearchUpRows; dy <= SearchDownRows; dy++)
+            {
+                if (dx == 0 && dy >= 0) continue;
+                var cell = new Point(at.X + dx, at.Y + dy);
+                if (Math.Abs(cell.X) > SearchColumns || cell.Y is < -SearchUpRows or > SearchDownRows ||
+                    reached.ContainsKey(cell)) continue;
                 Vector2 to = origin + new Vector2(cell.X * 16, cell.Y * 8);
                 if (!landing.TryGetValue(cell, out bool stands))
-                    landing[cell] = stands = Standable(actor, to);
+                    landing[cell] = stands = Standable(actor, to) &&
+                        LocalTerrain.GroundContact(actor, to - new Vector2(actor.width / 2f, actor.height));
                 if (!stands) continue;
-                bool drop = dx == 0 && dy > 0 && LocalTerrain.CanDropBetween(actor, from, to);
                 float crossingY = Math.Min(from.Y, to.Y);
                 bool walk = Math.Abs(dx) == 1 && dy is >= -1 and <= 2 &&
                     ClearBody(actor, new(from.X, crossingY)) &&
                     ClearBody(actor, new((from.X + to.X) / 2, crossingY)) && ClearBody(actor, new(to.X, crossingY));
-                if (!walk && !drop)
+                int press = 0;
+                if (walk && at == Point.Zero && skipFirstWalk) continue;
+                if (!walk)
                 {
-                    if (dx == 0 && (dy >= 0 || !IsPlatform(actor, to)) || !CanJump(actor, from, to)) continue;
                     if (dy == 0 && Math.Abs(dx) > 1 && Standable(actor, from + new Vector2(Math.Sign(dx) * 16, 0))) continue;
+                    if (++jumpChecks > MaxJumpChecks)
+                    {
+                        budget = true;
+                        goto BuildPath;
+                    }
+                    if (!CanJump(actor, motion, from, to, out press)) continue;
                 }
-                var first = entry.First ?? new Step(to, walk ? Motion.Walk : drop ? Motion.Drop : Motion.Jump);
-                visited.Add(cell);
-                queue.Enqueue((cell, first));
-                float score = Score(to);
-                if (score < bestScore)
+                if (Enqueue(cell, at, new(to, walk ? Motion.Walk : Motion.Jump, press))) goto BuildPath;
+                if (reached.Count >= MaxSearchNodes)
                 {
-                    bestScore = score;
-                    best = first;
-                    if (score <= 12) return best;
+                    budget = true;
+                    goto BuildPath;
                 }
-                if (visited.Count >= 160) return best;
             }
         }
-        return best;
+
+        BuildPath:
+        if (best == Point.Zero) return;
+        var ordered = new Stack<Step>();
+        while (best != Point.Zero)
+        {
+            var entry = reached[best];
+            ordered.Push(entry.Step);
+            best = entry.Parent;
+        }
+        foreach (Step step in ordered) remaining.Enqueue(step);
+
+        bool Enqueue(Point cell, Point at, Step step)
+        {
+            reached.Add(cell, (at, step));
+            queue.Enqueue(cell);
+            float score = Score(step.Feet);
+            if (score >= bestScore) return false;
+            best = cell;
+            bestScore = score;
+            return score <= 12;
+        }
     }
 }
