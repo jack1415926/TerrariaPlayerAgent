@@ -18,7 +18,7 @@ internal sealed partial class TerrainRoute
     private bool fallBrakeIssued;
 
     private static bool IsSpecial(Motion motion) =>
-        motion is Motion.Rope or Motion.ExtraJump or Motion.Grapple or Motion.Flight or Motion.Swim;
+        IsAirMotion(motion) || motion is Motion.Rope or Motion.ExtraJump or Motion.Grapple or Motion.Flight or Motion.Swim;
 
     private static bool CanExtraJump(Player actor, Capabilities capabilities, Vector2 from, Vector2 to,
         out bool shortOfRise)
@@ -104,12 +104,10 @@ internal sealed partial class TerrainRoute
 
     private static bool RopeAt(int x, int y) => WorldGen.InWorld(x, y, 2) && WorldGen.IsRope(x, y);
 
-    private static IEnumerable<Step?> GrappleEdges(Player actor, Vector2 from, Vector2 goal, float range)
+    private static IEnumerable<Step?> GrappleEdges(Player actor, Vector2 from, Vector2 goal, float range, bool airborne = false)
     {
-        if (range <= 0 || Math.Abs(from.Y - goal.Y) < 24 || actor.grapCount != 0 ||
+        if (range <= 0 || !airborne && Math.Abs(from.Y - goal.Y) < 24 || actor.grapCount != 0 ||
             Vector2.DistanceSquared(from, goal) > (range + 128) * (range + 128)) yield break;
-        Vector2 bodyCenter = from - new Vector2(0, actor.height / 2f);
-        Vector2 hookOrigin = bodyCenter + actor.MountedCenter - actor.Center;
         int column = (int)(goal.X / 16);
         int goalRow = (int)(goal.Y / 16);
         for (int row = goalRow - 4; row >= goalRow - 10; row--)
@@ -117,15 +115,11 @@ internal sealed partial class TerrainRoute
         {
             yield return null;
             var anchor = new Point(x, row);
-            if (!SolidAnchor(anchor)) continue;
             Vector2 center = anchor.ToWorldCoordinates();
             float clearance = goal.Y - ((row + 1) * 16 + actor.height);
             if (clearance < 16 + Math.Abs(center.X - goal.X) * 1.5f) continue;
-            Vector2 approach = center + new Vector2(0, 12 * Math.Sign(bodyCenter.Y - center.Y));
-            if (Vector2.DistanceSquared(bodyCenter, center) > range * range ||
-                !LocalTerrain.AllowsDryFall(actor, center, goal) ||
-                !Collision.CanHitLine(bodyCenter, 1, 1, approach, 1, 1) ||
-                !ClearHookLine(hookOrigin, center, anchor)) continue;
+            if (!LocalTerrain.AllowsDryFall(actor, center, goal) || !CanAimHook(actor, from, anchor, range))
+                continue;
             yield return new Step(goal, Motion.Grapple, Anchor: anchor);
         }
     }
@@ -181,13 +175,14 @@ internal sealed partial class TerrainRoute
             mode.Motion == Motion.Grapple && !demo.CanTargetRouteX(actor, mode.Anchor.ToWorldCoordinates().X))
             return RecordBlocked(demo, actor.Bottom, goal, "invalid_step_target");
         if (remaining.TryPeek(out Step planned) && planned == mode) remaining.Dequeue();
-        demo.Stop();
+        if (mode.Motion != Motion.HookRelease) demo.Stop();
         running = mode;
         inputSequence = demo.InputSequence;
         plannedGoal = goal;
         started = modeProgress = Main.GameUpdateCount;
         modePosition = actor.Bottom;
         modeDetached = modeLaunched = modeAttached = modeLeftGround = false;
+        airStartJumps = mode.Motion == Motion.AirBoost ? NativeMotion.AvailableExtraJumps(actor) : 0;
         demo.RecordRoute("moving", mode.Motion.ToString(), goal, mode.Feet, plan: planStatus);
         return AdvanceMode(demo, actor, goal, mode, horizontal, vertical);
     }
@@ -207,6 +202,7 @@ internal sealed partial class TerrainRoute
             return FinishMode(demo, feet, goal, "motion_conditions_changed");
         if (now - modeProgress >= 75 || now - started >= 300)
             return FinishMode(demo, feet, goal, "motion_no_progress");
+        if (IsAirMotion(step.Motion)) return AdvanceAirMode(demo, actor, goal, step, horizontal, vertical);
 
         bool grounded = LocalTerrain.Grounded(actor);
         modeLeftGround |= !grounded;

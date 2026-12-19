@@ -26,7 +26,7 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
         return count;
     }
 
-    internal float ExtraRise(Player actor)
+    internal float ExtraRise(Player actor, bool firstOnly = false)
     {
         if (!CanPredictJump || actor.blockExtraJumps || ExtraJumpLoader.OrderedJumps is not { } jumps ||
             actor.ExtraJumps.Length < ExtraJumpLoader.ExtraJumpCount) return 0;
@@ -39,6 +39,7 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
             PlayerLoader.ModifyExtraJumpDurationMultiplier(jump, actor, ref multiplier);
             if (float.IsFinite(multiplier) && multiplier >= 0)
                 rise += PeakRise(Math.Clamp((int)(HoldTicks * multiplier), 0, 119) + 1);
+            if (firstOnly) break;
         }
         return rise;
     }

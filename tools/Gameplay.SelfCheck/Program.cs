@@ -3924,6 +3924,281 @@ static void Run()
 
 
 
+    // The left end of the roof lies outside the original 256 px radius.
+    // Both destinations are unreachable from the lower corridor until the roof is climbed.
+    Terraria.Main.maxTilesX = 1024;
+    Terraria.Main.maxTilesY = 256;
+    Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null,
+        new object[] { (ushort)Terraria.Main.maxTilesX, (ushort)Terraria.Main.maxTilesY }, null)!;
+    const int corridorFloor = 155, roof = 151;
+    for (int x = 94; x <= 139; x++) ConstructionTile(x, corridorFloor, TileID.Dirt);
+    for (int x = 100; x <= 155; x++) ConstructionTile(x, roof, TileID.Dirt);
+    Vector2 corridorStart = MixedFeet(122, corridorFloor);
+    var lastSearchProperty = route.GetType().GetProperty("LastSearch", all)!;
+    (int Nodes, int Expansions, int Work) RouteSearchStats() =>
+        ((int, int, int))lastSearchProperty.GetValue(route)!;
+    string? AdvanceFixtureRoute(Vector2 destination)
+    {
+        gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+        string? result = Call(route, "Advance", demo, actor, destination, 8f, 8f, true, false)?.ToString();
+        Call(demo, "PreUpdatePlayers");
+        return result;
+    }
+
+    PutFeet(corridorStart);
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Call(route, "Clear");
+    AdvanceFixtureRoute(MixedFeet(128, roof));
+    object? vacantSearch = searchField.GetValue(route);
+    actor.miscEquips[4] = new Item(ItemID.GrapplingHook);
+    AdvanceFixtureRoute(MixedFeet(128, roof));
+    Check(vacantSearch != null && searchField.GetValue(route) is { } equippedSearch &&
+        !ReferenceEquals(vacantSearch, equippedSearch),
+        "equipping a native grapple replaces the frontier built for the previous movement capabilities");
+    actor.miscEquips[4].TurnToAir();
+
+    (bool Arrived, bool FirstLeft, float MinX, int Expansions, int Nodes, int Work, int PlanningTicks,
+        double PlanningMs, double PeakMs) TraverseRoof(int destinationColumn)
+    {
+        Call(demo, "RequestStop");
+        Call(route, "Clear");
+        PutFeet(corridorStart);
+        actor.velocity = Vector2.Zero;
+        actor.releaseJump = true;
+        actor.equippedWings = null;
+        actor.wingsLogic = actor.rocketBoots = 0;
+        actor.GetJumpState(cloud).Available = false;
+        actor.GetJumpState(flipperJump).Available = false;
+        Call(actor, "JumpMovement");
+        bool firstLeft = false, directionObserved = false;
+        int expansions = 0, nodes = 0, work = 0, planningTicks = 0;
+        float minX = actor.Bottom.X;
+        double planningMs = 0, peakMs = 0;
+        string? result = null;
+        Vector2 destination = MixedFeet(destinationColumn, roof);
+        for (int tick = 0; tick < 1750; tick++)
+        {
+            long timer = System.Diagnostics.Stopwatch.GetTimestamp();
+            result = AdvanceFixtureRoute(destination);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(timer).TotalMilliseconds;
+            peakMs = Math.Max(peakMs, ms);
+            if ((bool)Property(route, "Planning")!)
+            {
+                planningTicks++;
+                planningMs += ms;
+            }
+            var searchStats = RouteSearchStats();
+            expansions = Math.Max(expansions, searchStats.Expansions);
+            nodes = Math.Max(nodes, searchStats.Nodes);
+            work = Math.Max(work, searchStats.Work);
+            if (!directionObserved && (actor.controlLeft || actor.controlRight))
+            {
+                firstLeft = actor.controlLeft;
+                directionObserved = true;
+            }
+            if (result != "Moving") break;
+            NativeJumpAndCollision();
+            minX = Math.Min(minX, actor.Bottom.X);
+        }
+        Console.WriteLine($"ROOF column={destinationColumn}, result={result}, feet={actor.Bottom}, route={MovementRoute()}");
+        return (result == "Arrived" && LocalFeetMatch(destination), firstLeft, minX, expansions, nodes, work,
+            planningTicks, planningMs, peakMs);
+    }
+
+    bool LocalFeetMatch(Vector2 destination) => actor.Bottom.Y == destination.Y &&
+        Math.Abs(actor.Bottom.X - destination.X) <= 8 && actor.velocity.Y == 0;
+    var interiorDetour = TraverseRoof(128);
+    Check(interiorDetour.Arrived && interiorDetour.FirstLeft && corridorStart.X - interiorDetour.MinX > 256 &&
+        interiorDetour.Expansions > 0,
+        $"an in-window roof destination requires a native crossing outside the original region ({interiorDetour})");
+    var exteriorDetour = TraverseRoof(147);
+    Check(exteriorDetour.Arrived && exteriorDetour.FirstLeft && corridorStart.X - exteriorDetour.MinX > 256,
+        $"an out-of-window route starts away from the destination and later arrives across windows ({exteriorDetour})");
+
+    // One tile column occludes the ground shot. Rising past it opens a line of
+    // sight to the anchor. The rest is native projectile attachment and pull.
+    const int airStartColumn = 79, airFloor = 109, airGoalRow = 101;
+    for (int x = 78; x <= 79; x++) ConstructionTile(x, airFloor, TileID.Dirt);
+    for (int y = 102; y <= 106; y++) ConstructionTile(81, y, TileID.Dirt);
+    ConstructionTile(84, 93, TileID.Dirt);
+    ConstructionTile(82, airGoalRow, TileID.Platforms);
+    actor.miscEquips[4] = new Item(ItemID.GrapplingHook);
+    actor.GetJumpState(cloud).Available = false;
+    Vector2 airStart = MixedFeet(airStartColumn, airFloor), airGoal = MixedFeet(82, airGoalRow);
+    Call(demo, "RequestStop");
+    Call(route, "Clear");
+    PutFeet(airStart);
+    actor.velocity = Vector2.Zero;
+    actor.releaseJump = true;
+    Call(actor, "JumpMovement");
+    bool shotAboveFloor = false, nativeLatch = false, releasedAfterLatch = false, resourcesAtRelease = false;
+    (bool Cloud, float Wing, int Rocket) AirResources() => (actor.GetJumpState(cloud).Available,
+        actor.wingsLogic > 0 ? actor.wingTime : 0, actor.rocketBoots > 0 ? actor.rocketTime : 0);
+    (bool Cloud, float Wing, int Rocket)? resourcesAtShot = null;
+    int airPlanningTicks = 0;
+    double airPlanningMs = 0, airPeakMs = 0;
+    (int Nodes, int Expansions, int Work) airPlanStats = default;
+    List<string> executedAirModes = new();
+    string[]? plannedAirModes = null;
+    Projectile? airHook = null;
+    string? airborneResult = null;
+    for (int tick = 0; tick < 400; tick++)
+    {
+        long airClock = System.Diagnostics.Stopwatch.GetTimestamp();
+        airborneResult = AdvanceFixtureRoute(airGoal);
+        double airMs = System.Diagnostics.Stopwatch.GetElapsedTime(airClock).TotalMilliseconds;
+        airPeakMs = Math.Max(airPeakMs, airMs);
+        if ((bool)Property(route, "Planning")!) { airPlanningTicks++; airPlanningMs += airMs; }
+        if (RouteSearchStats().Nodes > airPlanStats.Nodes) airPlanStats = RouteSearchStats();
+        JsonElement sample = MovementRoute();
+        if (sample.GetProperty("motion").GetString() is { } chosen)
+        {
+            if (executedAirModes.Count == 0 || executedAirModes[^1] != chosen)
+            {
+                executedAirModes.Add(chosen);
+                Console.WriteLine($"AIR tick={tick} mode={chosen} feet={actor.Bottom} velocity={actor.velocity} grapples={actor.grapCount}, {sample}");
+            }
+            if (plannedAirModes == null && sample.GetProperty("plan").GetString() == "complete")
+            {
+                var queued = (System.Collections.IEnumerable)route.GetType().GetField("remaining", all)!.GetValue(route)!;
+                plannedAirModes = queued.Cast<object>().Select(edge => Property(edge, "Motion")!.ToString()!)
+                    .Prepend(chosen).ToArray();
+            }
+        }
+        if (airborneResult != "Moving") break;
+        if (airHook == null || !airHook.active)
+        {
+            if (nativeLatch && airHook is { active: false } && actor.grapCount == 0)
+            {
+                releasedAfterLatch = true;
+                resourcesAtRelease = resourcesAtShot == AirResources();
+            }
+            airHook = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.Hook);
+            if (airHook != null)
+            {
+                shotAboveFloor |= actor.Bottom.Y < airStart.Y - 24 && actor.velocity.Y < 0;
+                resourcesAtShot = AirResources();
+            }
+        }
+        if (airHook is { active: true } && airHook.ai[0] != 2)
+        {
+            Call(airHook, "AI_007_GrapplingHooks");
+            airHook.position += airHook.velocity;
+            nativeLatch |= airHook.ai[0] == 2 && actor.grapCount > 0;
+        }
+        releasedAfterLatch |= nativeLatch && airHook is { active: false } && actor.grapCount == 0;
+        if (actor.grapCount > 0)
+        {
+            Call(actor, "GrappleMovement");
+            Call(actor, "DryCollision", false, false);
+            Call(actor, "SlopingCollision", false, false);
+        }
+        else NativeJumpAndCollision();
+    }
+    string[] airSequence = ["AirLaunch", "HookAttach", "HookRelease"];
+    Check(plannedAirModes != null && plannedAirModes.SkipWhile(m => m == "Walk").SequenceEqual(airSequence),
+        $"the unified planner stores an airborne launch, attachment and release as one path ({string.Join(", ", plannedAirModes ?? [])}, {MovementRoute()})");
+    Check(airborneResult == "Arrived" && executedAirModes.SkipWhile(m => m == "Walk").SequenceEqual(airSequence) && shotAboveFloor &&
+        nativeLatch && releasedAfterLatch && LocalFeetMatch(airGoal),
+        $"the planned airborne grapple runs through a real shot, latch, release and landing (result={airborneResult}, " +
+        $"modes={string.Join(", ", executedAirModes)}, shot={shotAboveFloor}, latch={nativeLatch}, release={releasedAfterLatch}, feet={actor.Bottom})");
+    Check(resourcesAtRelease,
+        $"airborne hook transitions preserve live jump and propulsion resources (wait={airPlanningTicks}, " +
+        $"search+input={airPlanningMs:F3} ms, Advance peak={airPeakMs:F3} ms, nodes={airPlanStats.Nodes}, work={airPlanStats.Work})");
+    Call(demo, "RequestStop");
+    Call(route, "Clear");
+
+    // Compare node keys at identical live position and velocity before and after
+    // the native process consumes a jump, without running any landing update.
+    object AirNode()
+    {
+        Type routeType = route.GetType();
+        Type contactType = routeType.GetNestedType("Contact", all)!;
+        Type stateType = routeType.GetNestedType("AirState", all)!;
+        object airState = stateType.GetMethod("Observe", all)!.Invoke(null, [actor])!;
+        return Activator.CreateInstance(routeType.GetNestedType("Node", all)!, all, null,
+            [actor.Bottom, Enum.Parse(contactType, "Air"), airState], null)!;
+    }
+    PutFeet(airStart - new Vector2(0, 36));
+    actor.velocity = new Vector2(0, 1);
+    actor.GetJumpState(cloud).Enable();
+    Call(actor, "RefreshDoubleJumps");
+    actor.GetJumpState(flipperJump).Available = false;
+    Call(actor, "JumpMovement");
+    object chargedKey = AirNode();
+    var capType = route.GetType().GetNestedType("Capabilities", all)!;
+    object chargedCapabilities = capType.GetMethod("Read", all)!.Invoke(null,
+        [actor, Call(demo, "CurrentMotion", actor)])!;
+    actor.controlJump = actor.releaseJump = true;
+    Call(actor, "JumpMovement");
+    Check(!actor.GetJumpState(cloud).Available && actor.velocity.Y < 0,
+        "native JumpMovement consumes the airborne cloud charge");
+    // Match the sampling velocity for the key comparison. No movement is simulated here.
+    actor.velocity = new Vector2(0, 1);
+    object spentKey = AirNode();
+    Check(!chargedKey.Equals(spentKey), "the same airborne position and velocity produce distinct charged and spent search states");
+    var airEntries = route.GetType().GetMethod("AirEntries", all)!;
+    object[] BoostCandidates(object node) => ((System.Collections.IEnumerable)airEntries.Invoke(null,
+        [actor, node, chargedCapabilities])!).Cast<object>().Where(step =>
+            step != null && Property(step, "Motion")!.ToString() == "AirBoost").ToArray();
+    var chargedBoost = BoostCandidates(chargedKey);
+    Check(chargedBoost.Length == 1 && (int)Property(Property(chargedBoost[0], "Air")!, "Jumps")! == 0 &&
+        BoostCandidates(spentKey).Length == 0,
+        "an airborne boost label spends one jump and cannot borrow from the search's initial capability snapshot");
+    Call(demo, "RequestStop");
+    actor.miscEquips[4].TurnToAir();
+
+    // Start the public follow route with a platform rise. Then keep the owner
+    // ahead on the shelf so one terrain route keeps owning movement.
+    const int longFloor = 205, longShelf = 199;
+    for (int x = 24; x <= 1000; x++)
+    {
+        ConstructionTile(x, longFloor, TileID.Dirt);
+        ConstructionTile(x, longShelf, TileID.Platforms);
+    }
+    Vector2 longStart = MixedFeet(30, longFloor);
+    PlaceForFollow(longStart, MixedFeet(30, longShelf));
+    for (int tick = 0; tick < 110 && (actor.Bottom.Y != longShelf * 16 || actor.velocity.Y != 0); tick++)
+    {
+        Step();
+        NativeJumpAndCollision();
+    }
+    Check(actor.Bottom.Y == longShelf * 16 && actor.velocity.Y == 0,
+        "the long public follow fixture reaches its shelf through the ordinary terrain route");
+    const int longTicks = 3720;
+    bool terrainFollowKept = true;
+    float longX = actor.Bottom.X;
+    for (int tick = 0; tick < longTicks; tick++)
+    {
+        owner.position.X = actor.Bottom.X + 82 - owner.width / 2f;
+        Step();
+        terrainFollowKept &= MovementRoute().GetProperty("status").GetString() == "moving";
+        NativeJumpAndCollision();
+    }
+    Check(terrainFollowKept && actor.Bottom.X - longX > 3000 && actor.Bottom.Y == longShelf * 16,
+        $"public terrain follow remains active after {longTicks} ticks with actual travel {actor.Bottom.X - longX:F0} px");
+    Order("停止");
+    Step();
+    Check(!actor.controlLeft && !actor.controlRight && !actor.controlJump,
+        "stopping a sustained terrain route clears its actual input");
+
+    Call(route, "Clear");
+    ConstructionTile(410, 175, TileID.Dirt);
+    PutFeet(MixedFeet(410, 175));
+    actor.velocity = Vector2.Zero;
+    string? stuck = null;
+    int stalledUpdates;
+    for (stalledUpdates = 0; stalledUpdates <= 920; stalledUpdates++)
+    {
+        stuck = AdvanceFixtureRoute(MixedFeet(stalledUpdates % 2 == 0 ? 400 : 421, 163));
+        if (stuck != "Moving") break;
+    }
+    Check(stuck == "Blocked" && (string?)Property(route, "LastFailure") == "route_no_progress" &&
+        stalledUpdates == 900 && actor.Bottom == MixedFeet(410, 175),
+        $"repeated new search roots without physical travel still end after {stalledUpdates} consecutive updates");
+
+
 }
 
 static void Check(bool passed, string label)

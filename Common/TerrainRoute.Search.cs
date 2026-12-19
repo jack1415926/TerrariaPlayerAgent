@@ -8,23 +8,62 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed partial class TerrainRoute
 {
-    // These are search limits. Action reach is checked separately against native
-    // motion and the terrain. A search can execute a prefix at its forward boundary.
     private const int SearchHalfWidth = 256, SearchHalfHeight = 384;
-    private const int SliceWork = 192, TotalWork = 48_000, MaxLabels = 640;
-    private const ulong SearchTicks = 180, RouteTicks = 3600;
+    private const int SliceWork = 192, TotalWork = 72_000, MaxLabels = 1024;
+    private const ulong InitialSearchTicks = 180, ExpandedSearchTicks = 360;
+    private const int HorizontalBand = 128, VerticalBand = 192, MaxBands = 6;
+
+    [Flags]
+    private enum Boundary { None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8 }
+
+    private readonly record struct SearchArea(float Left, float Right, float Top, float Bottom)
+    {
+        internal bool Contains(Vector2 feet) => feet.X >= Left && feet.X <= Right && feet.Y >= Top && feet.Y <= Bottom;
+
+        internal Boundary NearEdge(Vector2 feet)
+        {
+            Boundary sides = Boundary.None;
+            if (feet.X - Left <= HorizontalBand) sides |= Boundary.Left;
+            if (Right - feet.X <= HorizontalBand) sides |= Boundary.Right;
+            if (feet.Y - Top <= SearchHalfHeight / 2) sides |= Boundary.Top;
+            if (Bottom - feet.Y <= SearchHalfHeight / 2) sides |= Boundary.Bottom;
+            return sides;
+        }
+
+        internal SearchArea Expand(Boundary sides) => new(
+            Left - (sides.HasFlag(Boundary.Left) ? HorizontalBand : 0),
+            Right + (sides.HasFlag(Boundary.Right) ? HorizontalBand : 0),
+            Top - (sides.HasFlag(Boundary.Top) ? VerticalBand : 0),
+            Bottom + (sides.HasFlag(Boundary.Bottom) ? VerticalBand : 0));
+
+        internal Boundary NewSides(SearchArea previous)
+        {
+            Boundary sides = Boundary.None;
+            if (Left < previous.Left) sides |= Boundary.Left;
+            if (Right > previous.Right) sides |= Boundary.Right;
+            if (Top < previous.Top) sides |= Boundary.Top;
+            if (Bottom > previous.Bottom) sides |= Boundary.Bottom;
+            return sides;
+        }
+    }
     private static readonly Point[] LandingOffsets = MakeLandingOffsets();
 
-    private enum Contact { Ground, Rope, Water, Air }
-    private readonly record struct Node(Vector2 Feet, Contact Contact);
-    private readonly record struct Capabilities(NativeMotion? Motion, float ExtraRise, int Jumps, int Fuel,
+    private enum Contact { Ground, Rope, Water, Air, Hook }
+    private readonly record struct Node(Vector2 Feet, Contact Contact, AirState Air = default);
+    private readonly record struct Capabilities(NativeMotion? Motion, float ExtraRise, float NextExtraRise, int Jumps, int Fuel,
         bool Glide, bool SwimUp, float HookRange, bool FallProtected, int ExtraFall, int Width, int Height)
     {
-        internal static Capabilities Read(Player actor, NativeMotion? motion) => new(
-            motion is { } sample ? sample with { Tick = 0 } : null, motion?.ExtraRise(actor) ?? 0,
-            NativeMotion.AvailableExtraJumps(actor), NativeMotion.PropulsionTicks(actor), actor.wingsLogic > 0,
-            actor.accFlipper, NativeGrapple.Range(actor), actor.noFallDmg || actor.equippedWings != null,
-            actor.extraFall, actor.width, actor.height);
+        internal static Capabilities Read(Player actor, NativeMotion? motion)
+        {
+            float hookRange = NativeGrapple.Range(actor);
+            int jumps = NativeMotion.AvailableExtraJumps(actor);
+            float extraRise = jumps > 0 ? motion?.ExtraRise(actor) ?? 0 : 0;
+            float nextExtraRise = hookRange <= 0 || jumps <= 1 ? extraRise :
+                motion?.ExtraRise(actor, firstOnly: true) ?? 0;
+            return new(motion is { } sample ? sample with { Tick = 0 } : null, extraRise, nextExtraRise,
+                jumps, NativeMotion.PropulsionTicks(actor), actor.wingsLogic > 0, actor.accFlipper,
+                hookRange, actor.noFallDmg || actor.equippedWings != null, actor.extraFall, actor.width, actor.height);
+        }
     }
 
     private sealed class Label(Node node, float cost, Label? parent = null, Step step = default)
@@ -34,6 +73,9 @@ internal sealed partial class TerrainRoute
         internal readonly Label? Parent = parent;
         internal readonly Step Step = step;
         internal IEnumerator<Step?>? Candidates;
+        internal SearchArea? Coverage;
+        internal bool Finished;
+        internal bool Fringe;
         internal int Work;
     }
 
@@ -53,11 +95,19 @@ internal sealed partial class TerrainRoute
         private readonly Dictionary<Node, Label> labels = new();
         private readonly Dictionary<Vector2, Contact?> contacts = new();
         private Label? expanding, boundary;
+        private readonly List<Label> fringe = new();
+        private SearchArea area;
+        private Boundary growToward;
+        private int bands, reopenAt, reopenLimit;
+        private ulong lastGrowth;
+        internal int LabelCount => labels.Count;
+        internal int Bands => bands;
+        internal int Work => work;
         private ulong? lastSlice;
         private int work;
-        private readonly int tileLeft, tileTop, tileColumns;
-        private readonly ulong[] terrain;
-        private int tileCursor, sampledTiles;
+        private readonly Dictionary<Point, ulong> terrain = new();
+        private readonly List<Point> watchedTiles = new();
+        private int tileCursor;
         private float boundaryScore = float.PositiveInfinity;
         private bool risk, ability;
 
@@ -73,12 +123,10 @@ internal sealed partial class TerrainRoute
             this.allowFallDamage = allowFallDamage;
             this.directDescent = directDescent;
             this.risk = risk;
-            Point originTile = origin.Feet.ToTileCoordinates();
-            tileLeft = Math.Max(2, originTile.X - SearchHalfWidth / 16 - 3);
-            tileTop = Math.Max(2, originTile.Y - SearchHalfHeight / 16 - 11);
-            tileColumns = Math.Max(0, Math.Min(Main.maxTilesX - 2, originTile.X + SearchHalfWidth / 16 + 4) - tileLeft);
-            int rows = Math.Max(0, Math.Min(Main.maxTilesY - 2, originTile.Y + SearchHalfHeight / 16 + 2) - tileTop);
-            terrain = new ulong[tileColumns * rows];
+            area = new(origin.Feet.X - SearchHalfWidth, origin.Feet.X + SearchHalfWidth,
+                origin.Feet.Y - SearchHalfHeight, origin.Feet.Y + SearchHalfHeight);
+            lastGrowth = started;
+            Watch(origin.Feet);
             var root = new Label(origin, 0);
             labels.Add(origin, root);
             open.Enqueue(root, Estimate(origin.Feet, goal));
@@ -88,12 +136,13 @@ internal sealed partial class TerrainRoute
 
         internal bool Matches(Node at, Capabilities live, Vector2 goal, DemoPlayerSystem demo, Player actor,
             bool allowRisk) => sequence == demo.InputSequence && allowFallDamage == allowRisk &&
-            at.Contact == origin.Contact && Vector2.DistanceSquared(at.Feet, origin.Feet) <= 4 * 4 &&
+            at.Contact == origin.Contact && (at.Contact != Contact.Air || at.Air == origin.Air) &&
+            Vector2.DistanceSquared(at.Feet, origin.Feet) <= 4 * 4 &&
             Math.Abs(actor.velocity.X - initialVelocityX) <= 0.6f &&
             Vector2.DistanceSquared(goal, initialGoal) <= 24 * 24 && live == capabilities;
 
         internal string Continue(DemoPlayerSystem demo, Player actor, Vector2 goal, float horizontal, float vertical,
-            HashSet<Node> usedBoundaries, Queue<Step> result)
+            Dictionary<Point, int> usedBoundaries, Queue<Step> result)
         {
             ulong now = Main.GameUpdateCount;
             if (lastSlice == now) return "planning";
@@ -105,22 +154,43 @@ internal sealed partial class TerrainRoute
                 target = goal;
                 toleranceX = horizontal;
                 toleranceY = vertical;
-                // Read a bounded band of live tiles, including solid, actuator,
-                // slope and liquid state. Candidate execution also reprobes its
-                // corridor because some tiles may change between these reads.
+                // Terrain watches are local to tested supports, anchors and
+                // traversed contacts. Edge execution still verifies the live corridor.
                 if (TerrainChanged()) return "route_terrain_changed";
                 for (int i = 0; i < SliceWork; i++, work++)
                 {
-                    if (work >= TotalWork || now - started >= SearchTicks || labels.Count >= MaxLabels)
+                    ulong limit = bands == 0 ? InitialSearchTicks : ExpandedSearchTicks;
+                    if (work >= TotalWork || now - started >= limit || labels.Count >= MaxLabels)
                         return CompleteBoundary(result, "local_search_budget");
-                    if (i >= 8 && Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 0.75)
+                    if (i > 0 && Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 0.75)
                         return "planning";
 
+                    if (reopenAt < reopenLimit)
+                    {
+                        Label prior = fringe[reopenAt++];
+                        if (prior.Finished && WantsMore(prior)) Reopen(prior);
+                        if (i % 4 == 0) continue;
+                    }
                     if (expanding == null)
                     {
+                        if (reopenAt == reopenLimit && growToward != Boundary.None && bands < MaxBands &&
+                            (open.Count == 0 || now - lastGrowth >= 12))
+                        {
+                            area = area.Expand(growToward);
+                            growToward = Boundary.None;
+                            reopenAt = 0;
+                            reopenLimit = fringe.Count;
+                            bands++;
+                            lastGrowth = now;
+                            continue;
+                        }
                         if (!open.TryDequeue(out expanding, out _))
+                        {
+                            if (reopenAt < reopenLimit) continue;
                             return CompleteBoundary(result, risk ? "fall_damage_risk" :
-                                Outside(goal) ? "local_search_window" : ability ? "motion_capability_insufficient" : "no_local_path");
+                                !area.Contains(goal) ? "local_search_window" :
+                                ability ? "motion_capability_insufficient" : "no_local_path");
+                        }
                         if (!ReferenceEquals(labels[expanding.Node], expanding))
                         {
                             expanding.Candidates?.Dispose();
@@ -132,28 +202,34 @@ internal sealed partial class TerrainRoute
                             expanding.Node.Contact is Contact.Ground or Contact.Water &&
                             ProbeContact(actor, feet) != expanding.Node.Contact)
                             return "route_terrain_changed";
-                        if (expanding.Parent != null && Near(feet, goal, horizontal, vertical))
+                        if (!expanding.Finished && expanding.Parent != null && CanReachGoal(expanding.Node) &&
+                            Near(feet, goal, horizontal, vertical))
                             return Build(expanding, result, "complete");
-                        if (expanding.Parent != null && Outside(goal) &&
-                            !usedBoundaries.Contains(expanding.Node) && IsForwardBoundary(feet, goal))
+                        if (expanding.Candidates == null)
                         {
-                            if (IsForwardBoundary(feet, goal, 24, 32))
-                                return Build(expanding, result, "partial");
-                            float score = expanding.Cost + Estimate(feet, goal);
-                            if (score < boundaryScore)
+                            SearchArea? previous = expanding.Coverage;
+                            expanding.Coverage = area;
+                            Boundary sides = area.NearEdge(feet);
+                            if (expanding.Parent != null && CanEnd(expanding.Node) && sides != Boundary.None)
                             {
-                                boundary = expanding;
-                                boundaryScore = score;
+                                TrackFringe(demo, actor, expanding, sides, goal, usedBoundaries);
+                                if (CanCommitPrefix(feet, goal) &&
+                                    usedBoundaries.GetValueOrDefault(Region(feet)) == 0 &&
+                                    CanContinuePast(demo, actor, expanding.Node, sides))
+                                    return Build(expanding, result, "partial");
                             }
+                            expanding.Candidates = Edges(demo, actor, expanding, area, previous).GetEnumerator();
                         }
-                        expanding.Candidates ??= Edges(demo, actor, expanding).GetEnumerator();
                     }
 
                     Label parent = expanding;
                     if (!parent.Candidates!.MoveNext())
                     {
                         parent.Candidates.Dispose();
+                        parent.Candidates = null;
+                        parent.Finished = true;
                         expanding = null;
+                        if (WantsMore(parent)) Reopen(parent);
                         continue;
                     }
                     Step? candidate = parent.Candidates.Current;
@@ -163,13 +239,14 @@ internal sealed partial class TerrainRoute
                         expanding = null;
                     }
                     if (candidate is not { } edge) continue;
-                    var next = new Node(edge.Feet, edge.End);
+                    var next = new Node(edge.Feet, edge.End, edge.Air);
+                    if (!CanEnd(next) && !area.Contains(next.Feet)) continue;
                     float cost = parent.Cost + ActionCost(parent.Node.Feet, edge);
                     if (labels.TryGetValue(next, out Label? known) && known.Cost <= cost) continue;
                     var reached = new Label(next, cost, parent, edge);
                     labels[next] = reached;
                     open.Enqueue(reached, cost + Estimate(edge.Feet, initialGoal));
-                    if (Near(edge.Feet, goal, horizontal, vertical))
+                    if (CanReachGoal(next) && Near(edge.Feet, goal, horizontal, vertical))
                         return Build(reached, result, "complete");
                 }
                 return "planning";
@@ -177,18 +254,93 @@ internal sealed partial class TerrainRoute
             finally { demo.EndRouteSearch(timing); }
         }
 
+        private bool WantsMore(Label label) =>
+            ReferenceEquals(labels[label.Node], label) && label.Coverage is { } covered &&
+            (covered.NearEdge(label.Node.Feet) & area.NewSides(covered)) != Boundary.None;
+
+        private void Reopen(Label label)
+        {
+            label.Finished = false;
+            label.Work = 0;
+            open.Enqueue(label, label.Cost + Estimate(label.Node.Feet, initialGoal));
+        }
+
+        private void TrackFringe(DemoPlayerSystem demo, Player actor, Label label, Boundary sides, Vector2 goal,
+            Dictionary<Point, int> usedBoundaries)
+        {
+            Vector2 feet = label.Node.Feet;
+            if (!label.Fringe)
+            {
+                label.Fringe = true;
+                fringe.Add(label);
+            }
+            // Extend the explored connected component in any direction. The
+            // same bound applies even when the target lies inside the first area.
+            if (area.Left <= 48) sides &= ~Boundary.Left;
+            if (area.Right >= (Main.maxTilesX - 3) * 16) sides &= ~Boundary.Right;
+            if (area.Top <= 48) sides &= ~Boundary.Top;
+            if (area.Bottom >= (Main.maxTilesY - 3) * 16) sides &= ~Boundary.Bottom;
+            growToward |= sides;
+            if (usedBoundaries.GetValueOrDefault(Region(feet)) >= 2 || area.Contains(goal) && bands == 0)
+                return;
+            if (!CanContinuePast(demo, actor, label.Node, sides)) return;
+            float score = label.Cost + Estimate(feet, goal) + 120 * usedBoundaries.GetValueOrDefault(Region(feet));
+            if (score >= boundaryScore) return;
+            boundary = label;
+            boundaryScore = score;
+        }
+
+        private bool CanContinuePast(DemoPlayerSystem demo, Player actor, Node at, Boundary sides)
+        {
+            const int probe = 16;
+            Vector2 feet = at.Feet;
+            if (at.Contact == Contact.Ground)
+                return sides.HasFlag(Boundary.Left) && feet.X - area.Left <= probe * 3 &&
+                    demo.CanTargetRouteX(actor, feet.X - probe) && CanWalkStraight(actor, feet, -probe) ||
+                    sides.HasFlag(Boundary.Right) && area.Right - feet.X <= probe * 3 &&
+                    demo.CanTargetRouteX(actor, feet.X + probe) && CanWalkStraight(actor, feet, probe);
+            if (at.Contact == Contact.Rope)
+            {
+                Point head = (feet - new Vector2(0, actor.height + 8)).ToTileCoordinates();
+                return sides.HasFlag(Boundary.Top) && feet.Y - area.Top <= 32 && RopeAt(head.X, head.Y - 1) ||
+                    sides.HasFlag(Boundary.Bottom) && area.Bottom - feet.Y <= 32 && RopeAt(head.X, head.Y + 1);
+            }
+            return at.Contact == Contact.Water &&
+                (sides.HasFlag(Boundary.Left) && feet.X - area.Left <= 32 &&
+                    ProbeContact(actor, feet - new Vector2(probe, 0)) == Contact.Water ||
+                sides.HasFlag(Boundary.Right) && area.Right - feet.X <= 32 &&
+                    ProbeContact(actor, feet + new Vector2(probe, 0)) == Contact.Water ||
+                sides.HasFlag(Boundary.Bottom) && area.Bottom - feet.Y <= 32 &&
+                    ProbeContact(actor, feet + new Vector2(0, probe)) == Contact.Water ||
+                sides.HasFlag(Boundary.Top) && feet.Y - area.Top <= 32 && capabilities.SwimUp &&
+                    ProbeContact(actor, feet - new Vector2(0, probe)) == Contact.Water);
+        }
+
+        private void Watch(Vector2 feet)
+        {
+            Point point = feet.ToTileCoordinates();
+            // Bound retained watches separately from contact and graph labels.
+            if (watchedTiles.Count >= 4096 || !WorldGen.InWorld(point.X, point.Y, 2) ||
+                !terrain.TryAdd(point, TileStamp(point))) return;
+            watchedTiles.Add(point);
+        }
+
+        private static ulong TileStamp(Point point)
+        {
+            Tile tile = Main.tile[point.X, point.Y];
+            ulong stamp = tile.HasTile ? 1ul + tile.TileType + ((ulong)(uint)tile.BlockType << 16) : 0;
+            if (tile.IsActuated) stamp |= 1ul << 24;
+            if (tile.LiquidAmount > 0) stamp |= (1ul + (uint)tile.LiquidType) << 25;
+            return stamp;
+        }
+
         private bool TerrainChanged()
         {
-            for (int i = 0; i < Math.Min(96, terrain.Length); i++)
+            for (int i = 0; i < Math.Min(48, watchedTiles.Count); i++)
             {
-                Tile tile = Main.tile[tileLeft + tileCursor % tileColumns, tileTop + tileCursor / tileColumns];
-                ulong stamp = tile.HasTile ? 1ul + tile.TileType + ((ulong)(uint)tile.BlockType << 16) : 0;
-                if (tile.IsActuated) stamp |= 1ul << 24;
-                if (tile.LiquidAmount > 0) stamp |= (1ul + (uint)tile.LiquidType) << 25;
-                if (tileCursor < sampledTiles && terrain[tileCursor] != stamp) return true;
-                terrain[tileCursor++] = stamp;
-                sampledTiles = Math.Max(tileCursor, sampledTiles);
-                if (tileCursor == terrain.Length) tileCursor = 0;
+                Point point = watchedTiles[tileCursor++];
+                if (terrain[point] != TileStamp(point)) return true;
+                if (tileCursor == watchedTiles.Count) tileCursor = 0;
             }
             return false;
         }
@@ -205,37 +357,56 @@ internal sealed partial class TerrainRoute
             return status;
         }
 
-        private bool Outside(Vector2 feet) => Math.Abs(feet.X - origin.Feet.X) > SearchHalfWidth ||
-            Math.Abs(feet.Y - origin.Feet.Y) > SearchHalfHeight;
-
-        private bool IsForwardBoundary(Vector2 feet, Vector2 goal, int marginX = WalkStride, int marginY = 64) =>
-            Math.Abs(goal.X - origin.Feet.X) > SearchHalfWidth &&
-            (feet.X - origin.Feet.X) * Math.Sign(goal.X - origin.Feet.X) >= SearchHalfWidth - marginX ||
-            Math.Abs(goal.Y - origin.Feet.Y) > SearchHalfHeight &&
-            (feet.Y - origin.Feet.Y) * Math.Sign(goal.Y - origin.Feet.Y) >= SearchHalfHeight - marginY;
-
-        private IEnumerable<Step?> Edges(DemoPlayerSystem demo, Player actor, Label label)
+        private bool CanCommitPrefix(Vector2 feet, Vector2 goal)
         {
+            // A fast handoff on the target's level is useful on long open
+            // corridors. For a target on another floor inside the vertical
+            // search band, first explore around the intervening terrain.
+            bool outsideX = goal.X < area.Left || goal.X > area.Right;
+            bool outsideY = goal.Y < area.Top || goal.Y > area.Bottom;
+            return (outsideX && outsideY || outsideX && Math.Abs(feet.Y - goal.Y) <= toleranceY * 2 ||
+                outsideY && Math.Abs(feet.X - goal.X) <= toleranceX * 2) &&
+                IsForwardBoundary(feet, goal, 24, 32);
+        }
+
+        private bool IsForwardBoundary(Vector2 feet, Vector2 goal, int marginX, int marginY) =>
+            goal.X < area.Left && feet.X - area.Left <= marginX ||
+            goal.X > area.Right && area.Right - feet.X <= marginX ||
+            goal.Y < area.Top && feet.Y - area.Top <= marginY ||
+            goal.Y > area.Bottom && area.Bottom - feet.Y <= marginY;
+
+        private static bool CanReachGoal(Node node) => node.Contact is Contact.Ground or Contact.Water;
+
+        private static bool CanEnd(Node node) => node.Contact is Contact.Ground or Contact.Water or Contact.Rope;
+
+        private IEnumerable<Step?> Edges(DemoPlayerSystem demo, Player actor, Label label, SearchArea current, SearchArea? previous)
+        {
+            bool InNewBand(Vector2 feet) => current.Contains(feet) && previous?.Contains(feet) != true;
             Node from = label.Node;
             bool root = label.Parent == null;
             // Probe requested landings and attached-mode transitions before the
             // grid. Every null is a resumable piece of candidate work.
             Vector2 requested = target;
-            if (!Outside(requested) && requested != from.Feet)
+            if (label.Step.LandingHint is { } hint && hint != requested && InNewBand(hint))
+                foreach (Step? step in Connect(demo, actor, from, hint, root)) yield return step;
+            if (InNewBand(requested) && requested != from.Feet)
                 foreach (Step? step in Connect(demo, actor, from, requested, root)) yield return step;
-            if (root && directDescent.HasValue) yield return directDescent;
+            if (root && previous == null && directDescent.HasValue) yield return directDescent;
+            if (from.Contact is Contact.Ground or Contact.Air)
+                foreach (Step? entry in AirEntries(actor, from, capabilities))
+                    if (entry == null || InNewBand(entry.Value.Feet)) yield return entry;
 
-            if (from.Contact == Contact.Ground)
+            if (from.Contact == Contact.Ground && (previous == null || current.Bottom > previous.Value.Bottom))
             {
                 Vector2 below = from.Feet;
                 LocalTerrain.FallScan fall;
                 do
                 {
-                    fall = LocalTerrain.ScanLandingBelow(actor, from.Feet, origin.Feet.Y + SearchHalfHeight,
+                    fall = LocalTerrain.ScanLandingBelow(actor, from.Feet, current.Bottom,
                         throughPlatform: true, ref below, probes: 8);
                     yield return null;
                 } while (fall == LocalTerrain.FallScan.Pending);
-                if (fall == LocalTerrain.FallScan.Landed && below.Y > from.Feet.Y + 2)
+                if (fall == LocalTerrain.FallScan.Landed && below.Y > from.Feet.Y + 2 && InNewBand(below))
                 {
                     if (LocalTerrain.AllowsDryFall(actor, from.Feet, below))
                         yield return new Step(below, Motion.Drop);
@@ -254,7 +425,7 @@ internal sealed partial class TerrainRoute
                 foreach (int delta in RopeProbes)
                 {
                     Vector2 target = from.Feet + new Vector2(0, delta);
-                    if (!Outside(target) && TryRope(actor, capabilities.Motion, from, target, Contact.Rope, out Step rope))
+                    if (InNewBand(target) && TryRope(actor, capabilities.Motion, from, target, Contact.Rope, out Step rope))
                         yield return rope;
                     else yield return null;
                 }
@@ -269,16 +440,17 @@ internal sealed partial class TerrainRoute
                 foreach (int dx in NearbyColumns)
                 {
                     Vector2 to = new(from.Feet.X + dx, requested.Y);
-                    if (Outside(to) || to == requested) yield return null;
+                    if (!InNewBand(to) || to == requested) yield return null;
                     else foreach (Step? step in Connect(demo, actor, from, to, root)) yield return step;
                 }
             }
+            int skipped = 0;
             foreach (Point offset in LandingOffsets)
             {
                 Vector2 to = from.Feet + new Vector2(offset.X * 16, offset.Y * 8);
-                if (Outside(to) || to == requested || probeGoalHeight && to.Y == requested.Y && Math.Abs(offset.X) <= 2)
+                if (!InNewBand(to) || to == requested || probeGoalHeight && to.Y == requested.Y && Math.Abs(offset.X) <= 2)
                 {
-                    yield return null;
+                    if (++skipped % 8 == 0) yield return null;
                     continue;
                 }
                 foreach (Step? step in Connect(demo, actor, from, to, root)) yield return step;
@@ -290,7 +462,10 @@ internal sealed partial class TerrainRoute
             yield return null;
             if (!demo.CanTargetRouteX(actor, to.X)) yield break;
             if (!contacts.TryGetValue(to, out Contact? contact))
+            {
                 contacts[to] = contact = ProbeContact(actor, to);
+                Watch(to);
+            }
             if (contact is not { } end) yield break;
             Vector2 delta = to - from.Feet;
             if (from.Contact == Contact.Water || end == Contact.Water)
@@ -298,9 +473,30 @@ internal sealed partial class TerrainRoute
                 if (TrySwim(actor, from, to, end, capabilities.SwimUp, out Step swim)) yield return swim;
                 yield break;
             }
+            if (from.Contact == Contact.Hook)
+            {
+                if (CanReleaseAt(actor, from.Feet, from.Air.Anchor, to))
+                    yield return new Step(to, Motion.HookRelease, Anchor: from.Air.Anchor);
+                yield break;
+            }
             if (TryRope(actor, capabilities.Motion, from, to, end, out Step rope))
             {
                 yield return rope;
+                yield break;
+            }
+            if (from.Contact == Contact.Air && capabilities.HookRange > 0)
+            {
+                foreach (Step? candidate in GrappleEdges(actor, from.Feet, to, capabilities.HookRange, airborne: true))
+                {
+                    yield return null;
+                    if (candidate is not { } hook || !demo.CanTargetRouteX(actor, hook.Anchor.ToWorldCoordinates().X)) continue;
+                    Vector2 attached = HookFeet(actor, hook.Anchor);
+                    if (!CanReleaseAt(actor, attached, hook.Anchor, to)) continue;
+                    Watch(hook.Anchor.ToWorldCoordinates());
+                    yield return new Step(attached, Motion.HookAttach, Anchor: hook.Anchor, End: Contact.Hook,
+                        Air: from.Air with { Horizontal = 0, Vertical = 0, Anchor = hook.Anchor },
+                        LandingHint: to);
+                }
                 yield break;
             }
             if (from.Contact != Contact.Ground) yield break;
@@ -308,7 +504,7 @@ internal sealed partial class TerrainRoute
             // Decompose long supported horizontal movement into walk edges.
             // Jumping merely to skip an intermediate walking node adds a needless takeoff.
             if (Math.Abs(delta.X) > WalkStride && Math.Abs(delta.Y) <= 2 &&
-                CanWalkStraight(actor, from.Feet, delta.X)) yield break;
+                CanWalkStraight(actor, from.Feet, Math.Sign(delta.X) * WalkStride)) yield break;
             bool canWalk = Math.Abs(delta.X) <= WalkStride && Math.Abs(delta.X) >= 2 &&
                 CanWalkEdge(actor, from.Feet, to);
             if (canWalk && (!root || !skipFirstWalk))
@@ -318,16 +514,12 @@ internal sealed partial class TerrainRoute
             }
             if (Math.Abs(delta.X) <= WalkStride && delta.Y > 0 && delta.X != 0)
             {
-                if (CanWalkDown(actor, from.Feet, to))
-                {
-                    yield return new Step(to, delta.Y > 48 ? Motion.Fall : Motion.Walk);
-                    yield break;
-                }
                 if (CanWalkDown(actor, from.Feet, to, allowFallDamage: true))
                 {
-                    if (allowFallDamage)
+                    bool safe = LocalTerrain.AllowsDryFall(actor, from.Feet, to);
+                    if (safe || allowFallDamage)
                     {
-                        yield return new Step(to, Motion.Fall, Risky: true);
+                        yield return new Step(to, delta.Y > 48 ? Motion.Fall : Motion.Walk, Risky: !safe);
                         yield break;
                     }
                     if (Near(to, target, toleranceX, toleranceY)) risk = true;
@@ -352,6 +544,8 @@ internal sealed partial class TerrainRoute
                         yield return hook;
         }
     }
+
+    private static Point Region(Vector2 feet) => new((int)feet.X / 64, (int)feet.Y / 64);
 
     private static readonly int[] RopeProbes = [-192, 192, -32, 32];
     private static readonly int[] NearbyColumns = [0, -16, 16, -32, 32];
@@ -386,6 +580,10 @@ internal sealed partial class TerrainRoute
             Motion.ExtraJump => 40 + x / 3 + y / 5,
             Motion.Flight => 50 + x / 3 + y / 4,
             Motion.Grapple => 55 + (x + y) / 5,
+            Motion.AirLaunch => 24 + y / 4,
+            Motion.AirBoost => 32 + y / 4,
+            Motion.HookAttach => 40 + (x + y) / 5,
+            Motion.HookRelease => 15 + (x + y) / 4,
             _ => throw new ArgumentOutOfRangeException(nameof(step))
         };
     }

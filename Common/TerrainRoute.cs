@@ -7,14 +7,14 @@ namespace TerrariaPlayerAgent.Common;
 
 internal enum RouteProgress { Moving, Arrived, Blocked }
 
-// Plans short paths over standing positions; native player input executes each step.
+// Plans local motion states and executes their edges through native player input.
 internal sealed partial class TerrainRoute
 {
-    private const int WalkStride = 96, NoVerticalProgressTicks = 75;
+    private const int WalkStride = 96, NoVerticalProgressTicks = 75, NoRouteProgressTicks = 900;
     private const int UnmeasuredJumpSpan = 64, UnmeasuredJumpRise = 96;
-    private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight }
+    private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight, AirLaunch, AirBoost, HookAttach, HookRelease }
     private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0, Point Anchor = default,
-        bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null);
+        bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null, AirState Air = default, Vector2? LandingHint = null);
     private Step? running;
     private Vector2 plannedGoal;
     private Vector2 blockedAt, blockedGoal;
@@ -34,15 +34,20 @@ internal sealed partial class TerrainRoute
     private SearchContext? search;
     private (Step Step, Vector2 Origin, Vector2 Cursor, long Sequence)? dropValidation;
     private string? planStatus;
-    private readonly HashSet<Node> completedBoundaries = new();
-    private Node? partialEnd;
-    private ulong? routeStarted;
+    private readonly Dictionary<Point, int> completedBoundaries = new();
+    private readonly Queue<Point> boundaryTrail = new();
+    private readonly HashSet<Point> visitedCells = new();
+    private readonly Queue<Point> progressTrail = new();
+    private Vector2? partialEnd;
+    private ulong? lastProgressUpdate;
+    private int updatesWithoutProgress;
+    private int repeatedSegments;
     private Player? routeActor;
     private int generation;
     private long stopRevision;
     private bool skipFirstWalk;
     private bool yieldingInput;
-    private int executedSteps;
+    internal (int Nodes, int Expansions, int Work) LastSearch { get; private set; }
 
     internal bool Planning => search != null || descentProbe.HasValue || dropValidation.HasValue;
     internal bool InProgress => running != null || remaining.Count > 0 || Planning || partialEnd.HasValue || landingReplans > 0;
@@ -62,8 +67,13 @@ internal sealed partial class TerrainRoute
         LastFailure = null;
         DiscardPlan();
         completedBoundaries.Clear();
-        routeStarted = null;
-        executedSteps = 0;
+        boundaryTrail.Clear();
+        visitedCells.Clear();
+        progressTrail.Clear();
+        lastProgressUpdate = null;
+        updatesWithoutProgress = 0;
+        repeatedSegments = 0;
+        LastSearch = default;
         skipFirstWalk = yieldingInput = false;
     }
 
@@ -99,12 +109,19 @@ internal sealed partial class TerrainRoute
             return RouteProgress.Moving;
         yieldingInput = false;
         if (now >= retryAfter) LastFailure = null;
-        routeStarted ??= now;
-        if (now - routeStarted.Value >= RouteTicks || executedSteps >= 256)
+        if (lastProgressUpdate != now)
+        {
+            if (lastProgressUpdate == null || OwnsInput(demo) && ObserveRouteProgress(feet))
+                updatesWithoutProgress = 0;
+            else updatesWithoutProgress++;
+            if (lastProgressUpdate == null) ObserveRouteProgress(feet);
+            lastProgressUpdate = now;
+        }
+        if (updatesWithoutProgress >= NoRouteProgressTicks)
         {
             if (OwnsInput(demo)) demo.Stop();
             Clear();
-            return RecordBlocked(demo, feet, goal, "route_time_limit");
+            return RecordBlocked(demo, feet, goal, "route_no_progress");
         }
         if (running is { } special && IsSpecial(special.Motion))
             return AdvanceMode(demo, actor, goal, special, horizontal, vertical);
@@ -119,7 +136,7 @@ internal sealed partial class TerrainRoute
 
         bool grounded = LocalTerrain.Grounded(actor);
         Contact contact = actor.pulley ? Contact.Rope : actor.wet ? Contact.Water : grounded ? Contact.Ground : Contact.Air;
-        var at = new Node(feet, contact);
+        var at = new Node(feet, contact, contact == Contact.Air ? AirState.Observe(actor) : default);
         NativeMotion? motion = demo.CurrentMotion(actor);
         if (running != null && contact is Contact.Water or Contact.Rope)
         {
@@ -198,7 +215,28 @@ internal sealed partial class TerrainRoute
 
         if (remaining.Count == 0)
         {
-            if (partialEnd is { } endpoint) completedBoundaries.Add(endpoint);
+            if (partialEnd.HasValue && Near(feet, partialEnd.Value, 20, 16) &&
+                contact is Contact.Ground or Contact.Water or Contact.Rope)
+            {
+                Point region = Region(feet);
+                if (completedBoundaries.TryGetValue(region, out int visits))
+                {
+                    completedBoundaries[region] = visits + 1;
+                    repeatedSegments++;
+                }
+                else
+                {
+                    completedBoundaries.Add(region, 1);
+                    boundaryTrail.Enqueue(region);
+                    if (boundaryTrail.Count > 64) completedBoundaries.Remove(boundaryTrail.Dequeue());
+                    repeatedSegments = 0;
+                }
+                if (repeatedSegments >= 4)
+                {
+                    DiscardPlan();
+                    return RecordBlocked(demo, feet, goal, "route_repeated_region");
+                }
+            }
             partialEnd = null;
             planStatus = null;
         }
@@ -292,6 +330,7 @@ internal sealed partial class TerrainRoute
                 search = new SearchContext(at, live, goal, demo, actor, skipFirstWalk, allowFallDamage, unsafeDescent, risk);
             }
             string status = search.Continue(demo, actor, goal, horizontal, vertical, completedBoundaries, remaining);
+            LastSearch = (search.LabelCount, search.Bands, search.Work);
             if (status == "planning")
             {
                 demo.RecordRoute("planning", null, goal, feet, "local_search_pending", "planning");
@@ -312,7 +351,7 @@ internal sealed partial class TerrainRoute
                 {
                     Step last = default;
                     foreach (Step queued in remaining) last = queued;
-                    partialEnd = new Node(last.Feet, last.End);
+                    partialEnd = last.Feet;
                 }
                 LocalTerrain.FallScan validation = ValidateDrop(demo, actor, at, first);
                 if (validation == LocalTerrain.FallScan.Pending)
@@ -335,10 +374,7 @@ internal sealed partial class TerrainRoute
         Step result = next.Value;
         skipFirstWalk = false;
         if (IsSpecial(result.Motion))
-        {
-            executedSteps++;
             return StartMode(demo, actor, goal, result, horizontal, vertical);
-        }
         if ((result.Motion == Motion.Drop || result.Motion == Motion.Jump && Math.Abs(result.Feet.X - feet.X) <= 4) &&
             Math.Abs(actor.velocity.X) > 0.15f)
             result = new(feet, Motion.Walk);
@@ -372,12 +408,22 @@ internal sealed partial class TerrainRoute
         furthestY = takeoffY = feet.Y;
         plannedGoal = goal;
         running = result;
-        executedSteps++;
         inputSequence = demo.InputSequence;
         retryAfter = 0;
         LastFailure = null;
         demo.RecordRoute("moving", result.Motion.ToString(), goal, result.Feet, plan: planStatus);
         return RouteProgress.Moving;
+    }
+
+    private bool ObserveRouteProgress(Vector2 feet)
+    {
+        // Only register displacement reached while this route owns the input.
+        // Revisiting recently crossed cells or planning more nodes cannot extend the deadline.
+        var cell = new Point((int)feet.X / 16, (int)feet.Y / 16);
+        if (!visitedCells.Add(cell)) return false;
+        progressTrail.Enqueue(cell);
+        if (progressTrail.Count > 256) visitedCells.Remove(progressTrail.Dequeue());
+        return true;
     }
 
     private void DiscardPlan()
@@ -406,7 +452,8 @@ internal sealed partial class TerrainRoute
         "fall_damage_risk" => "预计下落可能造成伤害",
         "local_search_budget" => "本次局部搜索未找到可继续的路线",
         "local_search_window" => "目标超出可探索的局部范围，未找到可接续的落脚点",
-        "route_time_limit" => "已达到路线的总期限",
+        "route_no_progress" => "持续移动仍未经过新的有效位置",
+        "route_repeated_region" => "路线反复回到已走过的区段",
         "motion_capability_insufficient" => "当前运动能力不足以到达已发现的站位",
         "landing_missed" => "连续未落到计划站位",
         "motion_no_progress" => "当前运动方式未能继续接近目标",
@@ -580,6 +627,7 @@ internal sealed partial class TerrainRoute
         bool allowFallDamage, out Step updated)
     {
         updated = step;
+        if (IsAirMotion(step.Motion)) return CanStartAirMotion(demo, actor, motion, from, step);
         if (!demo.CanTargetRouteX(actor, step.Feet.X) || step.Risky && !allowFallDamage ||
             step.End != Contact.Rope && ProbeContact(actor, step.Feet) != step.End) return false;
         if (step.Motion == Motion.Rope)
