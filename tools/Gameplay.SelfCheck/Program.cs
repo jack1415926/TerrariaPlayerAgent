@@ -844,9 +844,9 @@ static void Run()
             (long)Property(demo, "StopRevision")! == revisionBeforeCursorOrder,
             $"an obsolete cursor order points to the construction wand without taking over: {obsolete}");
     var redirected = New("TerrainRoute");
-    Check(Call(redirected, "Advance", demo, actor, actor.Bottom + new Vector2(80, 0), 10f, 16f, false)?.ToString() == "Moving" &&
+    Check(Call(redirected, "Advance", demo, actor, actor.Bottom + new Vector2(80, 0), 10f, 16f, false, false)?.ToString() == "Moving" &&
         (bool)Property(demo, "NavigationActive")!, "a ground route owns the old horizontal input");
-    Check(Call(redirected, "Advance", demo, actor, actor.Bottom, 10f, 16f, false)?.ToString() == "Arrived" &&
+    Check(Call(redirected, "Advance", demo, actor, actor.Bottom, 10f, 16f, false, false)?.ToString() == "Arrived" &&
         !(bool)Property(demo, "NavigationActive")!, "arrival at a changed goal releases the old route input");
     actor.itemAnimation = actor.itemTime = 0;
     for (int slot = 0; slot < 50; slot++) actor.inventory[slot] = new Item();
@@ -1767,13 +1767,13 @@ static void Run()
     void PutFeet(Vector2 feet) => actor.position = feet - new Vector2(actor.width / 2f, actor.height);
     var route = New("TerrainRoute");
     PutFeet(groundFeet);
-    string? up = Call(route, "Advance", demo, actor, platformFeet, 10f, 16f, false)?.ToString();
+    string? up = Call(route, "Advance", demo, actor, platformFeet, 10f, 16f, false, false)?.ToString();
     Call(demo, "PreUpdatePlayers");
     bool upInput = actor.controlJump;
     Call(demo, "Stop");
     Call(route, "Clear");
     PutFeet(platformFeet);
-    string? down = Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString();
+    string? down = Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false, false)?.ToString();
     Call(demo, "PreUpdatePlayers");
     Check(up == "Moving" && upInput && down == "Moving" && actor.controlDown,
         $"aligned six-tile platform routes request native jump and down inputs (up={up}/{upInput}, down={down}/{actor.controlDown})");
@@ -1829,13 +1829,13 @@ static void Run()
     actor.velocity = Vector2.Zero;
     actor.releaseJump = true;
     PutFeet(groundFeet);
-    string? walk = Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true)?.ToString();
+    string? walk = Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true, false)?.ToString();
     Call(demo, "PreUpdatePlayers");
     Check(walk == "Moving" && actor.controlRight && !actor.controlJump,
         "detour planning keeps a supported flat route on the ground");
 
     Call(demo, "Move", -1, 30);
-    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true)?.ToString() == "Moving",
+    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, true, false)?.ToString() == "Moving",
         "an invalidated route yields to the replacement input");
     Call(demo, "PreUpdatePlayers");
     Check(actor.controlLeft && !actor.controlRight, "the old route cannot stop or change a newer movement");
@@ -1844,10 +1844,10 @@ static void Run()
     Call(route, "Clear");
     PutFeet(groundFeet - new Vector2(0, 4));
     actor.velocity.Y = 1;
-    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString() == "Moving",
+    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false, false)?.ToString() == "Moving",
         "matching X and Y tolerance while airborne is not arrival");
     Step(75);
-    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false)?.ToString() == "Blocked" &&
+    Check(Call(route, "Advance", demo, actor, groundFeet, 10f, 16f, false, false)?.ToString() == "Blocked" &&
         Property(route, "LastFailure")?.ToString() == "waiting_for_ground_no_progress",
         "an unsettled approach has a bounded wait for landing");
     PutFeet(groundFeet);
@@ -1856,7 +1856,7 @@ static void Run()
     Tile sensedLiquid = Terraria.Main.tile[testColumn + 2, groundRow - 1];
     sensedLiquid.LiquidType = LiquidID.Honey;
     sensedLiquid.LiquidAmount = 200;
-    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, false)?.ToString() == "Blocked" &&
+    Check(Call(route, "Advance", demo, actor, groundFeet + new Vector2(32, 0), 10f, 16f, false, false)?.ToString() == "Blocked" &&
         Property(route, "LastFailure")?.ToString() == "liquid_movement" &&
         TaskState().GetProperty("actor").GetProperty("terrain").GetProperty("rows").EnumerateArray()
             .Any(row => row.GetString()!.Contains('H')),
@@ -3428,7 +3428,7 @@ static void Run()
     Order("停止");
     Call(route, "Clear");
     Vector2 beyondSearch = ShaftFeet(shaftBottom - 36);
-    Check(Call(route, "Advance", demo, actor, beyondSearch, 8f, 8f, true)?.ToString() == "Blocked" &&
+    Check(Call(route, "Advance", demo, actor, beyondSearch, 8f, 8f, true, false)?.ToString() == "Blocked" &&
         (string?)Property(route, "LastFailure") == "local_search_budget",
         "a local search window that cannot reach a distant higher target reports its budget boundary");
     Call(route, "Clear");
@@ -3459,6 +3459,262 @@ static void Run()
     Order("停止");
     actor.noFallDmg = previousFallProtection;
     actor.equippedWings = previousWings;
+    // Each fixture uses player input selected through the ordinary follow command.
+    JsonElement MovementRoute() => TaskState().GetProperty("actor").GetProperty("route");
+    void PlaceForFollow(Vector2 start, Vector2 destination)
+    {
+        PutFeet(start);
+        owner.position = destination - new Vector2(owner.width / 2f, owner.height);
+        actor.velocity = owner.velocity = Vector2.Zero;
+        actor.jump = 0;
+        actor.releaseJump = true;
+        Order("跟随我");
+    }
+    void NativeJumpAndCollision()
+    {
+        Call(actor, "JumpMovement");
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y = Math.Min(10, actor.velocity.Y + actor.gravity);
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+    }
+
+    const int ropeX = 152, ropeFloor = 93, ropeExit = 84;
+    Terraria.Main.tileRope[TileID.Rope] = true;
+    for (int y = ropeExit - 5; y < ropeFloor; y++) ConstructionTile(ropeX, y, TileID.Rope);
+    for (int x = ropeX - 3; x <= ropeX + 3; x++) ConstructionTile(x, ropeFloor, TileID.Dirt);
+    for (int x = ropeX + 1; x <= ropeX + 4; x++) ConstructionTile(x, ropeExit, TileID.Platforms);
+    Vector2 ropeStart = new(ropeX * 16 + 8, ropeFloor * 16);
+    Vector2 ropeLanding = ropeStart + new Vector2(32, (ropeExit - ropeFloor) * 16);
+    PlaceForFollow(ropeStart, ropeLanding);
+    Step();
+    Check(actor.controlUp && MovementRoute().GetProperty("motion").GetString() == "Rope",
+        $"follow selects a rope edge and presses native Up ({MovementRoute()})");
+    Call(actor, "FindPulley");
+    Check(actor.pulley, "the installed Player enters its native pulley state from route input");
+    Step();
+    Check(actor.controlUp && !actor.controlJump, "attached rope movement continues with Up and leaves Jump released");
+    Order("停止");
+    Step();
+    Check(!actor.controlUp && !actor.controlDown && !actor.controlJump, "stopping a rope route releases active controls");
+    actor.pulley = false;
+    PlaceForFollow(ropeStart with { Y = ropeLanding.Y }, ropeStart);
+    Step();
+    Call(actor, "FindPulley");
+    Check(actor.controlDown && actor.pulley, "descending follow selects Down and can enter the native pulley from above");
+    Order("停止");
+    actor.pulley = false;
+    PlaceForFollow(ShaftFeet(shaftMiddle), ShaftFeet(shaftBottom));
+    Order("跟随我，允许摔伤");
+    Step();
+    Check(actor.controlDown && MovementRoute().GetProperty("motion").GetString() == "Drop",
+        "a controller-authorized follow may start the same deep fall that ordinary follow refused");
+    Order("停止");
+
+    const int multiX = 164, multiGround = 81, multiUpper = multiGround - 10;
+    for (int x = multiX - 1; x <= multiX + 1; x++)
+    {
+        ConstructionTile(x, multiGround, TileID.Dirt);
+        ConstructionTile(x, multiUpper, TileID.Platforms);
+    }
+    Vector2 multiStart = new(multiX * 16 + 8, multiGround * 16);
+    Vector2 multiGoal = multiStart with { Y = multiUpper * 16 };
+    for (int i = 0; i < Terraria.Main.gore.Length; i++) Terraria.Main.gore[i] ??= new Gore();
+    var cloud = Terraria.ModLoader.ExtraJump.CloudInABottle;
+    actor.GetJumpState(cloud).Enable();
+    Call(actor, "RefreshDoubleJumps");
+    PlaceForFollow(multiStart, multiGoal);
+    actor.gravity = 0.4f;
+    Player.jumpHeight = 15;
+    Player.jumpSpeed = 5.01f;
+    Call(actor, "JumpMovement");
+    bool selectedExtra = false, consumedExtra = false;
+    for (int tick = 0; tick < 150; tick++)
+    {
+        Step();
+        selectedExtra |= MovementRoute().GetProperty("motion").GetString() == "ExtraJump";
+        NativeJumpAndCollision();
+        consumedExtra |= !actor.GetJumpState(cloud).Available;
+        if (actor.Bottom.Y == multiGoal.Y && actor.velocity.Y == 0) break;
+    }
+    Check(selectedExtra && consumedExtra && actor.Bottom.Y == multiGoal.Y && actor.velocity.Y == 0,
+        $"follow consumes the native cloud jump and lands ten tiles up (feet={actor.Bottom}, route={MovementRoute()}, consumed={consumedExtra})");
+    Call(actor, "RefreshDoubleJumps");
+    Check(actor.GetJumpState(cloud).Available, "native landing refresh restores the cloud jump resource");
+    Order("停止");
+
+    PlaceForFollow(ShaftFeet(shaftMiddle), ShaftFeet(shaftBottom));
+    bool brakeConsumed = false;
+    for (int tick = 0; tick < 170; tick++)
+    {
+        Step();
+        bool pressedWhileFalling = actor.controlJump && actor.velocity.Y > 0;
+        Call(actor, "JumpMovement");
+        if (pressedWhileFalling && !actor.GetJumpState(cloud).Available && actor.velocity.Y < 0)
+            brakeConsumed = true;
+        actor.velocity.Y = Math.Min(10, actor.velocity.Y + actor.gravity);
+        actor.velocity = Collision.TileCollision(actor.position, actor.velocity, actor.width, actor.height,
+            actor.controlDown, actor.controlDown);
+        actor.position += actor.velocity;
+        if (actor.Bottom.Y == ShaftFeet(shaftBottom).Y && actor.velocity.Y == 0) break;
+    }
+    Check(brakeConsumed && actor.Bottom.Y == ShaftFeet(shaftBottom).Y && actor.velocity.Y == 0,
+        "follow spends an available native extra jump late in the shaft and obtains a second landing");
+    Order("停止");
+
+
+    const int hookX = 178, hookGround = 84, hookUpper = hookGround - 11;
+    for (int x = hookX - 2; x <= hookX + 2; x++) ConstructionTile(x, hookGround, TileID.Dirt);
+    ConstructionTile(hookX + 2, hookUpper, TileID.Platforms);
+    ConstructionTile(hookX, hookUpper - 9, TileID.Dirt);
+    Vector2 hookStart = new(hookX * 16 + 8, hookGround * 16);
+    Vector2 hookGoal = new(hookStart.X + 32, hookUpper * 16);
+    actor.GetJumpState(cloud).Available = false;
+    Terraria.Main.projHook[ProjectileID.Hook] = true;
+    actor.miscEquips[4] = new Item(ItemID.GrapplingHook);
+    PlaceForFollow(hookStart, hookGoal);
+    Step();
+    var routeHook = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.Hook);
+    Check(routeHook != null && routeHook.velocity.Y < 0 && MovementRoute().GetProperty("motion").GetString() == "Grapple",
+        $"normal follow launches the equipped native grapple under the AI slot ({MovementRoute()})");
+    for (int tick = 0; tick < 60 && routeHook!.ai[0] != 2; tick++)
+    {
+        Call(routeHook, "AI_007_GrapplingHooks");
+        routeHook.position += routeHook.velocity;
+    }
+    Check(routeHook!.ai[0] == 2 && actor.grapCount > 0, "native hook AI attaches to the planned solid world tile on the server");
+    Call(actor, "GrappleMovement");
+    Check(actor.velocity.Y < 0, "the installed GrappleMovement pulls the AI towards the real hook");
+    Order("停止");
+    Step();
+    Check(!routeHook.active && actor.grapCount == 0 && !actor.controlHook, "stop releases the native hook and clears its route input");
+    PlaceForFollow(hookStart, hookGoal);
+    Step();
+    var travelHook = Terraria.Main.projectile.First(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.Hook);
+    bool didAttach = false;
+    for (int tick = 0; tick < 150; tick++)
+    {
+        if (travelHook.active && !didAttach)
+        {
+            Call(travelHook, "AI_007_GrapplingHooks");
+            travelHook.position += travelHook.velocity;
+            didAttach = travelHook.ai[0] == 2;
+        }
+        if (actor.grapCount > 0)
+            Call(actor, "GrappleMovement");
+        else
+        {
+            Call(actor, "HorizontalMovement");
+            actor.velocity.Y = Math.Min(10, actor.velocity.Y + actor.gravity);
+        }
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+        Step();
+        if (MovementRoute().GetProperty("status").GetString() == "arrived") break;
+    }
+    Check(didAttach && !travelHook.active && actor.grapCount == 0 && actor.Bottom.Y == hookGoal.Y &&
+        MovementRoute().GetProperty("status").GetString() == "arrived",
+        $"the grapple route releases near its anchor and continues to a verified landing ({MovementRoute()}, feet={actor.Bottom})");
+    Order("停止");
+    actor.miscEquips[4] = new Item();
+
+    const int poolX = 192, poolFloor = 93;
+    for (int x = poolX - 3; x <= poolX + 5; x++)
+    {
+        ConstructionTile(x, poolFloor, TileID.Dirt);
+        for (int y = poolFloor - 7; y < poolFloor; y++)
+        {
+            Tile liquid = Terraria.Main.tile[x, y];
+            liquid.LiquidType = LiquidID.Water;
+            liquid.LiquidAmount = byte.MaxValue;
+        }
+    }
+    Vector2 poolStart = new(poolX * 16 + 8, (poolFloor - 1) * 16);
+    Vector2 poolGoal = poolStart - new Vector2(0, 48);
+    PlaceForFollow(poolStart, poolGoal);
+    actor.wet = Collision.WetCollision(actor.position, actor.width, actor.height);
+    owner.wet = Collision.WetCollision(owner.position, owner.width, owner.height);
+    actor.accFlipper = true;
+    var flipperJump = Terraria.ModLoader.ExtraJump.Flipper;
+    actor.GetJumpState(flipperJump).Enable();
+    Call(actor, "RefreshDoubleJumps");
+    actor.velocity.Y = 1;
+    Step();
+    bool swimInput = MovementRoute().GetProperty("motion").GetString() == "Swim" && actor.controlJump;
+    Call(actor, "JumpMovement");
+    Check(swimInput && actor.velocity.Y < 0, "ordinary water follow uses the original flipper's native upward jump");
+    Order("停止");
+    Step();
+    Check(!actor.controlJump && !actor.controlUp && !actor.controlDown, "stopping a swim clears the old movement input");
+    actor.accFlipper = actor.wet = owner.wet = false;
+
+    const int deepX = 202, deepTop = 14, deepBottom = 155;
+    for (int x = deepX - 1; x <= deepX + 1; x++)
+    {
+        ConstructionTile(x, deepTop, TileID.Platforms);
+        ConstructionTile(x, deepBottom, TileID.Dirt);
+    }
+    Vector2 deepStart = new(deepX * 16 + 8, deepTop * 16);
+    Vector2 deepGoal = deepStart with { Y = deepBottom * 16 };
+    actor.noFallDmg = true;
+    PlaceForFollow(deepStart, deepGoal);
+    Step();
+    bool pendingShaft = !actor.controlDown && MovementRoute().GetProperty("reason").GetString() == "vertical_search_pending";
+    Step();
+    Check(pendingShaft && actor.controlDown,
+        "a shaft beyond the per-tick collision budget resumes its scan before asking for Down");
+    Order("停止");
+    actor.noFallDmg = previousFallProtection;
+
+    const int flightX = 209, flightFloor = 90, flightTop = flightFloor - 10;
+    for (int x = flightX - 1; x <= flightX + 1; x++)
+    {
+        ConstructionTile(x, flightFloor, TileID.Dirt);
+        ConstructionTile(x, flightTop, TileID.Platforms);
+    }
+    Vector2 flightStart = new(flightX * 16 + 8, flightFloor * 16);
+    Vector2 flightGoal = flightStart with { Y = flightTop * 16 };
+    var bootsItem = new Item(ItemID.RocketBoots);
+    actor.ApplyEquipFunctional(bootsItem, false);
+    actor.rocketTime = 7; // Native starting fuel for the controlled in-air fixture.
+    actor.GetJumpState(cloud).Available = false;
+    actor.GetJumpState(flipperJump).Available = false;
+    PlaceForFollow(flightStart, flightGoal);
+    Call(actor, "JumpMovement");
+    Step();
+    Check(actor.rocketBoots > 0 && actor.controlJump && MovementRoute().GetProperty("motion").GetString() == "Flight",
+        $"the rocket boot's equipped effect provides a flight route and native Jump ({MovementRoute()})");
+    PutFeet(flightStart - new Vector2(0, 52));
+    actor.velocity.Y = 1;
+    actor.rocketTime = 0;
+    actor.jump = 0;
+    Step();
+    Check(!actor.controlJump, "flight stops requesting rocket thrust when the live reservoir is exhausted");
+    Order("停止");
+    actor.rocketBoots = 0;
+
+    Terraria.Initializers.WingStatsInitializer.Load();
+    var wingItem = new Item(ItemID.AngelWings);
+    actor.ApplyEquipFunctional(wingItem, false);
+    actor.wingTime = actor.wingTimeMax;
+    PlaceForFollow(flightStart, flightGoal);
+    Call(actor, "JumpMovement");
+    Step();
+    PutFeet(flightStart - new Vector2(0, 52));
+    actor.velocity.Y = 1;
+    actor.jump = 0;
+    Step();
+    float beforeWing = actor.velocity.Y;
+    Call(actor, "WingMovement");
+    Check(actor.wingsLogic == wingItem.wingSlot && actor.wingTimeMax > 0 && actor.controlJump &&
+        actor.velocity.Y < beforeWing && MovementRoute().GetProperty("motion").GetString() == "Flight",
+        "wing follow uses equipped native wings and the installed WingMovement changes vertical velocity");
+    Order("停止");
+    Step();
+    Check(!actor.controlJump && !actor.controlLeft && !actor.controlRight, "stopping flight clears Jump and aerial steering");
+
+
+
 }
 
 static void Check(bool passed, string label)

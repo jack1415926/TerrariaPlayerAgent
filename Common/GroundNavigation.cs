@@ -82,6 +82,14 @@ internal sealed class GroundNavigation
     internal static float BrakingDistance(Player player, float speed) =>
         speed * speed / (2 * Math.Max(0.05f, player.runSlowdown));
 
+    internal static int Steer(Player player, float error, float tolerance)
+    {
+        if (Math.Abs(error) <= tolerance) return 0;
+        int direction = Math.Sign(error);
+        return direction * player.velocity.X > 0 && Math.Abs(error) <= BrakingDistance(player, player.velocity.X) + 4
+            ? 0 : direction;
+    }
+
     internal int Direction(Player player)
     {
         float error = targetX - player.position.X;
@@ -102,10 +110,7 @@ internal sealed class GroundNavigation
                 Finish("arrived", "", player.position.X);
             return 0;
         }
-        // Release early so native friction stops the player instead of cutting velocity/teleporting.
-        if (Math.Sign(error) == Math.Sign(player.velocity.X) && Math.Abs(error) <= BrakingDistance(player, player.velocity.X) + 4)
-            return 0;
-        int direction = Math.Sign(error);
+        int direction = Steer(player, error, tolerance);
         if (direction != 0) inputTicks++;
         return direction;
     }

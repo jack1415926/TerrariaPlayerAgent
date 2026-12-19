@@ -222,9 +222,11 @@ public sealed class NativeCombat : ModSystem
         float knockback, int owner, float ai0, float ai1, float ai2)
     {
         int index = orig(source, x, y, speedX, speedY, type, damage, knockback, owner, ai0, ai1, ai2);
-        if (Main.netMode != NetmodeID.Server || index < 0 || index >= Main.maxProjectiles) return index;
+        if (index < 0 || index >= Main.maxProjectiles) return index;
 
         Projectile projectile = Main.projectile[index];
+        NativeGrapple.ObserveSpawn(source, projectile);
+        if (Main.netMode != NetmodeID.Server) return index;
         projectileOwners.Remove(projectile);
         if (source is EntitySource_ItemUse { Entity: Player player } use &&
             (type == ProjectileID.CopperShortswordStab && use.Item.type == ItemID.CopperShortsword ||

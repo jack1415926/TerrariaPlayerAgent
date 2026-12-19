@@ -1,5 +1,6 @@
 using System;
-using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -9,6 +10,39 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
     float Gravity, float MaxFallSpeed, float GravityDirection, bool Wet, bool Mounted, bool SlowFall,
     float MaxRunSpeed, float Acceleration, float Slowdown)
 {
+    // The rocket timer consumes one unit per native ten-tick thrust period.
+    internal static int PropulsionTicks(Player actor) =>
+        (actor.wingsLogic > 0 ? (int)Math.Clamp(actor.wingTime, 0, 240) : 0) +
+        (actor.rocketBoots > 0 ? Math.Clamp(actor.rocketTime, 0, 24) * 10 : 0);
+
+    internal static int AvailableExtraJumps(Player actor)
+    {
+        if (actor.blockExtraJumps || ExtraJumpLoader.OrderedJumps is not { } jumps ||
+            actor.ExtraJumps.Length < ExtraJumpLoader.ExtraJumpCount) return 0;
+        int count = 0;
+        foreach (ExtraJump jump in jumps)
+            if (actor.GetJumpState(jump).Available && jump.CanStart(actor) &&
+                PlayerLoader.CanStartExtraJump(jump, actor)) count++;
+        return count;
+    }
+
+    internal float ExtraRise(Player actor)
+    {
+        if (!CanPredictJump || actor.blockExtraJumps || ExtraJumpLoader.OrderedJumps is not { } jumps ||
+            actor.ExtraJumps.Length < ExtraJumpLoader.ExtraJumpCount) return 0;
+        float rise = 0;
+        foreach (ExtraJump jump in jumps)
+        {
+            if (!actor.GetJumpState(jump).Available || !jump.CanStart(actor) ||
+                !PlayerLoader.CanStartExtraJump(jump, actor)) continue;
+            float multiplier = jump.GetDurationMultiplier(actor);
+            PlayerLoader.ModifyExtraJumpDurationMultiplier(jump, actor, ref multiplier);
+            if (float.IsFinite(multiplier) && multiplier >= 0)
+                rise += PeakRise(Math.Clamp((int)(HoldTicks * multiplier), 0, 119) + 1);
+        }
+        return rise;
+    }
+
     internal bool CanPredictJump => !SlowFall && HoldTicks > 0 && JumpSpeed > Gravity && Gravity > 0 &&
         float.IsFinite(JumpSpeed) && float.IsFinite(Gravity);
 

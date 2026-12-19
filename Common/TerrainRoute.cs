@@ -8,16 +8,17 @@ namespace TerrariaPlayerAgent.Common;
 internal enum RouteProgress { Moving, Arrived, Blocked }
 
 // Plans short paths over standing positions; native player input executes each step.
-internal sealed class TerrainRoute
+internal sealed partial class TerrainRoute
 {
     private const int MaxSearchNodes = 160, MaxJumpChecks = 400, SearchColumns = 8, SearchUpRows = 24, SearchDownRows = 24;
     private const int WalkStride = 96, NoVerticalProgressTicks = 75;
     private const int UnmeasuredJumpSpan = 64, UnmeasuredJumpRise = 96;
-    private enum Motion { Walk, Jump, Drop, Fall }
-    private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0);
+    private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight }
+    private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0, Point Anchor = default, bool BrakeFall = false);
     private Step? running;
     private Vector2 plannedGoal;
     private Vector2 blockedAt, blockedGoal;
+    private (Vector2 Origin, Vector2 Goal, Vector2 Cursor, long Sequence)? descentProbe;
     private ulong retryAfter;
     private ulong started;
     private ulong? waitingForGround;
@@ -34,7 +35,7 @@ internal sealed class TerrainRoute
     private float bestRemaining = float.PositiveInfinity;
     private int stepsWithoutProgress;
 
-    internal bool InProgress => running != null;
+    internal bool InProgress => running != null || descentProbe.HasValue;
     internal bool Dropping => running is { Motion: Motion.Drop };
     internal bool OwnsInput(DemoPlayerSystem demo) => running != null && inputSequence == demo.InputSequence;
     internal string? LastFailure { get; private set; }
@@ -46,6 +47,7 @@ internal sealed class TerrainRoute
         retriedLanding = false;
         waitingForGround = null;
         waitingForRelease = null;
+        descentProbe = null;
         retryAfter = 0;
         LastFailure = null;
         remaining.Clear();
@@ -54,7 +56,7 @@ internal sealed class TerrainRoute
     }
 
     internal RouteProgress Advance(DemoPlayerSystem demo, Player actor, Vector2 goal, float horizontal = 10, float vertical = 16,
-        bool findDetour = false)
+        bool findDetour = false, bool allowFallDamage = false)
     {
         Vector2 feet = actor.Bottom;
         ulong now = Main.GameUpdateCount;
@@ -64,8 +66,18 @@ internal sealed class TerrainRoute
             demo.RecordRoute("interrupted", null, goal, feet, "input_replaced");
             if (demo.MovementInputActive || demo.AttackInputActive) return RouteProgress.Moving;
         }
+        if (running is { } special && IsSpecial(special.Motion))
+            return AdvanceMode(demo, actor, goal, special, horizontal, vertical);
+        if (running == null)
+        {
+            TrackProgress(feet, goal, completedStep: false);
+            if (stepsWithoutProgress >= 12) return RecordBlocked(demo, feet, goal, "route_no_progress");
+        }
         if (LocalTerrain.UnsupportedGroundMovement(actor) is { } unsupported)
         {
+            if (unsupported == "liquid_movement" && TrySwim(actor, goal, out Step swim))
+                return StartMode(demo, actor, goal, swim);
+
             if (running != null) demo.Stop();
             Clear();
             return RecordBlocked(demo, feet, goal, unsupported, "unsupported");
@@ -73,6 +85,10 @@ internal sealed class TerrainRoute
 
         bool grounded = LocalTerrain.Grounded(actor);
         NativeMotion? motion = demo.CurrentMotion(actor);
+        if (running == null && (actor.pulley || !grounded) && TryRope(actor, goal, out Step attached))
+            return StartMode(demo, actor, goal, attached);
+        if (running == null && !grounded && TrySwim(actor, goal, out Step waterEntry))
+            return StartMode(demo, actor, goal, waterEntry);
         bool replanningWalk = false;
         if (running is { } step)
         {
@@ -81,6 +97,7 @@ internal sealed class TerrainRoute
             if (step.Motion != Motion.Walk)
             {
                 if (step.Motion == Motion.Drop && feet.Y > takeoffY) demo.ReleaseDrop();
+                if (step.BrakeFall && airborne && !grounded) BrakeBeforeLanding(demo, actor, step.Feet);
                 if (feet.Y > furthestY + 1)
                 {
                     furthestY = feet.Y;
@@ -153,6 +170,7 @@ internal sealed class TerrainRoute
         }
         Step? next = null;
         bool risk = false, budget = false;
+        Vector2? riskyLanding = null;
         float offsetX = goal.X - feet.X;
         float stepX = Math.Clamp(offsetX, -WalkStride, WalkStride);
         if (remaining.TryPeek(out Step cached) && Vector2.DistanceSquared(goal, searchGoal) < 16 * 16 &&
@@ -161,12 +179,27 @@ internal sealed class TerrainRoute
         else
             remaining.Clear();
 
-        if (next == null && Math.Abs(offsetX) <= 12 && goal.Y - feet.Y > vertical &&
-            LocalTerrain.TryLandingBelow(actor, feet, goal.Y + vertical, throughPlatform: true, out Vector2 below))
+        if (next == null && Math.Abs(offsetX) <= 12 && goal.Y - feet.Y > vertical)
         {
-            risk = !LocalTerrain.AllowsDryFall(actor, feet, below);
-            if (!risk) next = new(below, Motion.Drop);
+            Vector2 below = descentProbe is { } scan && feet == scan.Origin && goal == scan.Goal &&
+                scan.Sequence == demo.InputSequence ? scan.Cursor : feet;
+            var status = LocalTerrain.ScanLandingBelow(actor, feet, goal.Y + vertical, throughPlatform: true,
+                ref below, probes: 192);
+            if (status == LocalTerrain.FallScan.Pending)
+            {
+                if (!descentProbe.HasValue && demo.MovementInputActive) demo.Stop();
+                descentProbe = (feet, goal, below, demo.InputSequence);
+                demo.RecordRoute("planning", null, goal, feet, "vertical_search_pending");
+                return RouteProgress.Moving;
+            }
+            if (status == LocalTerrain.FallScan.Landed)
+            {
+                risk = !LocalTerrain.AllowsDryFall(actor, feet, below);
+                if (risk) riskyLanding = below;
+                else next = new(below, Motion.Drop);
+            }
         }
+        descentProbe = null;
         if (next == null && Math.Abs(offsetX) <= 10 && goal.Y < feet.Y &&
             CanJumpUpThroughPlatform(actor, motion, feet, new Vector2(feet.X, goal.Y), out int press))
             next = new(new Vector2(feet.X, goal.Y), Motion.Jump, press);
@@ -178,7 +211,10 @@ internal sealed class TerrainRoute
             next = new(goal, goal.Y - feet.Y > 48 ? Motion.Fall : Motion.Walk);
         if (next == null && !replanningWalk && TryApproachPlatformEdge(actor, feet, goal, out Vector2 takeoff))
             next = new(takeoff, Motion.Walk);
-        if (next == null && !risk && (findDetour || replanningWalk || Math.Abs(feet.Y - goal.Y) > vertical ||
+        // Try a direct alternate mode before using a search prefix to get closer.
+        if (next == null && TrySpecial(actor, motion, goal, out Step mode))
+            next = mode;
+        if (next == null && (findDetour || replanningWalk || Math.Abs(feet.Y - goal.Y) > vertical ||
             LocalTerrain.Blocked(actor, Math.Sign(offsetX))))
         {
             long searchStarted = demo.BeginRouteSearch();
@@ -186,6 +222,15 @@ internal sealed class TerrainRoute
             demo.EndRouteSearch(searchStarted);
             if (remaining.TryPeek(out Step first)) next = first;
         }
+
+        if (next == null && riskyLanding is Vector2 risky)
+        {
+            if (NativeMotion.AvailableExtraJumps(actor) > 0) next = new(risky, Motion.Drop, BrakeFall: true);
+            else if (allowFallDamage) next = new(risky, Motion.Drop);
+        }
+        if (next == null && allowFallDamage && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
+            CanWalkDown(actor, feet, goal, allowFallDamage: true))
+            next = new(goal, Motion.Fall);
 
         // A short raw walk can still let the engine handle a step or a door.
         // Keep it on supported ground and let the route own any jump.
@@ -196,6 +241,7 @@ internal sealed class TerrainRoute
         if (next is not { } result)
             return RecordBlocked(demo, feet, goal, risk ? "fall_damage_risk" :
                 budget ? "local_search_budget" : "no_local_path");
+        if (IsSpecial(result.Motion)) return StartMode(demo, actor, goal, result);
         if ((result.Motion == Motion.Drop || result.Motion == Motion.Jump && Math.Abs(result.Feet.X - feet.X) <= 4) &&
             Math.Abs(actor.velocity.X) > 0.15f)
             result = new(feet, Motion.Walk);
@@ -222,6 +268,7 @@ internal sealed class TerrainRoute
             }
         }
         if (remaining.TryPeek(out Step planned) && planned == result) remaining.Dequeue();
+        fallBrakeIssued = false;
         started = lastVerticalProgress = now;
         furthestY = takeoffY = feet.Y;
         plannedGoal = goal;
@@ -255,6 +302,11 @@ internal sealed class TerrainRoute
         "local_search_budget" => "本次局部搜索未找到可继续的路线",
         "route_no_progress" => "连续路线步骤没有缩短到目标的距离",
         "landing_missed" => "连续未落到计划站位",
+        "motion_no_progress" => "当前运动方式未能继续接近目标",
+        "rope_contact_lost" => "已失去与计划绳索的接触",
+        "grapple_shot_missing" => "抓钩未发射或未能抓附",
+        "grapple_target_changed" or "grapple_contact_lost" or "grapple_unexpected_anchor" => "抓钩目标或抓附状态已失效",
+        "grapple_landing_missed" => "抓钩路线未到达落脚点",
         _ => fallback
     };
 
@@ -283,10 +335,10 @@ internal sealed class TerrainRoute
         return true;
     }
 
-    private static bool CanWalkDown(Player actor, Vector2 from, Vector2 to)
+    private static bool CanWalkDown(Player actor, Vector2 from, Vector2 to, bool allowFallDamage = false)
     {
         float descent = to.Y - from.Y;
-        if (descent <= 0 || !Standable(actor, to) || !LocalTerrain.AllowsDryFall(actor, from, to)) return false;
+        if (descent <= 0 || !Standable(actor, to) || !allowFallDamage && !LocalTerrain.AllowsDryFall(actor, from, to)) return false;
 
         // Trace a supported corridor in the walking direction. A missing floor must be
         // reachable by falling in place before the next horizontal sample.

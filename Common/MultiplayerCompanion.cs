@@ -23,6 +23,7 @@ internal sealed class MultiplayerCompanion
     private bool retreated;
     private Vector2? guardPoint;
     private bool stationary;
+    private bool allowFallDamage;
     private int? defenseInputSequence;
     private long defenseInputEpoch;
     private (NPC Target, object? Spawn, int Sequence, int Weapon, int Generation, long Revision, string? Controller)? defenseAttack;
@@ -43,9 +44,10 @@ internal sealed class MultiplayerCompanion
 
     internal bool OwnsRetreatInput(DemoPlayerSystem demo) => retreatRoute.OwnsInput(demo);
 
-    internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token)
+    internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token, bool allowFallDamage = false)
     {
         command = requested;
+        this.allowFallDamage = allowFallDamage;
         if (requested == MultiplayerLocalGoal.Stay)
         {
             stationary = true;
@@ -75,7 +77,7 @@ internal sealed class MultiplayerCompanion
         retreated = false;
         defenseInputSequence = null;
         guardPoint = null;
-        stationary = false;
+        stationary = allowFallDamage = false;
         DefenseDecision = "inactive";
         MovementDecision = "inactive";
     }
@@ -89,7 +91,7 @@ internal sealed class MultiplayerCompanion
         retreatGoal = null;
         retreated = false;
         guardPoint = null;
-        stationary = false;
+        stationary = allowFallDamage = false;
         DefenseDecision = "inactive";
     }
 
@@ -299,19 +301,14 @@ internal sealed class MultiplayerCompanion
             Finish(demo, probe, "你已倒下，AI 已停下等候。");
             return;
         }
-        if (LocalTerrain.UnsupportedGroundMovement(actor) != null)
-        {
-            Finish(demo, probe, "当前环境不支持普通地表导航，AI 已停下等候。");
-            return;
-        }
-
         float distanceX = Math.Abs(offset.X);
-        if (terrainRoute.InProgress || LocalTerrain.Grounded(owner) &&
-            (Math.Abs(offset.Y) >= 24f && distanceX <= 96 || waypoint.HasValue && demo.NavigationFailed))
+        if (terrainRoute.InProgress || actor.pulley || actor.wet || owner.wet && distanceX <= 96 ||
+            LocalTerrain.Grounded(owner) && (Math.Abs(offset.Y) >= 24f && distanceX <= 96 ||
+                waypoint.HasValue && demo.NavigationFailed))
         {
             bool failedWalk = waypoint.HasValue && demo.NavigationFailed;
             waypoint = null;
-            RouteProgress route = terrainRoute.Advance(demo, actor, owner.Bottom, 16, 16, failedWalk);
+            RouteProgress route = terrainRoute.Advance(demo, actor, owner.Bottom, 16, 16, failedWalk, allowFallDamage);
             if (route == RouteProgress.Moving)
             {
                 MovementDecision = terrainRoute.Dropping ? "dropping_platform" : "routing_terrain";
@@ -323,6 +320,11 @@ internal sealed class MultiplayerCompanion
                 Finish(demo, probe, $"{reason}，AI 已停下等候。");
                 return;
             }
+        }
+        if (LocalTerrain.UnsupportedGroundMovement(actor) != null)
+        {
+            Finish(demo, probe, "当前环境不支持普通地表导航，AI 已停下等候。");
+            return;
         }
         bool clear = distanceX <= FollowMovement.ChaseDistance && Math.Abs(offset.Y) <= 24f &&
             Collision.CanHitLine(actor.position, actor.width, actor.height,

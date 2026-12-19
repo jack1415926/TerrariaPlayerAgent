@@ -17,9 +17,11 @@ internal static class MultiplayerLocalGoals
         return text[..end].TrimStart();
     }
 
+    internal static bool AllowsFallDamage(string normalized) => normalized is "跟随我，允许摔伤" or "跟随我,允许摔伤";
+
     internal static MultiplayerLocalGoal? Parse(string text) => Normalize(text).ToLowerInvariant() switch
     {
-        "跟随" or "跟随我" or "跟我走" or "继续跟随" or "请跟随我" => MultiplayerLocalGoal.Follow,
+        "跟随" or "跟随我" or "跟我走" or "继续跟随" or "请跟随我" or "跟随我，允许摔伤" or "跟随我,允许摔伤" => MultiplayerLocalGoal.Follow,
         "等候" or "等一下" or "原地等候" or "原地等我" => MultiplayerLocalGoal.Wait,
         "回来" or "回来我身边" or "回到我身边" or "请回来" => MultiplayerLocalGoal.Return,
         "stop" or "停止" or "停下" or "停一下" or "取消任务" => MultiplayerLocalGoal.Stop,

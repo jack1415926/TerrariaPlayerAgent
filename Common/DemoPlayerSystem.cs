@@ -19,6 +19,12 @@ public sealed class DemoPlayerSystem : ModSystem
     private int moveTicks;
     private int jumpTicks;
     private bool groundJumpInput;
+    private (int Horizontal, int Vertical, bool Jump, Vector2? Hook, bool GroundPress, ulong Tick)? routedInput;
+    private (Projectile Projectile, int Identity, int Owner)? routeHook;
+    internal bool HasRouteHook => routeHook is { } shot && IsRouteHook(shot.Projectile);
+    internal bool IsHookAttachedAt(Point anchor) => routeHook is { } shot && IsRouteHook(shot.Projectile) &&
+        shot.Projectile.ai[0] == 2 && shot.Projectile.Center.ToTileCoordinates() == anchor;
+    internal Vector2? RouteHookAim => routedInput?.Hook;
     private int autoJumpCount;
     private int dropTicks, stalledTicks, recoveryJumps;
     private bool allowRecoveryJump;
@@ -56,9 +62,14 @@ public sealed class DemoPlayerSystem : ModSystem
     public override void Load()
     {
         On_Player.JumpMovement += CaptureJumpMovement;
+        NativeGrapple.Load();
         measureRouteSearch = Environment.GetEnvironmentVariable("TPA_MP_TIMING") == "1";
     }
-    public override void Unload() => On_Player.JumpMovement -= CaptureJumpMovement;
+    public override void Unload()
+    {
+        On_Player.JumpMovement -= CaptureJumpMovement;
+        NativeGrapple.Unload();
+    }
 
     private void CaptureJumpMovement(On_Player.orig_JumpMovement original, Player player)
     {
@@ -200,7 +211,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal bool NavigationActive => navigation.Active;
     internal bool NavigationTracksMotion => navigation.MovingTarget;
     internal bool AttackInputActive => attackTicks > 0;
-    internal bool MovementInputActive => moveTicks > 0 || jumpTicks > 0 || dropTicks > 0;
+    internal bool MovementInputActive => moveTicks > 0 || jumpTicks > 0 || dropTicks > 0 || routedInput.HasValue;
     internal bool NavigationFailed => navigation.Failed;
 
     internal bool ExtendMoveTo(float x, int ticks, float targetVelocity = 0)
@@ -261,9 +272,36 @@ public sealed class DemoPlayerSystem : ModSystem
 
     internal void ReleaseDrop() => dropTicks = 0;
 
+    // A route replaces these transient controls each tick, under its normal input sequence.
+    internal bool CanTargetRouteX(Player actor, float feetX) =>
+        navigation.Validate(actor, feetX - actor.width / 2f) == null;
+
+    internal void SetRouteInput(int horizontal = 0, int vertical = 0, bool jump = false, Vector2? hook = null,
+        bool groundPress = false) => routedInput = (horizontal, vertical, jump, hook, groundPress, Main.GameUpdateCount);
+
+    internal void RecordRouteHook(Projectile projectile) =>
+        routeHook = (projectile, projectile.identity, projectile.owner);
+
+    internal bool IsRouteHook(Projectile projectile) => routeHook is { } shot &&
+        ReferenceEquals(shot.Projectile, projectile) && projectile.active &&
+        shot.Identity == projectile.identity && shot.Owner == projectile.owner;
+
+    internal void ReleaseRouteHook()
+    {
+        if (routeHook is not { } shot) return;
+        bool owned = IsRouteHook(shot.Projectile);
+        routeHook = null;
+        if (Actor is { } actor && actor.whoAmI == shot.Owner && NativeCombat.IsAuthoritativeActor(actor))
+            actor.RemoveAllGrapplingHooks();
+        else if (owned)
+            shot.Projectile.Kill();
+    }
+
     internal void Stop()
     {
         InputSequence++;
+        ReleaseRouteHook();
+        routedInput = null;
         ModContent.GetInstance<NativeMining>().Cancel();
         navigation.Cancel(Actor?.position.X);
         moveTicks = jumpTicks = moveDirection = attackTicks = dropTicks = stalledTicks = recoveryJumps = 0;
@@ -446,7 +484,7 @@ public sealed class DemoPlayerSystem : ModSystem
 
     private static void ClearInput(Player player)
     {
-        player.controlLeft = player.controlRight = player.controlUp = player.controlDown = false;
+        player.controlLeft = player.controlRight = player.controlUp = player.controlDown = player.controlHook = false;
         player.controlJump = player.controlUseItem = player.controlUseTile = false;
         player.controlThrow = player.controlHook = player.controlMount = false;
         player.controlInv = player.controlQuickHeal = player.controlQuickMana = false;
@@ -505,7 +543,11 @@ public sealed class DemoPlayerSystem : ModSystem
             return;
         }
         if (Main.netMode == NetmodeID.Server &&
-            ModContent.GetInstance<MultiplayerTasks>().PrepareSurvivalInput(Actor)) return;
+            ModContent.GetInstance<MultiplayerTasks>().PrepareSurvivalInput(Actor))
+        {
+            routedInput = null;
+            return;
+        }
         if (navigation.Active)
         {
             if (LocalTerrain.UnsupportedGroundMovement(Actor) is { } unsupported)
@@ -537,6 +579,22 @@ public sealed class DemoPlayerSystem : ModSystem
         if (moveTicks == 0) Actor.controlLeft = Actor.controlRight = false;
         Actor.controlJump = jumpTicks > 0;
         Actor.controlDown = dropTicks > 0;
+        if (routedInput is { } input && input.Tick == Main.GameUpdateCount && NativeCombat.IsAuthoritativeActor(Actor))
+        {
+            bool insideRange = !navigation.AtOutwardBoundary(Actor, input.Horizontal, targetMove: false);
+            Actor.controlLeft = insideRange && input.Horizontal < 0;
+            Actor.controlRight = insideRange && input.Horizontal > 0;
+            Actor.controlUp = input.Vertical < 0;
+            Actor.controlDown = input.Vertical > 0;
+            Actor.controlJump = input.Jump;
+            groundJumpInput = input.GroundPress;
+            if (input.Hook.HasValue && !HasRouteHook && NativeGrapple.Range(Actor) > 0 && !Actor.dead)
+            {
+                Actor.controlHook = true;
+                Actor.QuickGrapple();
+            }
+        }
+        routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
         if (attackTicks > 0 && (Actor.HeldItem.type != attackItem || attackReady?.Invoke() == false ||
             NativeCombat.IsAimed(Actor.HeldItem) &&
@@ -707,7 +765,8 @@ public sealed class DemoPlayerSystem : ModSystem
             tick = Main.GameUpdateCount, actor.gravDir, actor.width, actor.height, actor.maxRunSpeed, actor.accRunSpeed,
             actor.runAcceleration, actor.runSlowdown, actor.releaseJump, actor.jump, velocityX = actor.velocity.X, velocityY = actor.velocity.Y, actor.direction,
             actor.gravity, actor.maxFallSpeed, actor.noFallDmg, actor.extraFall, actor.slowFall,
-            grounded = LocalTerrain.Grounded(actor),
+            grounded = LocalTerrain.Grounded(actor), actor.pulley, actor.grapCount,
+            extraJumpsAvailable = NativeMotion.AvailableExtraJumps(actor), actor.rocketTime, actor.wingTime,
             liquid = LocalTerrain.PlayerLiquid(actor), unsupported = LocalTerrain.UnsupportedGroundMovement(actor),
             jumpSampleTick = sample?.Tick, jumpHoldTicks = sample?.HoldTicks, jumpSpeed = sample?.JumpSpeed
         };

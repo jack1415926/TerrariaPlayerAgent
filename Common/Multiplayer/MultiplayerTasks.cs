@@ -426,7 +426,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
             StopGoal();
-            message = companion.Start(command, Demo, Probe.ControllerToken!);
+            bool allowFallDamage = command == MultiplayerLocalGoal.Follow && MultiplayerLocalGoals.AllowsFallDamage(normalized);
+            message = companion.Start(command, Demo, Probe.ControllerToken!, allowFallDamage);
+            if (allowFallDamage) message += "本次跟随允许承担下落伤害。";
             if (HoldFire) message += $"当前{FireRestriction}。";
             return true;
         }

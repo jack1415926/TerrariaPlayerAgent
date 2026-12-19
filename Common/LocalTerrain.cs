@@ -88,25 +88,35 @@ internal static class LocalTerrain
     internal static bool TryLandingBelow(Player player, Vector2 from, float limitY, bool throughPlatform, out Vector2 landing)
     {
         landing = from;
-        if (throughPlatform && !IsPlatform(player, from)) return false;
+        return ScanLandingBelow(player, from, limitY, throughPlatform, ref landing, int.MaxValue) == FallScan.Landed;
+    }
+
+    internal enum FallScan { Landed, Blocked, Pending }
+
+    internal static FallScan ScanLandingBelow(Player player, Vector2 from, float limitY, bool throughPlatform,
+        ref Vector2 landing, int probes)
+    {
+        if (throughPlatform && !IsPlatform(player, from)) return FallScan.Blocked;
         limitY = Math.Min(limitY, (Main.maxTilesY - 3) * 16);
-        Vector2 topLeft = from - new Vector2(player.width / 2f, player.height);
+        Vector2 topLeft = landing - new Vector2(player.width / 2f, player.height);
         var flags = (Collision.up, Collision.down, Collision.stair, Collision.stairFall, Collision.sloping);
         try
         {
-            while (landing.Y < limitY)
+            while (landing.Y < limitY && probes-- > 0)
             {
                 float requested = Math.Min(8, limitY - landing.Y);
                 // Ignore only the takeoff platform. Subsequent platforms are landings.
                 bool down = throughPlatform && landing.Y <= from.Y;
-                if (HasLiquid(topLeft, player.width, player.height + (int)Math.Ceiling(requested))) return false;
+                if (HasLiquid(topLeft, player.width, player.height + (int)Math.Ceiling(requested))) return FallScan.Blocked;
                 Vector2 travel = Collision.TileCollision(topLeft, new Vector2(0, requested), player.width, player.height,
                     down, down);
                 landing.Y += travel.Y;
-                if (travel.Y < requested) return landing.Y > from.Y && TerrainRoute.Standable(player, landing);
+                if (travel.Y < requested)
+                    return landing.Y > from.Y && TerrainRoute.Standable(player, landing) ? FallScan.Landed : FallScan.Blocked;
                 topLeft.Y += travel.Y;
             }
-            return TerrainRoute.Standable(player, landing);
+            if (landing.Y < limitY) return FallScan.Pending;
+            return TerrainRoute.Standable(player, landing) ? FallScan.Landed : FallScan.Blocked;
         }
         finally
         {
