@@ -47,10 +47,15 @@ public sealed class DemoPlayerSystem : ModSystem
     private long totalUpdates;
     private int attackTicks;
     private int attackDirection;
-    private int attackItem;
-    private int? bowAmmoAtPress;
+    private Item? attackItem;
+    private int? ammoBeforeShot;
     private Func<bool>? attackReady;
+    private Item? pressedWeapon;
+    internal bool OwnsWeaponUse(Item item) => Actor is { } actor && ReferenceEquals(pressedWeapon, item) &&
+        (actor.controlUseItem || actor.itemAnimation > 0);
+    internal bool RefreshWeaponUse(Item item) => OwnsWeaponUse(item) && attackReady?.Invoke() != false;
     internal Vector2? AttackAim { get; private set; }
+    internal void RefreshAttackAim(Vector2 aim) => AttackAim = aim;
     internal int AttackSequence { get; private set; }
     private int movementProbeTicks;
     private float movementProbeStartX;
@@ -300,20 +305,36 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void Stop()
     {
         InputSequence++;
+        ClearMovementIntent();
+        ModContent.GetInstance<NativeMining>().Cancel();
+        attackTicks = 0;
+        attackReady = null;
+        AttackAim = null;
+        attackItem = pressedWeapon = null;
+        ammoBeforeShot = null;
+        if (Actor != null)
+            ClearInput(Actor);
+    }
+
+    internal void StopMovement()
+    {
+        InputSequence++;
+        ClearMovementIntent();
+        if (Actor is not { } actor) return;
+        actor.controlLeft = actor.controlRight = actor.controlUp = actor.controlDown = false;
+        actor.controlJump = actor.controlHook = false;
+    }
+
+    private void ClearMovementIntent()
+    {
         ReleaseRouteHook();
         routedInput = null;
-        ModContent.GetInstance<NativeMining>().Cancel();
         navigation.Cancel(Actor?.position.X);
-        moveTicks = jumpTicks = moveDirection = attackTicks = dropTicks = stalledTicks = recoveryJumps = 0;
+        moveTicks = jumpTicks = moveDirection = dropTicks = stalledTicks = recoveryJumps = 0;
         groundJumpInput = false;
         obstacleJump = null;
         progressDirection = 0;
-        attackReady = null;
-        AttackAim = null;
-        bowAmmoAtPress = null;
         blockedReason = "";
-        if (Actor != null)
-            ClearInput(Actor);
     }
 
     internal void RequestStop()
@@ -325,10 +346,19 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void Attack(int direction, int ticks, Vector2? aim = null, Func<bool>? ready = null)
     {
         Stop();
+        QueueAttack(direction, ticks, aim, ready);
+    }
+
+    internal void AttackWhileMoving(int direction, int ticks, Vector2? aim, Func<bool> ready) =>
+        QueueAttack(direction, ticks, aim, ready);
+
+    private void QueueAttack(int direction, int ticks, Vector2? aim, Func<bool>? ready)
+    {
         AttackSequence++;
         attackDirection = direction;
         attackTicks = ticks;
-        attackItem = Actor?.HeldItem.type ?? 0;
+        attackItem = Actor?.HeldItem;
+        pressedWeapon = null;
         AttackAim = aim;
         attackReady = ready;
     }
@@ -411,7 +441,8 @@ public sealed class DemoPlayerSystem : ModSystem
             crafted = ReferenceEquals(item, Actor.HeldItem) && CraftedSlot(Actor, item.type) == Actor.selectedItem, npc = npc.whoAmI, npcType = npc.type, damage, targetLifeAfter = npc.life,
             attackSequence = AttackSequence };
         RecordCombat(hit);
-        ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
+        if (OwnsWeaponUse(item))
+            ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
     }
 
     internal void RecordProjectileHit(Projectile projectile, NPC npc, int damage)
@@ -437,12 +468,15 @@ public sealed class DemoPlayerSystem : ModSystem
             crafted = CraftedSlot(Actor, Actor.HeldItem.type) == Actor.selectedItem, direction, ticks, attackSequence = AttackSequence });
     }
 
-    internal void RecordBowShot(Projectile projectile, int weapon, int ammo)
+    internal void ObserveAmmoBeforeShot(Player player, Item? ammo) =>
+        ammoBeforeShot = ammo == null ? null : MultiplayerPickup.Count(player, ammo.type);
+
+    internal void RecordAmmoShot(Projectile projectile, int weapon, int ammo)
     {
         if (Actor == null) return;
-        RecordCombat(new { kind = "bow-shot", tick = Main.GameUpdateCount, attackSequence = AttackSequence,
+        RecordCombat(new { kind = Actor.HeldItem.useAmmo == AmmoID.Arrow ? "bow-shot" : "ammo-shot", tick = Main.GameUpdateCount, attackSequence = AttackSequence,
             item = weapon, ammo, projectile = projectile.type,
-            projectileOwner = projectile.owner, ammoBefore = bowAmmoAtPress,
+            projectileOwner = projectile.owner, ammoBefore = ammoBeforeShot,
             ammoAfter = MultiplayerPickup.Count(Actor, ammo) });
     }
 
@@ -596,19 +630,17 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
-        if (attackTicks > 0 && (Actor.HeldItem.type != attackItem || attackReady?.Invoke() == false ||
-            NativeCombat.IsAimed(Actor.HeldItem) &&
-                (Actor.itemTime != 0 || Actor.itemAnimation != 0 || !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
+        if (attackTicks > 0 && (!ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
+            (!ReferenceEquals(pressedWeapon, Actor.HeldItem) && !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
         {
-            RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem,
+            RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem?.type,
                 tick = Main.GameUpdateCount, reason = "attack_conditions_changed" });
             attackTicks = 0;
         }
         if (attackTicks > 0)
         {
             Actor.direction = attackDirection;
-            if (NativeCombat.IsBow(Actor.HeldItem) && Actor.ChooseAmmo(Actor.HeldItem) is { } ammo)
-                bowAmmoAtPress = MultiplayerPickup.Count(Actor, ammo.type);
+            pressedWeapon = Actor.HeldItem;
             Actor.controlUseItem = true;
             // A new press between swings preserves vanilla non-auto-reuse swords.
             if (Actor.itemAnimation == 0) Actor.releaseUseItem = true;

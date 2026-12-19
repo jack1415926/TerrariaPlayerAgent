@@ -2670,6 +2670,206 @@ static void Run()
         "an obstruction along the compensated arrow arc prevents a long shot");
     Tile arrowObstruction = Terraria.Main.tile[40, 113];
     arrowObstruction.HasTile = false;
+    // Cross the normal goal entry, input arbitration, native item use and projectile update.
+    foreach (var (weapon, ammoType, distance) in new[]
+    {
+        (ItemID.IronShortsword, ItemID.None, 27),
+        (ItemID.Spear, ItemID.None, 48),
+        (ItemID.EnchantedSword, ItemID.None, 112),
+        (ItemID.CobaltRepeater, ItemID.JestersArrow, 128),
+        (ItemID.Minishark, ItemID.MusketBall, 128),
+        (ItemID.Handgun, ItemID.SilverBullet, 128),
+        (ItemID.Shuriken, ItemID.None, 112),
+        (ItemID.SpaceGun, ItemID.None, 144),
+        (ItemID.BeeGun, ItemID.None, 92),
+        (ItemID.BlandWhip, ItemID.None, 52),
+        (ItemID.WoodYoyo, ItemID.None, 76)
+    })
+    {
+        SetupOrdinaryShot(weapon, distance);
+        ContentSamples.ItemsByType.TryAdd(weapon, new Item(weapon));
+        actor.inventory[5].stack = actor.inventory[5].consumable ? 3 : 1;
+        actor.inventory[54] = ammoType == ItemID.None ? new Item() : new Item(ammoType) { stack = 20 };
+        int itemCount = actor.inventory[5].stack;
+        int mana = actor.statMana;
+        int cost = actor.GetManaCost(actor.inventory[5]);
+        var humanItem = owner.HeldItem;
+        Order($"用 #{weapon} 攻击傀儡一次");
+        Step();
+        Check(actor.controlUseItem, $"goal arms native weapon {weapon} ({Activity()})");
+        Call(actor, "ItemCheck_Inner");
+        var initialShots = Terraria.Main.projectile.Where(p => p.active && p.owner == actor.whoAmI).ToArray();
+        Check(initialShots.Length > 0 && initialShots.All(p => findShot.Invoke(null, [p]) != null),
+            $"native weapon {weapon} spawns attributed projectiles");
+        for (int tick = 0; tick < 90 && farDummy.life == 1000; tick++)
+        {
+            Step();
+            Call(actor, "ItemCheck_Inner");
+            foreach (var projectile in Terraria.Main.projectile)
+                if (projectile.active && projectile.owner == actor.whoAmI) projectile.Update(projectile.whoAmI);
+        }
+        Check(farDummy.life < 1000, $"native projectile from {weapon} damages the bound target");
+        if (weapon == ItemID.BlandWhip)
+            Check(actor.MinionAttackTargetNPC == farDummy.whoAmI, "the native whip hit sets the actor minion target");
+        Check((ammoType == ItemID.None || actor.inventory[54].stack is >= 19 and <= 20) &&
+            (cost == 0 || actor.statMana == mana - cost) &&
+            (itemCount == 1 || actor.inventory[5].stack == itemCount - 1) &&
+            ReferenceEquals(humanItem, owner.HeldItem) && Terraria.Main.myPlayer == 255,
+            $"native weapon {weapon} observes resource and actor boundaries");
+    }
+
+    SetupOrdinaryShot(ItemID.Handgun, 128);
+    actor.inventory[54] = new Item(ItemID.WoodenArrow);
+    Check(Goal($"用 #{ItemID.Handgun} 攻击傀儡一次", out _) is false && !actor.controlUseItem,
+        "wrong ammo rejects a requested gun without substituting another weapon");
+    actor.inventory[54] = new Item(ItemID.MusketBall);
+    Order($"用 #{ItemID.Handgun} 攻击傀儡一次");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    var lastBullet = Terraria.Main.projectile.Single(p => p.active && p.owner == actor.whoAmI);
+    Check(actor.inventory[54].IsAir && findShot.Invoke(null, [lastBullet]) != null,
+        "the final round remains attributed after native ammo consumption");
+    Order("停止");
+    actor.itemAnimation = actor.itemTime = 0;
+    actor.inventory[54] = new Item(ItemID.SilverBullet) { stack = 3 };
+    Order($"用 #{ItemID.Handgun} 攻击傀儡一次");
+    Step();
+    int beforeOldHit = farDummy.life;
+    for (int tick = 0; tick < 60 && lastBullet.active && farDummy.life == beforeOldHit; tick++)
+        lastBullet.Update(lastBullet.whoAmI);
+    Check(farDummy.life < beforeOldHit && Activity().Contains("已命中 0 次"),
+        "an old native bullet may hit but cannot complete a replacement goal");
+    Order("停止");
+    Check(!actor.controlUseItem, "stop releases the next press before it commits");
+
+    SetupOrdinaryShot(ItemID.Grenade, 96);
+    Check(Goal($"用 #{ItemID.Grenade} 攻击傀儡一次", out _) is false &&
+        !CanAttack(new Item(ItemID.Dynamite)) && !CanAttack(new Item(ItemID.Sandgun)),
+        "native explosive and terrain-placement families never receive an ordinary attack press");
+
+    // Yoyo AI_099_2 gets the live per-actor cursor and performs its own return on stop.
+    SetupOrdinaryShot(ItemID.WoodYoyo, 80);
+    Order($"用 #{ItemID.WoodYoyo} 攻击傀儡一次");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    var yoyo = Terraria.Main.projectile.Single(p => p.active && p.owner == actor.whoAmI);
+    yoyo.Update(yoyo.whoAmI);
+    Check(actor.channel && actor.controlUseItem && findShot.Invoke(null, [yoyo]) != null &&
+        Math.Abs(yoyo.ai[0] - farDummy.Center.X) < 2, "the native yoyo follows the held actor cursor");
+    farDummy.position.Y -= 16;
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    yoyo.Update(yoyo.whoAmI);
+    Check(actor.channel && Math.Abs(yoyo.ai[1] - farDummy.Center.Y) < 2,
+        "a held yoyo updates its aim after the target changes height");
+    Order("停止");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    yoyo.Update(yoyo.whoAmI);
+    Check(!actor.channel && !actor.controlUseItem && yoyo.ai[0] < 0 && Terraria.Main.myPlayer == 255,
+        "stop releases the authorized yoyo into native retraction");
+    for (int tick = 0; tick < 60 && yoyo.active; tick++) yoyo.Update(yoyo.whoAmI);
+    Check(!yoyo.active, "the stopped yoyo returns and retires through native AI");
+
+    SetupOrdinaryShot(ItemID.WoodYoyo, 80);
+    Order($"用 #{ItemID.WoodYoyo} 攻击傀儡一次");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    var supersededYoyo = Terraria.Main.projectile.Single(p => p.active && p.owner == actor.whoAmI);
+    var actorClient = Netplay.Clients[actor.whoAmI];
+    int savedState = actorClient.State;
+    actorClient.State = 10;
+    try
+    {
+        supersededYoyo.Update(supersededYoyo.whoAmI);
+        Check(!supersededYoyo.active, "a connection claiming the old actor slot cannot inherit a controlled yoyo");
+    }
+    finally { actorClient.State = savedState; }
+
+    SetupOrdinaryShot(ItemID.Shuriken, 96);
+    Terraria.Main.blockMouse = false;
+    Order($"用 #{ItemID.Shuriken} 攻击傀儡一次");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.inventory[5].stack == 0 && !Terraria.Main.blockMouse &&
+        Terraria.Main.projectile.Any(p => p.active && p.type == ProjectileID.Shuriken && findShot.Invoke(null, [p]) != null),
+        "the final throwing item is debited without writing the human mouse gate");
+
+    SetupOrdinaryShot(ItemID.Handgun, 152);
+    farDummy.type = farDummy.netID = NPCID.BlueSlime;
+    farDummy.damage = 12;
+    farDummy.velocity = new Vector2(2, -1);
+    actor.inventory[54] = new Item(ItemID.MusketBall) { stack = 20 };
+    Order($"用 #{ItemID.Handgun} 攻击蓝史莱姆");
+    Step();
+    Check(actor.controlUseItem && Property(demo, "AttackAim") is Vector2 lead &&
+        lead.X > farDummy.Center.X && lead.Y < farDummy.Center.Y,
+        "a moving and rising target gets horizontal and vertical lead through the public goal");
+    int launchTick = -1, secondTick = -1;
+    int rounds = actor.inventory[54].stack;
+    for (int tick = 0; tick < 60 && secondTick < 0; tick++)
+    {
+        Call(actor, "ItemCheck_Inner");
+        if (actor.inventory[54].stack < rounds)
+        {
+            if (launchTick < 0) launchTick = tick;
+            else secondTick = tick;
+            rounds = actor.inventory[54].stack;
+        }
+        if (secondTick < 0) Step();
+    }
+    Check(launchTick == 0 && secondTick >= actor.HeldItem.useTime && secondTick < 60,
+        $"sustained combat repeats at native readiness without waiting for the first hit ({secondTick} ticks)");
+    Order("停止");
+    for (int tick = 0; tick < 35; tick++)
+    {
+        Step();
+        Call(actor, "ItemCheck_Inner");
+    }
+    Check(actor.inventory[54].stack == rounds && !actor.controlUseItem,
+        "stop releases native repeated attacks without spending another round");
+
+    SetupOrdinaryShot(ItemID.Handgun, 38);
+    farDummy.velocity = new Vector2(-4, 0);
+    actor.inventory[54] = new Item(ItemID.MusketBall) { stack = 5 };
+    Order($"用 #{ItemID.Handgun} 攻击蓝史莱姆");
+    Step();
+    Check(actor.controlLeft && actor.controlUseItem,
+        "a close advancing enemy produces an owned retreat route and attack input on the same update");
+    Call(actor, "ItemCheck_Inner");
+    Check(actor.inventory[54].stack == 4 && Terraria.Main.projectile.Any(p => p.active && p.velocity.X > 0),
+        "the native gun fires toward the enemy while movement input points away");
+    var savedHumanSlot = owner.selectedItem;
+    var savedHumanAmmo = owner.inventory[54];
+    Vector2 savedHumanPosition = owner.position;
+    int localPlayer = Terraria.Main.myPlayer, mouseX = Terraria.Main.mouseX, mouseY = Terraria.Main.mouseY;
+    var humanGun = new Item(ItemID.Handgun);
+    try
+    {
+        Terraria.Main.myPlayer = owner.whoAmI;
+        owner.position = actor.position;
+        owner.inventory[54] = new Item(ItemID.MusketBall) { stack = 3 };
+        Terraria.Main.mouseX = (int)(owner.Center.X - 100 - Terraria.Main.screenPosition.X);
+        Terraria.Main.mouseY = (int)(owner.Center.Y - Terraria.Main.screenPosition.Y);
+        Call(owner, "ItemCheck_Shoot", owner.whoAmI, humanGun, owner.GetWeaponDamage(humanGun));
+        var humanBullet = Terraria.Main.projectile.Single(p => p.active && p.owner == owner.whoAmI);
+        Check(owner.inventory[54].stack == 2 && humanBullet.velocity.X < 0 && findShot.Invoke(null, [humanBullet]) == null,
+            "a native human gun still aims at its own cursor and consumes its own ammo");
+        humanBullet.active = false;
+    }
+    finally
+    {
+        Terraria.Main.myPlayer = localPlayer;
+        Terraria.Main.mouseX = mouseX;
+        Terraria.Main.mouseY = mouseY;
+        owner.position = savedHumanPosition;
+        owner.selectedItem = savedHumanSlot;
+        owner.inventory[54] = savedHumanAmmo;
+    }
+    Order("停止");
+    Check(!actor.controlUseItem && !actor.controlLeft, "stop clears both coordinated inputs");
+
+    farDummy.type = farDummy.netID = NPCID.TargetDummy;
     farDummy.active = false;
     actor.position = new Vector2(20 * 16, 116 * 16 - 42);
 

@@ -579,7 +579,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (specified == 0)
             {
                 var match = System.Text.RegularExpressions.Regex.Match(normalized,
-                    @"^(?:使用|用)\s*(?<item>[^，,。；;]+?)\s*攻击");
+                    @"(?:^|[，,。；;]\s*)(?:再\s*)?(?:使用|用)\s*(?<item>[^，,。；;]+?)\s*(?:攻击|射击|刺击|击败|打死|消灭)");
                 if (match.Success && CraftingRequest.ResolveItem(match.Groups["item"].Value.Trim()) is [int type])
                     specified = type;
                 else if (MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.WoodenSword) == 0)
@@ -590,7 +590,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             flexibleWeapon = specified == 0;
             int slot = flexibleWeapon ? SurvivalEquipment.WeaponSlot(actor, npc) : Array.FindIndex(actor.inventory, 0, 50,
-                item => item.type == specified && NativeCombat.CanAttack(actor, item));
+                item => item.type == specified && NativeCombat.IsSupportedServerWeapon(item) &&
+                    (item.mana > 0 || NativeCombat.CanAttack(actor, item)));
             if (slot < 0)
             {
                 message = "[TPA] 没有满足弹药、魔力或使用条件的可用武器。";

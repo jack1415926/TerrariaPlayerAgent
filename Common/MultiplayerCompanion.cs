@@ -139,7 +139,7 @@ internal sealed class MultiplayerCompanion
         int weapon = actor.inventory[slot].type;
         int direction = threat.Center.X < actor.Center.X ? -1 : 1;
         bool urgent = sense.TargetUrgent;
-        if (LocalCombat.InStrikeRange(actor, threat, weapon, direction))
+        if (LocalCombat.InStrikeRange(actor, threat, actor.inventory[slot], direction))
         {
             int cost = Active ? (int)Math.Clamp((gap - 40) / 3, 0, 25) : 0;
             return new(new(LocalBehavior.Defend, urgent ? 90 : 40 - cost,
@@ -149,7 +149,7 @@ internal sealed class MultiplayerCompanion
             LocalTerrain.UnsupportedGroundMovement(actor) != null)
             return Rejected("holding_position");
         Vector2 feet = LocalTerrain.GroundNear(threat.Bottom -
-            new Vector2(direction * (NativeCombat.IsAimed(actor.inventory[slot]) ? 96 : 20), 0));
+            new Vector2(direction * LocalCombat.StandOff(actor, actor.inventory[slot]), 0));
         if (Vector2.DistanceSquared(feet, owner.Bottom) > 96 * 96 || !TerrainRoute.Standable(actor, feet))
             return Rejected("unsafe_approach");
         return new(new(LocalBehavior.Pursue, urgent ? 72 : 18, urgent ? "close_defensive_gap" : "low_threat_leash",
@@ -183,23 +183,29 @@ internal sealed class MultiplayerCompanion
         }
         int slot = option.Slot, weapon = actor.inventory[slot].type;
         int direction = threat.Center.X < actor.Center.X ? -1 : 1;
-        if (!NativeCombat.CanAttack(actor, actor.inventory[slot]) ||
-            !LocalCombat.InStrikeRange(actor, threat, weapon, direction)) return false;
+        Item item = actor.inventory[slot];
+        if (!LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 aim)) return false;
         if (slot != actor.selectedItem && !demo.SelectItem(slot)) return false;
         defenseRoute.Clear();
         var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         long revision = demo.StopRevision;
         string? owner = probe.ControllerToken;
-        demo.Attack(direction, 1, NativeCombat.IsAimed(actor.HeldItem) ? threat.Center : null, ready: () =>
-            probe.ControllerValid && probe.ControllerToken == owner && demo.StopRevision == revision &&
-            NativeCombat.IsAuthoritativeActor(actor) &&
-            ReferenceEquals(Main.npc[threat.whoAmI], threat) &&
-            ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) &&
-            threat.netID != ProtectedNpc && Eligible(actor, threat) && LocalCombat.CanStrike(actor, threat, weapon, direction));
+        int pressTicks = CombatWeapon.PressTicks(CombatWeapon.Form(item));
+        demo.Attack(direction, pressTicks, NativeCombat.IsAimed(item) ? aim : null, ready: () =>
+        {
+            if (!probe.ControllerValid || probe.ControllerToken != owner || demo.StopRevision != revision ||
+                !NativeCombat.IsAuthoritativeActor(actor) || !ReferenceEquals(actor.HeldItem, item) ||
+                !ReferenceEquals(Main.npc[threat.whoAmI], threat) ||
+                !ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
+                threat.netID == ProtectedNpc || !Eligible(actor, threat) ||
+                !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed)) return false;
+            if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(refreshed);
+            return true;
+        });
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
         defenseInputSequence = demo.AttackSequence;
         defenseInputEpoch = demo.InputSequence;
-        demo.RecordAttackStart(direction, 1, "defense");
+        demo.RecordAttackStart(direction, pressTicks, "defense");
         waypoint = null;
         terrainRoute.Clear();
         DefenseDecision = "target_found";

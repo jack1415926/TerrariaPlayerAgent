@@ -319,7 +319,7 @@ internal static class Program
 
         string attack = MethodBody(demo, "internal void Attack(int direction, int ticks,");
         int attackStop = attack.IndexOf("Stop();", StringComparison.Ordinal);
-        int attackSet = attack.IndexOf("attackTicks = ticks;", StringComparison.Ordinal);
+        int attackSet = attack.IndexOf("QueueAttack(", StringComparison.Ordinal);
         Check("Attack clears prior input before setting a new attack", attackStop >= 0 && attackSet > attackStop);
 
         string stop = MethodBody(demo, "internal void Stop()");
@@ -390,22 +390,21 @@ internal static class Program
             combat.Contains("IL_Player.ItemCheck_Shoot -= ProjectileStart;", StringComparison.Ordinal));
         Check("client mirrors are not authoritative",
             combat.Contains("Main.netMode is NetmodeID.SinglePlayer or NetmodeID.Server", StringComparison.Ordinal));
-        Check("server copper shortsword is the ranged rule",
-            combat.Contains("ItemID.CopperShortsword", StringComparison.Ordinal) &&
-            combat.Contains("OwnerRule.Ranged", StringComparison.Ordinal));
-        Check("server supports wooden sword and iron broadsword with native swing fields",
-            combat.Contains("IsServerSwing", StringComparison.Ordinal) &&
-            combat.Contains("ItemID.IronBroadsword", StringComparison.Ordinal) &&
-            combat.Contains("ItemUseStyleID.Swing", StringComparison.Ordinal) &&
-            combat.Contains("!item.noMelee", StringComparison.Ordinal) &&
-            combat.Contains("item.shoot <= ProjectileID.None", StringComparison.Ordinal));
-        Check("server swing is allowed by both input and melee owner rules",
-            combat.Contains("OwnerRule.Melee => IsSinglePlayerMelee(player) || IsServerSwing(player)", StringComparison.Ordinal) &&
-            combat.Contains("OwnerRule.Supported => IsSinglePlayerMelee(player) || IsServerSwing(player)", StringComparison.Ordinal));
-        Check("single-player melee and mining rules remain",
-            combat.Contains("IsSinglePlayerMelee", StringComparison.Ordinal) &&
-            combat.Contains("ItemID.WoodenSword or ItemID.IronBroadsword", StringComparison.Ordinal) &&
-            combat.Contains("NativeMining.Active(player)", StringComparison.Ordinal));
+        string weapon = File.ReadAllText(Path.Combine(root, "Common", "CombatWeapon.cs"));
+        Check("rapiers use the native projectile gate",
+            combat.Contains("OwnerRule.Ranged => AuthorizedAttack", StringComparison.Ordinal) &&
+            weapon.Contains("item.useStyle == ItemUseStyleID.Rapier", StringComparison.Ordinal));
+        Check("native melee gate uses attack form and weapon hitbox properties",
+            combat.Contains("OwnerRule.Melee => CombatWeapon.UsesMeleeHitbox", StringComparison.Ordinal) &&
+            weapon.Contains("item.useStyle == ItemUseStyleID.Swing", StringComparison.Ordinal) &&
+            weapon.Contains("!item.noMelee", StringComparison.Ordinal) &&
+            weapon.Contains("item.shoot <= ProjectileID.None", StringComparison.Ordinal));
+        Check("native combat owner gates require a current authorized item use",
+            combat.Contains("OwnerRule.Supported => AuthorizedAttack", StringComparison.Ordinal) &&
+            combat.Contains("Demo.OwnsWeaponUse(item)", StringComparison.Ordinal));
+        Check("native mining keeps its separate permissions",
+            combat.Contains("NativeMining.Active(player)", StringComparison.Ordinal) &&
+            combat.Contains("NativeMining.ActiveServerTool(player)", StringComparison.Ordinal));
         Check("authority requires object ownership and an unclaimed slot",
             combat.Contains("ReferenceEquals(Main.player[player.whoAmI], player)", StringComparison.Ordinal) &&
             combat.Contains("Netplay.Clients[player.whoAmI].State == 0", StringComparison.Ordinal));

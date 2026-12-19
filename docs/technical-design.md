@@ -103,7 +103,7 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | 任务管理 · [MultiplayerTasks](../Common/Multiplayer/MultiplayerTasks.cs)、[WorldWorkOrder](../Common/Multiplayer/WorldWorkOrder.cs)、[WorldWork](../Common/Multiplayer/MultiplayerTasks.WorldWork.cs) | `QueueGoal`、`StopGoal` 和 `Advance` 负责前台与候选目标、身份及取消。共用工作槽推进箱务、施工、拾取。采集、战斗和组合制作保留领域状态与终态。 | 复用接管、父子绑定、取消和完成回调。订单终态按实例结算一次。 |
 | 技能体系 · [MultiplayerTasks.Skills](../Common/Multiplayer/MultiplayerTasks.Skills.cs)、[PickupSkill](../Common/Multiplayer/MultiplayerTasks.PickupSkill.cs) | 服务端目录持有参数、读写模式、权限和执行绑定。`DispatchSkill` 处理发现和调用，领域任务或事务提供结果。 | 同一能力先共享本地执行器，再决定是否注册成已授权的模型技能。 |
 | 计划管理 · [MultiplayerTasks.Plans](../Common/Multiplayer/MultiplayerTasks.Plans.cs) | 目标附带的 `PlanRun` 持有授权、版本、步骤、累计预算、绝对期限和收据。`DispatchPlan` 校验提交，`AdvancePlan` 调用既有技能的领域执行器。 | 新步骤需定义可继承权限、预算、实际证据与可重规划失败，受现有版本与寿命保护。 |
-| 战斗 · [LocalCombat](../Common/LocalCombat.cs)、[NativeCombat](../Common/NativeCombat.cs)、[CombatHitProbe](../Common/CombatHitProbe.cs) | 明确战斗任务持有站位、武器、攻击序号和命中进度，同行自卫另在 `MultiplayerCompanion` 管理。原生角色、射弹和 NPC 提供真实命中。 | 复用 `LocalCombat.Advance`、受限防卫执行及原生攻击，保留目标实例和攻击归因。 |
+| 战斗 · [LocalCombat](../Common/LocalCombat.cs)、[NativeCombat](../Common/NativeCombat.cs)、[CombatHitProbe](../Common/CombatHitProbe.cs) | 明确战斗任务持有站位、武器、攻击序号和命中进度，同行自卫另在 `MultiplayerCompanion` 管理。两者共享武器能力、瞄准及原生输入。 | 复用 `LocalCombat.Advance`、受限防卫执行及原生攻击，保留目标实例和攻击归因。 |
 | 生存 · [MultiplayerTasks.Survival](../Common/Multiplayer/MultiplayerTasks.Survival.cs)、[NativeSurvival](../Common/NativeSurvival.cs)、[SurvivalEquipment](../Common/SurvivalEquipment.cs) | 调度层持有用药、还槽、装备确认和检查时机。生命、Buff、装备与物品由原生 Player 持有。 | 新生存行为复用用药授权与原生冷却、装备检查及安全让位。 |
 | 资源采集 · [WoodCollection](../Common/WoodCollection.cs)、[SurfaceMining](../Common/SurfaceMining.cs)、[NativeMining](../Common/NativeMining.cs) | `BeginCollection` 绑定目标或父任务。采集器持有区域、目标、期限、掉落归因和实收，`NativeMining` 持有工具输入与原生出招边界。 | 扩展候选规则、工具或资源证据，共用导航与掉落、混堆和入包核算。 |
 | 库存与拾取 · [MultiplayerInventory](../Common/MultiplayerInventory.cs)、[MultiplayerPickup](../Common/MultiplayerPickup.cs)、[NativePlayerInteractions](../Common/NativePlayerInteractions.cs) | 背包及地面物品以原生对象为准。库存入口处理交付。指定拾取从 `StartPickup` 绑定对象，原生拾取回调确认增量。 | 区分物品丢出、实际入包和任务归因。共享现有槽位保护与结果确认。 |
@@ -189,7 +189,20 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 
 路线快照用 `route.status=planning` 表示切片等待，`route.plan` 在产出后区分 `complete`、`partial`。无路、窗口和搜索预算分别记录 `no_local_path`、`local_search_window`、`local_search_budget`。连续无进展和反复返回旧区段分别记录 `route_no_progress` 和 `route_repeated_region`。空中预测以有限的检查点和近似碰撞判断为基础。连续推进与额外跳跃的任意组合、绳索离开后的额外跳跃链以及复杂锚点仍需独立设计和验证。 [第 8.2 批验证](validation.md#第-82-批动态搜索与连续空中运动离线回归)
 
-#### 跟随穿门
+##
+## 第九批原生基础战斗
+
+- 普通目标沿用 `QueueGoal → LocalCombat`，跟随、采集遇敌继续由 `MultiplayerTasks.Behaviors` 与 `MultiplayerCompanion` 仲裁。两者共用 `CombatWeapon` 的武器识别、资源判断、`LocalCombat.TryAim` 和 `DemoPlayerSystem` 的输入。明确指定的武器按背包中的实际物品绑定，通用选武先考虑有效站位和资源，再比较经实际属性调整的伤害、速度、耗魔和换装成本。调试与模型旧短动作仍按各自既有协议和权限运行。
+- 武器根据原生伤害类别、挥砍／刺剑使用样式、`ItemID.Sets.Spears/Yoyo`、鞭子射弹标志以及射弹属性分类。常规发射支持箭、弹、镖、凝胶和木桩弹药族，弹药由原生 `ChooseAmmo/PickAmmo` 选择，收藏弹药或投掷物不消耗。验收覆盖挥砍、短剑、长矛、附魔剑、弓、连弩、枪械、手里剑、宝石法杖、太空枪、蜜蜂枪、皮鞭和木悠悠球。爆炸、地形写入、非原版物品、仆从和哨兵不进入普通攻击。第三方全局钩子改变武器行为的组合尚未验证。
+- 适用安装版本是 tModLoader 2026.10.3.1／Terraria 1.4.4.9。`NativeCombat` 在 `ItemCheck_Inner`、`ItemCheck_OwnerOnlyCode` 和 `ItemCheck_Shoot` 的必要读取点提供当前权威 AI 的所有者与光标，保留原生发射位置、轨迹修饰及 tModLoader 射击钩子。原生 `ItemCheck` 扣魔、计算动画及冷却，`PickAmmo` 扣弹和应用节省效果。投掷物复用 `NativeSurvival` 已定位的原生持有物扣除门，最后一件耗尽时隔离真人鼠标阻止状态。适配不修改全局玩家身份或鼠标坐标。
+- 本地射击使用已解析弹药的速度和射弹更新率，并按目标当前位移估计提前量。木箭按原生下坠规律抬高瞄点并检查近似路径。未知复杂弹道使用有限提前量，追踪、穿透、碰撞和伤害继续由原生逻辑处理。站位范围从原生物品尺寸、攻速、射弹或武器族属性估算，也受任务追击范围和尝试预算约束。站位采样查实体大小、可站立性和视线，由 `TerrainRoute` 处理实际可达性及移动。
+- 主动战斗使用短距离退位处理远程近身压力和明显迫近的敌对射弹，存在合法高处站位时可由同一路线调整高度。冷却与动画轮询原生状态，连续目标可以在前一发尚未命中的情况下出下一发。退位路线仍持有移动输入时，可以在同一更新提交攻击输入。停止、换令、治疗接管、失权与死亡按原路径释放输入。指定魔法武器缺魔时，有限等待原生恢复或既有用药系统，保持指定武器约束。
+- `NativeYoyo` 只给有来源记录的权威悠悠球接入原生 `AI_099_2` 的寿命、瞄点和回收门。每次引导至多按住 90 次更新，提前失效或停止时放开输入，原生回收继续。正在回收的旧球不占用新动作的持物状态。
+- 攻击记录绑定角色、代次、开始序号及物品，直接射弹取原生物品来源，有明确父射弹来源的后继射弹沿用现有记录。目标仍按 NPC 出生身份绑定。同一持续目标可收取多个尚在途的攻击记录，每个序号只确认一次；退役目标无权接收旧记录。释放攻击按键后，已经发射的普通射弹仍可按原生规则命中。
+
+后续仆从及哨兵需要把原生召唤光标、`FreeUpPetsAndMinions`、Buff 续存、数量上限与持续伤害的禁攻判定一并接入，再以独立证据确认召唤与实际命中。原生仆从右键指定同样需绑定 NPC 实例。连枷和其他蓄力武器的正常放键可能触发实际发射，需要明确区分提交与取消后再放行。悠悠球配件、未覆盖的镜像效果及异常弹道留待专项验证。
+
+## 跟随穿门
 
 Terraria 1.4.4.9／tModLoader 2026.10.3.1 的 `Player.Update` 只为本地玩家更新原生门助手。`DemoPlayerSystem` 为有有效控制者的服务端权威 AI 设置水平输入后，在恢复跳跃判断前，通过 `NativePlayerInteractions` 更新该角色已有的 `DoorOpeningHelper`。门助手检查开门方向、跟踪自动打开的门，并由原生关门检查保护仍由角色占用的门框。原生门状态包正常发送，门助手尝试发送的专用服务器本地玩家控制包由适配层过滤。地形搜索以当前门的实际图格为准，角色走到相邻位置时由门助手尝试开门。
 

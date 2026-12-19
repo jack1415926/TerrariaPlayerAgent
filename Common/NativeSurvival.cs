@@ -72,7 +72,13 @@ public sealed class NativeSurvival : ModSystem
             !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
             throw new InvalidOperationException("TPA consumable debit gate changed.");
         EmitOwner(cursor, (owner, player) =>
-            ServerActor(player) && Tasks.UsingSurvivalItem(player) ? player.whoAmI : owner);
+            ServerActor(player) && Tasks.UsingSurvivalItem(player) || NativeCombat.UsingThrownWeapon(player)
+                ? player.whoAmI : owner);
+        if (!cursor.TryGotoNext(MoveType.Before, i => i.MatchStsfld<Main>(nameof(Main.blockMouse))))
+            throw new InvalidOperationException("TPA last held consumable mouse gate changed.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<bool, Player, bool>>((block, player) =>
+            NativeCombat.UsingThrownWeapon(player) ? Main.blockMouse : block);
     }
 
     private static void EmitOwner(ILCursor cursor, Func<int, Player, int> owner)

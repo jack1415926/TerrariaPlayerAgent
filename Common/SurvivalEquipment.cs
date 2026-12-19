@@ -85,15 +85,16 @@ internal static class SurvivalEquipment
             return NativeCombat.CanAttack(actor, item, out var ammo) &&
                 (!conserveArrows || ammo == null || MultiplayerPickup.Count(actor, ammo.type) > 1);
         })
-            .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i].type, direction))
-            .ThenByDescending(i => actor.selectedItem == i)
+            .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i], direction))
             .ThenByDescending(i =>
             {
                 Item item = actor.inventory[i];
-                float distance = Math.Abs(target.Center.X - actor.Center.X);
-                return 60f * actor.GetWeaponDamage(item) / Math.Max(1, item.useAnimation) +
-                    (NativeCombat.IsAimed(item) && distance > 50 ? 12 : 0) - item.mana * 0.4f -
-                    (NativeCombat.IsBow(item) && distance < 36 ? 8 : 0);
+                float distance = actor.Distance(target.Center);
+                float damagePerSecond = 60f * actor.GetWeaponDamage(item) * actor.GetTotalAttackSpeed(item.DamageType) /
+                    Math.Max(1, Math.Max(item.useAnimation, item.useTime));
+                float switchCost = actor.selectedItem == i ? 1.15f : 1f;
+                float rangeFit = CombatWeapon.Form(item) == AttackForm.Shot && distance < 36 ? 0.8f : 1f;
+                return damagePerSecond * switchCost * rangeFit / (1f + actor.GetManaCost(item) * 0.04f);
             }).DefaultIfEmpty(-1).First();
     }
 }
