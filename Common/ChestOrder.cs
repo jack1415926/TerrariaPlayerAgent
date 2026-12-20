@@ -14,7 +14,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
     private ulong approachDeadline;
 
     internal long Receipt => receipt;
-    internal bool IsTransfer => action != "view";
+    internal bool IsTransfer => action is "take" or "put";
     internal override string Kind => "chest";
     internal override string Activity => $"正在前往宝箱「{target.Name}」";
     internal override string TimeoutReason => "宝箱交互超时";
@@ -68,6 +68,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         demo.Stop();
         if (Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
         FacilityMemory.Current.Observe(target, readStock: true);
+        if (action == "inspect") return (true, "已复查库存");
         if (action == "view") return (true, target.Contents(type));
 
         bool take = action == "take";

@@ -9,7 +9,7 @@ public sealed partial class MultiplayerTasks
 {
     private ConstructionOrder? construction => worldWork?.Order as ConstructionOrder;
     internal (int Remaining, int Duration) ConstructionAnimation =>
-        construction?.DisplayAnimation ?? autonomous?.ConstructionAnimation ?? default;
+        construction?.DisplayAnimation ?? warehouse?.Animation ?? autonomous?.ConstructionAnimation ?? default;
     private object? lastConstruction;
     private ulong constructionReadyAt;
 

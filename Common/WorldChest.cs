@@ -12,9 +12,10 @@ using Terraria.ModLoader.IO;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed record WorldChest(int Index, Chest Storage, Point Tile, ushort Type, short FrameX, short FrameY)
+internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, ushort Type, short FrameX, short FrameY)
 {
     internal const int InventorySlots = 50;
+    internal const string NoRoom = "目标容量不足，未转移任何物品";
     internal string Name
     {
         get
@@ -145,7 +146,7 @@ internal sealed record WorldChest(int Index, Chest Storage, Point Tile, ushort T
                 to[d] = moving;
                 moving = new Item();
             }
-            if (!moving.IsAir) return "目标容量不足，未转移任何物品";
+            if (!moving.IsAir) return NoRoom;
             from[s] = balance;
             remaining -= amount;
         }

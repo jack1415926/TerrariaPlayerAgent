@@ -825,7 +825,7 @@ static void Run()
     var buildPackets = new List<(int Type, int Number, int X, int Y, int Index)>();
     On_NetMessage.SendData += (orig, type, client, ignore, text, number, n2, n3, n4, n5, n6, n7) =>
     {
-        if (type is MessageID.TileSquare or MessageID.ChestUpdates)
+        if (type is MessageID.TileSquare or MessageID.ChestUpdates or MessageID.ChestName)
             buildPackets.Add((type, number, (int)n2, (int)n3, n5));
         orig(type, client, ignore, text, number, n2, n3, n4, n5, n6, n7);
     };
@@ -1421,6 +1421,111 @@ static void Run()
     owner.chest = -1;
 
     Order("撤销共享授权");
+    // Batch 11A. Use the same server goal, clock, storage objects and recipe table.
+    actor.position = new Vector2(37 * 16, 87 * 16 - actor.height);
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+    foreach (var box in new[] { rebuiltBox, stoneBox })
+        for (int i = 0; i < box.item.Length; i++) box.item[i] = new Item();
+    JsonElement WarehouseResult() => TaskState().GetProperty("lastWorldWork");
+    JsonElement SortWarehouse(string command, string expected = "succeeded")
+    {
+        Order(command);
+        for (int k = 0; k < 140 && Property(tasks, "CurrentGoalId") != null; k++) Step(30);
+        var result = WarehouseResult();
+        if (Property(tasks, "CurrentGoalId") != null || result.GetProperty("status").GetString() != expected)
+            throw new Exception($"{command}: {result} / {Activity()}");
+        return result.GetProperty("evidence");
+    }
+    const string sort = "整理仓库 区域 33 84 10 4";
+    rebuiltBox.item[1] = new Item(ItemID.Wood, 7);
+    rebuiltBox.item[3] = new Item(ItemID.StoneBlock, 3);
+    rebuiltBox.item[4] = new Item(ItemID.WoodenSword) { prefix = PrefixID.Legendary };
+    stoneBox.item[2] = new Item(ItemID.Wood, 5);
+    stoneBox.item[3] = new Item(ItemID.IronBroadsword);
+    stoneBox.item[6] = new Item(ItemID.WoodenSword);
+    stoneBox.item[9] = new Item(ItemID.Wood, 2) { favorited = true };
+    Check(Goal(sort + "？", out _) is false && Goal(sort + " 允许仓库取料", out _) is false,
+        "warehouse questions and unscoped spending do not grant write access");
+    Order(sort);
+    for (int k = 0; k < 6 && actor.inventory[49].IsAir; k++) Step();
+    Check(!actor.inventory[49].IsAir && Goal("仓库进度", out var progress) is true && progress.Contains("已查"),
+        "warehouse uses a real backpack slot and exposes progress");
+    Order("停止");
+    Step();
+    Check(WarehouseResult().GetProperty("status").GetString() == "cancelled" &&
+        WarehouseResult().GetProperty("description").GetString()!.Contains("第 50 格") && !actor.inventory[49].IsAir,
+        "cancelling between chests preserves and reports the actual load");
+    var cargoBox = actor.inventory[49].type == ItemID.Wood ? stoneBox : rebuiltBox;
+    (cargoBox.item[12], actor.inventory[49]) = (actor.inventory[49], cargoBox.item[12]);
+    var sorted = SortWarehouse(sort);
+    Check(sorted.GetProperty("moved").GetInt32() == 2 && rebuiltBox.item.Any(i => i.type == ItemID.Wood && i.stack == 12) &&
+        stoneBox.item.Count(i => i.type == ItemID.WoodenSword) == 2 && stoneBox.item.Any(i => i.prefix == PrefixID.Legendary) &&
+        stoneBox.item[9].favorited && stoneBox.item[9].stack == 2 && actor.inventory[49].IsAir,
+        "mixed chests consolidate compatible stacks, preserve prefixes and leave protected items in place");
+    Check(rebuiltBox.name == "建筑材料" && buildPackets.Any(p => p.Type == MessageID.ChestName && p.X == rebuiltBox.x) &&
+        Goal("记忆库存 木材", out var remembered) is true && remembered.Contains("历史可取 12"),
+        "warehouse updates native name, outgoing packet and stock memory");
+    var repeated = SortWarehouse(sort);
+    Check(repeated.GetProperty("moved").GetInt32() == 0 && repeated.GetProperty("renamed").GetInt32() == 0,
+        "second pass requires no transport or rename");
+    Order(sort);
+    owner.chest = Chest.FindChest(rebuiltBox.x, rebuiltBox.y);
+    Step();
+    owner.chest = -1;
+    Check(WarehouseResult().GetProperty("description").GetString()!.Contains("真人") && Stock(ItemID.Wood) == 0,
+        "a player opening an accepted chest prevents the visit");
+
+    actor.inventory[1] = new Item(ItemID.Wood, 4) { material = true };
+    actor.inventory[2] = new Item(ItemID.Wood, 2) { material = true, favorited = true };
+    Check(SortWarehouse(sort + " 存入材料").GetProperty("deposited").GetInt32() == 1 &&
+        actor.inventory[1].IsAir && actor.inventory[2].stack == 2 && rebuiltBox.item.Any(i => i.type == ItemID.Wood && i.stack == 16),
+        "explicit material deposit uses compatible storage and keeps favorites");
+
+    for (int i = 0; i < 49; i++) actor.inventory[i] = new Item(ItemID.WoodenSword);
+    for (int i = 0; i < rebuiltBox.item.Length; i++)
+    {
+        rebuiltBox.item[i] = new Item(i == 0 ? ItemID.WoodenSword : ItemID.CopperPickaxe);
+        stoneBox.item[i] = new Item(i == 0 ? ItemID.CopperPickaxe : ItemID.WoodenSword);
+    }
+    Check(SortWarehouse(sort).GetProperty("moved").GetInt32() == 2 && actor.inventory[49].IsAir &&
+        rebuiltBox.item.All(i => i.type == ItemID.CopperPickaxe) && stoneBox.item.All(i => i.type == ItemID.WoodenSword),
+        "two full containers exchange through a single available backpack slot");
+    for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+
+    Item MarkedWood(int mark)
+    {
+        var modItem = new WarehouseSample { Mark = mark };
+        typeof(Terraria.ModLoader.ModType).GetField("<Mod>k__BackingField", all)!.SetValue(modItem, new WarehouseSampleMod());
+        var wood = new Item(ItemID.Wood, 3);
+        typeof(Item).GetProperty("ModItem", all)!.SetValue(wood, modItem);
+        return wood;
+    }
+    Item[] marked = [MarkedWood(1)], otherMark = [MarkedWood(2)];
+    Check(transfer.Invoke(null, [marked, 1, otherMark, 1, ItemID.Wood, 3, (Func<bool>)(() => true)]) is string &&
+        marked[0].stack == 3 && otherMark[0].stack == 3,
+        "identical type and prefix with distinct serialized ModItem data cannot merge");
+
+    for (int i = 0; i < rebuiltBox.item.Length; i++) rebuiltBox.item[i] = new Item();
+    for (int i = 0; i < 8; i++)
+    {
+        rebuiltBox.item[i] = new Item(ItemID.WoodenSword);
+        rebuiltBox.item[i + 8] = new Item(ItemID.CopperPickaxe);
+    }
+    actor.position = new Vector2(36 * 16, 87 * 16 - actor.height);
+    const string grow = "整理仓库 区域 31 84 5 4 扩容";
+    SortWarehouse("整理仓库 区域 34 85 2 2 扩容", "partial");
+    Check(WarehouseResult().GetProperty("description").GetString()!.Contains("位置"), "no space is reported without spending");
+    SortWarehouse(grow, "partial");
+    Check(WarehouseResult().GetProperty("description").GetString()!.Contains("缺少"), "no materials produces a partial result");
+    rebuiltBox.item[20] = new Item(ItemID.Wood, 8);
+    actor.inventory[0] = new Item(ItemID.IronBar, 2);
+    var grown = SortWarehouse(grow + " 允许仓库取料");
+    Check(grown.GetProperty("built").GetInt32() == 1 && grown.GetProperty("made").GetInt32() == 1 &&
+        Stock(ItemID.IronBar) == 0 && Stock(ItemID.Wood) == 0 && Stock(ItemID.Chest) == 0 &&
+        rebuiltBox.item.Count(i => !i.IsAir) == 8 && Terraria.Main.chest.Any(b => b != null && b.x < 34 && b.y == 85 &&
+            b.item.Count(i => !i.IsAir) == 8 && b.name != rebuiltBox.name),
+        "real chest recipe consumes authorized wood and own bars, registers, names and uses the new container");
+    Check(SortWarehouse(grow).GetProperty("built").GetInt32() == 0, "stable warehouse does not expand again");
     Terraria.Main.maxTilesX = Terraria.Main.maxTilesY = 256;
     Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] {(ushort)256, (ushort)256}, null)!;
     object facilities = asm.GetType("TerrariaPlayerAgent.Common.FacilityMemory")!.GetProperty("Current", all)!.GetValue(null)!;
@@ -4663,4 +4768,15 @@ static void Check(bool passed, string label)
 {
     if (!passed) throw new InvalidOperationException(label);
     Console.WriteLine("PASS " + label);
+}
+
+internal sealed class WarehouseSampleMod : Terraria.ModLoader.Mod
+{
+    public override string Name => "WarehouseFixture";
+}
+
+internal sealed class WarehouseSample : Terraria.ModLoader.ModItem
+{
+    internal int Mark;
+    public override void SaveData(Terraria.ModLoader.IO.TagCompound tag) => tag["mark"] = Mark;
 }

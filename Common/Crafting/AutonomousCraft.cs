@@ -7,7 +7,7 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false)
+internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false, bool allowHarvest = true)
 {
     private readonly ulong deadline = Main.GameUpdateCount + 12600;
     private readonly Vector2 origin = actor.Center;
@@ -152,7 +152,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             Point? bench = !deployed && deploy is Point candidate && WorldConstruction.CanPlanBench(actor, candidate)
                 ? candidate : null;
             var plan = CraftPlan.Build(actor, type, count - reserve, offers, HasStation,
-                !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish);
+                allowHarvest && !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish);
             var uncheckedBox = nearbyGrants.FirstOrDefault(g => !surveyed.Contains(g.Target.Tile) &&
                 (plan == null || plan.Any(s => s.Action == CraftPlan.Kind.Wood) ? needed.Contains(g.Type) :
                     plan.Any(s => s.Action == CraftPlan.Kind.Take && s.Type == g.Type && s.Target == g.Target.Tile)));

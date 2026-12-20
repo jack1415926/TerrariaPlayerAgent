@@ -244,6 +244,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = ConstructionRequest.Usage;
             return false;
         }
+        if (QueueWarehouse(text, normalized, sender, actor, out message) is bool acceptedWarehouse) return acceptedWarehouse;
         if (QueueSurvival(text, normalized, sender, actor, out string survivalReply) is bool acceptedSurvival)
         {
             message = survivalReply;

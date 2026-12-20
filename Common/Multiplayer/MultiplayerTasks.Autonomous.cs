@@ -168,7 +168,7 @@ public sealed partial class MultiplayerTasks
         if (command is "撤销共享授权" or "share revoke")
         {
             ClearGrants();
-            if (autonomous != null || chestOrder != null) StopGoal();
+            if (autonomous != null || chestOrder != null || warehouse != null) StopGoal();
             message = "[TPA] 已撤销本会话所有共享授权。";
             return true;
         }
