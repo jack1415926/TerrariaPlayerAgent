@@ -4,6 +4,16 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 11B 制作清单离线回归
+
+基线 `01e59d8`。读取本机 tModLoader 2026.10.3.1 程序集，检查 CraftItem、Recipe.Create、ConsumeForCraft、RecipeLoader、Item.OnCreated、Player.AdjTiles、原生液体及炼药桌委托。[适配说明](technical-design.md#11b-通用自主制作与装备清单)
+
+- `scripts/build.ps1` Debug 编译和打包成功，0 警告、0 错误。隔离包 SHA-256 为 `0F80C3774D12B226B401B006E1442AAF90B974A812A0CB99FB0A72DA4F0BE890`。
+- Gameplay.SelfCheck 581 项通过，较 11A 增加 17 项。原生注册永夜刃使用三把已有前置剑和狱石锭，先制作缺少的剑。「只用备料」对照不扣锭。套装简称生成三件木甲。双箱共取 17 木材制作木剑与木弓并存箱。还覆盖共料不足、停止后不再扣料、满包、交付箱已满、地面交接及原有配方组混用。
+- 受控夹具临时向内存注册表加入配方，在现有物品类型模板上绑定真实测试 ModItem。核对双站、水槽、困难模式、数量回调、配方回调和 OnCreated 的独立状态。未知 LocalPlayer 条件及外部写回调拒绝。九层依赖回归发现并修复换槽后误把成品计入余料的问题，最终只归还两件中间产物。替代配方前瞻保留了下一把剑所需的木材。
+- InventorySync 37、DisplaySync 102、Combat 92、Python 宿主 72、本机命名管道 1 项通过。
+- 使用受控站位、图格、时钟和加载器夹具。没有完整加载内容型模组、分配新模组 ID 或验证真实联机收取。完整物理、Host & Play、客户端展示、重进存档、灾厄和法尔高实配方及真实模型 API 均不在本轮证据内。[集中复验](acceptance-checklist.md#11b-制作复验)
+
 ## 11A 智能仓储离线回归
 
 基线 `23e2a43`。本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。`scripts/build.ps1` Debug 编译并打包，0 警告、0 错误。隔离包 SHA-256 为 `41ECB304CC259F97AF74FF43995CED2828B726432B6D9E7F893B6C0448BA06B0`。
