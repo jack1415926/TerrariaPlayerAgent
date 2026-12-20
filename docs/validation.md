@@ -4,6 +4,15 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 11A 智能仓储离线回归
+
+基线 `23e2a43`。本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1。`scripts/build.ps1` Debug 编译并打包，0 警告、0 错误。隔离包 SHA-256 为 `41ECB304CC259F97AF74FF43995CED2828B726432B6D9E7F893B6C0448BA06B0`。
+
+- Gameplay.SelfCheck 564 项通过，新增 14 项。通过公共委托入口验证混箱合堆、前缀及收藏保护、名称消息及库存记忆、重跑、占用、中途停止与背包实物、显式材料入库、两满箱单空槽交换。用测试 ModItem 的 SaveData 区分同类型同前缀的两堆，确认 Transfer 拒绝合并。
+- 工作台旁由 AI 的两铁锭和授权箱内八木材经注册配方制箱，原生施工后验证实体、分箱命名和再次执行不扩容。缺料和无空间返回部分完成。
+- InventorySync 37、DisplaySync 102、Combat 92、Python 宿主 72、Python 与 .NET 本机命名管道 1 项通过。
+- 内存场景使用受控站位及游戏时钟。已观察发送调用，未验证客户端收包、完整游戏物理、真实多人抢箱、重进世界、第三方整包或真实模型 API。[集中验收](acceptance-checklist.md#11a-仓库复验)
+
 ## 第十批原生基础采集离线回归
 
 以 `6674752` 为基线。安装程序集为 Terraria 1.4.4.9／tModLoader 2026.10.3.1。核对原生 `ItemCheck_UseMiningTools`、`toolTime`、`GetPickaxeDamage`、`PickTile`、树底及掉落解析、掉落所有者及入包，以及捕虫网的碰撞、捕捉和产物路径。 [第十批技术设计](technical-design.md#第十批原生基础资源采集)
