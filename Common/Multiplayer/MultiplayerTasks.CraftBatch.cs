@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Terraria;
 using Terraria.ID;
+using Microsoft.Xna.Framework;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -19,6 +20,7 @@ public sealed partial class MultiplayerTasks
             message = "[TPA] " + (craftBatch?.Activity ?? autonomous?.Activity ?? "当前没有自主制作订单");
             return true;
         }
+        normalized = Regex.Replace(normalized, @"^(?:请)?(?:帮我)?用魔法存储(?:里的材料)?制作([^，,]+)", "制作$1，魔法存储取料");
         string[] clauses = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
         string head = clauses[0];
         bool list = head.StartsWith("批量制作", StringComparison.Ordinal) || head.StartsWith("craft-list ", StringComparison.Ordinal);
@@ -57,25 +59,31 @@ public sealed partial class MultiplayerTasks
         }
 
         string? source = null, destination = null;
+        Point? core = null;
+        bool magic = false, put = false;
         bool give = false, equip = false, returnStock = false, retain = false, prepared = false;
         foreach (string clause in clauses.Skip(1))
         {
             switch (clause)
             {
+                case "魔法存储取料" or "材料在魔法存储里": magic = true; break;
+                case "存回魔法存储" or "做好之后放回魔法存储" or "存入魔法存储": put = true; break;
                 case "材料在仓库里" or "仓库取料" when source == null: source = ""; break;
-                case "交给我" or "做好之后把装备交给我": give = true; break;
+                case "交给我" or "做好之后交给我" or "做好之后把装备交给我": give = true; break;
                 case "自己装备" or "装备": equip = true; break;
                 case "只用备料": prepared = true; break;
                 case "留在背包": retain = true; break;
                 case "余料归还" or "剩余材料放回仓库": returnStock = true; break;
                 default:
-                    if (clause.StartsWith("取料 ", StringComparison.Ordinal) && source == null) source = clause[3..].Trim();
+                    if (core == null && TryCore(clause, out var selected)) core = selected;
+                    else if (clause.StartsWith("取料 ", StringComparison.Ordinal) && source == null) source = clause[3..].Trim();
                     else if (clause.StartsWith("存入 ", StringComparison.Ordinal) && destination == null) destination = clause[3..].Trim();
                     else return false;
                     break;
             }
         }
-        if (new[] { give, equip, retain, destination != null }.Count(x => x) > 1 || returnStock && source == null ||
+        if (new[] { give, equip, retain, put, destination != null }.Count(x => x) > 1 ||
+            returnStock && source == null && !magic || core != null && !magic && !put ||
             equip && targets.Any(t => t.Count != 1 || !ContentSamples.ItemsByType.TryGetValue(t.Type, out Item? sample) ||
                 !SurvivalEquipment.Equippable(sample))) return false;
 
@@ -110,16 +118,26 @@ public sealed partial class MultiplayerTasks
             message = "[TPA] 请指定 1–16 个未锁定、无人使用的可见普通材料箱。";
             return false;
         }
+        MagicNetwork? bound = null;
+        if (magic || put)
+        {
+            if (!MagicNetwork.Select(actor, Main.player[sender], core, magic, out bound, out message)) return false;
+            if (magic && !bound!.Crafting)
+            {
+                message = "[TPA] 网络制作需要附近可见并已连接的制作访问点。";
+                return false;
+            }
+        }
         var goal = CreateGoal(text, "");
         var order = new CraftBatchOrder(goal.id, actor, targets.ToArray(), sources.ToArray(), to,
-            give ? Main.player[sender] : null, equip, returnStock, prepared);
+            give ? Main.player[sender] : null, equip, returnStock, prepared, magic ? bound : null, put ? bound : null);
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
             Remember(result.Description);
             Probe.NotifyController($"[TPA] {result.Description}");
         });
-        message = $"[TPA] 已接 {targets.Count} 项制作，使用 AI 可用背包物资及 {sources.Count} 个授权箱，不主动采集。";
+        message = $"[TPA] 已接 {targets.Count} 项制作，使用 AI 可用背包物资及 {sources.Count} 个授权箱，不主动采集。" + (bound == null ? "" : $" 绑定魔法存储核心 {bound.Core}");
         return true;
     }
 }

@@ -8,7 +8,8 @@ namespace TerrariaPlayerAgent.Common;
 // Each child uses the normal autonomous executor. Only this order owns the
 // one-shot sources, final output reservations and delivery receipts.
 internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
-    WorldChest? destination, Player? controller, bool equip, bool returnStock, bool preparedOnly) : WorldWorkOrder(actor, 54000)
+    WorldChest? destination, Player? controller, bool equip, bool returnStock, bool preparedOnly,
+    MagicNetwork? network = null, MagicNetwork? store = null) : WorldWorkOrder(actor, 54000)
 {
     private sealed record Parcel(int Slot, Item Expected, int Count, WorldChest? Box, bool Surplus);
     private readonly List<SharedChest> allowances = [];
@@ -36,6 +37,8 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     internal override void ResetRoute()
     {
         route.Clear();
+        network?.Reset();
+        store?.Reset();
         visit?.ResetRoute();
         current?.Pause();
     }
@@ -43,6 +46,8 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     internal override object Evidence(WorldWorkResult result) => new
     {
         requested = targets.Select(t => new { key = CraftingRequest.Identity(t.Type), t.Count }).ToArray(),
+        sourceCore = network?.Core.ToString(), destinationCore = store?.Core.ToString(),
+        networkReceipts = network?.Receipts, storeReceipts = store == network ? null : store?.Receipts,
         inspected, made, deposited, dropped, equipped, returned, history, active = current?.Snapshot(),
         results = results.ToArray(), pending = pending.Select(p => new { p.Slot, p.Expected.type, p.Count, p.Surplus }).ToArray()
     };
@@ -56,7 +61,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         {
             Status = result.Status == "failed" && changed ? "partial" : result.Status,
             Committed = result.Committed == null ? null : changed,
-            Description = $"{result.Description}。已制作 {made}/{targets.Length} 项，已装备 {equipped} 项，入箱 {deposited} 件，" +
+            Description = $"{result.Description}。已制作 {made}/{targets.Length} 项，已装备 {equipped} 项，存入 {deposited} 件，" +
                 $"丢出待拾取 {dropped} 件，归还余料 {returned} 件{incomplete}。{receipt}"
         };
     }
@@ -77,6 +82,8 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     {
         if (!authorized() || Expired) return new("cancelled", "authorization_lost", "制作授权失效");
         if (demo.AttackInputActive || Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
+        if ((network?.Invalid() ?? (store != network ? store?.Invalid() : null)) is string invalid)
+            return new("failed", "network_changed", invalid);
         if (inspected < sources.Length)
         {
             WorldChest box = sources[inspected];
@@ -88,7 +95,8 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             if (++inspected == sources.Length) grants = allowances.ToArray();
             return null;
         }
-        if (pending.TryPeek(out var parcel)) return Deliver(parcel, demo, authorized);
+        // Finish the list before returning products to a network that is also a source.
+        if ((store == null || store != network || index == targets.Length) && pending.TryPeek(out var parcel)) return Deliver(parcel, demo, authorized);
         if (index == targets.Length)
         {
             if (returnStock && !returning)
@@ -104,7 +112,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
 
         var target = targets[index];
         current ??= new(id, Actor, target.Type, target.Count, equip, null, allowHarvest: false,
-            protectedSlots: reserved, subsequent: targets[(index + 1)..], preparedOnly: preparedOnly);
+            protectedSlots: reserved, subsequent: targets[(index + 1)..], preparedOnly: preparedOnly, network: network);
         var before = returnStock ? Actor.inventory.Take(WorldChest.InventorySlots).ToArray() : null;
         var outcome = current.Advance(demo, authorized, grants, _ => throw new InvalidOperationException("未授权采集"));
         progress |= current.HasProgress;
@@ -132,7 +140,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
                 {
                     int slot = placement.inventorySlot;
                     reserved.Add(slot);
-                    if (destination != null || controller != null)
+                    if (destination != null || controller != null || store != null)
                         pending.Enqueue(new(slot, Actor.inventory[slot].Clone(), placement.quantity, destination, false));
                 }
             }
@@ -165,7 +173,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             if (delta > 0 && (child.LastTake?.Type == item.type ||
                 child.Product == null && child.LastCraft?.output?.itemType == item.type)) prior += delta;
             if (prior > 0 && prior <= item.stack)
-                surplus[slot] = new(slot, item.Clone(), prior, child.LastTake?.Target ?? previous?.Box ?? sources[0], true);
+                surplus[slot] = new(slot, item.Clone(), prior, child.LastTake?.Target ?? previous?.Box ?? (network == null ? sources[0] : null), true);
         }
     }
 
@@ -173,7 +181,16 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     {
         if (!WorldChest.Equivalent(parcel.Expected, Actor.inventory[parcel.Slot]))
             return new("failed", "delivery_changed", "交付槽已改变，未用同类物品替代");
-        if (parcel.Box is { } box)
+        if (parcel.Box == null && (parcel.Surplus ? network : store) is { } targetNetwork)
+        {
+            if (targetNetwork.Approach(demo) is not { } arrival) return null;
+            if (!arrival.Success) return new("failed", "network_unavailable", arrival.Reason);
+            var error = targetNetwork.Deposit(parcel.Slot, parcel.Expected, parcel.Count, owns, out int count);
+            if (parcel.Surplus) returned += count;
+            else deposited += count;
+            if (error != null) return new("failed", "network_deposit", error);
+        }
+        else if (parcel.Box is { } box)
         {
             if (Visit(box, demo, owns) is not { } arrival) return null;
             if (!arrival.Success) return new("failed", "delivery_unavailable", arrival.Reason);

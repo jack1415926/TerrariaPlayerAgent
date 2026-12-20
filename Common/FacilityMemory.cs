@@ -58,6 +58,10 @@ public sealed class FacilityMemory : ModSystem
                 .Select(e => new Slot(e.slot, e.i.type, e.i.stack, e.i.prefix, !WorldChest.Available(e.i))).ToArray() };
     }
 
+    // Access metadata only. Never persist a storage grant or copy network contents per endpoint.
+    internal void ObserveAccess(Point tile, string label) =>
+        Record(tile, Main.tile[tile.X, tile.Y].TileType, 0, "魔法存储" + label);
+
     internal void ObserveStation(Point p)
     {
         Tile tile = Main.tile[p.X, p.Y];

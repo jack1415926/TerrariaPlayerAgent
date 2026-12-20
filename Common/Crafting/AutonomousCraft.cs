@@ -8,7 +8,8 @@ using Terraria.ID;
 namespace TerrariaPlayerAgent.Common;
 
 internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false, bool allowHarvest = true,
-    IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<CraftPlan.Target>? subsequent = null, bool preparedOnly = false)
+    IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<CraftPlan.Target>? subsequent = null, bool preparedOnly = false,
+    MagicNetwork? network = null)
 {
     private readonly ulong deadline = Main.GameUpdateCount + 12600;
     private readonly Vector2 origin = actor.Center;
@@ -53,6 +54,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     internal void Pause()
     {
         stationApproach?.Clear();
+        network?.Reset();
         chest?.ResetRoute();
         placement?.ResetRoute();
         equipped = false;
@@ -136,6 +138,11 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             return null;
         }
 
+        if (network != null)
+        {
+            if (network.Approach(demo) is not { } arrival) return null;
+            if (!arrival.Success) return ("failed", arrival.Reason);
+        }
         var memory = FacilityMemory.Current;
         if (step == null)
         {
@@ -150,7 +157,8 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             if (++decisions > 128) return ("failed", "达到执行重规划上限");
             memory.Survey(actor);
             bool adjacency = RegisteredRecipes.RefreshStations(actor);
-            bool HasStation(int station) => Adjacent(station, adjacency) || Stations(station).Any();
+            var networkTiles = network?.Stations();
+            bool HasStation(int station) => networkTiles?.Contains(station) ?? (Adjacent(station, adjacency) || Stations(station).Any());
             var nearbyGrants = grants.Where(g => g.Active && g.Remaining > 0 && WithinFacilityRange(g.Target.Tile) &&
                 !failedVisits.ContainsKey((g.Target.Tile, g.Type))).OrderBy(g => Vector2.DistanceSquared(actor.Center, g.Target.Tile.ToWorldCoordinates())).ToArray();
             var known = memory.Known.ToDictionary(e => e.Tile);
@@ -161,7 +169,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 ? candidate : null;
             var plan = CraftPlan.Build(actor, type, count - reserve, offers, HasStation,
                 allowHarvest && !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish, protectedSlots, subsequent, adjacency,
-                preparedOnly, unreachable);
+                preparedOnly, unreachable, network);
             var uncheckedBox = nearbyGrants.FirstOrDefault(g => !surveyed.Contains(g.Target.Tile) &&
                 (plan == null || plan.Any(s => s.Action == CraftPlan.Kind.Wood) ? needed.Contains(g.Type) :
                     plan.Any(s => s.Action == CraftPlan.Kind.Take && s.Type == g.Type && s.Target == g.Target.Tile)));
@@ -210,7 +218,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             return null;
         }
         bool checkedTiles = recipe.requiredTile.Count > 0 && RegisteredRecipes.RefreshStations(actor);
-        if (recipe.requiredTile.Any(t => !Adjacent(t, checkedTiles)))
+        if (network == null && recipe.requiredTile.Any(t => !Adjacent(t, checkedTiles)))
         {
             stationApproach ??= new(actor, blockedStations);
             var stations = recipe.requiredTile.SelectMany(Stations).DistinctBy(e => e.Tile).ToArray();
@@ -222,7 +230,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         }
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
         var craft = RegisteredRecipes.TryCraft(actor, demo, step.Type, step.Count, owns, demo.Stop,
-            new RegisteredRecipes.EquipmentPlan(recipe, null, step.Allocation, protectedSlots));
+            new RegisteredRecipes.EquipmentPlan(recipe, null, step.Allocation, protectedSlots, network));
         if (craft.output == null)
         {
             if (craft.code == "preparation_failed") return ("unknown", craft.message);

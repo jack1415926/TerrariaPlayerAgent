@@ -39,7 +39,7 @@ internal static partial class RegisteredRecipes
     }
 
     internal sealed record EquipmentPlan(Recipe Recipe, int? MaterialLimit, IReadOnlyDictionary<int, int>? Allocation = null,
-        IReadOnlySet<int>? ProtectedSlots = null)
+        IReadOnlySet<int>? ProtectedSlots = null, MagicNetwork? Network = null)
     {
         internal int? StationTile => Recipe.requiredTile.Count == 0 ? null : Recipe.requiredTile[0];
         internal string StationLabel => string.Join("、", Recipe.requiredTile.Select(t => StationName(t) ?? $"#{t}"));
@@ -166,6 +166,7 @@ internal static partial class RegisteredRecipes
         string name = Lang.GetItemNameValue(itemType);
         if (recipes.Length == 0) return Failure("no_recipe", $"[TPA] 没有启用的{name}配方。");
 
+        var network = plan?.Network;
         CraftResult? failure = null;
         CraftResult? stationCandidate = null;
         Item[]? inventoryAfter = null;
@@ -173,7 +174,8 @@ internal static partial class RegisteredRecipes
         try
         {
             bool checkedStations = recipes.Any(NeedsAdjacency) && RefreshStations(actor);
-            Item[] before = actor.inventory.Take(MainInventorySlots).ToArray();
+            Item[] before = actor.inventory.Take(MainInventorySlots)
+                .Concat(network?.Ingredients(plan!.Allocation!) ?? []).ToArray();
             int[] stacks = before.Select(item => item.stack).ToArray();
             int[] types = before.Select(item => item.type).ToArray();
             int[] prefixes = before.Select(item => item.prefix).ToArray();
@@ -187,7 +189,7 @@ internal static partial class RegisteredRecipes
                     failure ??= Failure(unsupported, $"[TPA] 该配方无法在服务端安全执行（{Explain(unsupported)}）。");
                     continue;
                 }
-                if (ConditionFailure(recipe, actor, checkedStations) is string condition)
+                if (ConditionFailure(recipe, actor, checkedStations, network) is string condition)
                 {
                     failure ??= Failure("condition_unmet", condition);
                     continue;
@@ -205,7 +207,7 @@ internal static partial class RegisteredRecipes
                         $"[TPA] 单次请求最多产出 {CraftingRequest.MaxQuantity} 个、执行 {CraftingRequest.MaxExecutions} 次配方。");
                     continue;
                 }
-                if (StationRequirement(recipe, actor, checkedStations) is { } stationError)
+                if (StationRequirement(recipe, actor, checkedStations, network) is { } stationError)
                 {
                     string stations = string.Join("、", recipe.requiredTile.Where(tile =>
                             !checkedStations || tile < 0 || tile >= actor.adjTile.Length || !actor.adjTile[tile])
@@ -231,7 +233,7 @@ internal static partial class RegisteredRecipes
                         allowance[type] = allowance.GetValueOrDefault(type) - eligible[slot];
                     }
                 }
-                var reserved = new int[recipe.requiredItem.Count, MainInventorySlots];
+                var reserved = new int[recipe.requiredItem.Count, before.Length];
                 int[]? balance = ReserveIngredients(recipe, before, eligible, executions, out Item? missing, plan?.MaterialLimit, reserved);
                 if (balance == null)
                 {
@@ -242,8 +244,8 @@ internal static partial class RegisteredRecipes
                 if (!ReferenceEquals(stacks, eligible))
                     for (int slot = 0; slot < balance.Length; slot++) balance[slot] += stacks[slot] - eligible[slot];
 
-                List<Item>[] portions = Consumption(actor, recipe, executions, before, balance, reserved);
-                var changes = (Item[])before.Clone();
+                List<Item>[] portions = Consumption(actor, recipe, executions, before, balance, reserved, network);
+                var changes = before.Take(MainInventorySlots).ToArray();
                 for (int slot = 0; slot < MainInventorySlots; slot++)
                 {
                     if (balance[slot] == stacks[slot]) continue;
@@ -257,7 +259,7 @@ internal static partial class RegisteredRecipes
                     continue;
                 }
 
-                var consumed = Enumerable.Range(0, MainInventorySlots).Where(slot => stacks[slot] > balance[slot])
+                var consumed = Enumerable.Range(0, before.Length).Where(slot => stacks[slot] > balance[slot])
                     .GroupBy(slot => types[slot])
                     .Select(group => new MaterialUsed(group.Key, before[group.First()].Name,
                         group.Sum(slot => stacks[slot] - balance[slot]))).ToArray();
@@ -268,7 +270,7 @@ internal static partial class RegisteredRecipes
 
                 bool refreshed = NeedsAdjacency(recipe) && RefreshStations(actor);
                 if (!ownsActor() || actor.dead || recipe.Disabled || UnsupportedReason(recipe) != null ||
-                    StationRequirement(recipe, actor, refreshed) != null || ConditionFailure(recipe, actor, refreshed) != null ||
+                    StationRequirement(recipe, actor, refreshed, network) != null || ConditionFailure(recipe, actor, refreshed, network) != null ||
                     Enumerable.Range(0, MainInventorySlots).Any(slot =>
                     !ReferenceEquals(actor.inventory[slot], before[slot]) || actor.inventory[slot].stack != stacks[slot] ||
                     actor.inventory[slot].type != types[slot] || actor.inventory[slot].prefix != prefixes[slot] ||
@@ -277,6 +279,7 @@ internal static partial class RegisteredRecipes
 
                 prepared = new(itemType, true, true, "crafted", message, output, consumed, executions);
                 beforeCommit?.Invoke();
+                if (network?.Commit(before, balance, ownsActor) is string denied) return Failure("network_changed", denied);
                 inventoryAfter = changes;
                 break;
             }
@@ -284,6 +287,7 @@ internal static partial class RegisteredRecipes
         catch (Exception ex)
         {
             demo.Mod.Logger.Error($"[TPA-MP] Craft preparation failed for item {itemType}: {ex}");
+            if (network != null) return Failure("preparation_failed", "[TPA] 魔法存储事务结果未知，请核对网络和背包，禁止重放。");
             return Failure("preparation_failed", "[TPA] 制作准备异常，未提交 AI 库存事务，请先核对模组状态。");
         }
         if (inventoryAfter == null) return (stationCandidate ?? failure)!;
@@ -307,15 +311,14 @@ internal static partial class RegisteredRecipes
     private static string? Restriction(Recipe recipe)
     {
         Item output = recipe.createItem;
-        if (recipe.Conditions.Any(c => !Liquid(c) && !WorldFlags.Contains(c) && !ReadsWorldFlag(c))) return "unsupported_condition";
+        if (recipe.Conditions.Any(c => !Liquid(c) && !WorldFlags.Contains(c) && !EnvironmentCondition(c) && !ReadsWorldFlag(c))) return "unsupported_condition";
         if (output.IsAir || output.maxStack <= 0 || output.stack > output.maxStack ||
             recipe.requiredItem.Count is < 1 or > MainInventorySlots ||
             recipe.requiredItem.Any(item => item.IsAir) ||
             recipe.acceptedGroups.Any(id => !RecipeGroup.recipeGroups.ContainsKey(id)))
             return "unsupported_recipe";
         if (CallbackRestriction(recipe) is { } restriction) return restriction;
-        return output.maxStack > 1 && (HasExternalHook(CanStackHooks, output) || HasExternalHook(OnStackHooks, output))
-            ? "unsupported_hook" : null;
+        return null;
     }
 
     private static string? StationName(int tile) => tile == TileID.WorkBenches ? "工作台" :
@@ -330,7 +333,8 @@ internal static partial class RegisteredRecipes
         return true;
     }
 
-    private static string? StationRequirement(Recipe recipe, Player actor, bool checkedStations) =>
+    private static string? StationRequirement(Recipe recipe, Player actor, bool checkedStations, MagicNetwork? network = null) =>
+        network != null ? recipe.requiredTile.All(network.Stations().Contains) ? null : "missing_station" :
         recipe.requiredTile.Count == 0 ? null : !checkedStations ? "station_check_unavailable" :
         recipe.requiredTile.Any(tile => tile < 0 || tile >= actor.adjTile.Length || !actor.adjTile[tile]) ? "missing_station" : null;
 
@@ -346,6 +350,12 @@ internal static partial class RegisteredRecipes
         IReadOnlySet<int>? protectedSlots, out Placement[] placements)
     {
         Item template = recipe.createItem;
+        // Stacking hooks are not creation hooks. Use a fresh slot if merging would
+        // invoke an unverified handler, preserving the original stacks untouched.
+        bool mayMerge = template.maxStack > 1 && !HasExternalHook(CanStackHooks, template) &&
+            !HasExternalHook(OnStackHooks, template) && (template.ModItem == null ||
+            !template.ModItem.GetType().GetMethods().Any(m => m.DeclaringType != typeof(ModItem) &&
+                m.GetBaseDefinition().DeclaringType == typeof(ModItem) && m.Name is "CanStack" or "OnStack"));
         placements = Array.Empty<Placement>();
         int[] added = new int[inventory.Length];
         for (int run = 0; run < portions.Length; run++)
@@ -363,7 +373,7 @@ internal static partial class RegisteredRecipes
                 if (output.type != template.type || output.stack != produced || output.maxStack < produced)
                     throw new InvalidOperationException("The native prefix changed the prepared output.");
 
-                for (int slot = 0; slot < inventory.Length && output.stack > 0; slot++)
+                for (int slot = 0; mayMerge && slot < inventory.Length && output.stack > 0; slot++)
                 {
                     Item current = inventory[slot];
                     if (current.IsAir || !SameItem(current, output) || current.stack >= current.maxStack ||

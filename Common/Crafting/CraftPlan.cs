@@ -37,11 +37,13 @@ internal static class CraftPlan
     internal static Step[]? Build(Player actor, int type, int count, Offer[] offers, Func<int, bool> hasStation,
         bool gather, Point? deploy, out string reason, out HashSet<int> needed, bool replenish = false,
         IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<Target>? subsequent = null, bool refreshed = false,
-        bool preparedOnly = false, IReadOnlySet<Recipe>? unreachable = null)
+        bool preparedOnly = false, IReadOnlySet<Recipe>? unreachable = null, MagicNetwork? network = null)
     {
         var initial = new Budget { Offers = offers.Select(o => o.Count).ToArray() };
         foreach (Item item in actor.inventory.Take(WorldChest.InventorySlots).Where((item, slot) => protectedSlots?.Contains(slot) != true && WorldChest.Available(item)))
             initial.Add(item.type, item.stack);
+        if (network != null)
+            foreach (var item in MagicNetwork.Available(network.Read(out _))) initial.Add(item.type, item.stack);
         // One bounded decision, all references point into the live registry.
         var registry = Main.recipe.Take(Recipe.numRecipes).Where(r => r != null && !r.Disabled).ToLookup(r => r.createItem.type);
         var recipes = new Dictionary<int, Recipe[]>();
@@ -94,7 +96,7 @@ internal static class CraftPlan
                         Missing("已知站点没有满足全部制作站要求的可达位置", depth);
                         continue;
                     }
-                    if (RegisteredRecipes.ConditionFailure(recipe, actor, refreshed) is string unmet)
+                    if (RegisteredRecipes.ConditionFailure(recipe, actor, refreshed, network) is string unmet)
                     {
                         Missing(unmet, depth);
                         continue;

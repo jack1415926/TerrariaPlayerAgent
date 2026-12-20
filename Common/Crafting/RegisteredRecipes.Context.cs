@@ -22,8 +22,15 @@ internal static partial class RegisteredRecipes
         ReferenceEquals(c, Condition.NearLava) || ReferenceEquals(c, Condition.NearHoney) ||
         ReferenceEquals(c, Condition.NearShimmer);
 
-    private static bool Check(Condition c, Player actor, bool refreshed)
+    internal static bool EnvironmentCondition(Condition c) => ReferenceEquals(c, Condition.InSnow) ||
+        ReferenceEquals(c, Condition.InGraveyard) || MagicNetwork.IsCampfire(c);
+
+    private static bool Check(Condition c, Player actor, bool refreshed, MagicNetwork? network)
     {
+        if (network != null && (Liquid(c) || EnvironmentCondition(c))) return network.Meets(c);
+        if (ReferenceEquals(c, Condition.InSnow)) return actor.ZoneSnow;
+        if (ReferenceEquals(c, Condition.InGraveyard)) return actor.ZoneGraveyard;
+        if (MagicNetwork.IsCampfire(c)) return false;
         if (!Liquid(c)) return c.IsMet();
         if (!refreshed) return false;
         if (ReferenceEquals(c, Condition.NearWater)) return actor.adjWater || actor.adjTile[TileID.Sinks];
@@ -32,8 +39,8 @@ internal static partial class RegisteredRecipes
         return actor.adjShimmer;
     }
 
-    internal static string? ConditionFailure(Recipe recipe, Player actor, bool refreshed) =>
-        recipe.Conditions.FirstOrDefault(c => !Check(c, actor, refreshed)) is { } unmet
+    internal static string? ConditionFailure(Recipe recipe, Player actor, bool refreshed, MagicNetwork? network = null) =>
+        recipe.Conditions.FirstOrDefault(c => !Check(c, actor, refreshed, network)) is { } unmet
             ? $"条件未满足：{unmet.Description.Value}" : null;
 
     private static bool NeedsAdjacency(Recipe recipe) => recipe.requiredTile.Count != 0 || recipe.Conditions.Any(Liquid);
@@ -89,14 +96,16 @@ internal static partial class RegisteredRecipes
             (create.GetInvocationList().Length != 1 || !create.Method.IsStatic || create.Target != null ||
                 !ConstantWrite(create.Method, 0x03))) return "unsupported_recipe_hook";
         Item output = recipe.createItem;
-        if (PrefixHooks.Any(h => HasExternalHook(h, output))) return "unsupported_prefix_hook";
+        // Item.Prefix(-1) returns before prefix callbacks for stackable or
+        // non-prefixable results on the installed build.
+        bool rollsPrefix = output.maxStack == 1 && output.CanHavePrefixes();
+        if (rollsPrefix && PrefixHooks.Any(h => HasExternalHook(h, output))) return "unsupported_prefix_hook";
         if (HasExternalHook(CreationHooks, output)) return "unsupported_global_creation";
         if (output.ModItem is { } mod)
         {
-            if (mod.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Any(m =>
+            if (rollsPrefix && mod.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public).Any(m =>
                 m.DeclaringType != typeof(ModItem) && m.GetBaseDefinition().DeclaringType == typeof(ModItem) &&
-                (m.Name is "ChoosePrefix" or "PrefixChance" or "AllowPrefix" or "ApplyPrefix" ||
-                output.maxStack > 1 && m.Name is "OnStack" or "CanStack")))
+                (m.Name is "ChoosePrefix" or "PrefixChance" or "AllowPrefix" or "ApplyPrefix")))
                 return "unsupported_item_hook";
             var method = mod.GetType().GetMethod(nameof(ModItem.OnCreated), [typeof(Terraria.DataStructures.ItemCreationContext)]);
             if (method == null || method.DeclaringType != typeof(ModItem) && !ConstantWrite(method, 0x02))
@@ -107,7 +116,7 @@ internal static partial class RegisteredRecipes
 
     // Start from the full nominal max-flow reservation. Discounts may release units
     // but never debit another slot or exceed the player's recipe allocation.
-    private static List<Item>[] Consumption(Player actor, Recipe recipe, int runs, Item[] inventory, int[] balance, int[,] reserved)
+    private static List<Item>[] Consumption(Player actor, Recipe recipe, int runs, Item[] inventory, int[] balance, int[,] reserved, MagicNetwork? network)
     {
         var portions = new List<Item>[runs];
         bool alchemy = Alchemy(recipe);
@@ -121,7 +130,7 @@ internal static partial class RegisteredRecipes
                 // The installed Alchemy delegate reads Main.LocalPlayer.alchemyTable.
                 if (alchemy)
                 {
-                    if (actor.alchemyTable)
+                    if (network?.Stations().Contains(TileID.AlchemyTable) ?? actor.alchemyTable)
                         for (int k = 0; k < ingredient.stack; k++) if (Main.rand.NextBool(3)) debit--;
                 }
                 else RecipeLoader.ConsumeIngredient(recipe, ingredient.type, ref debit, false);

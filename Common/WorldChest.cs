@@ -64,7 +64,10 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
 
     internal bool InReach(Player actor) => VisibleFrom(actor.position, actor, requireRange: true);
 
-    private bool VisibleFrom(Vector2 position, Player actor, bool requireRange = false)
+    private bool VisibleFrom(Vector2 position, Player actor, bool requireRange = false) =>
+        VisibleAt(Tile, position, actor, requireRange);
+
+    internal static bool VisibleAt(Point Tile, Vector2 position, Player actor, bool requireRange = false)
     {
         for (int x = Tile.X; x <= Tile.X + 1; x++)
         for (int y = Tile.Y; y <= Tile.Y + 1; y++)
@@ -74,14 +77,16 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
         return false;
     }
 
-    internal IEnumerable<Vector2> StandingPositions(Player actor)
+    internal IEnumerable<Vector2> StandingPositions(Player actor) => StandingAt(Tile, actor);
+
+    internal static IEnumerable<Vector2> StandingAt(Point Tile, Player actor)
     {
         Vector2 center = new((Tile.X + 1) * 16, (Tile.Y + 1) * 16);
         foreach (int offset in new[] { -64, -40, -24, 24, 40, 64 })
         {
             Vector2 feet = LocalTerrain.GroundNear(center + new Vector2(offset, -16));
             if (Math.Abs(feet.Y - center.Y) <= 48 && TerrainRoute.Standable(actor, feet) &&
-                VisibleFrom(feet - new Vector2(actor.width / 2f, actor.height), actor))
+                VisibleAt(Tile, feet - new Vector2(actor.width / 2f, actor.height), actor))
                 yield return feet;
         }
     }

@@ -9,6 +9,7 @@
   <ItemGroup>
     <!-- The offline self-check project is built separately; keep it out of the mod assembly. -->
     <Compile Remove="tools/**/*.cs" />
+    <Compile Include="tools/Storage.SelfCheck/*.cs" Condition="'$(StorageSelfCheck)' == 'true'" />
   </ItemGroup>
 
   <Import Project="$(TmlInstallPath)/tMLMod.targets" />
