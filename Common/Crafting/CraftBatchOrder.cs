@@ -9,7 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 // one-shot sources, final output reservations and delivery receipts.
 internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
     WorldChest? destination, Player? controller, bool equip, bool returnStock, bool preparedOnly,
-    MagicNetwork? network = null, MagicNetwork? store = null) : WorldWorkOrder(actor, 54000)
+    MagicNetwork? network = null, MagicNetwork? store = null, bool replenish = false) : WorldWorkOrder(actor, 54000)
 {
     private sealed record Parcel(int Slot, Item Expected, int Count, WorldChest? Box, bool Surplus);
     private readonly List<SharedChest> allowances = [];
@@ -111,7 +111,21 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         }
 
         var target = targets[index];
-        current ??= new(id, Actor, target.Type, target.Count, equip, null, allowHarvest: false,
+        if (replenish && current == null && network != null)
+        {
+            if (network.Approach(demo) is not { } arrival) return null;
+            if (!arrival.Success) return new("failed", "network_unreachable", arrival.Reason);
+            int need = target.Count - Actor.inventory.Take(50)
+                .Where(i => i.type == target.Type && WorldChest.Available(i)).Sum(i => i.stack);
+            if (need > 0 && MagicNetwork.Available(network.Read(out _)).Any(i => i.type == target.Type))
+            {
+                string? error = network.Take(target.Type, need, authorized, out int taken);
+                if (error != null || taken <= 0) return new("failed", "material_take", error ?? "网络取料失败");
+                progress = true;
+                return null;
+            }
+        }
+        current ??= new(id, Actor, target.Type, target.Count, equip, null, replenish: replenish, allowHarvest: false,
             protectedSlots: reserved, subsequent: targets[(index + 1)..], preparedOnly: preparedOnly, network: network);
         var before = returnStock ? Actor.inventory.Take(WorldChest.InventorySlots).ToArray() : null;
         var outcome = current.Advance(demo, authorized, grants, _ => throw new InvalidOperationException("未授权采集"));
@@ -127,6 +141,15 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         if (outcome.Value.Status == "unknown") return new("unknown", "craft_unknown", outcome.Value.Reason, null);
         string name = $"{Lang.GetItemNameValue(target.Type)}×{target.Count}";
         history.Add(current.Snapshot(outcome.Value.Status, outcome.Value.Reason));
+        if (replenish)
+        {
+            if (outcome.Value.Status != "succeeded")
+                return new(outcome.Value.Status, "material_gap", $"{name} 备料失败，{outcome.Value.Reason}");
+            results.Add($"{name} 已备");
+            current = null;
+            index++;
+            return null;
+        }
         if (current.Product?.output is { } product)
         {
             if (equip && outcome.Value.Status == "succeeded")

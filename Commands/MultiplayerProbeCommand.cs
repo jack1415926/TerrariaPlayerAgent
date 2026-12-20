@@ -38,10 +38,12 @@ public sealed class MultiplayerProbeCommand : ModCommand
             {
                 var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
                 const string areaPlacement = "在选区里放置";
-                if (text.StartsWith(areaPlacement, StringComparison.Ordinal))
+                if (text.StartsWith("在选区里", StringComparison.Ordinal) || text.StartsWith("在选区内", StringComparison.Ordinal))
                 {
                     if (selection.Area is not { } area) { caller.Reply("先用施工魔杖点击两个对角，锁定选区。"); return; }
-                    text = $"施工选区 {area.X} {area.Y} {area.Width} {area.Height} {text[areaPlacement.Length..].Trim()}";
+                    bool single = text.StartsWith(areaPlacement, StringComparison.Ordinal) && !text.StartsWith("在选区里放置绳索");
+                    string actionText = text[(single ? areaPlacement.Length : 4)..].Trim();
+                    text = $"{(single ? "施工选区" : "批量施工")} {area.X} {area.Y} {area.Width} {area.Height} {actionText}";
                 }
                 if (text.Contains("标记处", StringComparison.Ordinal))
                 {

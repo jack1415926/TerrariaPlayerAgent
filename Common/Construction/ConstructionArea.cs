@@ -23,10 +23,11 @@ internal static class ConstructionArea
         area = default;
         item = "";
         string[] args = text.Split(' ', 6, StringSplitOptions.RemoveEmptyEntries);
-        if (args.Length != 6 || args[0] != "施工选区" ||
+        bool batch = args.Length > 0 && args[0] == "批量施工";
+        if (args.Length != 6 || !batch && args[0] != "施工选区" ||
             !int.TryParse(args[1], out int x) || !int.TryParse(args[2], out int y) ||
             !int.TryParse(args[3], out int width) || !int.TryParse(args[4], out int height) ||
-            width is < 1 or > MaxWidth || height is < 1 or > MaxHeight || !WorldGen.InWorld(x, y, 4) ||
+            width < 1 || width > (batch ? 80 : MaxWidth) || height < 1 || height > (batch ? 16 : MaxHeight) || width * height > 320 || !WorldGen.InWorld(x, y, 4) ||
             !WorldGen.InWorld(x + width - 1, y + height - 1, 4)) return false;
         area = new Rectangle(x, y, width, height);
         item = args[5].Trim();

@@ -7,7 +7,54 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class MultiplayerTasks
 {
-    private ConstructionOrder? construction => worldWork?.Order as ConstructionOrder;
+    private ConstructionBatch? building => worldWork?.Order as ConstructionBatch;
+    private ConstructionOrder? construction => worldWork?.Order as ConstructionOrder ?? building?.Current;
+
+    private bool QueueBuilding(string text, string normalized, int sender, Player actor, out string message)
+    {
+        message = "[TPA] 批量施工 X Y 宽 高 建木屋，可追加「，允许制作」「，取料 材料箱」或「，魔法存储取料」。";
+        if (!CanOrderChest(sender, actor) || text.Contains('?') || text.Contains('？') ||
+            !ConstructionArea.TryParse(normalized, out Rectangle area, out string task)) return false;
+        if (building != null && activeGoal is { } current && current.text == text && Matches(current))
+        { message = building.Activity; return true; }
+        string[] clauses = task.Split(['，', ','], StringSplitOptions.TrimEntries);
+        WorldChest[] boxes = [];
+        MagicNetwork? network = null;
+        bool craft = false;
+        foreach (string clause in clauses.Skip(1))
+        {
+            if (clause == "允许制作") { craft = true; continue; }
+            if (network != null || boxes.Length > 0) return false;
+            if (clause == "魔法存储取料")
+            {
+                if (!MagicNetwork.Select(actor, Main.player[sender], null, true, out network, out message) ||
+                    network?.Crafting != true) return false;
+            }
+            else if (clause.StartsWith("取料 ") && clause.Length > 3)
+            {
+                boxes = WorldChest.Nearby(actor).Where(b => b.Name == clause[3..].Trim()).ToArray();
+                if (boxes.Length != 1 || boxes[0].Busy || boxes[0].Locked)
+                { message = "[TPA] 请指定唯一可用的附近材料箱。"; return false; }
+            }
+            else return false;
+        }
+        Goal goal = CreateGoal(text, "");
+        var order = ConstructionBatch.Plan(goal.id, actor, area, clauses[0],
+            construction?.NextEdit ?? building?.NextEdit ?? constructionReadyAt, boxes, network, craft, out string failure);
+        if (order == null) { message = "[TPA] " + failure; return false; }
+        StartWorldWork(goal, order, (finished, result, evidence) =>
+        {
+            constructionReadyAt = order.Current?.NextEdit ?? order.NextEdit;
+            lastConstruction = evidence;
+            if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
+            Remember(result.Description);
+            Probe.NotifyController($"[TPA] {result.Description}");
+        });
+        lastConstruction = null;
+        message = $"[TPA] 已接{order.Activity}。预计材料 {order.Estimate}";
+        return true;
+    }
+
     internal (int Remaining, int Duration) ConstructionAnimation =>
         construction?.DisplayAnimation ?? warehouse?.Animation ?? autonomous?.ConstructionAnimation ?? default;
     private object? lastConstruction;
@@ -33,14 +80,14 @@ public sealed partial class MultiplayerTasks
     {
         message = "[TPA] 施工需要存活的控制者和 AI。";
         if (actor.dead || Main.player[sender].dead || !CanControlWorker(actor)) return false;
-        if (construction is { } current && current.Request == request && activeGoal is { } existing && Matches(existing))
+        if (building == null && construction is { } current && current.Request == request && activeGoal is { } existing && Matches(existing))
         {
             message = $"[TPA {existing.id[..6]}] {current.Activity}。";
             return true;
         }
 
         Goal goal = CreateGoal(text, "");
-        ulong nextEdit = construction?.NextEdit ?? constructionReadyAt;
+        ulong nextEdit = construction?.NextEdit ?? building?.NextEdit ?? constructionReadyAt;
         var order = ConstructionOrder.Prepare(goal.id, actor, request, nextEdit, out string? failure);
         if (order == null)
         {

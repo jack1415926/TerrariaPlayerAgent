@@ -17,10 +17,19 @@ internal static class WorldConstruction
     internal readonly record struct Edit(string Status, string Reason, bool Changed = false, int Used = 0, int ChestIndex = -1);
 
     internal static bool IsChest(int tile) => tile is TileID.Containers or TileID.Containers2;
-    internal static bool Furniture(int tile) => IsChest(tile) ||
+    internal static bool Furniture(int tile) => IsChest(tile) || StandardFurniture(tile) ||
         tile is TileID.WorkBenches or TileID.Tables or TileID.Chairs or TileID.ClosedDoor or TileID.OpenDoor or
-            TileID.Furnaces or TileID.Anvils or TileID.Platforms or TileID.Torches;
-    private static bool PlainBlock(int tile) => tile >= 0 && tile < TileID.Count && Main.tileSolid[tile] &&
+            TileID.Beds or TileID.TrapdoorClosed or TileID.Furnaces or TileID.Anvils or TileID.Platforms or TileID.Torches;
+    private static bool StandardFurniture(int tile) => tile >= TileID.Count && tile < TileLoader.TileCount &&
+        Main.tileFrameImportant[tile] && !Main.tileContainer[tile] && !Main.tileSign[tile] &&
+        (TileID.Sets.RoomNeeds.CountsAsChair.Contains(tile) || TileID.Sets.RoomNeeds.CountsAsTable.Contains(tile) ||
+            TileID.Sets.RoomNeeds.CountsAsTorch.Contains(tile)) && SimpleData(TileObjectData.GetTileData(tile, 0));
+
+    private static bool SimpleData(TileObjectData? data) => data is { Width: >= 1 and <= 5, Height: >= 1 and <= 5 } &&
+        data.HookPostPlaceMyPlayer.hook == null && data.HookPostPlaceEveryone.hook == null &&
+        data.HookPlaceOverride.hook == null && data.HookCheckIfCanPlace.hook == null;
+
+    private static bool PlainBlock(int tile) => tile >= 0 && tile < TileLoader.TileCount && Main.tileSolid[tile] &&
         !Main.tileFrameImportant[tile] && !TileID.Sets.Falling[tile] && !Main.tileAxe[tile] && !Main.tileHammer[tile];
 
     internal static Cell Read(Point p)
@@ -51,21 +60,49 @@ internal static class WorldConstruction
     internal static bool InBounds(Rectangle area) =>
         WorldGen.InWorld(area.Left, area.Top, 3) && WorldGen.InWorld(area.Right - 1, area.Bottom - 1, 3);
 
+    internal static bool Wired(Point p)
+    {
+        Tile tile = Main.tile[p.X, p.Y];
+        return tile.RedWire || tile.BlueWire || tile.GreenWire || tile.YellowWire || tile.HasActuator;
+    }
+
     internal static string? CheckTarget(ConstructionRequest request, Rectangle area)
     {
         if (request.BoundChest is { } expectedChest && WorldChest.Read(expectedChest.Tile) != expectedChest)
             return "目标宝箱已移除或改变";
         Point p = request.Target;
         Cell tile = Read(p);
+        if (request.ExpectedType is int expected &&
+            (request.Action == ConstructionAction.RemoveWall ? tile.Wall : tile.Type) != expected)
+            return "拆除对象已经改变";
+        if (request.AllowedArea is Rectangle allowed && !allowed.Contains(area)) return "目标超出授权范围";
+        if (request.Action is ConstructionAction.RemoveWall or ConstructionAction.RemoveTile or
+            ConstructionAction.Pound && Cells(area).Any(Wired))
+            return "目标含线路或致动器";
         switch (request.Action)
         {
             case ConstructionAction.PlaceTile:
                 return tile.Present ? "目标前景格已被占用" : null;
             case ConstructionAction.PlaceWall:
-                return tile.Wall != 0 ? "目标已有背景墙" : tile.Present ? "目标前景挡住背景墙施工" : null;
+                return tile.Wall != 0 ? "目标已有背景墙" : null;
             case ConstructionAction.RemoveWall:
-                return tile.Wall == 0 ? "目标没有背景墙" : tile.Present ? "目标前景挡住背景墙" :
+                return tile.Wall == 0 ? "目标没有背景墙" :
+                    tile.Present && Main.tileFrameImportant[tile.Type] ? "前景设施可能依赖这面墙" :
                     !Player.CanPlayerSmashWall(p.X, p.Y) ? "原生规则要求从墙的可拆边缘开始" : null;
+            case ConstructionAction.Switch:
+                return tile.Present && !tile.Actuated && tile.Type is TileID.Switches or TileID.Lever &&
+                    !Cells(area).Any(Wired) ? null : "仅允许明确触发未接线的普通开关或拉杆";
+            case ConstructionAction.Sit:
+                return tile.Present && !tile.Actuated && tile.Type == TileID.Chairs ? null : "需要普通椅子";
+            case ConstructionAction.Sleep:
+                return tile.Present && !tile.Actuated && tile.Type == TileID.Beds ? null : "需要床";
+            case ConstructionAction.Trapdoor:
+                return tile.Present && !tile.Actuated && tile.Type is TileID.TrapdoorClosed or TileID.TrapdoorOpen &&
+                    !Cells(area).Any(Wired) ? null : "需要未接线的活板门";
+            case ConstructionAction.Pound:
+                if (!tile.Present || tile.Actuated || !PlainBlock(tile.Type) && tile.Type != TileID.Platforms ||
+                    !WorldGen.CanPoundTile(p.X, p.Y)) return "目标不可锤击";
+                break;
             case ConstructionAction.OpenDoor:
             case ConstructionAction.CloseDoor:
                 return !tile.Present || tile.Actuated ||
@@ -80,6 +117,11 @@ internal static class WorldConstruction
             request.TargetKind == "家具" && (!Furniture(tile.Type) || IsChest(tile.Type)) ||
             request.TargetKind == "门" && tile.Type is not (TileID.OpenDoor or TileID.ClosedDoor))
             return "目标与明确授权的对象类型不符";
+        if (tile.Type >= TileID.Count && Main.tileFrameImportant[tile.Type] &&
+            !SimpleData(TileObjectData.GetTileData(Main.tile[p.X, p.Y]))) return "设施含特殊放置逻辑";
+        if (Cells(area).Any(q => TileEntity.ByPosition.ContainsKey(new Point16(q.X, q.Y))))
+            return "目标含独立图格实体";
+        if (Furniture(tile.Type) && tile.Type != TileID.Platforms && Occupied(area)) return "设施区域被角色占用";
         if (IsChest(tile.Type))
         {
             if (WorldChest.Read(area.Location) is not { } chest || chest.Locked || chest.Busy ||
@@ -103,11 +145,11 @@ internal static class WorldConstruction
         return request.Action switch
         {
             ConstructionAction.PlaceTile => item.type == request.ItemType && item.consumable &&
-                (PlainBlock(item.createTile) || Furniture(item.createTile) && item.createTile != TileID.OpenDoor),
+                (PlainBlock(item.createTile) || item.createTile == TileID.Rope || Furniture(item.createTile) && item.createTile != TileID.OpenDoor),
             ConstructionAction.PlaceWall => item.type == request.ItemType && item.consumable &&
-                item.createWall > 0 && item.createWall < WallID.Count,
+                item.createWall > 0 && item.createWall < WallLoader.WallCount,
             ConstructionAction.RemoveTile => NativeMining.SupportedPickaxe(item),
-            ConstructionAction.RemoveWall => item.hammer > 0 && item.pick == 0 && item.axe == 0 &&
+            ConstructionAction.Pound or ConstructionAction.RemoveWall => item.hammer > 0 && item.pick == 0 && item.axe == 0 &&
                 item.shoot <= ProjectileID.None && item.useStyle == ItemUseStyleID.Swing,
             _ => false
         };
@@ -155,6 +197,7 @@ internal static class WorldConstruction
         area = default;
         if (!TileObject.CanPlace(p.X, p.Y, item.createTile, item.placeStyle, direction, out placement)) return false;
         TileObjectData data = TileObjectData.GetTileData(item.createTile, item.placeStyle, placement.alternate);
+        if (item.createTile >= TileID.Count && !SimpleData(data)) return false;
         area = new Rectangle(placement.xCoord, placement.yCoord, data.Width, data.Height);
         return true;
     }
@@ -178,9 +221,13 @@ internal static class WorldConstruction
         (wall ? tile.HasTile || tile.WallType != WallID.None :
             tile.HasTile && !tile.IsActuated && (Main.tileSolid[tile.TileType] || Main.tileSolidTop[tile.TileType])));
 
+    private static bool Support(Point p, Item item, bool wall) => Attached(p, wall) ||
+        !wall && item.createTile == TileID.Rope && (Read(p).Wall != 0 ||
+            Sides.Any(d => Read(p + d) is { Present: true, Type: TileID.Rope }));
+
     internal static string? PlacementSupportFailure(ConstructionRequest request, Item item) => request.Action switch
     {
-        ConstructionAction.PlaceTile when !Furniture(item.createTile) && !Attached(request.Target, wall: false) =>
+        ConstructionAction.PlaceTile when !Furniture(item.createTile) && !Support(request.Target, item, false) =>
             "方块需要相邻支撑，请标记紧贴实心方块或平台的空格",
         ConstructionAction.PlaceWall when !Attached(request.Target, wall: true) => "背景墙需要连接相邻墙或方块",
         _ => null
@@ -222,7 +269,7 @@ internal static class WorldConstruction
             !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
             return new("cancelled", "提交前授权、材料或施工范围已变化");
         if (multi ? !FindObjectPlacement(actor, request.Target, item, out placement, out Rectangle latest) || latest != area :
-            !Attached(request.Target, wall))
+            !Support(request.Target, item, wall))
             return new("failed", "提交前支撑或放置原点已变化");
 
         int index = -1;
@@ -320,6 +367,50 @@ internal static class WorldConstruction
             FacilityMemory.Current.Forget(area.Location);
         return complete ? new("succeeded", wall ? "已用锤子拆除目标背景墙" : "已用镐拆除指定对象", true)
             : new("partial", "目标已发生变化，完整拆除或注销尚未确认", true);
+    }
+
+    // 2026.10.3.1 keeps the hammer cycle private. Bind the exact signature before use.
+    private delegate void Hammer(Player actor, Item tool, int hit, ref bool wall, int x, int y);
+    private static readonly Hammer? Pound = typeof(Player).GetMethod("ItemCheck_UseMiningTools_TryPoundingTile",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.CreateDelegate<Hammer>();
+
+    internal static Edit Interact(Player actor, ConstructionRequest request, Rectangle area)
+    {
+        Point p = request.Target;
+        Cell before = Read(p);
+        bool ok;
+        switch (request.Action)
+        {
+            case ConstructionAction.Sit:
+                if (actor.sitting.isSitting || actor.sleeping.isSleeping) return new("failed", "已经在休息");
+                actor.sitting.SitDown(actor, p.X, p.Y);
+                ok = actor.sitting.isSitting;
+                break;
+            case ConstructionAction.Sleep:
+                if (actor.sitting.isSitting || actor.sleeping.isSleeping) return new("failed", "已经在休息");
+                actor.sleeping.StartSleeping(actor, p.X, p.Y);
+                ok = actor.sleeping.isSleeping;
+                break;
+            case ConstructionAction.Switch:
+                Wiring.HitSwitchAndSync(p.X, p.Y);
+                ok = Read(p) != before;
+                break;
+            case ConstructionAction.Trapdoor:
+                ok = WorldGen.ShiftTrapdoor(p.X, p.Y, actor.Center.Y > p.Y * 16, -1) && Read(p) != before;
+                break;
+            case ConstructionAction.Pound:
+                if (Pound == null) return new("failed", "当前版本没有匹配的原生锤击入口");
+                int hit = actor.hitTile.HitObject(p.X, p.Y, 1);
+                bool canHitWall = true;
+                actor.poundRelease = true;
+                Pound(actor, actor.HeldItem, hit, ref canHitWall, p.X, p.Y);
+                ok = Read(p) is { Present: true } after && after.Type == before.Type && after.Shape != before.Shape;
+                break;
+            default: return OperateDoor(actor, request, area);
+        }
+        Sync(area);
+        return ok ? new("succeeded", $"已确认 {request.Action}", true) :
+            new("failed", "未确认所请求的设施或形态变化");
     }
 
     internal static Edit OperateDoor(Player actor, ConstructionRequest request, Rectangle area)

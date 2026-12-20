@@ -5,10 +5,11 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum ConstructionAction { PlaceTile, PlaceWall, RemoveTile, RemoveWall, OpenDoor, CloseDoor }
+internal enum ConstructionAction { PlaceTile, PlaceWall, RemoveTile, RemoveWall, OpenDoor, CloseDoor, Pound, Switch, Sit, Sleep, Trapdoor }
 
 internal sealed record ConstructionRequest(ConstructionAction Action, Point Target, int ItemType = 0, string TargetKind = "")
 {
+    internal int? ExpectedType { get; init; }
     internal WorldChest? BoundChest { get; init; }
     internal Rectangle? AllowedArea { get; init; }
     private const string Coordinates = @"(?:坐标\s*)?[（(]?\s*(?<x>[0-9]+)(?:\s*[,，]\s*|\s+)(?<y>[0-9]+)\s*[)）]?";
@@ -30,6 +31,9 @@ internal sealed record ConstructionRequest(ConstructionAction Action, Point Targ
             ConstructionAction? action = args[1] switch
             {
                 "place" => ConstructionAction.PlaceTile, "wall" => ConstructionAction.PlaceWall,
+                "hammer" => ConstructionAction.Pound,
+                "switch" => ConstructionAction.Switch, "sit" => ConstructionAction.Sit,
+                "sleep" => ConstructionAction.Sleep, "trapdoor" => ConstructionAction.Trapdoor,
                 "remove" => ConstructionAction.RemoveTile, "remove-wall" => ConstructionAction.RemoveWall,
                 "open" => ConstructionAction.OpenDoor, "close" => ConstructionAction.CloseDoor,
                 _ => null

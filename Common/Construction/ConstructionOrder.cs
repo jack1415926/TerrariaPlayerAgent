@@ -37,7 +37,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     internal override string Kind => "construction";
     internal override string Activity => "正在施工";
     internal override string TimeoutReason => "施工超时，未确认所请求的世界变化";
-    private bool UsingTool => Request.Action is ConstructionAction.RemoveTile or ConstructionAction.RemoveWall;
+    private bool UsingTool => Request.Action is ConstructionAction.Pound or ConstructionAction.RemoveTile or ConstructionAction.RemoveWall;
     private bool Placing => Request.Action is ConstructionAction.PlaceTile or ConstructionAction.PlaceWall;
     private bool UsesItem => UsingTool || Placing;
 
@@ -80,10 +80,10 @@ internal sealed class ConstructionOrder : WorldWorkOrder
         Point origin = actor.Center.ToTileCoordinates();
         reason = "目标超出附近施工范围或世界边界";
         if (!WorldGen.InWorld(target.X, target.Y, 4) ||
-            Math.Abs(origin.X - target.X) > 24 || Math.Abs(origin.Y - target.Y) > 12) return null;
+            request.AllowedArea == null && (Math.Abs(origin.X - target.X) > 24 || Math.Abs(origin.Y - target.Y) > 12)) return null;
 
         Rectangle area = request.BoundChest is { } chest ? new Rectangle(chest.Tile.X, chest.Tile.Y, 2, 2) :
-            request.Action is ConstructionAction.RemoveTile or ConstructionAction.OpenDoor or ConstructionAction.CloseDoor
+            request.Action is not (ConstructionAction.PlaceWall or ConstructionAction.PlaceTile or ConstructionAction.RemoveWall)
             ? WorldConstruction.ExistingFootprint(target) : new Rectangle(target.X, target.Y, 1, 1);
         if (!WorldConstruction.InBounds(area)) return null;
         if ((reason = WorldConstruction.CheckTarget(request, area)) != null) return null;
@@ -119,7 +119,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     }
 
     private string MissingItem() => Placing ? "背包缺少指定的未收藏材料，或该物品与施工类型不匹配" :
-        Request.Action == ConstructionAction.RemoveWall ? "需要未收藏的普通挥砍式锤子" : "需要未收藏的普通挥砍式镐";
+        Request.Action is ConstructionAction.RemoveWall or ConstructionAction.Pound ? "需要未收藏的普通挥砍式锤子" : "需要未收藏的普通挥砍式镐";
 
     internal WorldConstruction.Edit? Advance(DemoPlayerSystem demo, Func<bool> authorized)
     {
@@ -153,6 +153,10 @@ internal sealed class ConstructionOrder : WorldWorkOrder
             !Actor.HasEnoughPickPowerToHurtTile(Request.Target.X, Request.Target.Y))
             return new("failed", "目前的镐力不足以破坏目标");
         if (!authorized()) return new("cancelled", "执行前施工授权已失效");
+        if (!WorldConstruction.Cells(area).Select(WorldConstruction.Read).SequenceEqual(before) ||
+            WorldConstruction.CheckTarget(Request, area) != null || !WorldConstruction.InReach(Actor, Request, item) ||
+            item != null && (!ReferenceEquals(Actor.HeldItem, item) || !WorldConstruction.CanUse(Request, item)))
+            return new("failed", "提交前目标、工具或操作距离改变");
 
         int facing = Math.Sign(Request.Target.X * 16 + 8 - Actor.Center.X);
         if (facing != 0) Actor.direction = facing;
@@ -171,7 +175,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
         }
         started = true;
         if (Placing) return WorldConstruction.Place(Actor, Request, item!, slot, authorized);
-        if (!UsingTool) return WorldConstruction.OperateDoor(Actor, Request, area);
+        if (Request.Action is not (ConstructionAction.RemoveTile or ConstructionAction.RemoveWall)) return WorldConstruction.Interact(Actor, Request, area);
 
         observingDrops = true;
         try { return WorldConstruction.Remove(Actor, Request, area, item!, chest?.Index ?? -1); }
@@ -203,7 +207,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
         foreach (int y in new[] { -48, -16, 16 })
         {
             Vector2 feet = LocalTerrain.GroundNear(center + new Vector2(x, y));
-            if (Math.Abs(feet.Y - center.Y) <= 64 && TerrainRoute.Standable(Actor, feet) &&
+            if (Math.Abs(feet.Y - center.Y) <= 96 && TerrainRoute.Standable(Actor, feet) &&
                 WorldConstruction.Visible(Actor, feet - new Vector2(Actor.width / 2f, Actor.height), Request.Target))
                 yield return feet;
         }

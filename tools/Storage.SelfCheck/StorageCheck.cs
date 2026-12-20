@@ -59,6 +59,14 @@ public sealed partial class StorageCheck : ModSystem
             Check(arrows.completed && StorageCheckGlobal.Calls == 0 && actor.inventory[6].stack == 1 &&
                 actor.inventory[arrows.output!.inventorySlot].stack == 25, "global stack and prefix isolation " + arrows.message);
             if (enabled) NetworkChecks(storage!, actor, demo);
+            // Furniture snap and hammer state persist until Player.Update. Isolate item fixtures
+            // rather than resetting native cooldowns on the same player between suites.
+            Player builder = Main.player[254] = new Player { whoAmI = 254, active = true, width = 20, height = 42 };
+            builder.Bottom = new Vector2(1000 * 16, 100 * 16);
+            typeof(DemoPlayerSystem).GetProperty("Actor", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(demo, builder);
+            BuildChecks(builder, demo);
+            Main.player[254] = actor;
+            typeof(DemoPlayerSystem).GetProperty("Actor", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(demo, actor);
             ItemChecks(actor);
             Console.WriteLine("11C COMPLETE " + mode);
             Environment.Exit(0);
@@ -68,6 +76,97 @@ public sealed partial class StorageCheck : ModSystem
             Console.WriteLine("11C FAILED " + ex);
             Environment.Exit(1);
         }
+    }
+
+    private static void BuildChecks(Player actor, DemoPlayerSystem demo)
+    {
+        var clock = typeof(Main).GetField("_gameUpdateCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var saved = Main.GameUpdateCount;
+        var previous = actor.Bottom;
+        for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+        int[] stock = [ItemID.Wood, ItemID.WoodWall, ItemID.WorkBench, ItemID.WoodenChair, ItemID.Torch, ItemID.WoodenDoor];
+        for (int i = 0; i < stock.Length; i++) actor.inventory[i] = new Item(stock[i], i < 2 ? 100 : 1);
+        var plan = ConstructionBatch.Plan("house", actor, new Rectangle(980, 95, 12, 6), "建木屋",
+            0, [], null, false, out var reason) ?? throw new Exception(reason);
+        WorldWorkResult? result = null;
+        for (int k = 0; k < 500 && result == null; k++)
+        {
+            if (plan.Target is Point p)
+                actor.Bottom = new Vector2((p.X < 986 ? 983 : p.X == 987 ? 990 : 986) * 16 + 8, 100 * 16);
+            clock.SetValue(null, Main.GameUpdateCount + 35);
+            result = plan.AdvanceWork(demo, () => true);
+        }
+        Check(result?.ReasonCode == "housing_valid" && actor.inventory[0].stack == 83 && actor.inventory[1].stack == 60,
+            $"house {result?.Description} at {plan.Target} {plan.Activity} {plan.Estimate}");
+        actor.Bottom = new Vector2(1019 * 16, 100 * 16);
+        actor.inventory[6] = new Item(ItemID.WoodenHammer);
+        actor.inventory[7] = new Item(ItemID.CopperPickaxe);
+        void Edit(ConstructionAction action, int x, int y, int item = 0)
+        {
+            var order = ConstructionOrder.Prepare("check", actor, new(action, new Point(x, y), item), 0,
+                out var failure) ?? throw new Exception($"{action} {failure}");
+            WorldWorkResult? edit = null;
+            for (int n = 0; n < 50 && edit == null; n++)
+            {
+                clock.SetValue(null, Main.GameUpdateCount + 35);
+                edit = order.AdvanceWork(demo, () => true);
+            }
+            Check(edit?.Status == "succeeded", $"native {action} {item} {edit?.Description}");
+        }
+        Edit(ConstructionAction.PlaceTile, 1022, 99, ItemID.Wood);
+        Edit(ConstructionAction.Pound, 1022, 99);
+        actor.itemTime = 0;
+        Edit(ConstructionAction.Pound, 1022, 99);
+        actor.itemTime = 0;
+        Edit(ConstructionAction.RemoveTile, 1022, 99);
+        actor.inventory[8] = new Item(ItemID.Rope, 2);
+        Edit(ConstructionAction.PlaceTile, 1022, 99, ItemID.Rope);
+        Edit(ConstructionAction.PlaceTile, 1022, 98, ItemID.Rope);
+        actor.inventory[8] = new Item(ItemID.WorkBench);
+        Edit(ConstructionAction.PlaceTile, 1016, 99, ItemID.WorkBench);
+        Edit(ConstructionAction.RemoveTile, 1016, 99);
+        actor.inventory[8] = new Item(ItemID.WoodPlatform, 2);
+        Edit(ConstructionAction.PlaceTile, 1016, 99, ItemID.WoodPlatform);
+        Edit(ConstructionAction.Pound, 1016, 99);
+        actor.itemTime = 0;
+        actor.Bottom = new Vector2(986 * 16, 100 * 16);
+        Edit(ConstructionAction.Sit, 987, 99);
+        actor.sitting.SitUp(actor);
+        actor.Bottom = new Vector2(979 * 16, 100 * 16);
+        Check(WorldGen.PlaceObject(976, 99, TileID.Beds, mute: true), "bed fixture");
+        Edit(ConstructionAction.Sleep, 977, 99);
+        actor.sleeping.StopSleeping(actor);
+        actor.Bottom = new Vector2(1019 * 16, 100 * 16);
+        Check(WorldGen.PlaceObject(1018, 99, TileID.Lever, mute: true), "lever fixture");
+        var wired = Main.tile[1018, 99];
+        wired.RedWire = true;
+        Check(ConstructionOrder.Prepare("wire", actor, new(ConstructionAction.Switch, new Point(1018, 99)),
+            0, out _) == null, "wired lever refused");
+        wired.RedWire = false;
+        Edit(ConstructionAction.Switch, 1018, 99);
+        Main.tile[1020, 100].ClearEverything();
+        Main.tile[1021, 100].ClearEverything();
+        var trap = Terraria.ObjectData.TileObjectData.GetTileData(TileID.TrapdoorClosed, 0);
+        Check(WorldGen.PlaceObject(1020 + trap.Origin.X, 100, TileID.TrapdoorClosed, mute: true), "trapdoor fixture");
+        Edit(ConstructionAction.Trapdoor, 1020, 100);
+        actor.Bottom = previous;
+        int index = Chest.FindChest(996, 98);
+        if (index < 0) index = WorldGen.PlaceChest(996, 99);
+        Check(index >= 0, "supply chest");
+        Main.chest[index].item[0] = new Item(ItemID.Wood, 2);
+        var box = WorldChest.Read(new Point(996, 98))!;
+        for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+        var supplied = ConstructionBatch.Plan("supply", actor, new Rectangle(998, 99, 4, 1), "铺满木墙",
+            0, [box], null, true, out reason) ?? throw new Exception(reason);
+        result = null;
+        for (int k = 0; k < 180 && result == null; k++)
+        {
+            clock.SetValue(null, Main.GameUpdateCount + 35);
+            result = supplied.AdvanceWork(demo, () => true);
+        }
+        Check(result?.Status == "succeeded" && Main.chest[index].item[0].stack == 1 &&
+            Main.tile[1001, 99].WallType == WallID.Wood, $"chest to workbench to wall {result?.Description} {supplied.Activity}");
+        clock.SetValue(null, saved);
     }
 
     private static void ItemChecks(Player actor)
@@ -197,6 +296,20 @@ public sealed partial class StorageCheck : ModSystem
             var error = network.Deposit(slot, actor.inventory[slot].Clone(), amount, () => true, out int actual);
             Check(error == null && actual == amount, $"supply {type} x{actual} {error}");
         }
+        Supply(ItemID.WoodWall, 2);
+        var wallOrder = ConstructionBatch.Plan("network", actor, new Rectangle(1000, 97, 2, 1), "铺满木墙",
+            0, [], network, false, out string gap) ?? throw new Exception(gap);
+        var tickField = typeof(Main).GetField("_gameUpdateCount", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var initialTick = Main.GameUpdateCount;
+        WorldWorkResult? wallResult = null;
+        for (int i = 0; i < 100 && wallResult == null; i++)
+        {
+            tickField.SetValue(null, Main.GameUpdateCount + 35);
+            wallResult = wallOrder.AdvanceWork(demo, () => true);
+        }
+        tickField.SetValue(null, initialTick);
+        Check(wallResult?.Status == "succeeded" && Count(ItemID.WoodWall) == 0 &&
+            Main.tile[1001, 97].WallType == WallID.Wood, $"MS construction {wallResult?.Description}");
         Supply(ItemID.Wood, 10);
         Supply(ItemID.IronBar, 2);
         Supply(ItemID.Sapphire, 3);

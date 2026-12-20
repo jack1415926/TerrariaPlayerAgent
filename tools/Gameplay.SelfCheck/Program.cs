@@ -1150,6 +1150,23 @@ static void Run()
         ContentSamples.ItemsByType.TryAdd(item, new Item(item));
         ContentSamples.ItemPersistentIdsByNetIds.TryAdd(item, $"Fixture/{item}");
     }
+    ContentSamples.ItemsByType.TryAdd(ItemID.WoodWall, new Item(ItemID.WoodWall));
+    actor.inventory[5] = new Item(ItemID.WoodWall, 3);
+    Check(Goal("批量施工 81 104 4 1 铺满木墙", out string missing13) is false && missing13.Contains("×1"),
+        "batch checks missing wall quantity before takeover");
+    Order("批量施工 81 104 3 1 铺满木墙");
+    for (int i = 0; i < 6 && actor.inventory[5].stack == 3; i++) Step(35);
+    Check(actor.inventory[5].stack == 2 && Terraria.Main.tile[81, 104].WallType == WallID.Wood &&
+        Terraria.Main.tile[82, 104].WallType == WallID.None, "one committed batch action per tick");
+    Order("停止施工");
+    Step(90);
+    Check(actor.inventory[5].stack == 2 && Terraria.Main.tile[82, 104].WallType == WallID.None &&
+        Construction().GetProperty("used").GetInt32() == 1, "cancel retains completed wall and clears pending edits");
+    Work("批量施工 81 104 3 1 铺满木墙");
+    Check(actor.inventory[5].IsAir && Terraria.Main.tile[83, 104].WallType == WallID.Wood,
+        "reissued batch skips already confirmed walls");
+    Order("批量施工 49 104 30 1 拆除泥土");
+    Order("停止");
     for (int x = 24; x <= 58; x++) ConstructionTile(x, 87, TileID.Stone);
     int NewBox(int x, string name, int type, int count)
     {
@@ -4950,6 +4967,19 @@ static void Run()
     TickHarvest(35);
     Check(!actor.controlUseItem && otherRabbit.active && Stock(ItemID.Bunny) == 1,
         "stopping a capture cancels the net input and cannot catch another creature");
+
+    ResetHarvest(ItemID.GoldPickaxe);
+    actor.inventory[1] = new Item(ItemID.WoodWall, 30);
+    for (int x = 113; x <= 138; x++) ConstructionTile(x, 142, TileID.Dirt);
+    Order("批量施工 102 141 30 1 铺满木墙");
+    for (int tick = 0; tick < 2400 && Property(tasks, "CurrentGoalId") != null; tick++)
+    {
+        Step();
+        NativeJumpAndCollision();
+    }
+    Check(Enumerable.Range(102, 30).All(x => Terraria.Main.tile[x, 141].WallType == WallID.Wood) &&
+        actor.inventory[1].IsAir && actor.Center.X > 124 * 16,
+        $"batch crosses initial construction window via native motion ({actor.Center.X / 16}, {Call(tasks, "DescribeActivity")})");
 
 
 }

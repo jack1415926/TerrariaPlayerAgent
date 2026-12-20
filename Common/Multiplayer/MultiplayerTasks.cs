@@ -269,6 +269,21 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = $"[TPA] 图格坐标。你在 ({human.X}, {human.Y})，AI 在 ({worker.X}, {worker.Y})。X 向右增大，Y 向下增大。";
             return true;
         }
+        if (normalized is "查看施工进度" or "施工进度")
+        {
+            message = "[TPA] " + (building?.Activity ?? construction?.Activity ?? "当前无施工任务");
+            return true;
+        }
+        if (normalized == "停止施工")
+        {
+            if (text.Contains('?') || text.Contains('？') || building == null && construction == null)
+            { message = "[TPA] 未停止施工。"; return false; }
+            StopGoal();
+            message = "[TPA] 已停止施工，保留已完成部分。";
+            return true;
+        }
+        if (normalized.StartsWith("批量施工 ", StringComparison.Ordinal))
+            return QueueBuilding(text, normalized, sender, actor, out message);
         if (normalized.StartsWith("施工选区 ", StringComparison.Ordinal))
             return QueueConstructionArea(text, sender, actor, out message);
         if (ConstructionRequest.TryParse(text, out var constructionRequest, out message))
@@ -1427,7 +1442,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         companionDefense = CompanionDefense,
         woodCollection = woodCollection?.Snapshot() ?? lastWoodCollection,
         craftAndEquip = craftAndEquip?.Snapshot() ?? lastCraftAndEquip,
-        construction = construction?.Snapshot() ?? lastConstruction,
+        construction = building?.Evidence(new("running", "building", building.Activity)) ?? construction?.Snapshot() ?? lastConstruction,
         autonomousCraft = autonomous?.Snapshot() ?? lastAutonomous,
         pickup = pickup?.Snapshot() ?? lastPickup,
         actorProfileId = ModContent.GetInstance<MultiplayerProfile>().ActorId,
