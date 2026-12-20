@@ -4,6 +4,15 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 第十二批原生物品专项验证
+
+2026-12-20，代码 de26de6。正式脚本构建成功，零警告、零错误。正式包 SHA-256 为 `7260BE97E1E672A2CD16A0F6938D8449FF65C9AF425DB9F4B9490C641AA0728C`。
+
+- 实际程序集 Gameplay 589 条 PASS，含停止回忆药水、功能装备换装、镜像与既有移动、战斗、采集、仓储、制作回归。Combat 92、InventorySync 37、DisplaySync 102。Python 宿主 72 项，指定已构建 DLL 后在沙箱外通过 Windows 管道互操作 1 项。
+- 隔离专服 2026.10.3.1 通过 A 组 27 项，B 组 56 项。B 同时加载 MagicStorage 0.7.0.11 和 SerousCommonLib 1.0.7，含原有故障注入。首次运行暴露 IL 定位顺序错误，已修正。测试按脚底复位以保留骑乘高度变化，并在存储离线断言后恢复测试角色活动状态。
+- 在加载完成的服务器内用受控授权推进 Player.ItemCheck。四种可重复回城道具确认位移且未扣量，回忆药水确认位移且扣一。兔子切换史莱姆、装备快捷骑乘、解除和矿车换装通过。狗哨、暗影珠和瓶中精灵确认原生 Buff、同主实体、卸装返还与清 Buff。专项 ModItem 回调使用 AI，消耗一件并产生 28800 Tick 铁皮增益。未验证任意外部模组物品的自定义逻辑。
+- 专服专项在同一测试回调内推进方法，不能据此确认完整连续物理、实体长期退场或客户端光照。本批没有运行 Host & Play 或真实模型 API。[集中复验](acceptance-checklist.md#第十二批集中复验)
+
 ## 11C 魔法存储专项验证
 
 基线 `e32dc23`。本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1，核对已安装包的 Info、DLL 方法签名和 [Magic Storage v0.7.0.11 源码](https://github.com/blushiemagic/MagicStorage/tree/v0.7.0.11)。[原生接口](technical-design.md#11c-魔法存储) · [复现方法](testing.md#11c-可选存储后端)

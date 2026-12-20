@@ -330,10 +330,20 @@ Terraria 1.4.4.9／tModLoader 2026.10.3.1 的 `Player.Update` 只为本地玩家
 
 **钩子**。沿用 tModLoader 的逐物品 GlobalHookList 枚举。安装程序集的 Item.Prefix(-1) 对不可附魔或可堆叠成品在前缀回调之前返回，故只在能实际掷前缀时检查相关回调。有未验证的堆叠处理器时保留既有堆并另用空槽。继续走 RecipeLoader.OnCraft 和原生消耗路径。没有扩大旧方法体指令白名单。无法核实的外部创建、实际前缀、消耗及任意玩家谓词仍受限。后续专项适配应按实际注册条件或已核实的模组接口扩展。[验证](validation.md#11c-魔法存储专项验证)
 
+### 第十二批原生物品和功能装备
+
+按安装的 tModLoader 2026.10.3.1 与 Terraria 1.4.4.9 核对。以下入口均从控制者的 QueueGoal 进入 QueueSurvival，沿用已有控制者、角色、停止版本和世界校验。服务器游戏线程上即时交换物品或调用快捷操作，跨帧使用由 SurvivalUse 持有，装备观察由 EquipmentCheck 持有。模型没有新增写权限。
+
+- 单击由 DemoPlayerSystem 清理旧输入后选实际背包槽并按一次。ItemCheck_Inner 按 useStyle、useTime、useAnimation、ItemLoader 及原生冷却执行。明确使用可尝试满血、满魔或已有增益的合法物品，可能耗费物品。自主恢复仍要有收益。仅确认消耗而无可测效果时报告部分结果。Buff 免疫、限时增益、成长上限和工具、武器分流保留。右键替代、自动重复、未知蓄力释放均未纳入单击。魔力、弹药和射击仍经 NativeCombat。悠悠球按已有武器实例与攻击序号引导，结束或停止时撤销自己的 channel，原生 AI 回收。钻头由 NativeMining 管理。
+- 魔镜、冰镜、手机、回家模式贝壳电话和回忆药水在动画内走 RecallFromItem。原生逻辑对远端槽也会执行，故在两段动画判断复核当前持有物和授权，禁止客户端镜像重放。使用前核对出生点。跟踪同次 Player.Spawn 前后坐标和原槽差额，回忆药水期望消耗一瓶，其余期望零。停止可撤销未提交的返回，已经发生的位移和扣量保留。原生位置通过现有 DisplaySync 距离阈值处理。
+- 普通背包坐骑走 ItemCheck 的 CanMount 和 SetMount，装备槽走 QuickMount，过滤意外回退到背包中其他坐骑。启用兔子和史莱姆。移动输入和旧路线在接单时清除。NativeMotion 在 JumpMovement 记录实际速度、加速度、跳跃、重力、下落上限、湿身和坐骑类型，换型后旧采样无效。骑乘中不预测步行跳跃，TerrainRoute 在特殊运动续行前检查骑乘。碰撞高度、浮力和坐骑物理由原生处理，未规划骑乘路线或飞行。
+- 五个固定 miscEquips 槽按原生宠物表、Cart、mountType 和 projHook 分类，原物品实例对换。原版固定槽没有饰品扩展槽的解锁逻辑。沿用 ItemIO 存档并保存 hideMisc，旧档默认隐藏两个宠物。状态包在十件护甲饰品后追加五件功能装备、坐骑类型与三个宠物 Buff 标志，客户端仅回放。第三方标准槽分类可用，独有装备槽及特殊效果未验证。
+- Player.Update 对远端槽略过 UpdatePet 和 UpdatePetLight，故在装备刷新时为已启用的指定物品调用原生入口。只补齐 Puppy、ShadowOrb、Wisp 在 UpdateBuffs 各自的所有者判断。原生 Buff 产生并续存实体，NativeCombat 的既有发射物入口同步归属。召唤和解除最多观察 120 Tick，核对对应 Buff 和同主实体。停止不清持久状态，换装或解除清对应 Buff，实体按原生机制退场。离场仅清理仍归权威槽的代表性宠物。
+
 ### 角色成长与生存整备
 
-- `NativeSurvival` 接收已有服务器任务授予的一次物品输入，仅为该虚拟 Player 补上 `ItemCheck` 的增益、库存扣除及代表性永久成长所需的所有者分支。恢复量、饱食、Buff、药水冷却和成长限制由原生代码及适用的 tModLoader 钩子处理。每次核对实际消耗、恢复量、Buff 或成长计数。原有 `NativePlayerInteractions` 负责虚拟角色限时 Buff 的原生计时与清理。 [tModLoader Player API](https://docs.tmodloader.net/docs/stable/class_player.html)
-- `SurvivalEquipment` 负责功能护甲及原版饰品槽的校验、物品实例交换和适装判断。槽位解锁、专家／大师模式、饰品互斥和 tModLoader 装备钩子均参与检查。卸装需要普通背包空位。服务器走原生装备与套装更新后核对目标实例和防御。客户端状态包附带十个功能装备槽的显示数据与魔力。 [tModLoader 装备钩子](https://docs.tmodloader.net/docs/stable/class_item_loader.html)
+- `NativeSurvival` 接收已有服务器任务授予的一次物品输入，为该虚拟 Player 补上 `ItemCheck` 的增益、库存扣除、坐骑及代表性永久成长所需的所有者分支。恢复量、饱食、Buff、药水冷却和成长限制由原生代码及适用的 tModLoader 钩子处理。每次核对实际消耗、恢复量、Buff 或成长计数。原有 `NativePlayerInteractions` 负责虚拟角色限时 Buff 的原生计时与清理。 [tModLoader Player API](https://docs.tmodloader.net/docs/stable/class_player.html)
+- `SurvivalEquipment` 负责功能护甲及原版饰品槽的校验、物品实例交换和适装判断。槽位解锁、专家／大师模式、饰品互斥和 tModLoader 装备钩子均参与检查。卸装需要普通背包空位。服务器走原生装备与套装更新后核对目标实例和防御。客户端状态包附带十个护甲饰品槽、五个功能装备槽的显示数据与魔力。 [tModLoader 装备钩子](https://docs.tmodloader.net/docs/stable/class_item_loader.html)
 - 近敌或有明显环境伤害且生命显著不足时优先考虑治疗，安全时提高用药门槛。候选按有效恢复、溢出与紧迫度选择。战斗中的受支持法杖按需补魔，特殊种子的饥饿应急可选择食物。自动恢复保留原任务授权，重新核对状态、库存和冷却后发出一次输入。停止、换令、死亡或换控制者会使待执行的使用授权失效。
 - 近战支持无发射物的普通原版挥砍与已有铜短剑路径。远程支持直射普通弓及木箭、烈焰箭（`FlamingArrow`）、霜冻箭（`FrostburnArrow`），魔法支持宝石法杖。原生弹药入口决定顺序及消耗，魔力用只读检查判断可用性，实际支付由原生攻击处理。明确指定武器的当次命令锁定类型。自主选择以是否够得到目标、能否消耗资源、现持武器、出手速度及距离综合判断。
 - 指定补给复用 `AutonomousCraft` 的共享授权、实时箱内复查和注册配方规划。原版恢复用品及箭矢以最低库存为目标。固定产量配方允许按一批向上取整。装备整备每条命令只执行一次明确升级，保留已有套装，并按探索或战斗需求考虑适合空槽的代表性饰品。旧木剑组合保留原有指定材料、命令和采集行为。新版自主制作使用通用装备技能穿戴其实际成品。

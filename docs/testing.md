@@ -1,5 +1,9 @@
 # 测试与回归入口
 
+## 第十二批物品验证
+
+先运行下方 Gameplay.SelfCheck。新增检查走本地命令，覆盖功能槽原实例交换、收藏保护、客户端镜像，以及回忆药水已按下后停止。再依次运行下节 A、B 两组，等待前一进程释放端口。确认各组 native item、equipped mount、cart equipment、native pet 和 COMPLETE。专项包注册 SurvivalCheckPotion 用于核对 ModItem 使用者，tML 可能自动写入测试物品的本地化条目。正式包不编入此物品。专服直接推进原生方法，未模拟整段联机操作。
+
 ## 11C 可选存储后端
 
 [测试脚本](../tools/Storage.SelfCheck/run.ps1) 使用本机创意工坊目录和项目下独立的 `.local/storage-check-A`、`.local/storage-check-B`。A 只启用本项目，B 另加载 Magic Storage 及 SerousCommonLib。使用 PowerShell 7，依次运行，端口 32761 需空闲。脚本为新测试世界 TPA11C 设置随机密码，首次运行自动建图，重跑使用独立测试档。只在测试进程中加入测试物资和图格。
