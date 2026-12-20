@@ -35,12 +35,12 @@ internal sealed partial record WorldChest
         return new(new(Storage.item.Length, items), Storage.item.Select(i => i.Clone()).ToArray(), Storage.name);
     }
 
-    internal string? Deposit(Player actor, int slot, Item expected, Observation before, Func<bool> owns)
+    internal string? Deposit(Player actor, int slot, Item expected, Observation before, Func<bool> owns, int? quantity = null)
     {
         // A one-slot source prevents a matching ID elsewhere in the backpack being selected.
         Item[] source = [actor.inventory[slot]];
         Item[] target = Storage.item;
-        string? error = Transfer(source, 1, target, target.Length, expected.type, expected.stack,
+        string? error = Transfer(source, 1, target, target.Length, expected.type, quantity ?? expected.stack,
             () => Equivalent(expected, actor.inventory[slot]) && before.Matches(this) && owns() &&
                 Accessible(actor) && Storage.item == target);
         if (error == null) actor.inventory[slot] = source[0];

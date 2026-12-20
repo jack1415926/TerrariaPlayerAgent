@@ -100,7 +100,8 @@ internal static class MultiplayerInventory
         return message.StartsWith("[TPA] 已丢出", StringComparison.Ordinal);
     }
 
-    private static string Drop(Player actor, Player controller, int[] slots, int count, Action stop, DemoPlayerSystem demo)
+    internal static string Drop(Player actor, Player controller, int[] slots, int count, Action stop, DemoPlayerSystem demo,
+        Func<bool>? owns = null)
     {
         int remaining = count;
         var plan = new List<(int Slot, Item Original, int OriginalStack, int Quantity)>();
@@ -140,10 +141,11 @@ internal static class MultiplayerInventory
                 int slot = Item.NewItem(actor.GetSource_Misc("TPA resource handoff"), actor.Hitbox, portion,
                     noBroadcast: true);
                 if (slot != expected || !Main.item[slot].active ||
-                    Main.item[slot].type != portion.type || Main.item[slot].stack != portion.stack)
+                    !WorldChest.Equivalent(portion, Main.item[slot]))
                     throw new InvalidOperationException("The native drop did not preserve the planned slot, type and stack.");
                 remainders.Add(remainder);
             }
+            if (owns != null && !owns()) throw new InvalidOperationException("Handoff authorization changed");
             if (plan.Any(entry => !ReferenceEquals(actor.inventory[entry.Slot], entry.Original) ||
                 entry.Original.stack != entry.OriginalStack))
                 throw new InvalidOperationException("The AI inventory changed during the handoff.");

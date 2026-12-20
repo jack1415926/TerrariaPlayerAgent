@@ -27,12 +27,12 @@ internal sealed class RecipeCraftOrder : WorldWorkOrder
     internal static RecipeCraftOrder? Prepare(Player actor, CraftingRequest request,
         RegisteredRecipes.EquipmentPlan? plan, Func<Vector2, bool>? inRange = null)
     {
-        if (plan?.StationTile is not int station) return null;
+        if (plan?.StationTile == null) return null;
         var memory = FacilityMemory.Current;
         memory.Survey(actor);
-        var stations = memory.Known.Where(entry => entry.Type == station && FacilityMemory.Near(actor.Center, entry.Tile) &&
+        var stations = memory.Known.Where(entry => plan.Recipe.requiredTile.Contains(entry.Type) && FacilityMemory.Near(actor.Center, entry.Tile) &&
             (inRange == null || inRange(entry.Tile.ToWorldCoordinates())) &&
-            Main.tile[entry.Tile.X, entry.Tile.Y] is { HasTile: true, IsActuated: false } tile && tile.TileType == station).ToArray();
+            Main.tile[entry.Tile.X, entry.Tile.Y] is { HasTile: true, IsActuated: false } tile && tile.TileType == entry.Type).ToArray();
         return stations.Length == 0 ? null : new(actor, request, plan, stations, inRange);
     }
 
@@ -47,7 +47,7 @@ internal sealed class RecipeCraftOrder : WorldWorkOrder
         if (plan.Recipe.Disabled) return new("failed", "recipe_unavailable", "授权配方已不可用。");
         if (plan.CheckStation(Actor) is { } failure)
         {
-            if (failure == "missing_station" && approach.Advance(demo, plan.StationTile!.Value, stations, inRange)) return null;
+            if (failure == "missing_station" && approach.Advance(demo, stations, inRange)) return null;
             return new("failed", failure, $"无法靠近可用的{plan.StationLabel}，未制作或扣料。");
         }
         if (Actor.itemAnimation > 0 || Actor.itemTime > 0 || demo.AttackInputActive) return null;

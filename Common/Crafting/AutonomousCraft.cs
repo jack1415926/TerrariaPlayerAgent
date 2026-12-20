@@ -7,13 +7,15 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false, bool allowHarvest = true)
+internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false, bool allowHarvest = true,
+    IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<CraftPlan.Target>? subsequent = null, bool preparedOnly = false)
 {
     private readonly ulong deadline = Main.GameUpdateCount + 12600;
     private readonly Vector2 origin = actor.Center;
     private readonly List<object> committed = new();
     private readonly Dictionary<(Point Tile, int Type), string> failedVisits = new();
     private readonly HashSet<Point> surveyed = new();
+    private readonly HashSet<Recipe> unreachable = new();
     private readonly HashSet<Point> blockedStations = new();
     private CraftingStationApproach? stationApproach;
     private CraftPlan.Step? step;
@@ -29,6 +31,9 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     private WoodCollection.Result? latestHarvest;
 
     internal Player Actor => actor;
+    internal RegisteredRecipes.CraftResult? Product => final;
+    internal SharedChest? LastTake { get; private set; }
+    internal RegisteredRecipes.CraftResult? LastCraft { get; private set; }
     internal (int Remaining, int Duration) ConstructionAnimation => placement?.DisplayAnimation ?? default;
     internal ulong Deadline => deadline;
     internal bool Expired => Main.GameUpdateCount >= deadline;
@@ -67,6 +72,8 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     internal (string Status, string Reason)? Advance(DemoPlayerSystem demo, Func<bool> owns, SharedChest[] grants,
         Action<int> gather)
     {
+        LastTake = null;
+        LastCraft = null;
         if (!owns()) return ("cancelled", "自主制作授权已失效");
         if (Expired) return ("failed", "达到自主制作总时限");
         if (final != null)
@@ -104,6 +111,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             if (!refresh && result.Value.Success)
             {
                 access.Spend(step!.Count);
+                LastTake = access;
                 committed.Add(new { action = "take", taskId = visit.ChildId, item = step.Type, count = step.Count,
                     x = step.Target.X, y = step.Target.Y });
             }
@@ -139,7 +147,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                     item.type == type && WorldChest.Available(item)).Sum(item => item.stack);
                 if (total >= count) return ("succeeded", $"已有 {total} 个可用 {Lang.GetItemNameValue(type)}，达到整备目标 {count}");
             }
-            if (++decisions > 48) return ("failed", "达到执行重规划上限");
+            if (++decisions > 128) return ("failed", "达到执行重规划上限");
             memory.Survey(actor);
             bool adjacency = RegisteredRecipes.RefreshStations(actor);
             bool HasStation(int station) => Adjacent(station, adjacency) || Stations(station).Any();
@@ -152,7 +160,8 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             Point? bench = !deployed && deploy is Point candidate && WorldConstruction.CanPlanBench(actor, candidate)
                 ? candidate : null;
             var plan = CraftPlan.Build(actor, type, count - reserve, offers, HasStation,
-                allowHarvest && !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish);
+                allowHarvest && !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish, protectedSlots, subsequent, adjacency,
+                preparedOnly, unreachable);
             var uncheckedBox = nearbyGrants.FirstOrDefault(g => !surveyed.Contains(g.Target.Tile) &&
                 (plan == null || plan.Any(s => s.Action == CraftPlan.Kind.Wood) ? needed.Contains(g.Type) :
                     plan.Any(s => s.Action == CraftPlan.Kind.Take && s.Type == g.Type && s.Target == g.Target.Tile)));
@@ -178,7 +187,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             {
                 case CraftPlan.Kind.Take:
                     grant = nearbyGrants.Single(g => g.Target.Tile == step.Target && g.Type == step.Type);
-                    chest = new ChestOrder(actor, grant.Target, "take", step.Type, step.Count, 0);
+                    chest = new ChestOrder(actor, grant.Target, "take", step.Type, step.Count, 0) { ReservedInventory = protectedSlots };
                     chest.BindChild(Guid.NewGuid().ToString("N"), id, deadline);
                     return null;
                 case CraftPlan.Kind.Wood:
@@ -200,24 +209,29 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             ResetStep(demo);
             return null;
         }
-        if (recipe.requiredTile.Count == 1 && !Adjacent(recipe.requiredTile[0], RegisteredRecipes.RefreshStations(actor)))
+        bool checkedTiles = recipe.requiredTile.Count > 0 && RegisteredRecipes.RefreshStations(actor);
+        if (recipe.requiredTile.Any(t => !Adjacent(t, checkedTiles)))
         {
             stationApproach ??= new(actor, blockedStations);
-            if (stationApproach.Advance(demo, recipe.requiredTile[0], Stations(recipe.requiredTile[0]))) return null;
-            foreach (var candidate in Stations(recipe.requiredTile[0])) blockedStations.Add(candidate.Tile);
+            var stations = recipe.requiredTile.SelectMany(Stations).DistinctBy(e => e.Tile).ToArray();
+            if (stationApproach.Advance(demo, stations)) return null;
+            if (recipe.requiredTile.Count > 1) unreachable.Add(recipe);
+            else foreach (var candidate in stations) blockedStations.Add(candidate.Tile);
             ResetStep(demo);
             return null;
         }
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
         var craft = RegisteredRecipes.TryCraft(actor, demo, step.Type, step.Count, owns, demo.Stop,
-            new RegisteredRecipes.EquipmentPlan(recipe, null, step.Allocation));
+            new RegisteredRecipes.EquipmentPlan(recipe, null, step.Allocation, protectedSlots));
         if (craft.output == null)
         {
+            if (craft.code == "preparation_failed") return ("unknown", craft.message);
             if (craft.code is not ("missing_material" or "missing_station" or "precommit_changed"))
                 return ("failed", craft.message);
             ResetStep(demo);
             return null;
         }
+        LastCraft = craft;
         committed.Add(new { action = "craft", craft.output, craft.consumed });
         if (step.Final)
         {

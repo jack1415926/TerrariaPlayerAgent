@@ -75,7 +75,7 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
         if (itemTypes.Length != 1)
         {
             error = itemTypes.Length == 0 ? $"[TPA] 无法识别物品「{name}」，可使用名称或 #物品ID。" :
-                $"[TPA] 「{name}」对应多个物品，请指定 ID（{string.Join("、", itemTypes.Take(8).Select(id => $"#{id}"))}）。";
+                $"[TPA] 「{name}」对应多个物品，请指定 ID（{string.Join("、", itemTypes.Take(8).Select(Identity))}）。";
             return true;
         }
         if (craft && quantity == null && itemTypes[0] == ItemID.WoodenSword) quantity = 1;
@@ -99,13 +99,37 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
             "铁矿" or "铁矿石" => ItemID.IronOre,
             _ => ItemID.None
         };
-        if (alias != ItemID.None) return [alias];
+        if (name.Contains('/') && ModContent.TryFind<ModItem>(name, out var registered)) return [registered.Type];
         return ContentSamples.ItemsByType.Keys.Concat(Main.recipe.Take(Recipe.numRecipes)
                 .Where(recipe => recipe != null).Select(recipe => recipe.createItem.type))
-            .Where(type => type > ItemID.None).Distinct()
-            .Where(type => MatchesName(type, name))
+            .Append(alias).Where(type => type > ItemID.None).Distinct()
+            .Where(type => type == alias || MatchesName(type, name))
             .Order().ToArray();
     }
+
+    // Match only an unambiguous registered head/body/legs trio. This is a
+    // naming shorthand, not a prediction of a mod's set bonus or preferred class.
+    internal static int[] ArmorList(string family)
+    {
+        if (family.Length == 0) return [];
+        var candidates = Main.recipe.Take(Recipe.numRecipes).Where(r => r != null && !r.Disabled)
+            .Select(r => r.createItem).Where(i => !i.vanity && (i.headSlot >= 0 || i.bodySlot >= 0 || i.legSlot >= 0))
+            .DistinctBy(i => i.type).Where(i =>
+            {
+                string? key = ItemID.Search.GetName(i.type);
+                var name = key != null && ChineseItemNames.Value.TryGetValue(key, out string? chinese) ? chinese : i.Name;
+                return name.StartsWith(family, StringComparison.Ordinal) && name[family.Length..] is
+                    "头盔" or "面具" or "头饰" or "兜帽" or "帽" or "胸甲" or "链甲" or "护胫" or "护腿";
+            }).ToArray();
+        return candidates.Length == 3 && candidates.Where(i => i.headSlot >= 0).ToArray() is [var head] &&
+            candidates.Where(i => i.bodySlot >= 0).ToArray() is [var body] &&
+            candidates.Where(i => i.legSlot >= 0).ToArray() is [var legs] &&
+            head != body && head != legs && body != legs && head.ModItem?.Mod == body.ModItem?.Mod && body.ModItem?.Mod == legs.ModItem?.Mod
+            ? [head.type, body.type, legs.type] : [];
+    }
+
+    internal static string Identity(int type) => ItemLoader.GetItem(type)?.FullName ??
+        ContentSamples.ItemPersistentIdsByNetIds.GetValueOrDefault(type, ItemID.Search.GetName(type) ?? $"#{type}");
 
     private static bool MatchesName(int itemType, string name)
     {

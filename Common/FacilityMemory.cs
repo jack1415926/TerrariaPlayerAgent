@@ -20,8 +20,28 @@ public sealed class FacilityMemory : ModSystem
     private readonly Dictionary<Point, Chest> liveChests = new();
     internal IEnumerable<Entry> Known => entries.Values;
     internal static FacilityMemory Current => ModContent.GetInstance<FacilityMemory>();
+    private static int indexedCount = -1;
+    private static readonly HashSet<int> recipeTiles = [];
+    private static bool RequiredByRecipe(int type)
+    {
+        if (indexedCount != Recipe.numRecipes)
+        {
+            recipeTiles.Clear();
+            foreach (var recipe in Main.recipe.Take(Recipe.numRecipes))
+                if (recipe != null && !recipe.Disabled) recipeTiles.UnionWith(recipe.requiredTile);
+            indexedCount = Recipe.numRecipes;
+        }
+        return recipeTiles.Contains(type);
+    }
+
+    public override void Unload()
+    {
+        recipeTiles.Clear();
+        indexedCount = -1;
+    }
+
     internal static bool Station(int type) => type is TileID.WorkBenches or TileID.Furnaces or TileID.Anvils or
-        TileID.Tables or TileID.Chairs or TileID.Bottles or TileID.HeavyWorkBench or TileID.Sawmill or TileID.Loom;
+        TileID.Tables or TileID.Chairs or TileID.Bottles or TileID.HeavyWorkBench or TileID.Sawmill or TileID.Loom || RequiredByRecipe(type);
 
     internal static bool Near(Vector2 origin, Point tile) => Math.Abs(origin.X - tile.X * 16f) <= 48 * 16 &&
         Math.Abs(origin.Y - tile.Y * 16f) <= 20 * 16;
@@ -106,7 +126,8 @@ public sealed class FacilityMemory : ModSystem
     }
 
     internal TagCompound Save() => new() { ["version"] = 1, ["entries"] = entries.Values.Select(e =>
-        new TagCompound { ["x"] = e.Tile.X, ["y"] = e.Tile.Y, ["type"] = e.Type, ["style"] = e.Style,
+        new TagCompound { ["x"] = e.Tile.X, ["y"] = e.Tile.Y, ["type"] = e.Type,
+            ["stationKey"] = TileLoader.GetTile(e.Type)?.FullName ?? "", ["style"] = e.Style,
             ["name"] = e.Name, ["found"] = e.Found, ["seen"] = e.Seen, ["stockSeen"] = e.InventorySeen,
             ["stock"] = (e.Stock ?? []).Select(s => new TagCompound { ["slot"] = s.Index,
                 ["item"] = ContentSamples.ItemPersistentIdsByNetIds.GetValueOrDefault(s.Type, ""),
@@ -121,6 +142,12 @@ public sealed class FacilityMemory : ModSystem
         {
             Point p = new(e.GetInt("x"), e.GetInt("y"));
             int type = e.GetInt("type");
+            if (e.GetString("stationKey") is { Length: > 0 } key)
+            {
+                if (!ModContent.TryFind<ModTile>(key, out var station)) continue;
+                type = station.Type;
+            }
+            else if (type >= TileID.Count) continue;
             if (!WorldGen.InWorld(p.X, p.Y, 3) || !WorldConstruction.IsChest(type) && !Station(type)) continue;
             long stockSeen = Math.Clamp(e.GetLong("stockSeen"), 0, DateTime.MaxValue.Ticks);
             Slot[]? stock = stockSeen == 0 ? null : e.GetList<TagCompound>("stock").Take(40)

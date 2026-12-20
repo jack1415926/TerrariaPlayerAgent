@@ -294,6 +294,7 @@ internal sealed class WarehouseOrder(string id, Player actor, List<WorldChest> b
             recipes.Add(craft.Snapshot(result.Status, result.Reason));
             craftProgress |= craft.HasProgress;
             craft = null;
+            if (result.Status == "unknown") return new("unknown", "craft_unknown", result.Reason, null);
             if (result.Status != "succeeded") { SurveyAgain(result.Reason); return null; }
             made++;
             return null;

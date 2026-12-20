@@ -101,7 +101,11 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
     // Plan against independent item instances. Publish both inventories only after the exact amount fits
     // and authorization is rechecked. The server runs this synchronously with native chest packet handling.
     internal static string? Transfer(Item[] source, int sourceSlots, Item[] destination, int destinationSlots,
-        int type, int quantity, Func<bool> mayCommit)
+        int type, int quantity, Func<bool> mayCommit) =>
+        TransferToSlots(source, sourceSlots, destination, destinationSlots, type, quantity, mayCommit, null);
+
+    internal static string? TransferToSlots(Item[] source, int sourceSlots, Item[] destination, int destinationSlots,
+        int type, int quantity, Func<bool> mayCommit, IReadOnlySet<int>? reserved)
     {
         if (source.Take(sourceSlots).Where(i => i.type == type && Available(i)).Sum(i => (long)i.stack) < quantity)
             return "可转移数量不足，收藏及未加载物品不参与转移";
@@ -125,6 +129,7 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
 
             for (int d = 0; d < to.Length && !moving.IsAir; d++)
             {
+                if (reserved?.Contains(d) == true) continue;
                 Item target = to[d];
                 if (!SameKind(target, moving) || !Available(target) || target.stack >= target.maxStack) continue;
                 Item candidate = target.Clone();
@@ -141,7 +146,7 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
 
             for (int d = 0; d < to.Length && !moving.IsAir; d++)
             {
-                if (!to[d].IsAir) continue;
+                if (reserved?.Contains(d) == true || !to[d].IsAir) continue;
                 if (moving.stack > moving.maxStack) return "物品原堆叠超过上限";
                 to[d] = moving;
                 moving = new Item();
@@ -176,7 +181,7 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
 
     private static bool SameKind(Item left, Item right) => left.type == right.type && left.prefix == right.prefix;
 
-    private static bool SameSavedData(Item left, Item right)
+    internal static bool SameSavedData(Item left, Item right)
     {
         // CanStack alone permits items with different saved mod state unless a mod explicitly opts out.
         using var a = new MemoryStream();

@@ -25,6 +25,7 @@ public sealed partial class MultiplayerTasks
         if (equipmentCheck is { } check && ReferenceEquals(check.Actor, actor) && check.Reply == null)
             check.Observe();
         autonomous?.ObserveEquipment(actor);
+        craftBatch?.ObserveEquipment(actor);
     }
 
     private bool? QueueSurvival(string original, string text, int sender, Player actor, out string message)
@@ -239,7 +240,7 @@ public sealed partial class MultiplayerTasks
         if (!heal && !mana && !food) return false;
         int missing = heal ? lifeMissing : actor.statManaMax2 - actor.statMana;
         int slot = Enumerable.Range(0, 50).Select(i => (Slot: i, Item: actor.inventory[i]))
-            .Where(e => warehouse?.CargoSlot != e.Slot && e.Item.ModItem == null && (food ? NativeSurvival.Food(e.Item.buffType) :
+            .Where(e => warehouse?.CargoSlot != e.Slot && craftBatch?.Protects(e.Slot) != true && e.Item.ModItem == null && (food ? NativeSurvival.Food(e.Item.buffType) :
                     (heal ? e.Item.healLife : e.Item.healMana) > 0) &&
                 NativeSurvival.CannotUse(actor, e.Item, false) == null)
             .Select(e => (e.Slot, Restore: food ? e.Item.buffTime :

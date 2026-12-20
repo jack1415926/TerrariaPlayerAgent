@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -13,6 +14,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
     private int approach;
     private ulong approachDeadline;
 
+    internal IReadOnlySet<int>? ReservedInventory { get; init; }
     internal long Receipt => receipt;
     internal bool IsTransfer => action is "take" or "put";
     internal override string Kind => "chest";
@@ -75,11 +77,12 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         Item[] storage = target.Storage.item;
         Item[] inventory = Actor.inventory;
         string confirmation = $"{(take ? "已取出" : "已存入")} {quantity} 个{Lang.GetItemNameValue(type)}（{target.Name}）。";
-        string? error = WorldChest.Transfer(
+        string? error = WorldChest.TransferToSlots(
             take ? storage : inventory, take ? storage.Length : WorldChest.InventorySlots,
             take ? inventory : storage, take ? WorldChest.InventorySlots : storage.Length,
             type, quantity, () => authorized() && CheckTarget() == null && target.InReach(Actor) &&
-                ReferenceEquals(storage, target.Storage.item) && ReferenceEquals(inventory, Actor.inventory));
+                ReferenceEquals(storage, target.Storage.item) && ReferenceEquals(inventory, Actor.inventory),
+            take ? ReservedInventory : null);
         if (error != null) return (false, error);
         FacilityMemory.Current.Observe(target, readStock: true);
         return (true, confirmation);
