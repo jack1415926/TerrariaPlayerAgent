@@ -1,5 +1,16 @@
 # 测试与回归入口
 
+## 11C 可选存储后端
+
+[测试脚本](../tools/Storage.SelfCheck/run.ps1) 使用本机创意工坊目录和项目下独立的 `.local/storage-check-A`、`.local/storage-check-B`。A 只启用本项目，B 另加载 Magic Storage 及 SerousCommonLib。使用 PowerShell 7，依次运行，端口 32761 需空闲。脚本为新测试世界 TPA11C 设置随机密码，首次运行自动建图，重跑使用独立测试档。只在测试进程中加入测试物资和图格。
+
+```powershell
+./tools/Storage.SelfCheck/run.ps1 -Mode A
+./tools/Storage.SelfCheck/run.ps1 -Mode B
+```
+
+确认各目录 check.log 的 11C LOADED、PASS 和 COMPLETE 以及退出码。B 组故障注入会主动打出受控异常。无控制台运行时 Console.Clear 可能记录句柄无效，需区分后续检查是否完成。测试系统只由 StorageSelfCheck 属性编入专项 DLL，不要把测试包用于游玩。正式候选包仍用 `./scripts/build.ps1` 构建。[专项证据](validation.md#11c-魔法存储专项验证) · [真人复验](acceptance-checklist.md#11c-魔法存储复验)
+
 更新于 2026-12-19。原档首轮实测已完成，当前候选包的 [第 8.2 批定向场景](#第-82-批动态搜索定向验收) 留待后续集中联机复验。此前通过的场景见 [集中实测清单](acceptance-checklist.md)。原始过程、各批包哈希和测试数量见 [验证记录](validation.md)。
 
 ## 第十批原生采集定向验收

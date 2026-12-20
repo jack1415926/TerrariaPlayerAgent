@@ -4,6 +4,17 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 11C 魔法存储专项验证
+
+基线 `e32dc23`。本机 Terraria 1.4.4.9／tModLoader 2026.10.3.1，核对已安装包的 Info、DLL 方法签名和 [Magic Storage v0.7.0.11 源码](https://github.com/blushiemagic/MagicStorage/tree/v0.7.0.11)。[原生接口](technical-design.md#11c-魔法存储) · [复现方法](testing.md#11c-可选存储后端)
+
+- 正式 Debug 构建及打包 0 警告、0 错误，SHA-256 为 `447916F2E42C046148F3F8233A637406A2A5EB7A590A8D7E6C4EEBEE2C2EC806`。正式 DLL 不含两个专项测试类型，无 MagicStorage 或 SerousCommonLib 程序集引用。
+- 既有回归 885 项通过。Gameplay 581、Combat 92、InventorySync 37、DisplaySync 102、Python 宿主 72、本机命名管道 1。
+- A 组专用服务器实载 TerrariaPlayerAgent 0.1.1，5 项断言通过。B 组另实载 MagicStorage 0.7.0.11 和 SerousCommonLib 1.0.7，34 项断言通过，含物资准备检查。两组均完成原版木剑、木剑加木弓批量制作和木箭独立入槽。测试包内的箭专用 GlobalItem 验证无关前缀及堆叠回调未执行。
+- B 组通过实际注册名、Storage Component、核心和制作访问点去重、20 木材存入、取出 3、剩余 17 直接制作两件并回存。网络缺工作台时拒绝，普通箱 5 加网络 2 混合制作一把木剑，已有同名物品没有计作本次产物。实际递归制作 Storage Crafting Interface。核对 Mod.Call 的函数名包含空格，放入 Biome Globe 前后篝火条件变化，制作 Cooked Marshmallow。
+- 验证撤单、部分存入、双核心消歧、角色失效。测试包装原生提交调用，完整扣料后抛出异常时产出一件，部分扣料后抛出异常时停止且无成品，核对木材和铁锭总量。未覆盖任意外部回调破坏库存或进程崩溃。
+- 这是加载真实模组和独立世界的无客户端专用服务器夹具。测试由游戏主线程直接推进订单，使用受控 AI 站位和物资，以该虚拟角色自身权限访问公开网络，未模拟真人连接。未进行完整角色物理、真人指令收发、客户端刷新、双身份私网授权、重进持久性、Host & Play 或真实模型 API 验收。灾厄与法尔高未测试。[剩余场景](acceptance-checklist.md#11c-魔法存储复验)
+
 ## 11B 制作清单离线回归
 
 基线 `01e59d8`。读取本机 tModLoader 2026.10.3.1 程序集，检查 CraftItem、Recipe.Create、ConsumeForCraft、RecipeLoader、Item.OnCreated、Player.AdjTiles、原生液体及炼药桌委托。[适配说明](technical-design.md#11b-通用自主制作与装备清单)

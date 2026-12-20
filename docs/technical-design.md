@@ -265,7 +265,7 @@ Terraria 1.4.4.9／tModLoader 2026.10.3.1 的 `Player.Update` 只为本地玩家
 - **分类与分配**。[WarehouseLayout](../Common/WarehouseLayout.cs) 按任务物品及原生特殊排序标记、钓鱼、工具、饰品、护甲、弹药、武器、矿石图格及金属锭、种植标记及药草、设施、建筑、消耗与材料属性判定。缺证据归未分类，怪物掉落按用途归类。模组物品同规则。分类入口可追加覆盖规则，尚无用户配置界面。规划只接收容量、类别、槽位标识、数量和保护状态。大类优先，先用未分配的箱，再用剩余容量，同条件保留已有同类堆较多的箱。按配额仅搬超出的堆。布局为确定性启发式，未求最短路径。
 - **事务**。[WorldChest 仓储操作](../Common/WorldChest.Warehouse.cs) 到场后把记忆槽位投影与本单独立克隆配对。整理按类别、类型、前缀、数量排序，跳过收藏、未加载和筛选外物品。堆叠比较前缀、去数量的 ItemIO 存档及原生钩子，复用 Transfer 拆分与试堆。跨箱用一个 AI 普通空槽交换真实对象，满箱可带出下一堆。提交前复查箱实例、距离、视线、占用、授权、箱名和库存。避险用药跳过在途槽，携弹药或投掷消耗武器时暂停攻击候选，仍可避险。终止保留背包实物。显式存入材料只选接单时 AI 普通背包里有 material 标记的矿锭、建材、植物和制作材料。箱名按内容及同名序号写入 Chest.name，按原生 MessageID.ChestName 发送索引和坐标。物品沿用原生开箱同步。
 - **扩容**。优先归并现有库存。按普通箱容量计算每类整箱数，余量至少占一箱五分之一才另算一箱，避免零散小类触发制作。缺口每次补一箱再观察，单次至多三箱，限制花费。只用现成普通箱或通过 AutonomousCraft、CraftPlan 和 RegisteredRecipes 制作，禁止额外砍树。仅「允许仓库取料」把本单可用库存数量作为临时 SharedChest 来源，不写入长期授权。取消、换令、撤销共享授权均终止。候选取原箱同排左右 2–4 格，避开门扇，用原生家具检查和 ConstructionOrder 复核支撑、占用、选区、站位、动画及消耗。复核新实体后才纳入本单。站点、材料或位置不足时按现有容量收尾，效果未知不重放。
-- **后续后端**。11C 可沿用分类与布局输入，在逐次观察、库存提交和命名处按实际存储网络语义接入。当前只实现普通箱，不加载 Magic Storage，不推定网络有实体槽、实体搬运或相同权限。
+- **后端范围**。11A 的整理和命名仅针对普通箱。11C 复用分类，集中网络无需搬出再分箱。
 
 ### 世界施工与设施操作
 
@@ -308,13 +308,27 @@ Terraria 1.4.4.9／tModLoader 2026.10.3.1 的 `Player.Update` 只为本地玩家
 
 **事务**。[RegisteredRecipes](../Common/Crafting/RegisteredRecipes.cs) 用同一最大流预留完整注册需求，记录材料组匹配到的实际槽位。逐次制作按分配生成真实消耗副本。原生炼药桌回调依赖 LocalPlayer，改用 AI 的 alchemyTable 和相同的逐件三分之一节约规则。其余准入消耗回调走 RecipeLoader.ConsumeIngredient，不能增加扣料。产物沿用注册模板克隆和原生前缀，再用显式消耗列表及独立空物品调用四参数 RecipeLoader.OnCraft，按原生顺序进入配方回调和 Item.OnCreated。核对堆叠、数量、配方、库存属性、角色和授权再发布 AI 背包，既有同步路径不变。没有切换全局玩家或鼠标物品。
 
-本版只接受常规模组模板和极窄的附加回调。只识别完整方法体为一次常量赋值的受限形式，包括消耗数量、成品 damage／rare／value、ModItem 自身整数状态。无法识别的方法体、自定义前缀或堆叠、外部全局创建回调等返回限制码。该检查针对本机编译形态，不能证明任意第三方代码安全，仍依赖正常克隆、存档和加载契约。制作准备异常时清单以未知结果终止，禁止自动重试。
+本版只接受常规模组模板和极窄的附加回调。只识别完整方法体为一次常量赋值的受限形式，包括消耗数量、成品 damage／rare／value、ModItem 自身整数状态。无法识别的方法体、会执行的未知前缀和外部全局创建回调等返回限制码。11C 对可避开的堆叠回调改用独立空槽。该检查针对本机编译形态，不能证明任意第三方代码安全，仍依赖正常克隆、存档和加载契约。制作准备异常时清单以未知结果终止，禁止自动重试。
 
 **清单和预算**。[本地入口](../Common/Multiplayer/MultiplayerTasks.CraftBatch.cs) 经 QueueGoal 绑定 [CraftBatchOrder](../Common/Crafting/CraftBatchOrder.cs)，复用 WorldWorkOrder 的停止、换令、危险让位及终态。上限 12 项、54000 次游戏更新。先由 ChestOrder 实访最多 16 个材料箱，一次性 SharedChest 额度只在本单内生效。各项共用余额及已完成成品槽保护。每项交给 AutonomousCraft，最多 128 次决策和原有 12600 更新期限。每次只执行计划首步，按实际库存和额度再算。默认不采集。「只用备料」禁止递归制作中间件。
 
 [CraftPlan](../Common/Crafting/CraftPlan.cs) 对当前注册表做本次决策的临时分组，使用同一份模拟库存、来源余额和分支副本。每次决策共用 1100 个搜索计数，递归路径防环并检查剩余执行栈。对根配方扣留本项目标产物后按清单顺序前瞻，优先让更多后续项可制，再比较取料和制作成本。剩余预算低于一半时不再启动新的前瞻项。该策略不保证全局最优。无解时区分条件、站点、材料、循环及搜索预算，成功决策不代替实际容量检查。
 
-**交付**。按产出收据锁定槽、数量和属性。入箱复用 11A 到场访问和精确单槽存入。交给玩家时最多接近 1200 更新，在 96 像素内确认领取人有普通空槽，再由 MultiplayerInventory 原生丢出并广播，记录 partial／handoff_pending，未证明真人拾取。换装由 AutonomousCraft 和 EquipmentCheck 验证。只在授权时回存本单可追踪的余料，优先记录来源箱，新制中间件余额使用首个材料箱。冲突或目标满则保留实物并报告。11C 可在来源报价与实际提取、配方提交和交付处接入已验证的网络语义，本版不依赖 Magic Storage。
+**交付**。按产出收据锁定槽、数量和属性。入箱复用 11A 到场访问和精确单槽存入。交给玩家时最多接近 1200 更新，在 96 像素内确认领取人有普通空槽，再由 MultiplayerInventory 原生丢出并广播，记录 partial／handoff_pending，未证明真人拾取。换装由 AutonomousCraft 和 EquipmentCheck 验证。只在授权时回存本单可追踪的余料，优先记录来源箱，新制中间件余额使用首个材料箱。冲突或目标满则保留实物并报告。11C 允许显式授权的网络作为材料来源或交付目的地。
+
+### 11C 魔法存储
+
+**适配版本**。本机创意工坊 2563309347 的 2025.7 包为 Magic Storage 0.7.0.11，Info 声明 SerousCommonLib@1.0.6.2，本轮加载 1.0.7。核对本机 DLL 与 [上游标签 027bd63](https://github.com/blushiemagic/MagicStorage/tree/v0.7.0.11)。[MagicNetwork](../Common/MagicNetwork.cs) 按版本运行时绑定。项目没有模组引用或捆绑 DLL，缺失或其他版本拒绝专项操作。普通箱和背包保留原路径。
+
+**发现与权限**。[本地入口](../Common/Multiplayer/MultiplayerTasks.MagicStorage.cs) 扫描 AI 当下 49×25 格内可见的 TEStorageHeart、TEStorageAccess、TECraftingAccess，用 GetHeart 的实体去重。多个核心必须给坐标，单个网络选择最近的适用访问点。FacilityMemory 记录可见设施标签，不缓存网络写权限或把网络库存逐点持久化。沿用普通箱的 2×2 可见性、原生距离、候选站位及 TerrainRoute。订单绑定访问点、核心、普通单元、控制者和 AI。复查图格、实体、连通性、assignedNetwork 和 [SecuritySystem](https://github.com/blushiemagic/MagicStorage/blob/v0.7.0.11/Common/Systems/SecuritySystem.cs) 对两者的即时权限。网络正在被真人使用、权限变化或拓扑改变时中止。未提供密码代理、无限单元、便携或远程端点。
+
+**网络存取**。通过 [TEStorageHeart](https://github.com/blushiemagic/MagicStorage/blob/v0.7.0.11/Components/TEStorageHeart.cs) 的 GetStoredItems 和 GetStorageUnits 观察集中库存及启用单元空槽。保护收藏和未加载物品。原生按类型及前缀定位，故同键混有受保护物品或不同存档数据时整组拒绝自动取用。普通存取用带 Player 参数的 TryDeposit 和 TryWithdraw，按返回量与实际增减核对，再走 NetHelper.SendRefreshNetworkItems。槽位同步由原生单元负责。一次处理一堆，订单 3600 更新，指定数量上限 99999，记录最后 64 笔网络变化。容量不足时报告已转移数量。
+
+**制作**。[上游界面](https://github.com/blushiemagic/MagicStorage/blob/v0.7.0.11/UI/GUIs/CraftingGUI.Crafting.cs) 使用本地玩家、选中配方、全局界面缓存和可选递归模拟。[服务端](https://github.com/blushiemagic/MagicStorage/blob/v0.7.0.11/NetHelper.cs) 接受材料与产物列表。这里由原有 CraftPlan 做唯一一次依赖决策，每步取得真实库存，普通箱仍须到场取料。网络制作只用选定制作访问点的实际 stations、核实的原版站点替代、液体来源、雪地模拟器、墓碑及 Biome Globe。通过 Mod.Call("Get Campfire Condition") 核对篝火条件实例。未调用客户端区域改写逻辑，不改 Main.myPlayer、鼠标或 AI 邻接位。第三方环境模块、无限材料、客户端筛选及专属配方模拟不在支持范围。
+
+[事务绑定](../Common/MagicNetwork.Crafting.cs) 将本步相关的网络材料投影追加到 RegisteredRecipes 的预留输入，最多 100 堆以限制流图规模。成品仅在真实 AI 背包内预排容量。SecuritySystem 的 AccessContext 是不可装箱的 ref struct，用一个短动态方法绑定创建、调用及 finally 释放。以 AI 槽进入上下文，调用与上游收包相同的 [HandleCraftWithdrawAndDeposit](https://github.com/blushiemagic/MagicStorage/blob/v0.7.0.11/CraftingGUI.cs) 提交网络消耗。成品由统一事务在 AI 背包确认。清单完成后按需单独回存，避免混淆已有物品或被下一项提前消费。完整扣料但返回异常时按逐键实测扣量结算一次。部分扣料按实测缺口核对原生退料和保留材料，停止并记 unknown，不重放。外部模组任意写入、进程崩溃及回滚本身失败没有跨模组原子性保证。
+
+**钩子**。沿用 tModLoader 的逐物品 GlobalHookList 枚举。安装程序集的 Item.Prefix(-1) 对不可附魔或可堆叠成品在前缀回调之前返回，故只在能实际掷前缀时检查相关回调。有未验证的堆叠处理器时保留既有堆并另用空槽。继续走 RecipeLoader.OnCraft 和原生消耗路径。没有扩大旧方法体指令白名单。无法核实的外部创建、实际前缀、消耗及任意玩家谓词仍受限。后续专项适配应按实际注册条件或已核实的模组接口扩展。[验证](validation.md#11c-魔法存储专项验证)
 
 ### 角色成长与生存整备
 
