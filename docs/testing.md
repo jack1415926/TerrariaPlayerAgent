@@ -1,5 +1,9 @@
 # 测试与回归入口
 
+## 第十三批施工验证
+
+Gameplay.SelfCheck 从 QueueGoal 下令，核对缺料拒绝、逐步扣料、中止、重发跳过已完成格，以及角色借助原生运动完成 30 格铺墙。随后按下方 11C 方法依次运行 A、B，使用同一个本地端口，等前一进程退出。检查两组 house、native Pound、native Sit、native Sleep、wired lever refused、native Trapdoor、chest to workbench to wall 和 COMPLETE。B 另查 MS construction。房屋夹具固定站位、推进测试时钟，只在专服专项包中运行。第十二批物品测试使用独立角色，避免同一回调内休息动作与锤击状态传递。
+
 ## 第十二批物品验证
 
 先运行下方 Gameplay.SelfCheck。新增检查走本地命令，覆盖功能槽原实例交换、收藏保护、客户端镜像，以及回忆药水已按下后停止。再依次运行下节 A、B 两组，等待前一进程释放端口。确认各组 native item、equipped mount、cart equipment、native pet 和 COMPLETE。专项包注册 SurvivalCheckPotion 用于核对 ModItem 使用者，tML 可能自动写入测试物品的本地化条目。正式包不编入此物品。专服直接推进原生方法，未模拟整段联机操作。
