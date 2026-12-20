@@ -8,6 +8,70 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class SurvivalEquipment
 {
+    internal static readonly string[] MiscNames = ["宠物", "照明宠物", "矿车", "坐骑", "抓钩"];
+
+    internal static int MiscSlot(Item item)
+    {
+        if (item.IsAir || item.stack != 1 || item.maxStack != 1) return -1;
+        if (item.mountType >= MountID.Rudolph && item.mountType < MountID.Sets.Cart.Length)
+            return MountID.Sets.Cart[item.mountType] ? 2 : 3;
+        if (item.shoot > ProjectileID.None && Main.projHook[item.shoot]) return 4;
+        if (item.buffType <= 0 || item.buffType >= BuffLoader.BuffCount) return -1;
+        return Main.lightPet[item.buffType] ? 1 : Main.vanityPet[item.buffType] ? 0 : -1;
+    }
+
+    internal static bool Rideable(Item item) => item.ModItem == null && MiscSlot(item) == 3 &&
+        item.mountType is MountID.Bunny or MountID.Slime;
+
+    internal static readonly int[] PetBuffs = [BuffID.Puppy, BuffID.ShadowOrb, BuffID.Wisp];
+
+    internal static int PetProjectile(int buff) => buff switch
+    {
+        BuffID.Puppy => ProjectileID.Puppy,
+        BuffID.ShadowOrb => ProjectileID.ShadowOrb,
+        BuffID.Wisp => ProjectileID.Wisp,
+        _ => 0
+    };
+
+    internal static void UpdatePets(Player actor)
+    {
+        // Player.Update skips both equipment handlers on remote slots.
+        for (int slot = 0; slot < 2; slot++)
+        {
+            Item item = actor.miscEquips[slot];
+            if (actor.hideMisc[slot] || MiscSlot(item) != slot || item.ModItem != null ||
+                PetProjectile(item.buffType) == 0 || actor.HasBuff(item.buffType)) continue;
+            if (slot == 0) actor.UpdatePet(actor.whoAmI);
+            else actor.UpdatePetLight(actor.whoAmI);
+        }
+    }
+
+    internal static bool SwapMisc(Player actor, int slot, int source)
+    {
+        if (slot is < 0 or > 4 || source is < -1 or >= 50) return false;
+        Item old = actor.miscEquips[slot];
+        if (!old.IsAir && !WorldChest.Available(old)) return false;
+        if (source == -1)
+        {
+            if (old.IsAir) return false;
+            source = Array.FindIndex(actor.inventory, 0, 50, i => i.IsAir);
+            if (source < 0) return false;
+        }
+        else
+        {
+            Item next = actor.inventory[source];
+            if (!WorldChest.Available(next) || MiscSlot(next) != slot ||
+                next.expertOnly && !Main.expertMode || next.master && !Main.masterMode) return false;
+        }
+        (actor.miscEquips[slot], actor.inventory[source]) = (actor.inventory[source], old);
+        if (slot < 2)
+        {
+            actor.hideMisc[slot] = true;
+            if (PetProjectile(old.buffType) > 0) actor.ClearBuff(old.buffType);
+        }
+        return true;
+    }
+
     internal static bool Handheld(Item item) => item.maxStack == 1 &&
         (item.damage > 0 || item.pick > 0 || item.axe > 0 || item.hammer > 0);
     internal static bool Wearable(Item item) => item.maxStack == 1 && !item.vanity &&
@@ -99,14 +163,26 @@ internal static class SurvivalEquipment
     }
 }
 
-internal sealed class EquipmentCheck(Player actor, int slot, Item expected)
+internal sealed class EquipmentCheck(Player actor, int slot, Item expected, bool? dismissPet = null)
 {
+    private readonly ulong deadline = Main.GameUpdateCount + 120;
     internal Player Actor => actor;
     internal string? Reply { get; private set; }
     internal bool Confirmed { get; private set; }
 
     internal void Observe()
     {
+        if (dismissPet is bool dismiss)
+        {
+            int projectile = SurvivalEquipment.PetProjectile(expected.buffType);
+            bool exists = Main.projectile.Any(p => p.active && p.owner == actor.whoAmI && p.type == projectile);
+            Confirmed = ReferenceEquals(actor.miscEquips[slot], expected) &&
+                actor.HasBuff(expected.buffType) != dismiss && exists != dismiss;
+            if (Confirmed || Main.GameUpdateCount >= deadline)
+                Reply = Confirmed ? $"已确认{(dismiss ? "解除" : "召唤")}{SurvivalEquipment.MiscNames[slot]}" :
+                    "宠物增益与所属实体未完整确认";
+            return;
+        }
         Confirmed = ReferenceEquals(actor.armor[slot], expected) &&
             (expected.IsAir || SurvivalEquipment.Legal(actor, expected, slot));
         Reply = Confirmed

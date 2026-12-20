@@ -59,6 +59,7 @@ public sealed partial class StorageCheck : ModSystem
             Check(arrows.completed && StorageCheckGlobal.Calls == 0 && actor.inventory[6].stack == 1 &&
                 actor.inventory[arrows.output!.inventorySlot].stack == 25, "global stack and prefix isolation " + arrows.message);
             if (enabled) NetworkChecks(storage!, actor, demo);
+            ItemChecks(actor);
             Console.WriteLine("11C COMPLETE " + mode);
             Environment.Exit(0);
         }
@@ -66,6 +67,61 @@ public sealed partial class StorageCheck : ModSystem
         {
             Console.WriteLine("11C FAILED " + ex);
             Environment.Exit(1);
+        }
+    }
+
+    private static void ItemChecks(Player actor)
+    {
+        var tasks = ModContent.GetInstance<MultiplayerTasks>();
+        var field = typeof(MultiplayerTasks).GetField("survivalUse", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var start = actor.Bottom;
+        int testBuff = ModContent.ItemType<SurvivalCheckPotion>();
+        foreach (int type in new[] { ItemID.MagicMirror, ItemID.IceMirror, ItemID.CellPhone, ItemID.Shellphone,
+            ItemID.RecallPotion, ItemID.FuzzyCarrot, ItemID.SlimySaddle, testBuff })
+        {
+            actor.Bottom = start;
+            actor.inventory[9] = new Item(type, type == ItemID.RecallPotion || type == testBuff ? 2 : 1);
+            int expectedMount = actor.inventory[9].mountType;
+            var use = new SurvivalUse(actor, 9, true, () => true);
+            field.SetValue(tasks, use);
+            for (int tick = 0; tick < 150; tick++)
+            {
+                actor.controlUseItem = false;
+                use.Prepare(actor);
+                actor.ItemCheck();
+                if (use.Result != null && actor.itemTime == 0 && actor.itemAnimation == 0) break;
+            }
+            Check(use.Result?.ToString()?.Contains("succeeded") == true && actor.inventory[9].stack == 1 &&
+                (type == testBuff ? actor.HasBuff(BuffID.Ironskin) && ReferenceEquals(SurvivalCheckPotion.User, actor) :
+                expectedMount >= MountID.Rudolph ? actor.mount.Active && actor.mount.Type == expectedMount :
+                actor.Bottom != start),
+                $"native item {type} {use.Result} {use.Reply} stack {actor.inventory[9].stack}");
+            use.RestoreSelection();
+            field.SetValue(tasks, null);
+        }
+        actor.QuickMount();
+        Check(!actor.mount.Active, "native dismount");
+        Item saddle = actor.inventory[9] = new Item(ItemID.FuzzyCarrot);
+        Check(SurvivalEquipment.SwapMisc(actor, 3, 9), "mount slot");
+        actor.QuickMount();
+        Check(actor.mount.Active && actor.mount.Type == saddle.mountType &&
+            LocalTerrain.UnsupportedGroundMovement(actor) == "mounted", "equipped mount excludes walking");
+        actor.QuickMount();
+        Check(!actor.mount.Active && SurvivalEquipment.SwapMisc(actor, 3, -1), "quick dismount and unequip");
+        actor.inventory[9] = new Item(ItemID.Minecart);
+        Check(SurvivalEquipment.SwapMisc(actor, 2, 9) && SurvivalEquipment.SwapMisc(actor, 2, -1), "cart equipment");
+        foreach (int type in new[] { ItemID.DogWhistle, ItemID.ShadowOrb, ItemID.WispinaBottle })
+        {
+            Item pet = actor.inventory[9] = new Item(type);
+            int slot = SurvivalEquipment.MiscSlot(pet);
+            Check(SurvivalEquipment.SwapMisc(actor, slot, 9), $"equip {type}");
+            actor.hideMisc[slot] = false;
+            SurvivalEquipment.UpdatePets(actor);
+            actor.UpdateBuffs(actor.whoAmI);
+            Check(actor.HasBuff(pet.buffType) && Main.projectile.Any(p => p.active && p.owner == actor.whoAmI &&
+                p.type == SurvivalEquipment.PetProjectile(pet.buffType)), $"native pet {type} buff {pet.buffType}");
+            Check(SurvivalEquipment.SwapMisc(actor, slot, -1) && !actor.HasBuff(pet.buffType) &&
+                actor.inventory.Count(i => ReferenceEquals(i, pet)) == 1, "pet returned");
         }
     }
 
@@ -175,6 +231,7 @@ public sealed partial class StorageCheck : ModSystem
             MagicNetwork.Select(actor, owner, network.Core, true, out _, out _), "second heart requires selection");
         owner.active = false;
         Check(network.Approach(demo)?.Success == false, "inactive actor prevents access");
+        owner.active = true;
     }
 }
 
@@ -204,5 +261,18 @@ internal sealed partial class MagicNetwork
             actual(player, target, partial ? [debit[0]] : debit, credit);
             throw new InvalidOperationException("11C controlled interruption after commit");
         };
+    }
+}
+
+// Registered only in the isolated test build. Exercise a real tML callback with a known contract.
+public sealed class SurvivalCheckPotion : ModItem
+{
+    internal static Player? User;
+    public override string Texture => "Terraria/Images/Item_" + ItemID.IronskinPotion;
+    public override void SetDefaults() => Item.CloneDefaults(ItemID.IronskinPotion);
+    public override bool? UseItem(Player player)
+    {
+        User = player;
+        return true;
     }
 }

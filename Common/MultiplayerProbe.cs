@@ -37,6 +37,7 @@ public sealed class MultiplayerProbe : ModSystem
     private readonly DisplaySync display = new();
     private uint stateSequence;
     private Vector2 lastSentPosition;
+    internal bool IsMirror(Player player) => ReferenceEquals(player, mirror);
     private bool hasSentPosition;
     private int combatDiagnosticTicks;
     private int displayDiagnosticTicks, mirrorServerAnimation, mirrorServerAnimationMax;
@@ -350,6 +351,10 @@ public sealed class MultiplayerProbe : ModSystem
             int mana = reader.ReadInt32(), maxMana = reader.ReadInt32();
             HeldItemWire[] equipment = new HeldItemWire[10];
             for (int i = 0; i < equipment.Length; i++) equipment[i] = HeldItemWire.Read(reader);
+            HeldItemWire[] misc = new HeldItemWire[5];
+            for (int i = 0; i < misc.Length; i++) misc[i] = HeldItemWire.Read(reader);
+            int mount = reader.ReadInt32();
+            byte pets = reader.ReadByte();
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
             if (mirrorSlot != slot) ClearMirror();
             if (mirror == null)
@@ -402,14 +407,27 @@ public sealed class MultiplayerProbe : ModSystem
             mirror.statMana = mana;
             mirror.statManaMax2 = maxMana;
             PanelEquipment = equipment;
-            for (int i = 0; i < equipment.Length; i++)
+            for (int i = 0; i < equipment.Length + misc.Length; i++)
             {
-                HeldItemWire entry = equipment[i];
-                Item item = mirror.armor[i];
+                bool functional = i >= equipment.Length;
+                HeldItemWire entry = functional ? misc[i - equipment.Length] : equipment[i];
+                Item item = functional ? mirror.miscEquips[i - equipment.Length] : mirror.armor[i];
                 if (entry.Slot != i || entry.Type < ItemID.None || entry.Type >= ItemLoader.ItemCount ||
                     item.type == entry.Type && item.prefix == entry.Prefix) continue;
                 item.SetDefaults(entry.Type);
                 if (entry.Prefix != 0) item.Prefix(entry.Prefix);
+            }
+            if (mount is MountID.Bunny or MountID.Slime)
+            {
+                if (!mirror.mount.Active || mirror.mount.Type != mount) mirror.mount.SetMount(mount, mirror);
+            }
+            else if (mirror.mount.Active) mirror.mount.Dismount(mirror);
+            for (int i = 0; i < SurvivalEquipment.PetBuffs.Length; i++)
+            {
+                int buff = SurvivalEquipment.PetBuffs[i];
+                if ((pets & (1 << i)) != 0)
+                    mirror.AddBuff(buff, 60, quiet: true);
+                else if (mirror.HasBuff(buff)) mirror.ClearBuff(buff);
             }
             // Feed the native remote-player animation without setting use input or running another update.
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
@@ -665,6 +683,16 @@ public sealed class MultiplayerProbe : ModSystem
                 Item worn = actor.armor[i];
                 new HeldItemWire(i, worn.type, worn.prefix, worn.stack).Write(packet);
             }
+            for (int i = 0; i < 5; i++)
+            {
+                Item worn = actor.miscEquips[i];
+                new HeldItemWire(10 + i, worn.type, worn.prefix, worn.stack).Write(packet);
+            }
+            packet.Write(actor.mount.Active ? actor.mount.Type : -1);
+            byte pets = 0;
+            for (int i = 0; i < SurvivalEquipment.PetBuffs.Length; i++)
+                if (actor.HasBuff(SurvivalEquipment.PetBuffs[i])) pets |= (byte)(1 << i);
+            packet.Write(pets);
         }
         else hasSentPosition = false;
     }

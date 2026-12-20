@@ -81,7 +81,7 @@ public sealed class DemoPlayerSystem : ModSystem
         if (!player.dead && NativeCombat.IsAuthoritativeActor(player))
         {
             jumpSample = new(Main.GameUpdateCount, ActorGeneration, Player.jumpHeight, Player.jumpSpeed,
-                player.gravity, player.maxFallSpeed, player.gravDir, player.wet, player.mount.Active,
+                player.gravity, player.maxFallSpeed, player.gravDir, player.wet, player.mount.Active ? player.mount.Type : -1,
                 player.slowFall, Math.Max(player.maxRunSpeed, player.accRunSpeed), player.runAcceleration, player.runSlowdown);
             // Player.Update can change the actor's state after route input was prepared.
             if (groundJumpInput && player.controlJump && player.releaseJump &&
@@ -97,7 +97,8 @@ public sealed class DemoPlayerSystem : ModSystem
     internal NativeMotion? CurrentMotion(Player player) =>
         ReferenceEquals(player, Actor) && !player.dead && jumpSample is { } sample && sample.Generation == ActorGeneration &&
         Main.GameUpdateCount - sample.Tick <= 1 && sample.GravityDirection == player.gravDir && sample.Wet == player.wet &&
-        sample.Mounted == player.mount.Active && sample.SlowFall == player.slowFall && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
+        sample.MountType == (player.mount.Active ? player.mount.Type : -1) &&
+        sample.SlowFall == player.slowFall && NativeCombat.IsAuthoritativeActor(player) ? sample : null;
 
     internal void RecordRoute(string status, string? motion, Vector2 goal, Vector2 feet, string? reason = null, string? plan = null) =>
         lastRoute = new(status, motion, goal, feet, reason, Main.GameUpdateCount, InputSequence, plan);
@@ -302,6 +303,15 @@ public sealed class DemoPlayerSystem : ModSystem
             shot.Projectile.Kill();
     }
 
+    // Only the verified retract-on-release weapon may be cancelled this way.
+    // Mining owns its own drill channel. Unknown charged weapons are never armed.
+    private void ReleaseWeaponChannel()
+    {
+        if (Actor is { } actor && pressedWeapon is { channel: true } weapon &&
+            ReferenceEquals(actor.HeldItem, weapon) && ItemID.Sets.Yoyo[weapon.type])
+            actor.channel = false;
+    }
+
     internal void Stop()
     {
         InputSequence++;
@@ -310,6 +320,7 @@ public sealed class DemoPlayerSystem : ModSystem
         attackTicks = 0;
         attackReady = null;
         AttackAim = null;
+        ReleaseWeaponChannel();
         attackItem = pressedWeapon = null;
         ammoBeforeShot = null;
         if (Actor != null)
@@ -532,6 +543,10 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Actor == null)
             return;
         int slot = Actor.whoAmI;
+        if (NativeCombat.IsAuthoritativeActor(Actor) && Main.netMode == NetmodeID.Server)
+            foreach (Projectile projectile in Main.ActiveProjectiles)
+                if (projectile.owner == slot && projectile.type is ProjectileID.Puppy or ProjectileID.ShadowOrb or ProjectileID.Wisp)
+                    projectile.Kill();
         ActorGeneration++;
         // A connecting real client takes priority over the experimental virtual slot.
         bool claimed = Main.netMode == NetmodeID.Server && Netplay.Clients[slot].State != 0;
@@ -646,6 +661,11 @@ public sealed class DemoPlayerSystem : ModSystem
             // A new press between swings preserves vanilla non-auto-reuse swords.
             if (Actor.itemAnimation == 0) Actor.releaseUseItem = true;
             attackTicks--;
+        }
+        else if (pressedWeapon is { channel: true })
+        {
+            ReleaseWeaponChannel();
+            pressedWeapon = null;
         }
         if (moveTicks > 0) moveTicks--;
         if (jumpTicks > 0) jumpTicks--;

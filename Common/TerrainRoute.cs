@@ -123,7 +123,7 @@ internal sealed partial class TerrainRoute
             Clear();
             return RecordBlocked(demo, feet, goal, "route_no_progress");
         }
-        if (running is { } special && IsSpecial(special.Motion))
+        if (!actor.mount.Active && running is { } special && IsSpecial(special.Motion))
             return AdvanceMode(demo, actor, goal, special, horizontal, vertical);
 
         string? unsupported = LocalTerrain.UnsupportedGroundMovement(actor);

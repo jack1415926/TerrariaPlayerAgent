@@ -73,6 +73,7 @@ public sealed class MultiplayerProfile : ModSystem
                     demo.CraftedSlot(actor, actor.inventory[slot].type) == slot).ToList(),
                 ["armor"] = actor.armor.Select(ItemIO.Save).ToList(),
                 ["dye"] = actor.dye.Select(ItemIO.Save).ToList(),
+                ["hideMisc"] = (byte)actor.hideMisc,
                 ["miscEquips"] = actor.miscEquips.Select(ItemIO.Save).ToList(),
                 ["miscDyes"] = actor.miscDyes.Select(ItemIO.Save).ToList(),
                 ["respawnTicks"] = actor.dead ? Math.Max(1, actor.respawnTimer) : 0,
@@ -104,6 +105,7 @@ public sealed class MultiplayerProfile : ModSystem
         actor.inventory = Read("inventory", actor.inventory.Length);
         actor.armor = Read("armor", actor.armor.Length);
         actor.dye = Read("dye", actor.dye.Length);
+        actor.hideMisc = data.ContainsKey("hideMisc") ? data.GetByte("hideMisc") : (byte)3;
         actor.miscEquips = Read("miscEquips", actor.miscEquips.Length);
         actor.miscDyes = Read("miscDyes", actor.miscDyes.Length);
         foreach (string key in new[] { "selected", "maxLife", "life", "maxMana", "mana",

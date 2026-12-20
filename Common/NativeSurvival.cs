@@ -11,6 +11,11 @@ public sealed class NativeSurvival : ModSystem
 {
     public override void Load()
     {
+        IL_Player.UpdateBuffs += PetOwners;
+        IL_Player.UpdatePet += PetOwner;
+        IL_Player.UpdatePetLight += PetOwner;
+        On_Player.QuickMount_GetItemToUse += EquippedMount;
+        On_Player.Spawn += TrackSpawn;
         IL_Player.ItemCheck_Inner += ItemEffects;
         On_Player.ItemCheck_Inner += ObserveUse;
         On_Player.ItemCheck_EmitDrinkParticles += DrinkParticles;
@@ -20,6 +25,11 @@ public sealed class NativeSurvival : ModSystem
 
     public override void Unload()
     {
+        IL_Player.UpdateBuffs -= PetOwners;
+        IL_Player.UpdatePet -= PetOwner;
+        IL_Player.UpdatePetLight -= PetOwner;
+        On_Player.QuickMount_GetItemToUse -= EquippedMount;
+        On_Player.Spawn -= TrackSpawn;
         IL_Player.ItemCheck_Inner -= ItemEffects;
         On_Player.ItemCheck_Inner -= ObserveUse;
         On_Player.ItemCheck_EmitDrinkParticles -= DrinkParticles;
@@ -32,6 +42,45 @@ public sealed class NativeSurvival : ModSystem
         Main.netMode == NetmodeID.Server && !player.dead && NativeCombat.IsAuthoritativeActor(player);
     internal static bool UsingGrowth(Player player) =>
         ServerActor(player) && Tasks.UsingSurvivalItem(player) && Growth(player.HeldItem.type);
+
+    internal static bool ReturnsHome(int type) => type is ItemID.MagicMirror or ItemID.IceMirror or
+        ItemID.CellPhone or ItemID.Shellphone or ItemID.RecallPotion;
+
+    private static Item EquippedMount(On_Player.orig_QuickMount_GetItemToUse orig, Player player)
+    {
+        Item chosen = orig(player);
+        // QuickMount normally falls back to any inventory mount on a rejected equip.
+        if (!ServerActor(player) || chosen == null) return chosen!;
+        return ReferenceEquals(chosen, player.miscEquips[3]) && WorldChest.Available(chosen) &&
+            SurvivalEquipment.Rideable(chosen) ? chosen : null!;
+    }
+
+    private static void TrackSpawn(On_Player.orig_Spawn orig, Player player, PlayerSpawnContext context)
+    {
+        bool returning = ServerActor(player) && context == PlayerSpawnContext.RecallFromItem && Tasks.UsingSurvivalItem(player) &&
+            ReturnsHome(player.HeldItem.type);
+        var before = player.position;
+        orig(player, context);
+        if (returning) Tasks.ObserveReturn(player, before != player.position);
+    }
+
+    private static void PetOwner(ILContext il) => PetOwner(new ILCursor(il));
+
+    private static void PetOwner(ILCursor cursor)
+    {
+        cursor.GotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer)));
+        EmitOwner(cursor, (owner, player) => ServerActor(player) ? player.whoAmI : owner);
+    }
+
+    private static void PetOwners(ILContext il)
+    {
+        foreach (string field in new[] { nameof(Player.lightOrb), nameof(Player.puppy), nameof(Player.wisp) })
+        {
+            var cursor = new ILCursor(il);
+            cursor.GotoNext(i => i.MatchStfld<Player>(field));
+            PetOwner(cursor);
+        }
+    }
 
     private static void ObserveUse(On_Player.orig_ItemCheck_Inner orig, Player player)
     {
@@ -54,7 +103,9 @@ public sealed class NativeSurvival : ModSystem
     private static void ObserveEquipment(On_Player.orig_UpdateArmorSets orig, Player player, int index)
     {
         orig(player, index);
-        if (ServerActor(player)) Tasks.ObserveEquipmentUpdate(player);
+        if (!ServerActor(player)) return;
+        SurvivalEquipment.UpdatePets(player);
+        Tasks.ObserveEquipmentUpdate(player);
     }
 
     // These are the buff application and held-item debit gates in the installed ItemCheck.
@@ -68,6 +119,22 @@ public sealed class NativeSurvival : ModSystem
             throw new InvalidOperationException("TPA consumable buff gate changed.");
         EmitOwner(cursor, (owner, player) =>
             ServerActor(player) && Tasks.UsingSurvivalItem(player) ? player.whoAmI : owner);
+        cursor.Index = 0;
+        cursor.GotoNext(i => i.MatchCall<Player>("ItemCheck_ApplyPetBuffs"));
+        cursor.GotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer)));
+        EmitOwner(cursor, (owner, player) => ServerActor(player) && Tasks.UsingSurvivalItem(player) &&
+            SurvivalEquipment.Rideable(player.HeldItem) ? player.whoAmI : owner);
+
+        // Both delayed returns can run on remote players even after button release.
+        foreach (int id in new[] { ItemID.Shellphone, ItemID.RecallPotion })
+        {
+            cursor.GotoNext(i => i.MatchLdcI4(id));
+            cursor.GotoNext(MoveType.After, i => i.MatchLdfld<Player>(nameof(Player.itemAnimation)));
+            EmitOwner(cursor, (animation, player) => Main.netMode == NetmodeID.MultiplayerClient &&
+                ModContent.GetInstance<MultiplayerProbe>().IsMirror(player) ||
+                NativeCombat.IsAuthoritativeActor(player) && Main.netMode == NetmodeID.Server &&
+                (player.dead || !Tasks.UsingSurvivalItem(player)) ? 0 : animation);
+        }
         if (!cursor.TryGotoNext(i => i.MatchLdfld<Player>("dontConsumeWand")) ||
             !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
             throw new InvalidOperationException("TPA consumable debit gate changed.");
@@ -78,7 +145,7 @@ public sealed class NativeSurvival : ModSystem
             throw new InvalidOperationException("TPA last held consumable mouse gate changed.");
         cursor.Emit(OpCodes.Ldarg_0);
         cursor.EmitDelegate<Func<bool, Player, bool>>((block, player) =>
-            NativeCombat.UsingThrownWeapon(player) ? Main.blockMouse : block);
+            ServerActor(player) ? Main.blockMouse : block);
     }
 
     private static void EmitOwner(ILCursor cursor, Func<int, Player, int> owner)
@@ -103,7 +170,15 @@ public sealed class NativeSurvival : ModSystem
     internal static string? CannotUse(Player actor, Item item, bool explicitOrder)
     {
         if (actor.dead || !WorldChest.Available(item)) return "角色或未收藏物品不可用";
-        if (!item.consumable || item.useStyle <= ItemUseStyleID.None || item.useTime <= 0 ||
+        if (item.channel || item.useAnimation <= 0 || item.useStyle <= ItemUseStyleID.None || item.useTime <= 0) return "不支持该输入方式";
+        if (ReturnsHome(item.type) || SurvivalEquipment.Rideable(item))
+        {
+            if (!explicitOrder) return "需要玩家明确授权";
+            if (item.mountType >= MountID.Rudolph && actor.mount.Active && actor.mount.Type == item.mountType)
+                return "已经骑乘该坐骑";
+            return null;
+        }
+        if (!item.consumable ||
             item.createTile >= TileID.Dirt || item.createWall > WallID.None ||
             item.shoot > ProjectileID.None || item.mountType >= MountID.Rudolph || item.damage > 0 || item.mana > 0)
             return "该物品不属于受支持的自身消耗品";
@@ -130,7 +205,7 @@ public sealed class NativeSurvival : ModSystem
             timed && BuffTime(actor, buff) < item.buffTime &&
             (!Food(buff) || !(buff != BuffID.WellFed3 && BuffTime(actor, BuffID.WellFed3) > 0 ||
                 buff == BuffID.WellFed && BuffTime(actor, BuffID.WellFed2) > 0));
-        return benefit ? null : "当前没有可获得的恢复或增益";
+        return benefit || explicitOrder ? null : "当前没有可获得的恢复或增益";
     }
 }
 
@@ -140,6 +215,8 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     private readonly int previousSlot = actor.selectedItem;
     private readonly ulong deadline = Main.GameUpdateCount + 180;
     private int type, stack, life, mana, lifeMax, manaMax, growth, buff, buffTime;
+    private int mount;
+    internal bool? Returned { get; set; }
     private string name = "";
     internal bool Pressed { get; private set; }
     internal bool Ordered => ordered;
@@ -167,6 +244,12 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
         name = item.AffixName();
         type = item.type;
         stack = item.stack;
+        mount = item.mountType;
+        if (NativeSurvival.ReturnsHome(type))
+        {
+            actor.FindSpawn();
+            if (!Player.CheckSpawn(actor.SpawnX, actor.SpawnY)) actor.SpawnX = actor.SpawnY = -1;
+        }
         life = actor.statLife;
         mana = actor.statMana;
         lifeMax = actor.statLifeMax;
@@ -192,6 +275,18 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     {
         Item balance = actor.inventory[slot];
         int used = stack - (balance.type == type ? balance.stack : 0);
+        if (NativeSurvival.ReturnsHome(type) || mount >= 0)
+        {
+            bool confirmed = mount >= 0 ? actor.mount.Active && actor.mount.Type == mount : Returned == true;
+            if (!confirmed && Returned == null && Active(actor) && actor.itemAnimation > 0 && !Finished) return;
+            int expected = type == ItemID.RecallPotion ? 1 : 0;
+            string outcome = confirmed && used == expected ? "succeeded" :
+                confirmed || used != 0 || Returned.HasValue ? "partial" : "failed";
+            Result = new { status = outcome, type, slot, used, mount, moved = Returned };
+            Reply = outcome == "succeeded" ? $"已确认 {name} 的{(mount >= 0 ? "骑乘" : "回城位移")}，消耗 {used}" :
+                $"{name} 未完整确认，消耗 {used}，原生回城位移 {Returned}";
+            return;
+        }
         int lifeGain = actor.statLife - life, manaGain = actor.statMana - mana;
         int lifeMaxGain = actor.statLifeMax - lifeMax, manaMaxGain = actor.statManaMax - manaMax;
         int duration = NativeSurvival.BuffTime(actor, buff);
@@ -207,6 +302,14 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     internal void RestoreSelection()
     {
         if (Pressed && owns() && actor.selectedItem == slot && previousSlot is >= 0 and < 50)
+        {
+            if (NativeSurvival.ReturnsHome(type) || mount >= 0)
+            {
+                // Do not transfer the remaining use animation to the previous tool on cancellation.
+                actor.controlUseItem = false;
+                actor.itemAnimation = 0;
+            }
             actor.selectedItem = previousSlot;
+        }
     }
 }

@@ -14,6 +14,14 @@ public sealed partial class MultiplayerTasks
 
     internal bool UsingSurvivalItem(Player player) => survivalUse?.Active(player) == true;
     internal bool SurvivalPressPending(Player player) => survivalUse?.Pending(player) == true;
+    internal void ObserveReturn(Player player, bool moved)
+    {
+        if (survivalUse is { } use && use.Pending(player))
+        {
+            use.Returned = moved;
+            Demo.StopMovement();
+        }
+    }
     internal void ObserveSurvivalUse(Player player)
     {
         if (survivalUse is { } use && use.Pending(player)) use.Observe();
@@ -36,6 +44,49 @@ public sealed partial class MultiplayerTasks
         if (text is "查看整备" or "查看装备" or "查看弹药" or "gear status")
         {
             message = DescribeSurvival(actor);
+            return true;
+        }
+        if (text is "使用魔镜回家" or "使用魔镜") text = $"use {ItemID.MagicMirror}";
+        if (text is "喝一瓶回忆药水" or "使用回忆药水") text = $"use {ItemID.RecallPotion}";
+        if (text == "使用冰镜") text = $"use {ItemID.IceMirror}";
+        if (text == "使用手机") text = $"use {ItemID.CellPhone}";
+        if (text.StartsWith("装备", StringComparison.Ordinal) && text.Length > 2)
+            text = "穿戴" + text[2..];
+        if (text is "使用坐骑" or "召唤坐骑" or "解除坐骑" or "召唤宠物" or "召唤照明宠物" or
+            "解除宠物" or "解除照明宠物" || text.StartsWith("卸下") && Array.IndexOf(SurvivalEquipment.MiscNames, text[2..]) >= 0)
+        {
+            if (!CanOrderChest(sender, actor) || original.Contains('?') || original.Contains('？') ||
+                actor.itemTime > 0 || actor.itemAnimation > 0 || Demo.AttackInputActive) return false;
+            int slot = Array.IndexOf(SurvivalEquipment.MiscNames, text[2..]);
+            if (text.StartsWith("卸下")) return ChangeMisc(actor, slot, -1, out message);
+            bool dismiss = text.StartsWith("解除");
+            Item equipped = actor.miscEquips[slot];
+            if (slot == 3)
+            {
+                message = "[TPA] 请先装备兔子或史莱姆坐骑，并检查当前骑乘状态。";
+                if (actor.mount.Active != dismiss) return false;
+                if (!dismiss && equipped.IsAir)
+                {
+                    int sourceSlot = UniqueMisc(actor, slot);
+                    if (sourceSlot < 0 || !SurvivalEquipment.Rideable(actor.inventory[sourceSlot])) return false;
+                    return QueueSurvival(original, $"use {actor.inventory[sourceSlot].type}", sender, actor, out message);
+                }
+                if (!dismiss && (!WorldChest.Available(equipped) || !SurvivalEquipment.Rideable(equipped))) return false;
+                StopGoal();
+                actor.QuickMount();
+                bool ok = dismiss ? !actor.mount.Active : actor.mount.Active && actor.mount.Type == equipped.mountType;
+                message = ok ? $"[TPA] 已确认{text}。" : "[TPA] 原生快捷坐骑操作未达到目标状态。";
+                return ok;
+            }
+            message = "[TPA] 请先装备狗哨、暗影珠或瓶中精灵，检查增益免疫。";
+            if (equipped.ModItem != null || SurvivalEquipment.MiscSlot(equipped) != slot ||
+                SurvivalEquipment.PetProjectile(equipped.buffType) == 0 ||
+                !dismiss && (actor.buffImmune[equipped.buffType] || !WorldChest.Available(equipped))) return false;
+            StopKeepingFollow();
+            actor.hideMisc[slot] = dismiss;
+            if (dismiss) actor.ClearBuff(equipped.buffType);
+            equipmentCheck = new(actor, slot, equipped, dismiss);
+            message = "[TPA] 等待原生宠物状态更新。";
             return true;
         }
         bool use = text.StartsWith("使用", StringComparison.Ordinal) || text.StartsWith("use ", StringComparison.Ordinal);
@@ -126,6 +177,8 @@ public sealed partial class MultiplayerTasks
             }
             else
             {
+                int misc = Array.IndexOf(SurvivalEquipment.MiscNames, value);
+                if (!use && misc >= 0) return ChangeMisc(actor, misc, UniqueMisc(actor, misc), out message);
                 int[] types = CraftingRequest.ResolveItem(value);
                 source = types.Length == 1 ? Array.FindIndex(actor.inventory, 0, 50,
                     item => item.type == types[0] && WorldChest.Available(item)) : -1;
@@ -144,11 +197,14 @@ public sealed partial class MultiplayerTasks
                 message = $"[TPA] {reason}。";
                 return false;
             }
-            StopKeepingFollow();
+            if (NativeSurvival.ReturnsHome(selected.type) || SurvivalEquipment.Rideable(selected)) StopGoal();
+            else StopKeepingFollow();
             StartSurvival(actor, source, true);
             message = $"[TPA] 正在使用 {selected.AffixName()}。";
             return true;
         }
+        int functional = SurvivalEquipment.MiscSlot(selected);
+        if (functional >= 0 && destination == null) return ChangeMisc(actor, functional, source, out message);
         int target = SurvivalEquipment.Destination(actor, selected, destination);
         if (target < 0 || !SurvivalEquipment.TryWear(actor, source, target, selected))
         {
@@ -158,6 +214,23 @@ public sealed partial class MultiplayerTasks
         StopKeepingFollow();
         equipmentCheck = new(actor, target, selected);
         message = "[TPA] 已调整装备，等待原生装备刷新。";
+        return true;
+    }
+
+    private static int UniqueMisc(Player actor, int slot)
+    {
+        int[] choices = Enumerable.Range(0, 50).Where(i => WorldChest.Available(actor.inventory[i]) &&
+            SurvivalEquipment.MiscSlot(actor.inventory[i]) == slot).Take(2).ToArray();
+        return choices.Length == 1 ? choices[0] : -2;
+    }
+
+    private bool ChangeMisc(Player actor, int slot, int source, out string message)
+    {
+        message = "[TPA] 请指定唯一合法装备，检查收藏标记和卸装空位。";
+        if (!SurvivalEquipment.SwapMisc(actor, slot, source)) return false;
+        StopKeepingFollow();
+        Item current = actor.miscEquips[slot];
+        message = $"[TPA] {SurvivalEquipment.MiscNames[slot]}槽现为{(current.IsAir ? "空" : current.AffixName())}。";
         return true;
     }
 
@@ -255,6 +328,7 @@ public sealed partial class MultiplayerTasks
 
     private static string DescribeSurvival(Player actor)
     {
+        string misc = string.Join("、", actor.miscEquips.Where(i => !i.IsAir).Select(i => i.AffixName()));
         string wear = string.Join("、", actor.armor.Take(10).Select((item, slot) => (item, slot))
             .Where(e => !e.item.IsAir).Select(e => $"{e.slot} {e.item.AffixName()}"));
         var ordinary = actor.inventory.Take(50).Select((item, slot) => (item, slot));
@@ -265,13 +339,15 @@ public sealed partial class MultiplayerTasks
             .Select(g => $"{g.First().Name}×{g.Sum(i => i.stack)}"));
         var chosen = actor.HeldItem.useAmmo > 0 ? actor.ChooseAmmo(actor.HeldItem) : null;
         return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}，魔力 {actor.statMana}/{actor.statManaMax2}，防御 {(int)actor.statDefense}。" +
-            $"手持 {actor.HeldItem.AffixName()}。装备 { (wear.Length == 0 ? "空" : wear) }。可选装备 { (candidates.Length == 0 ? "无" : candidates) }。" +
+            $"功能装备 {(misc.Length == 0 ? "空" : misc)}，骑乘 {actor.mount.Active}。手持 {actor.HeldItem.AffixName()}。装备 { (wear.Length == 0 ? "空" : wear) }。可选装备 { (candidates.Length == 0 ? "无" : candidates) }。" +
             $"弹药 { (ammo.Length == 0 ? "无" : ammo) }。原生优先弹药 {chosen?.Name ?? "无"}。";
     }
 
     private static object? SurvivalState(Player? actor) => actor == null ? null : new
     {
         life = actor.statLife, maxLife = actor.statLifeMax2, mana = actor.statMana, maxMana = actor.statManaMax2,
+        mounted = actor.mount.Active, mountType = actor.mount.Type,
+        misc = actor.miscEquips.Select((item, slot) => new { slot, item.type, item.prefix }).ToArray(),
         defense = (int)actor.statDefense, actor.setBonus, actor.potionDelay,
         lifeCrystals = actor.ConsumedLifeCrystals, lifeFruit = actor.ConsumedLifeFruit, manaCrystals = actor.ConsumedManaCrystals,
         buffs = actor.buffType.Select((type, i) => new { type, ticks = actor.buffTime[i] })

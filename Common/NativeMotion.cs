@@ -7,7 +7,7 @@ namespace TerrariaPlayerAgent.Common;
 // A sample from the authoritative player's own native jump update. Predictions
 // describe dry ordinary movement and never write back to the Player.
 internal readonly record struct NativeMotion(ulong Tick, int Generation, int HoldTicks, float JumpSpeed,
-    float Gravity, float MaxFallSpeed, float GravityDirection, bool Wet, bool Mounted, bool SlowFall,
+    float Gravity, float MaxFallSpeed, float GravityDirection, bool Wet, int MountType, bool SlowFall,
     float MaxRunSpeed, float Acceleration, float Slowdown)
 {
     // The rocket timer consumes one unit per native ten-tick thrust period.
@@ -44,7 +44,7 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
         return rise;
     }
 
-    internal bool CanPredictJump => !SlowFall && HoldTicks > 0 && JumpSpeed > Gravity && Gravity > 0 &&
+    internal bool CanPredictJump => MountType < 0 && !SlowFall && HoldTicks > 0 && JumpSpeed > Gravity && Gravity > 0 &&
         float.IsFinite(JumpSpeed) && float.IsFinite(Gravity);
 
     internal int MaximumPress => Math.Clamp(HoldTicks, 1, 119) + 1;

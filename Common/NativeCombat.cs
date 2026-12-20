@@ -222,6 +222,10 @@ public sealed class NativeCombat : ModSystem
         NativeMining.ObserveToolProjectile(source, projectile);
         if (Main.netMode != NetmodeID.Server) return index;
         projectileOwners.Remove(projectile);
+        if (source is EntitySource_Buff { Entity: Player petOwner } && IsAuthoritativeActor(petOwner) &&
+            projectile.owner == petOwner.whoAmI && SurvivalEquipment.PetBuffs.Any(buff =>
+                SurvivalEquipment.PetProjectile(buff) == projectile.type && petOwner.HasBuff(buff)))
+            NetMessage.SendData(MessageID.SyncProjectile, number: index);
         if (shot != null && IsCurrentShot(projectile, shot) && CombatWeapon.CombatProjectile(projectile.type))
         {
             projectileOwners.Add(projectile, shot);

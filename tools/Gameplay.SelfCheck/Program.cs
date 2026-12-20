@@ -1735,6 +1735,34 @@ static void Run()
         Check(actor.controlUseItem, "authorized survival order produces native use input");
         Call(actor, "ItemCheck_Inner");
     }
+    Terraria.Main.projHook[ProjectileID.Hook] = true;
+    for (int i = 0; i < Terraria.Main.dust.Length; i++) Terraria.Main.dust[i] ??= new Dust();
+    Item hook12 = actor.inventory[7] = new Item(ItemID.GrapplingHook);
+    Order("装备抓钩");
+    Check(ReferenceEquals(actor.miscEquips[4], hook12) && actor.inventory[7].IsAir, "functional hook uses the original item");
+    Item otherHook = actor.inventory[7] = new Item(ItemID.GrapplingHook);
+    Order("gear equip 7");
+    Check(ReferenceEquals(actor.miscEquips[4], otherHook) && ReferenceEquals(actor.inventory[7], hook12),
+        "functional replacement returns the exact old item");
+    otherHook.favorited = true;
+    Check(Goal("卸下抓钩", out _) is false && ReferenceEquals(actor.miscEquips[4], otherHook), "protected hook cannot be removed");
+    otherHook.favorited = false;
+    Order("卸下抓钩");
+    Check(actor.miscEquips[4].IsAir && actor.inventory.Count(i => ReferenceEquals(i, otherHook)) == 1,
+        "unequip conserves hook");
+    actor.inventory[2] = new Item();
+    actor.inventory[7] = new Item(ItemID.RecallPotion, 2);
+    actor.selectedItem = 7;
+    var beforeRecall = actor.position;
+    Order("使用回忆药水");
+    PressItemUse();
+    Check(actor.itemAnimation > 0 && actor.position == beforeRecall, "return waits for native animation");
+    Order("停止");
+    for (int t = 0; t < 50; t++) Call(actor, "ItemCheck_Inner");
+    Check(actor.position == beforeRecall && actor.inventory[7].stack == 2, "stopping a selected recall cancels delayed spawn and debit");
+    actor.inventory[7] = new Item();
+    actor.selectedItem = 0;
+    FinishItemUse();
     int humanLife = owner.statLife, humanMana = owner.statMana;
     Check(Goal($"use {ItemID.LesserHealingPotion}?", out _) is false, "consumable question is read-only");
     Order($"use {ItemID.LesserHealingPotion}");
@@ -2885,7 +2913,6 @@ static void Run()
         "a bow command with no room for a meaningful retreat stops without moving or spending arrows");
 
     for (int x = 49; x <= 58; x++) ConstructionTile(x, 116, TileID.Dirt);
-    for (int i = 0; i < Terraria.Main.dust.Length; i++) Terraria.Main.dust[i] ??= new Dust();
     void SetupOrdinaryShot(int weapon, int distance)
     {
         Order("停止");
@@ -3674,11 +3701,16 @@ static void Run()
         writer.Write("待命");
         writer.Write(37);
         writer.Write(40);
-        for (int i = 0; i < 10; i++) WriteEmptyItem(i);
+        for (int i = 0; i < 14; i++) WriteEmptyItem(i);
+        Call(Activator.CreateInstance(asm.GetType("TerrariaPlayerAgent.Common.HeldItemWire")!,
+            14, (int)ItemID.GrapplingHook, 0, 1)!, "Write", writer);
+        writer.Write(-1); // dismounted
+        writer.Write((byte)0); // no active pets
         packet.Position = 0;
         using var reader = new BinaryReader(packet);
         Call(displayProbe, "Receive", reader, 256);
         var clientActor = Terraria.Main.player[mirrorSlot];
+        Check(clientActor.miscEquips[4].type == ItemID.GrapplingHook, "functional hook arrives in mirror slot");
         Check((int)Property(displayProbe, "PanelMana")! == 37 && (int)Property(displayProbe, "PanelMaxMana")! == 40,
             "the client receives current and maximum mana from the server snapshot");
         Call(clientActor, "ResetEffects");
