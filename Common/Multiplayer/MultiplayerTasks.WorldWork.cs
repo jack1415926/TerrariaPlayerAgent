@@ -117,5 +117,7 @@ public sealed partial class MultiplayerTasks
         else workPause = default;
         Mod.Logger.Info($"[TPA-MP] WorldWork {JsonSerializer.Serialize(lastWorldWork)}");
         work.Publish(work.Goal, result, evidence);
+        if (result.Status == "succeeded" && result.ReasonCode == "housing_valid")
+            Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>().TriggerMilestone(AmbientEvent.HouseBuilt);
     }
 }

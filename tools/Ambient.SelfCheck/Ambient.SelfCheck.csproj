@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Pure C# ambient dialogue and reaction state machine; no Terraria dependency. -->
+    <Compile Include="..\..\Common\AmbientDialogue.cs" Link="AmbientDialogue.cs" />
+  </ItemGroup>
+
+</Project>

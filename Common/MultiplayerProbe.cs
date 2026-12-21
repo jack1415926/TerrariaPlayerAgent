@@ -16,7 +16,7 @@ namespace TerrariaPlayerAgent.Common;
 // Disposable test-world probe. This is not a network-connected vanilla client.
 public sealed class MultiplayerProbe : ModSystem
 {
-    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7;
+    private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7, SpeechKind = 8;
     private int controller = -1, mirrorSlot = -1;
     private Player? controllerPlayer;
     private object? controllerSocket;
@@ -49,6 +49,9 @@ public sealed class MultiplayerProbe : ModSystem
     private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
         Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") != "0";
     internal bool HasActor => mirror != null;
+    internal Vector2? MirrorTopWorld => mirror is { active: true, dead: false }
+        ? new Vector2(mirror.Center.X, mirror.Top.Y + mirror.gfxOffY)
+        : null;
     internal bool CanControlActor => mirror != null && mirrorController == Main.myPlayer;
     internal bool PanelTestControls => CanControlActor && mirrorTestControls;
     internal string PanelActivity { get; private set; } = "";
@@ -133,6 +136,20 @@ public sealed class MultiplayerProbe : ModSystem
     internal void NotifyController(string text)
     {
         if (ControllerValid) SendReply(controller, text);
+    }
+
+    internal void SendSpeech(SpeechChannel channel, string text, bool mirrorToChat, bool showBubble)
+    {
+        if (Main.netMode != NetmodeID.Server || !ControllerValid) return;
+        text = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (text.Length == 0) return;
+        if (text.Length > 300) text = text[..300];
+        var packet = Mod.GetPacket();
+        packet.Write(SpeechKind);
+        packet.Write((byte)channel);
+        packet.Write((byte)((mirrorToChat ? 1 : 0) | (showBubble ? 2 : 0)));
+        packet.Write(text);
+        packet.Send(controller);
     }
 
     private void SendReply(int recipient, string text)
@@ -439,6 +456,13 @@ public sealed class MultiplayerProbe : ModSystem
             var items = new HeldItemWire[58];
             for (int i = 0; i < items.Length; i++) items[i] = HeldItemWire.Read(reader);
             if (slot == mirrorSlot && CanControlActor) PanelInventory = items;
+        }
+        else if (Main.netMode == NetmodeID.MultiplayerClient && kind == SpeechKind)
+        {
+            var channel = (SpeechChannel)reader.ReadByte();
+            byte flags = reader.ReadByte();
+            string text = reader.ReadString();
+            ModContent.GetInstance<CompanionSpeech>().Receive(channel, text, (flags & 1) != 0, (flags & 2) != 0);
         }
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
             Main.NewText(reader.ReadString(), Color.LightBlue);

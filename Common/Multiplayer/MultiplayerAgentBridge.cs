@@ -17,9 +17,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private string directory = "";
     private WindowsAgentPipe? pipe;
     private Conversation? conversation;
-    private long nextChatAt, nextDangerAt;
-    private int dangerGeneration = -1;
-    private bool lowLifeReported;
+    private long nextChatAt;
     private bool measureUpdates;
     private int measuredUpdates;
     private long totalUpdateTicks, peakUpdateTicks;
@@ -73,12 +71,20 @@ public sealed class MultiplayerAgentBridge : ModSystem
         text = text.Trim();
         if (text.Length is < 1 or > 300) return "[TPA] 对话长度为 1–300 字。";
         string question = MultiplayerLocalGoals.Normalize(text);
+        Probe.SendSpeech(SpeechChannel.Player, text, mirrorToChat: false, showBubble: false);
         if ((question is "你背包里有什么" or "背包" or "查看背包" ||
             question.StartsWith("你有多少", StringComparison.Ordinal) || question.StartsWith("有多少", StringComparison.Ordinal)) &&
             MultiplayerInventory.TryHandle(question, actor, Main.player[sender], Demo, Tasks.StopGoal, out string inventory))
+        {
+            Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(inventory), mirrorToChat: false, showBubble: true);
             return inventory;
+        }
         if (question is "你现在在做什么" or "你现在怎么样" or "状态")
-            return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。{Tasks.DescribeActivity()}。";
+        {
+            string statusReply = $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。{Tasks.DescribeActivity()}。";
+            Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(statusReply), mirrorToChat: false, showBubble: true);
+            return statusReply;
+        }
         if (!Tasks.TryHost(out string hostSession)) return "[TPA] 对话宿主未联机。";
         long now = Environment.TickCount64;
         if (conversation != null || now < nextChatAt) return "[TPA] 请稍后再发一条对话。";
@@ -113,19 +119,11 @@ public sealed class MultiplayerAgentBridge : ModSystem
                 Probe.NotifyController("[TPA] 对话超时。");
             }
         }
-        if (!MultiplayerTasks.ActionsEnabled || !Probe.ControllerValid || Demo.Actor is not { active: true, dead: false } player) return;
-        if (dangerGeneration != Demo.ActorGeneration)
-        {
-            dangerGeneration = Demo.ActorGeneration;
-            lowLifeReported = false;
-            nextDangerAt = 0;
-        }
-        if (player.statLife * 2 > player.statLifeMax2) lowLifeReported = false;
-        if (lowLifeReported || now < nextDangerAt || player.statLife * 4 > player.statLifeMax2) return;
-        lowLifeReported = true;
-        nextDangerAt = now + 10_000;
-        Probe.NotifyController($"[TPA] 我的生命只剩 {player.statLife}/{player.statLifeMax2}。");
+        ModContent.GetInstance<AmbientReactions>().Tick();
     }
+
+    private static string StripPrefix(string text) =>
+        text.StartsWith("[TPA] ", StringComparison.Ordinal) ? text[6..] : text;
 
     public override void OnWorldUnload()
     {
@@ -185,14 +183,16 @@ public sealed class MultiplayerAgentBridge : ModSystem
             {
                 if (current.claimed) return new { id, ok = true, accepted = false };
                 conversation = current with { claimed = true };
-                return new { id, ok = true, accepted = true, chat = new { current.id, current.text } };
+                object? ambient = ModContent.GetInstance<AmbientReactions>().BuildChatContext();
+                return new { id, ok = true, accepted = true, chat = new { current.id, current.text, ambient } };
             }
             if (!current.claimed || Text(root, "chatId") != current.id)
                 return new { id, ok = true, accepted = false };
             conversation = null;
             string summary = Text(root, "summary").Replace('\r', ' ').Replace('\n', ' ').Trim();
             if (summary.Length > 300) summary = summary[..300];
-            Probe.NotifyController(summary.Length == 0 ? "[TPA] 对话暂时不可用。" : $"[TPA 对话] {summary}");
+            if (summary.Length == 0) Probe.NotifyController("[TPA] 对话暂时不可用。");
+            else Probe.SendSpeech(SpeechChannel.Companion, summary, mirrorToChat: true, showBubble: true);
             Mod.Logger.Info($"[TPA-MP] Conversation reply id={current.id}, hasText={summary.Length != 0}");
             return new { id, ok = true, accepted = true };
         }

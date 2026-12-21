@@ -1255,6 +1255,39 @@ def host_tick(args, report, seen):
     return True
 
 
+CHAT_PROMPT_FALLBACK = (
+    "你是玩家在 Terraria 世界里的 AI 队友。用简短中文交流或提出建议，不执行任务。"
+    "称自己为「我」，称当前玩家为「你」，谈共同的据点或行动用「我们」。"
+    "若需实时信息，请让玩家查看 /tpamp status 或询问库存。"
+    "玩家提出行动时，建议用 /tpamp goal 明确下达。"
+)
+
+
+def load_chat_prompt():
+    path = ROOT / "agent/prompts/chat.md"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    return CHAT_PROMPT_FALLBACK
+
+
+def build_chat_messages(pending):
+    system = load_chat_prompt()
+    ambient = pending.get("ambient")
+    summary = ambient.get("summary") if isinstance(ambient, dict) else None
+    if isinstance(summary, str) and summary.strip():
+        system += f"\n\n## 当前环境观察（只读实况）\n{summary.strip()[:400]}"
+    else:
+        system += "\n\n当前未附带实时环境观察，不得声称看到了库存、位置、敌怪、历史行动或执行结果。"
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": str(pending.get("text", ""))[:300]},
+    ]
+
+
 def conversation_tick(host_session):
     context = {"hostSession": host_session}
     pending = pipe_exchange("chat-poll", context=context).get("chat")
@@ -1263,16 +1296,7 @@ def conversation_tick(host_session):
     summary = "模型正在处理任务，请稍后再聊。"
     if MODEL_REQUEST_SLOT.acquire(blocking=False):
         try:
-            messages = [
-                {"role": "system", "content": (
-                    "你是玩家在 Terraria 世界里的 AI 队友。用简短中文交流或提出建议，不执行任务。"
-                    "称自己为「我」，称当前玩家为「你」，谈共同的据点或行动用「我们」。"
-                    "你没有实时状态，不得声称看到了库存、位置、敌怪、历史行动或执行结果。"
-                    "若需实时信息，请让玩家查看 /tpamp status 或询问库存。"
-                    "玩家提出行动时，建议用 /tpamp goal 明确下达。"
-                )},
-                {"role": "user", "content": pending["text"][:300]},
-            ]
+            messages = build_chat_messages(pending)
             answer = chat(messages, max_tokens=160, timeout=12)["choices"][0]["message"]
             content = answer.get("content")
             summary = content.strip()[:300] if isinstance(content, str) and content.strip() else "暂时没有得到对话回复。"

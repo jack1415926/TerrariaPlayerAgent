@@ -4,6 +4,15 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 环境反应、头顶气泡与面板重构离线回归
+
+2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `22A6855D01B90D515788BE6E1C349B088C0CE57CB612AC5CCDA5257D291BB97E`。
+
+- `tools/Ambient.SelfCheck` 3,149 项 PASS：覆盖 42 类情境、337 句全局唯一中文台词、禁词与长度检查、基线静默与紧急首帧插队、地表天气深度门控、Boss 确认击杀与脱战区分、群系 2.5 秒停留迟滞及长冷却、低血与恢复迟滞、重生/木屋建成里程碑、暗处/闲置等待、防近期重复抽句及只读环境摘要生成。
+- `tools/DisplaySync.SelfCheck` 102 项 PASS。
+- Python 宿主 `agent/test_run.py` 74 项 PASS（1 项需独立管道 DLL 的原有测试跳过），含新增的 `chat.md` 人设加载与只读 `ambient` 上下文注入且不暴露工具的断言。
+- 未运行 Host & Play 实机画面、客户端气泡缩放与面板拖拽手感和真实模型 API；这些条目记入 [环境反应与面板复验](acceptance-checklist.md#环境反应与面板复验)。
+
 ## 第十三批施工回归
 
 2026-12-21，代码 cae4567。正式包构建零警告、零错误，SHA-256 为 `4BF72274F5AAFCEC2CBE8C452061AAA9C950DA8EC897AF2A1219D0375373EEDC`。

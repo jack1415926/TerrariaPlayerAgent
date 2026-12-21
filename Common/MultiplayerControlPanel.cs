@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Graphics;
 using Terraria;
+using Terraria.GameContent;
 using Terraria.GameContent.UI.Elements;
 using Terraria.GameInput;
 using Terraria.ID;
@@ -53,154 +56,403 @@ public sealed class MultiplayerControlPanel : ModSystem
         }, InterfaceScaleType.UI));
     }
 
+    private enum PanelPage { Overview, Inventory, History }
+    private enum HistoryFilter { All, ChatOnly, AmbientOnly }
+
     private sealed class ControlState : UIState
     {
-        private static readonly Color ButtonColor = new(43, 62, 92);
-        private static readonly Color DisabledColor = new(39, 43, 53);
-        private static readonly string[] Teams = { "无", "红", "绿", "蓝", "黄", "粉" };
-        private readonly List<(UIPanel button, Func<bool> enabled)> buttons = new();
-        private UIPanel box = null!, launcher = null!;
-        private readonly UIElement controls = new(), inventory = new();
-        private readonly UIText[] itemLabels = new UIText[6];
-        private UIText inventoryTitle = null!, pageButtonText = null!;
-        private int page, selectedSlot = -1;
+        // Lantern-brass & deep slate palette grounded in Terraria's night/UI aesthetic.
+        private static readonly Color PanelBg = new(18, 24, 36, 244);
+        private static readonly Color PanelBorder = new(76, 98, 132);
+        private static readonly Color Brass = new(214, 180, 108);
+        private static readonly Color CardBg = new(26, 35, 52, 232);
+        private static readonly Color CardBorder = new(56, 74, 104);
+        private static readonly Color DividerColor = new(54, 70, 98, 170);
+
+        private static readonly Color BtnIdle = new(37, 51, 75);
+        private static readonly Color BtnHover = new(53, 73, 106);
+        private static readonly Color BtnDisabled = new(27, 32, 43);
+        private static readonly Color BtnBorder = new(74, 96, 130);
+        private static readonly Color DangerIdle = new(102, 41, 48);
+        private static readonly Color DangerHover = new(134, 54, 64);
+        private static readonly Color DangerBorder = new(182, 86, 96);
+
+        private static readonly string[] TeamNames = ["无", "红", "绿", "蓝", "黄", "粉"];
+        private static readonly Color[] TeamSwatches =
+        [
+            new(138, 150, 170), new(226, 86, 86), new(84, 198, 118),
+            new(86, 154, 236), new(234, 196, 78), new(226, 114, 188)
+        ];
+
+        private const int PanelWidth = 392;
+        private const int HeaderHeight = 40;
+        private const int PageSize = 6;
+
+        private readonly List<StyledButton> styledButtons = new();
+        private SlatePanel box = null!;
+        private LauncherPill launcher = null!;
+        private UIElement headerDrag = null!;
+        private readonly UIElement overviewPage = new(), inventoryPage = new(), historyPage = new();
+        private PanelPage activePage = PanelPage.Overview;
+        private bool dragging;
+        private Vector2 dragOffset;
+
+        private TabButton tabOverview = null!, tabInventory = null!, tabHistory = null!;
+
+        // Overview
+        private VitalsCard vitalsCard = null!;
+        private readonly TeamChip[] teamChips = new TeamChip[6];
+        private readonly List<UIElement> testControls = new();
+        private UIText healthStatus = null!;
+        private int health = 10;
+
+        // Inventory
+        private readonly ItemRowElement[] itemRows = new ItemRowElement[PageSize];
+        private UIText inventoryMeta = null!;
+        private TabButton bagSubTab = null!, equipSubTab = null!;
+        private int invPage, selectedSlot = -1;
         private bool viewingEquipment;
         private HeldItemWire[] visibleItems = [];
-        private UIText activity = null!, actorStatus = null!, teamStatus = null!, healthStatus = null!;
-        private int health = 10;
-        private readonly List<UIElement> testControls = new();
+
+        // History
+        private HistoryFeedElement historyFeed = null!;
+        private UIText historyMeta = null!;
+        private TabButton filterAllBtn = null!, filterChatBtn = null!, filterAmbientBtn = null!;
+        private HistoryFilter historyFilter = HistoryFilter.All;
+        private int historyScroll;
+
         private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
+        private static CompanionSpeech Speech => ModContent.GetInstance<CompanionSpeech>();
 
         public override void OnInitialize()
         {
-            box = new UIPanel { BackgroundColor = new Color(23, 32, 49, 245), BorderColor = new Color(98, 128, 169) };
-            box.SetPadding(0);
-            box.Left.Set(24, 0);
-            box.Top.Set(136, 0);
-            box.Width.Set(366, 0);
-            foreach (var content in new[] { controls, inventory })
-            {
-                content.Top.Set(36, 0);
-                content.Width.Set(0, 1);
-                content.Height.Set(-36, 1);
-            }
-            launcher = MakeButton("AI 面板", 24, 102, 110);
+            launcher = new LauncherPill();
+            launcher.Left.Set(24, 0);
+            launcher.Top.Set(102, 0);
+            launcher.Width.Set(108, 0);
+            launcher.Height.Set(28, 0);
             launcher.OnLeftClick += (_, _) => Toggle();
             Append(launcher);
-            Label(box, "AI 控制面板", 12, 12);
-            Button(box, "关闭", 298, 7, 56, Toggle, () => true);
-            var pageButton = Button(box, "物品", 230, 7, 56, ToggleInventory, () => ShowingInventory || Owner());
-            pageButtonText = (UIText)pageButton.Children.First();
-            actorStatus = Label(controls, "", 12, 7);
-            Button(controls, "新建", 12, 35, 62, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
-            Button(controls, "恢复", 81, 35, 62, () => Probe.Request("spawn"), () => !Probe.HasActor);
-            Button(controls, "停止", 150, 35, 62, () => Probe.Request("stop"), Owner);
-            Button(controls, "状态", 219, 35, 62, () => Probe.Request("status"), () => true);
-            Button(controls, "诊断", 288, 35, 66, () =>
+
+            box = new SlatePanel(PanelBg, PanelBorder, Brass);
+            box.SetPadding(0);
+            box.Left.Set(24, 0);
+            box.Top.Set(138, 0);
+            box.Width.Set(PanelWidth, 0);
+
+            headerDrag = new UIElement();
+            headerDrag.Width.Set(PanelWidth - 224, 0);
+            headerDrag.Height.Set(HeaderHeight, 0);
+            headerDrag.OnLeftMouseDown += (evt, _) =>
+            {
+                dragging = true;
+                dragOffset = new Vector2(evt.MousePosition.X - box.Left.Pixels, evt.MousePosition.Y - box.Top.Pixels);
+            };
+            headerDrag.OnLeftMouseUp += (_, _) => dragging = false;
+            box.Append(headerDrag);
+
+            var title = new UIText("AI 队友", 0.92f) { TextColor = new Color(242, 236, 222), IgnoresMouseInteraction = true };
+            title.Left.Set(16, 0);
+            title.Top.Set(11, 0);
+            box.Append(title);
+
+            tabOverview = AddHeaderTab("总览", 168, 56, () => SwitchPage(PanelPage.Overview), () => true);
+            tabInventory = AddHeaderTab("物品", 228, 56, () => SwitchPage(PanelPage.Inventory), () => activePage == PanelPage.Inventory || Owner());
+            tabHistory = AddHeaderTab("记录", 288, 56, () => SwitchPage(PanelPage.History), () => true);
+
+            var closeBtn = AddButton(box, "×", 352, 7, 28, 26, Toggle, () => true);
+            closeBtn.SetFontScale(0.95f);
+
+            foreach (var page in new[] { overviewPage, inventoryPage, historyPage })
+            {
+                page.Top.Set(HeaderHeight, 0);
+                page.Width.Set(0, 1);
+                page.Height.Set(-HeaderHeight, 1);
+            }
+
+            BuildOverviewPage();
+            BuildInventoryPage();
+            BuildHistoryPage();
+            SwitchPage(PanelPage.Overview);
+        }
+
+        private void BuildOverviewPage()
+        {
+            vitalsCard = new VitalsCard();
+            vitalsCard.Left.Set(12, 0);
+            vitalsCard.Top.Set(10, 0);
+            vitalsCard.Width.Set(PanelWidth - 24, 0);
+            vitalsCard.Height.Set(74, 0);
+            overviewPage.Append(vitalsCard);
+
+            // Primary tactical commands (one-click access)
+            AddButton(overviewPage, "跟随", 12, 94, 86, 30, () => Probe.RequestGoal("跟随我"), Alive);
+            AddButton(overviewPage, "等候", 104, 94, 86, 30, () => Probe.RequestGoal("原地等候"), Alive);
+            AddButton(overviewPage, "回来", 196, 94, 86, 30, () => Probe.RequestGoal("回来"), Alive);
+            AddButton(overviewPage, "停止", 288, 94, 92, 30, () => Probe.Request("stop"), Owner, danger: true);
+
+            // Lifecycle & diagnostics
+            AddButton(overviewPage, "新建", 12, 132, 86, 28, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
+            AddButton(overviewPage, "恢复", 104, 132, 86, 28, () => Probe.Request("spawn"), () => !Probe.HasActor);
+            AddButton(overviewPage, "状态", 196, 132, 86, 28, () => Probe.Request("status"), () => true);
+            AddButton(overviewPage, "诊断", 288, 132, 92, 28, () =>
             {
                 Probe.StartDisplayDiagnostics();
                 Probe.Request("combat");
             }, Owner);
-            Button(controls, "跟随", 12, 70, 109, () => Probe.RequestGoal("跟随我"), Alive);
-            Button(controls, "等候", 128, 70, 109, () => Probe.RequestGoal("原地等候"), Alive);
-            Button(controls, "回来", 244, 70, 110, () => Probe.RequestGoal("回来"), Alive);
 
-            activity = Label(controls, "", 12, 107);
-            teamStatus = Label(controls, "", 12, 134);
-            for (int i = 0; i < Teams.Length; i++)
+            // Team selector strip
+            var teamLabel = new UIText("队伍", 0.78f) { TextColor = new Color(168, 184, 210), IgnoresMouseInteraction = true };
+            teamLabel.Left.Set(14, 0);
+            teamLabel.Top.Set(173, 0);
+            overviewPage.Append(teamLabel);
+
+            for (int i = 0; i < TeamNames.Length; i++)
             {
                 int team = i;
-                Button(controls, Teams[i], 12 + 58 * i, 155, 52, () => Probe.Request("team", team), Owner);
+                var chip = new TeamChip(TeamNames[i], TeamSwatches[i]);
+                chip.Left.Set(58 + 54 * i, 0);
+                chip.Top.Set(168, 0);
+                chip.Width.Set(50, 0);
+                chip.Height.Set(26, 0);
+                chip.OnLeftClick += (_, _) => { if (Owner()) Probe.Request("team", team); };
+                overviewPage.Append(chip);
+                teamChips[i] = chip;
             }
 
-            int testStart = buttons.Count;
-            healthStatus = Label(controls, "", 12, 195);
-            Button(controls, "−", 12, 216, 39, () => Adjust(-1), TestAlive);
-            Button(controls, "+", 57, 216, 39, () => Adjust(1), TestAlive);
-            Button(controls, "应用", 102, 216, 58, () => Probe.Request("test_health", health), TestAlive);
-            Button(controls, "10 HP", 166, 216, 56, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive);
-            Button(controls, "满血", 228, 216, 54, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive);
-            Button(controls, "测试死亡", 12, 254, 165, () => Probe.Request("test_death"), TestAlive);
-            Button(controls, "立即重生", 185, 254, 169, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead);
-            testControls.Add(healthStatus);
-            for (int i = testStart; i < buttons.Count; i++) testControls.Add(buttons[i].button);
-            foreach (var element in testControls) element.Remove();
+            // Test-only controls (mounted dynamically only when PanelTestControls is enabled)
+            var divider = new Hairline(DividerColor);
+            divider.Left.Set(12, 0);
+            divider.Top.Set(206, 0);
+            divider.Width.Set(PanelWidth - 24, 0);
+            divider.Height.Set(1, 0);
+            testControls.Add(divider);
 
-            inventoryTitle = Label(inventory, "", 12, 10);
-            InventoryButton("背包", 212, 4, 68, () => ChangeInventoryTab(false));
-            InventoryButton("装备", 286, 4, 68, () => ChangeInventoryTab(true));
-            for (int row = 0; row < itemLabels.Length; row++)
+            healthStatus = new UIText("", 0.76f) { TextColor = new Color(188, 198, 216), IgnoresMouseInteraction = true };
+            healthStatus.Left.Set(14, 0);
+            healthStatus.Top.Set(214, 0);
+            testControls.Add(healthStatus);
+
+            testControls.Add(AddButton(overviewPage, "−", 12, 236, 42, 26, () => Adjust(-1), TestAlive));
+            testControls.Add(AddButton(overviewPage, "+", 58, 236, 42, 26, () => Adjust(1), TestAlive));
+            testControls.Add(AddButton(overviewPage, "应用", 106, 236, 66, 26, () => Probe.Request("test_health", health), TestAlive));
+            testControls.Add(AddButton(overviewPage, "10 HP", 178, 236, 98, 26, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive));
+            testControls.Add(AddButton(overviewPage, "满血", 282, 236, 98, 26, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive));
+            testControls.Add(AddButton(overviewPage, "测试死亡", 12, 268, 180, 26, () => Probe.Request("test_death"), TestAlive, danger: true));
+            testControls.Add(AddButton(overviewPage, "立即重生", 200, 268, 180, 26, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead));
+
+            foreach (var element in testControls) element.Remove();
+        }
+
+        private void BuildInventoryPage()
+        {
+            bagSubTab = new TabButton("背包", () => ChangeInventoryTab(false), Owner);
+            bagSubTab.Left.Set(12, 0);
+            bagSubTab.Top.Set(10, 0);
+            bagSubTab.Width.Set(68, 0);
+            bagSubTab.Height.Set(26, 0);
+            inventoryPage.Append(bagSubTab);
+
+            equipSubTab = new TabButton("装备", () => ChangeInventoryTab(true), Owner);
+            equipSubTab.Left.Set(84, 0);
+            equipSubTab.Top.Set(10, 0);
+            equipSubTab.Width.Set(68, 0);
+            equipSubTab.Height.Set(26, 0);
+            inventoryPage.Append(equipSubTab);
+
+            inventoryMeta = new UIText("", 0.78f) { TextColor = new Color(166, 184, 212), IgnoresMouseInteraction = true };
+            inventoryMeta.Left.Set(164, 0);
+            inventoryMeta.Top.Set(15, 0);
+            inventoryPage.Append(inventoryMeta);
+
+            AddButton(inventoryPage, "刷新", 316, 10, 64, 26, RefreshInventory, Owner);
+
+            for (int row = 0; row < PageSize; row++)
             {
                 int index = row;
-                var entry = InventoryButton("", 12, 36 + 29 * row, 342, () =>
+                var itemRow = new ItemRowElement();
+                itemRow.Left.Set(12, 0);
+                itemRow.Top.Set(44 + 31 * row, 0);
+                itemRow.Width.Set(PanelWidth - 24, 0);
+                itemRow.Height.Set(28, 0);
+                itemRow.OnLeftClick += (_, _) =>
                 {
-                    int i = page * itemLabels.Length + index;
+                    if (!Owner()) return;
+                    int i = invPage * PageSize + index;
                     if (i < visibleItems.Length) selectedSlot = visibleItems[i].Slot;
-                });
-                itemLabels[row] = (UIText)entry.Children.First();
+                };
+                inventoryPage.Append(itemRow);
+                itemRows[row] = itemRow;
             }
-            InventoryButton("上一页", 12, 212, 67, () => ChangePage(-1));
-            InventoryButton("下一页", 85, 212, 67, () => ChangePage(1));
-            InventoryButton("刷新", 292, 212, 62, RefreshInventory);
-            InventoryButton("手持", 12, 242, 62, () => ItemAction("hand"));
-            InventoryButton("穿戴", 82, 242, 62, () => ItemAction("equip"));
-            InventoryButton("使用", 152, 242, 62, () => ItemAction("use"));
-            InventoryButton("卸下", 222, 242, 62, () => ItemAction("remove"));
-            InventoryButton("取一件", 292, 242, 62, () => ItemAction("drop"));
-            InventoryButton("共享权限", 12, 272, 125, () => Probe.RequestGoal("共享授权"));
-            InventoryButton("撤销共享", 144, 272, 125, () => Probe.RequestGoal("撤销共享授权"));
-            ShowPage(false);
+
+            AddButton(inventoryPage, "上一页", 12, 236, 72, 26, () => ChangeInvPage(-1), () => Owner() && invPage > 0);
+            AddButton(inventoryPage, "下一页", 90, 236, 72, 26, () => ChangeInvPage(1), () => Owner() && (invPage + 1) * PageSize < visibleItems.Length);
+
+            AddButton(inventoryPage, "手持", 12, 270, 68, 28, () => ItemAction("hand"), () => CanBagItemAction());
+            AddButton(inventoryPage, "穿戴", 86, 270, 68, 28, () => ItemAction("equip"), () => CanBagItemAction());
+            AddButton(inventoryPage, "使用", 160, 270, 68, 28, () => ItemAction("use"), () => CanBagItemAction());
+            AddButton(inventoryPage, "卸下", 234, 270, 68, 28, () => ItemAction("remove"), () => CanEquipRemoveAction());
+            AddButton(inventoryPage, "取一件", 308, 270, 72, 28, () => ItemAction("drop"), () => CanBagItemAction());
+
+            AddButton(inventoryPage, "共享权限", 12, 304, 180, 26, () => Probe.RequestGoal("共享授权"), Owner);
+            AddButton(inventoryPage, "撤销共享", 200, 304, 180, 26, () => Probe.RequestGoal("撤销共享授权"), Owner);
+        }
+
+        private void BuildHistoryPage()
+        {
+            filterAllBtn = new TabButton("全部", () => SetHistoryFilter(HistoryFilter.All), () => true);
+            filterAllBtn.Left.Set(12, 0);
+            filterAllBtn.Top.Set(10, 0);
+            filterAllBtn.Width.Set(56, 0);
+            filterAllBtn.Height.Set(26, 0);
+            historyPage.Append(filterAllBtn);
+
+            filterChatBtn = new TabButton("对话", () => SetHistoryFilter(HistoryFilter.ChatOnly), () => true);
+            filterChatBtn.Left.Set(72, 0);
+            filterChatBtn.Top.Set(10, 0);
+            filterChatBtn.Width.Set(56, 0);
+            filterChatBtn.Height.Set(26, 0);
+            historyPage.Append(filterChatBtn);
+
+            filterAmbientBtn = new TabButton("环境", () => SetHistoryFilter(HistoryFilter.AmbientOnly), () => true);
+            filterAmbientBtn.Left.Set(132, 0);
+            filterAmbientBtn.Top.Set(10, 0);
+            filterAmbientBtn.Width.Set(56, 0);
+            filterAmbientBtn.Height.Set(26, 0);
+            historyPage.Append(filterAmbientBtn);
+
+            historyMeta = new UIText("", 0.76f) { TextColor = new Color(156, 174, 202), IgnoresMouseInteraction = true };
+            historyMeta.Left.Set(202, 0);
+            historyMeta.Top.Set(15, 0);
+            historyPage.Append(historyMeta);
+
+            AddButton(historyPage, "清空", 320, 10, 60, 26, () =>
+            {
+                Speech.ClearHistory();
+                historyScroll = 0;
+            }, () => Speech.History.Count > 0);
+
+            historyFeed = new HistoryFeedElement();
+            historyFeed.Left.Set(12, 0);
+            historyFeed.Top.Set(44, 0);
+            historyFeed.Width.Set(PanelWidth - 24, 0);
+            historyFeed.Height.Set(252, 0);
+            historyFeed.OnScrollWheel += (evt, _) =>
+            {
+                int delta = evt.ScrollWheelValue > 0 ? -1 : 1;
+                ScrollHistory(delta);
+            };
+            historyPage.Append(historyFeed);
+
+            AddButton(historyPage, "较新", 12, 304, 72, 26, () => ScrollHistory(-3), () => historyScroll > 0);
+            AddButton(historyPage, "较早", 90, 304, 72, 26, () => ScrollHistory(3), () => historyScroll < historyFeed.MaxScroll);
+
+            var tip = new UIText("用 /tpamp chat 与队友聊天", 0.74f) { TextColor = new Color(138, 156, 184), IgnoresMouseInteraction = true };
+            tip.Left.Set(184, 0);
+            tip.Top.Set(310, 0);
+            historyPage.Append(tip);
+        }
+
+        private TabButton AddHeaderTab(string label, int x, int width, Action onClick, Func<bool> enabled)
+        {
+            var tab = new TabButton(label, onClick, enabled);
+            tab.Left.Set(x, 0);
+            tab.Top.Set(7, 0);
+            tab.Width.Set(width, 0);
+            tab.Height.Set(26, 0);
+            box.Append(tab);
+            return tab;
+        }
+
+        private StyledButton AddButton(UIElement parent, string caption, int x, int y, int width, int height,
+            Action action, Func<bool> enabled, bool danger = false)
+        {
+            var btn = new StyledButton(caption, enabled, danger);
+            btn.Left.Set(x, 0);
+            btn.Top.Set(y, 0);
+            btn.Width.Set(width, 0);
+            btn.Height.Set(height, 0);
+            btn.OnLeftClick += (_, _) => { if (enabled()) action(); };
+            parent.Append(btn);
+            styledButtons.Add(btn);
+            return btn;
         }
 
         private static bool Owner() => Probe.CanControlActor;
         private static bool Alive() => Owner() && !Probe.PanelDead;
         private static bool TestAlive() => Probe.PanelTestControls && Alive();
-        private bool ShowingInventory => inventory.Parent == box;
+
+        private bool CanBagItemAction() => Alive() && !viewingEquipment && selectedSlot is >= 0 and < 50 &&
+            visibleItems.Any(e => e.Slot == selectedSlot && e.Type > ItemID.None);
+
+        private bool CanEquipRemoveAction() => Alive() && viewingEquipment && selectedSlot >= 0 &&
+            visibleItems.Any(e => e.Slot == selectedSlot && e.Type > ItemID.None);
+
         private void Adjust(int delta) => health = Math.Clamp(health + delta, 1, Math.Max(1, Probe.PanelMaxLife));
+
         internal void Toggle()
         {
-            if (box.Parent == null) Append(box);
+            if (box.Parent == null)
+            {
+                Append(box);
+                if (activePage == PanelPage.History) Speech.MarkRead();
+            }
             else
             {
+                dragging = false;
                 box.Remove();
-                if (ShowingInventory) ShowPage(false);
             }
         }
 
-        private void ToggleInventory()
+        private void SwitchPage(PanelPage next)
         {
-            if (ShowingInventory) ShowPage(false);
-            else if (Owner())
+            if (next == PanelPage.Inventory && !Owner()) next = PanelPage.Overview;
+            activePage = next;
+            overviewPage.Remove();
+            inventoryPage.Remove();
+            historyPage.Remove();
+
+            int height = next switch
             {
-                ShowPage(true);
+                PanelPage.Overview => OverviewHeight,
+                PanelPage.Inventory => HeaderHeight + 340,
+                PanelPage.History => HeaderHeight + 340,
+                _ => OverviewHeight
+            };
+            box.Height.Set(height, 0);
+            box.Append(next switch
+            {
+                PanelPage.Inventory => inventoryPage,
+                PanelPage.History => historyPage,
+                _ => overviewPage
+            });
+
+            if (next == PanelPage.Inventory)
+            {
                 ChangeInventoryTab(false);
                 RefreshInventory();
             }
-        }
-
-        private void ShowPage(bool showInventory)
-        {
-            controls.Remove();
-            inventory.Remove();
-            box.Height.Set(showInventory ? 344 : ControlHeight, 0);
-            box.Append(showInventory ? inventory : controls);
-            pageButtonText.SetText(showInventory ? "返回" : "物品");
+            else if (next == PanelPage.History)
+            {
+                historyScroll = 0;
+                Speech.MarkRead();
+            }
             if (box.Parent != null) box.Recalculate();
         }
 
-        private static int ControlHeight => Probe.PanelTestControls ? 334 : 232;
+        private int OverviewHeight => HeaderHeight + (Probe.PanelTestControls ? 306 : 206);
 
         private void ChangeInventoryTab(bool equipment)
         {
             viewingEquipment = equipment;
-            page = 0;
+            invPage = 0;
             selectedSlot = -1;
             UpdateInventory();
         }
 
-        private void ChangePage(int delta)
+        private void ChangeInvPage(int delta)
         {
-            page = Math.Clamp(page + delta, 0, Math.Max(0, (visibleItems.Length - 1) / itemLabels.Length));
+            invPage = Math.Clamp(invPage + delta, 0, Math.Max(0, (visibleItems.Length - 1) / PageSize));
             selectedSlot = -1;
             UpdateInventory();
         }
@@ -218,89 +470,499 @@ public sealed class MultiplayerControlPanel : ModSystem
             RefreshInventory();
         }
 
-        private UIPanel InventoryButton(string caption, int x, int y, int width, Action action)
+        private void SetHistoryFilter(HistoryFilter filter)
         {
-            var button = MakeButton(caption, x, y, width);
-            button.OnLeftClick += (_, _) => { if (Owner()) action(); };
-            inventory.Append(button);
-            return button;
+            historyFilter = filter;
+            historyScroll = 0;
+        }
+
+        private void ScrollHistory(int delta) =>
+            historyScroll = Math.Clamp(historyScroll + delta, 0, historyFeed.MaxScroll);
+
+        private List<SpeechHistoryEntry> FilteredHistory()
+        {
+            var all = Speech.History;
+            var list = new List<SpeechHistoryEntry>(all.Count);
+            for (int i = all.Count - 1; i >= 0; i--)
+            {
+                SpeechHistoryEntry entry = all[i];
+                bool match = historyFilter switch
+                {
+                    HistoryFilter.ChatOnly => entry.Channel is SpeechChannel.Player or SpeechChannel.Companion,
+                    HistoryFilter.AmbientOnly => entry.Channel is SpeechChannel.Ambient or SpeechChannel.Alert,
+                    _ => true
+                };
+                if (match) list.Add(entry);
+            }
+            return list;
         }
 
         private void UpdateInventory()
         {
             visibleItems = (viewingEquipment ? Probe.PanelEquipment : Probe.PanelInventory)
                 .Where(entry => entry.Type > ItemID.None && entry.Stack > 0).ToArray();
-            int last = Math.Max(0, (visibleItems.Length - 1) / itemLabels.Length);
-            page = Math.Min(page, last);
-            inventoryTitle.SetText($"{(viewingEquipment ? "装备" : "背包")} {page + 1}/{last + 1}");
-            for (int row = 0; row < itemLabels.Length; row++)
+            int last = Math.Max(0, (visibleItems.Length - 1) / PageSize);
+            invPage = Math.Min(invPage, last);
+            bagSubTab.Active = !viewingEquipment;
+            equipSubTab.Active = viewingEquipment;
+            inventoryMeta.SetText($"{visibleItems.Length} 项 · {invPage + 1}/{last + 1}");
+            for (int row = 0; row < PageSize; row++)
             {
-                int index = page * itemLabels.Length + row;
-                var entry = index < visibleItems.Length ? visibleItems[index] : default;
-                itemLabels[row].SetText(entry.Type <= ItemID.None ? "" :
-                    $"{(entry.Slot == selectedSlot ? "▶ " : "")}{Lang.GetItemNameValue(entry.Type)} ×{entry.Stack}");
+                int index = invPage * PageSize + row;
+                HeldItemWire entry = index < visibleItems.Length ? visibleItems[index] : default;
+                itemRows[row].Bind(entry, entry.Type > ItemID.None && entry.Slot == selectedSlot);
             }
+        }
+
+        private void UpdateOverview()
+        {
+            bool testMounted = healthStatus.Parent != null;
+            if (Probe.PanelTestControls != testMounted)
+            {
+                box.Height.Set(OverviewHeight, 0);
+                foreach (var element in testControls)
+                    if (Probe.PanelTestControls) overviewPage.Append(element); else element.Remove();
+                box.Recalculate();
+            }
+
+            vitalsCard.Sync(Probe.HasActor, Owner(), Probe.PanelDead,
+                Probe.PanelLife, Probe.PanelMaxLife, Probe.PanelMana, Probe.PanelMaxMana,
+                Probe.PanelRespawnTicks, Probe.PanelActivity);
+
+            int activeTeam = Probe.HasActor ? Math.Clamp(Probe.PanelTeam, 0, 5) : -1;
+            for (int i = 0; i < teamChips.Length; i++)
+            {
+                teamChips[i].Active = i == activeTeam;
+                teamChips[i].Enabled = Owner();
+            }
+
+            health = Math.Clamp(health, 1, Probe.HasActor ? Math.Max(1, Probe.PanelMaxLife) : 100);
+            if (Probe.PanelTestControls) healthStatus.SetText($"测试控制 · 设定血量 {health} HP");
+        }
+
+        private void UpdateHistory()
+        {
+            Speech.MarkRead();
+            filterAllBtn.Active = historyFilter == HistoryFilter.All;
+            filterChatBtn.Active = historyFilter == HistoryFilter.ChatOnly;
+            filterAmbientBtn.Active = historyFilter == HistoryFilter.AmbientOnly;
+            var items = FilteredHistory();
+            historyFeed.Bind(items, historyScroll);
+            historyScroll = Math.Clamp(historyScroll, 0, historyFeed.MaxScroll);
+            historyMeta.SetText($"共 {items.Count} 条");
         }
 
         public override void Update(GameTime gameTime)
         {
             base.Update(gameTime);
+            launcher.Sync(Probe.HasActor, Probe.PanelDead, Speech.UnreadCount > 0, box.Parent != null);
             if (launcher.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
             if (box.Parent == null) return;
-            if (box.IsMouseHovering) Main.LocalPlayer.mouseInterface = true;
-            if (ShowingInventory && !Owner()) ShowPage(false);
-            if (ShowingInventory) UpdateInventory(); else UpdateControls();
-            foreach (var (button, enabled) in buttons)
-                button.BackgroundColor = !enabled() ? DisabledColor : button.IsMouseHovering ? new Color(67, 94, 136) : ButtonColor;
-        }
 
-        private void UpdateControls()
-        {
-            if (Probe.PanelTestControls != (healthStatus.Parent != null))
+            if (dragging)
             {
-                box.Height.Set(ControlHeight, 0);
-                foreach (var element in testControls)
-                    if (Probe.PanelTestControls) controls.Append(element); else element.Remove();
-                box.Recalculate();
+                if (!Main.mouseLeft) dragging = false;
+                else
+                {
+                    float maxX = Math.Max(8f, Main.screenWidth - PanelWidth - 8f);
+                    float maxY = Math.Max(8f, Main.screenHeight - box.Height.Pixels - 8f);
+                    box.Left.Set(Math.Clamp(Main.mouseX - dragOffset.X, 8f, maxX), 0);
+                    box.Top.Set(Math.Clamp(Main.mouseY - dragOffset.Y, 8f, maxY), 0);
+                    box.Recalculate();
+                }
             }
-            actorStatus.SetText(!Probe.HasActor ? "尚未生成 AI" : Probe.PanelDead
-                ? $"已死亡 · 重生倒计时 {Math.Max(0, (Probe.PanelRespawnTicks + 59) / 60)} 秒"
-                : $"生命 {Probe.PanelLife}/{Probe.PanelMaxLife}  魔力 {Probe.PanelMana}/{Probe.PanelMaxMana}" + (Owner() ? "" : " · 仅观察"));
-            string summary = Probe.HasActor ? Probe.PanelActivity : "首次请新建，已有档案请恢复";
-            activity.SetText(summary.Length <= 21 ? summary : summary[..20] + "…");
-            teamStatus.SetText($"队伍  {(Probe.HasActor ? Teams[Math.Clamp(Probe.PanelTeam, 0, 5)] : "—")}");
-            health = Math.Clamp(health, 1, Probe.HasActor ? Math.Max(1, Probe.PanelMaxLife) : 100);
-            if (Probe.PanelTestControls) healthStatus.SetText($"测试操作 · 设定 {health} HP");
+
+            if (box.IsMouseHovering || dragging) Main.LocalPlayer.mouseInterface = true;
+            if (activePage == PanelPage.Inventory && !Owner()) SwitchPage(PanelPage.Overview);
+
+            tabOverview.Active = activePage == PanelPage.Overview;
+            tabInventory.Active = activePage == PanelPage.Inventory;
+            tabHistory.Active = activePage == PanelPage.History;
+            tabHistory.Badge = activePage != PanelPage.History && Speech.UnreadCount > 0;
+
+            if (activePage == PanelPage.Overview) UpdateOverview();
+            else if (activePage == PanelPage.Inventory) UpdateInventory();
+            else UpdateHistory();
+
+            foreach (var button in styledButtons) button.RefreshStyle();
         }
 
-        private static UIText Label(UIElement parent, string caption, int x, int y)
+        // --- Custom lightweight UI primitives ---
+
+        private sealed class SlatePanel : UIElement
         {
-            var label = new UIText(caption, 0.85f) { IgnoresMouseInteraction = true };
-            label.Left.Set(x, 0);
-            label.Top.Set(y, 0);
-            parent.Append(label);
-            return label;
+            private readonly Color bg, border, accent;
+            public SlatePanel(Color bg, Color border, Color accent) { this.bg = bg; this.border = border; this.accent = accent; }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                sb.Draw(px, new Rectangle(r.X + 3, r.Y + 3, r.Width, r.Height), new Color(0, 0, 0, 95));
+                sb.Draw(px, r, bg);
+                // Top header band slightly lifted
+                sb.Draw(px, new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, HeaderHeight - 1), new Color(25, 34, 52, 235));
+                sb.Draw(px, new Rectangle(r.X + 1, r.Y + HeaderHeight, r.Width - 2, 1), DividerColor);
+                // Subtle lantern-brass top accent bar + left title pip
+                sb.Draw(px, new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, 2), accent * 0.85f);
+                sb.Draw(px, new Rectangle(r.X + 9, r.Y + 13, 3, 14), accent);
+                CompanionSpeech.DrawBorder(sb, px, r, border);
+            }
         }
 
-        private UIPanel Button(UIElement parent, string caption, int x, int y, int width, Action action, Func<bool> enabled)
+        private sealed class Hairline : UIElement
         {
-            var button = MakeButton(caption, x, y, width);
-            button.OnLeftClick += (_, _) => { if (enabled()) action(); };
-            parent.Append(button);
-            buttons.Add((button, enabled));
-            return button;
+            private readonly Color color;
+            public Hairline(Color color) { this.color = color; IgnoresMouseInteraction = true; }
+            protected override void DrawSelf(SpriteBatch sb) =>
+                sb.Draw(TextureAssets.MagicPixel.Value, GetDimensions().ToRectangle(), color);
         }
 
-        private static UIPanel MakeButton(string caption, int x, int y, int width)
+        private sealed class LauncherPill : UIElement
         {
-            var button = new UIPanel { BackgroundColor = ButtonColor, BorderColor = new Color(79, 102, 135) };
-            button.SetPadding(0);
-            button.Left.Set(x, 0);
-            button.Top.Set(y, 0);
-            button.Width.Set(width, 0);
-            button.Height.Set(28, 0);
-            button.Append(new UIText(caption, 0.8f) { HAlign = 0.5f, VAlign = 0.5f, IgnoresMouseInteraction = true });
-            return button;
+            private bool hasActor, dead, unread, open;
+            public void Sync(bool hasActor, bool dead, bool unread, bool open)
+            {
+                this.hasActor = hasActor;
+                this.dead = dead;
+                this.unread = unread;
+                this.open = open;
+            }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                Color bg = open ? new Color(36, 48, 70, 240) : IsMouseHovering ? new Color(34, 46, 68, 235) : new Color(20, 27, 40, 230);
+                Color border = open ? Brass : IsMouseHovering ? new Color(138, 166, 206) : PanelBorder;
+                sb.Draw(px, r, bg);
+                CompanionSpeech.DrawBorder(sb, px, r, border);
+
+                Color dot = !hasActor ? new Color(112, 122, 140) : dead ? new Color(214, 78, 86) : new Color(86, 196, 118);
+                sb.Draw(px, new Rectangle(r.X + 10, r.Y + 10, 7, 7), dot);
+
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+                Utils.DrawBorderStringFourWay(sb, font, "队友 · O", r.X + 24, r.Y + 5,
+                    new Color(236, 240, 248), new Color(12, 16, 24), Vector2.Zero, 0.78f);
+
+                if (unread)
+                    sb.Draw(px, new Rectangle(r.Right - 13, r.Y + 10, 6, 6), new Color(242, 174, 78));
+            }
+        }
+
+        private sealed class TabButton : UIElement
+        {
+            private readonly string label;
+            private readonly Func<bool> enabled;
+            public bool Active;
+            public bool Badge;
+
+            public TabButton(string label, Action onClick, Func<bool> enabled)
+            {
+                this.label = label;
+                this.enabled = enabled;
+                OnLeftClick += (_, _) => { if (enabled()) onClick(); };
+            }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                bool ok = enabled();
+                Color bg = Active ? new Color(46, 58, 82) : !ok ? BtnDisabled : IsMouseHovering ? new Color(38, 52, 76) : new Color(24, 33, 49);
+                sb.Draw(px, r, bg);
+                CompanionSpeech.DrawBorder(sb, px, r, Active ? Brass * 0.9f : CardBorder);
+                if (Active) sb.Draw(px, new Rectangle(r.X + 2, r.Bottom - 2, r.Width - 4, 2), Brass);
+
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+                const float scale = 0.76f;
+                Vector2 size = font.MeasureString(label) * scale;
+                Color textColor = !ok ? new Color(110, 120, 138) : Active ? new Color(248, 238, 212) : new Color(196, 208, 226);
+                Utils.DrawBorderStringFourWay(sb, font, label,
+                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
+                    textColor, new Color(10, 14, 22), Vector2.Zero, scale);
+
+                if (Badge)
+                    sb.Draw(px, new Rectangle(r.Right - 8, r.Y + 4, 5, 5), new Color(242, 174, 78));
+            }
+        }
+
+        private sealed class StyledButton : UIElement
+        {
+            private readonly string caption;
+            private readonly Func<bool> enabled;
+            private readonly bool danger;
+            private float fontScale = 0.78f;
+            private bool isEnabled;
+
+            public StyledButton(string caption, Func<bool> enabled, bool danger)
+            {
+                this.caption = caption;
+                this.enabled = enabled;
+                this.danger = danger;
+            }
+
+            public void SetFontScale(float scale) => fontScale = scale;
+            public void RefreshStyle() => isEnabled = enabled();
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                bool ok = isEnabled;
+                Color bg = !ok ? BtnDisabled : danger
+                    ? (IsMouseHovering ? DangerHover : DangerIdle)
+                    : (IsMouseHovering ? BtnHover : BtnIdle);
+                Color border = !ok ? new Color(46, 54, 68) : danger ? DangerBorder : IsMouseHovering ? new Color(120, 152, 198) : BtnBorder;
+                sb.Draw(px, r, bg);
+                CompanionSpeech.DrawBorder(sb, px, r, border);
+
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+                Vector2 size = font.MeasureString(caption) * fontScale;
+                Color textColor = !ok ? new Color(106, 114, 128) : danger ? new Color(255, 228, 228) : new Color(234, 240, 248);
+                Utils.DrawBorderStringFourWay(sb, font, caption,
+                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
+                    textColor, new Color(10, 14, 22), Vector2.Zero, fontScale);
+            }
+        }
+
+        private sealed class TeamChip : UIElement
+        {
+            private readonly string name;
+            private readonly Color swatch;
+            public bool Active, Enabled;
+
+            public TeamChip(string name, Color swatch) { this.name = name; this.swatch = swatch; }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                Color bg = !Enabled ? BtnDisabled : Active ? new Color(48, 60, 84) : IsMouseHovering ? BtnHover : new Color(30, 41, 60);
+                sb.Draw(px, r, bg);
+                CompanionSpeech.DrawBorder(sb, px, r, Active ? Brass : CardBorder);
+
+                sb.Draw(px, new Rectangle(r.X + 7, r.Y + 9, 8, 8), Enabled ? swatch : swatch * 0.45f);
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+                Color text = !Enabled ? new Color(106, 114, 128) : Active ? new Color(248, 240, 218) : new Color(214, 224, 238);
+                Utils.DrawBorderStringFourWay(sb, font, name, r.X + 20, r.Y + 4, text, new Color(10, 14, 22), Vector2.Zero, 0.76f);
+            }
+        }
+
+        private sealed class VitalsCard : UIElement
+        {
+            private bool hasActor, owner, dead;
+            private int life, maxLife, mana, maxMana, respawnTicks;
+            private string activity = "";
+
+            public VitalsCard() { IgnoresMouseInteraction = true; }
+
+            public void Sync(bool hasActor, bool owner, bool dead, int life, int maxLife, int mana, int maxMana, int respawnTicks, string activity)
+            {
+                this.hasActor = hasActor;
+                this.owner = owner;
+                this.dead = dead;
+                this.life = life;
+                this.maxLife = Math.Max(1, maxLife);
+                this.mana = mana;
+                this.maxMana = Math.Max(1, maxMana);
+                this.respawnTicks = respawnTicks;
+                this.activity = activity ?? "";
+            }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+
+                sb.Draw(px, r, CardBg);
+                CompanionSpeech.DrawBorder(sb, px, r, CardBorder);
+
+                if (!hasActor)
+                {
+                    Utils.DrawBorderStringFourWay(sb, font, "尚未生成 AI 队友", r.X + 14, r.Y + 14,
+                        new Color(224, 230, 242), new Color(10, 14, 22), Vector2.Zero, 0.84f);
+                    Utils.DrawBorderStringFourWay(sb, font, "首次游玩点「新建」，已有档案点「恢复」", r.X + 14, r.Y + 42,
+                        new Color(148, 166, 194), new Color(10, 14, 22), Vector2.Zero, 0.74f);
+                    return;
+                }
+
+                if (dead)
+                {
+                    int sec = Math.Max(0, (respawnTicks + 59) / 60);
+                    float pct = Math.Clamp(1f - respawnTicks / 600f, 0f, 1f);
+                    DrawBar(sb, px, font, new Rectangle(r.X + 12, r.Y + 12, r.Width - 24, 22),
+                        pct, new Color(176, 68, 66), new Color(56, 24, 26), $"已倒下 · 重生倒计时 {sec} 秒");
+                }
+                else
+                {
+                    int half = (r.Width - 32) / 2;
+                    DrawBar(sb, px, font, new Rectangle(r.X + 12, r.Y + 12, half, 22),
+                        Math.Clamp(life / (float)maxLife, 0f, 1f),
+                        new Color(206, 66, 76), new Color(56, 24, 30), $"生命 {life}/{maxLife}");
+                    DrawBar(sb, px, font, new Rectangle(r.X + 20 + half, r.Y + 12, half, 22),
+                        Math.Clamp(mana / (float)maxMana, 0f, 1f),
+                        new Color(64, 138, 228), new Color(22, 38, 62), $"魔力 {mana}/{maxMana}");
+                }
+
+                Color dot = dead ? new Color(214, 78, 86) : new Color(86, 196, 118);
+                sb.Draw(px, new Rectangle(r.X + 13, r.Y + 48, 7, 7), dot);
+                string line = (owner ? "" : "[仅观察] ") + (string.IsNullOrWhiteSpace(activity) ? "待命中" : activity);
+                if (line.Length > 26) line = line[..25] + "…";
+                Utils.DrawBorderStringFourWay(sb, font, line, r.X + 26, r.Y + 43,
+                    new Color(214, 226, 242), new Color(10, 14, 22), Vector2.Zero, 0.78f);
+            }
+
+            private static void DrawBar(SpriteBatch sb, Texture2D px, DynamicSpriteFont font, Rectangle rect,
+                float ratio, Color fill, Color track, string label)
+            {
+                sb.Draw(px, rect, track);
+                int fillW = (int)Math.Round((rect.Width - 2) * ratio);
+                if (fillW > 0)
+                    sb.Draw(px, new Rectangle(rect.X + 1, rect.Y + 1, fillW, rect.Height - 2), fill);
+                CompanionSpeech.DrawBorder(sb, px, rect, new Color(74, 92, 122));
+
+                const float scale = 0.72f;
+                Vector2 size = font.MeasureString(label) * scale;
+                Utils.DrawBorderStringFourWay(sb, font, label,
+                    rect.X + (rect.Width - size.X) * 0.5f, rect.Y + (rect.Height - size.Y) * 0.5f + 1f,
+                    new Color(246, 248, 252), new Color(10, 12, 18), Vector2.Zero, scale);
+            }
+        }
+
+        private sealed class ItemRowElement : UIElement
+        {
+            private HeldItemWire item;
+            private bool selected;
+
+            public void Bind(HeldItemWire entry, bool isSelected)
+            {
+                item = entry;
+                selected = isSelected;
+            }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                bool hasItem = item.Type > ItemID.None && item.Stack > 0;
+                Color bg = !hasItem ? new Color(22, 29, 43, 180)
+                    : selected ? new Color(52, 62, 84)
+                    : IsMouseHovering ? new Color(38, 52, 76) : CardBg;
+                sb.Draw(px, r, bg);
+                CompanionSpeech.DrawBorder(sb, px, r, selected ? Brass : CardBorder);
+                if (selected) sb.Draw(px, new Rectangle(r.X + 1, r.Y + 1, 3, r.Height - 2), Brass);
+                if (!hasItem) return;
+
+                // Draw native Terraria item sprite scaled cleanly into 22x22 slot
+                if (item.Type < ItemLoader.ItemCount)
+                {
+                    Main.instance.LoadItem(item.Type);
+                    Texture2D tex = TextureAssets.Item[item.Type].Value;
+                    Rectangle frame = Main.itemAnimations[item.Type]?.GetFrame(tex) ?? tex.Bounds;
+                    float scale = Math.Min(1f, 20f / Math.Max(1, Math.Max(frame.Width, frame.Height)));
+                    Vector2 drawPos = new(r.X + 18, r.Y + r.Height * 0.5f);
+                    sb.Draw(tex, drawPos, frame, Color.White, 0f, frame.Size() * 0.5f, scale, SpriteEffects.None, 0f);
+                }
+
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+                string name = Lang.GetItemNameValue(item.Type);
+                if (name.Length > 18) name = name[..17] + "…";
+                Utils.DrawBorderStringFourWay(sb, font, name, r.X + 34, r.Y + 5,
+                    selected ? new Color(250, 240, 214) : new Color(228, 236, 246),
+                    new Color(10, 14, 22), Vector2.Zero, 0.76f);
+
+                string stack = $"×{item.Stack}";
+                Vector2 stackSize = font.MeasureString(stack) * 0.74f;
+                Utils.DrawBorderStringFourWay(sb, font, stack, r.Right - stackSize.X - 10, r.Y + 6,
+                    new Color(180, 198, 224), new Color(10, 14, 22), Vector2.Zero, 0.74f);
+            }
+        }
+
+        private sealed class HistoryFeedElement : UIElement
+        {
+            private List<SpeechHistoryEntry> entries = new();
+            private int scrollIndex;
+            public int MaxScroll { get; private set; }
+
+            public void Bind(List<SpeechHistoryEntry> items, int scroll)
+            {
+                entries = items;
+                MaxScroll = Math.Max(0, entries.Count - 1);
+                scrollIndex = Math.Clamp(scroll, 0, MaxScroll);
+            }
+
+            protected override void DrawSelf(SpriteBatch sb)
+            {
+                Rectangle r = GetDimensions().ToRectangle();
+                Texture2D px = TextureAssets.MagicPixel.Value;
+                DynamicSpriteFont font = FontAssets.MouseText.Value;
+
+                sb.Draw(px, r, CardBg);
+                CompanionSpeech.DrawBorder(sb, px, r, CardBorder);
+
+                if (entries.Count == 0)
+                {
+                    List<string> emptyLines = CompanionSpeech.WrapText(font,
+                        "还没有对话或环境记录。用 /tpamp chat 和我聊聊，或一起到处转转。", r.Width - 28, 0.76f);
+                    float ey = r.Y + 92;
+                    foreach (string line in emptyLines)
+                    {
+                        Vector2 sz = font.MeasureString(line) * 0.76f;
+                        Utils.DrawBorderStringFourWay(sb, font, line,
+                            r.X + (r.Width - sz.X) * 0.5f, ey,
+                            new Color(142, 160, 188), new Color(10, 14, 22), Vector2.Zero, 0.76f);
+                        ey += 20;
+                    }
+                    return;
+                }
+
+                const float textScale = 0.74f;
+                float lineH = font.LineSpacing * textScale * 0.92f;
+                float y = r.Y + 8;
+                float bottomLimit = r.Bottom - 8;
+
+                for (int i = scrollIndex; i < entries.Count; i++)
+                {
+                    SpeechHistoryEntry e = entries[i];
+                    (string tag, Color tagColor, Color bodyColor) = e.Channel switch
+                    {
+                        SpeechChannel.Player => ("你", new Color(96, 206, 134), new Color(224, 246, 232)),
+                        SpeechChannel.Companion => ("队友", new Color(138, 208, 255), new Color(238, 244, 252)),
+                        SpeechChannel.Alert => ("预警", new Color(246, 174, 86), new Color(255, 232, 202)),
+                        _ => ("环境", new Color(158, 180, 212), new Color(210, 222, 238))
+                    };
+
+                    List<string> lines = CompanionSpeech.WrapText(font, e.Text, r.Width - 24, textScale);
+                    float blockHeight = 18f + lines.Count * lineH + 8f;
+                    if (y + blockHeight > bottomLimit && i > scrollIndex) break;
+
+                    // Header line: [HH:mm] [Tag]
+                    Utils.DrawBorderStringFourWay(sb, font, e.TimeLabel, r.X + 10, y,
+                        new Color(128, 144, 170), new Color(10, 14, 22), Vector2.Zero, 0.68f);
+
+                    Vector2 tagSize = font.MeasureString(tag) * 0.68f;
+                    var pill = new Rectangle(r.X + 52, (int)y - 1, (int)Math.Ceiling(tagSize.X) + 10, 16);
+                    sb.Draw(px, pill, tagColor * 0.22f);
+                    CompanionSpeech.DrawBorder(sb, px, pill, tagColor * 0.75f);
+                    Utils.DrawBorderStringFourWay(sb, font, tag, pill.X + 5, y,
+                        tagColor, new Color(10, 14, 22), Vector2.Zero, 0.68f);
+
+                    float ty = y + 18f;
+                    foreach (string line in lines)
+                    {
+                        if (ty + lineH > bottomLimit) break;
+                        Utils.DrawBorderStringFourWay(sb, font, line, r.X + 12, ty,
+                            bodyColor, new Color(10, 14, 22), Vector2.Zero, textScale);
+                        ty += lineH;
+                    }
+
+                    y = ty + 6f;
+                    if (y + 4 < bottomLimit && i + 1 < entries.Count)
+                        sb.Draw(px, new Rectangle(r.X + 10, (int)y - 3, r.Width - 20, 1), new Color(48, 62, 86, 140));
+                }
+            }
         }
     }
 }

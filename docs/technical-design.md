@@ -111,7 +111,7 @@ C# 12／.NET 8的独立tModLoader模组负责角色和原生连续控制；Pytho
 | 世界交互 · [WorldChest](../Common/WorldChest.cs)、[ChestOrder](../Common/ChestOrder.cs)、[SharedChest](../Common/Crafting/SharedChest.cs)、[Construction](../Common/Construction/) | 箱子、门和图格使用世界实时对象。箱事务走 `WorldChest.Transfer`，施工走 `ConstructionOrder` 和 `WorldConstruction`，共享许可维护对象和消耗额度。 | 新动作复用站位、占用与范围确认、原生调用和变更证据。箱内容观察不能代替真实授权。 |
 | 世界记忆 · [FacilityMemory](../Common/FacilityMemory.cs) | 持有已观察的设施位置、时间和受限库存快照。当前观察来自受限扫描，使用前复核世界及相应设施。 | 新记忆注明范围、时效与失效规则，和实际库存、权限分开。现有记忆重点是设施。 |
 | Agent 宿主 · [agent/run.py](../agent/run.py)、[提示词](../agent/prompts/) | 宿主持有推理请求、心跳、当前观察及本地报告。先读服务端目录，再提出技能或计划并查询收据。 | 把新技能经目录提供给模型。保持有界异步请求，授权和世界写入留在服务端。 |
-| 通信与显示 · [WindowsAgentPipe](../Common/Multiplayer/WindowsAgentPipe.cs)、[MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs)、[AgentHostLease](../Common/Multiplayer/AgentHostLease.cs)、[MultiplayerProbe](../Common/MultiplayerProbe.cs)、[DisplaySync](../Common/DisplaySync.cs) | 管道持有同用户传输队列，桥在游戏线程派发。租约持有宿主代次。多人探针持有真人 Player／Socket 绑定及联机消息，客户端持有显示镜像。面板和施工魔杖通过已有包进入。 | 新协议复用作用域、超时与真实身份校验。UI 或快照只能提出请求、呈现结果。 |
+| 通信与显示 · [WindowsAgentPipe](../Common/Multiplayer/WindowsAgentPipe.cs)、[MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs)、[AgentHostLease](../Common/Multiplayer/AgentHostLease.cs)、[MultiplayerProbe](../Common/MultiplayerProbe.cs)、[DisplaySync](../Common/DisplaySync.cs)、[AmbientReactions](../Common/AmbientReactions.cs)、[CompanionSpeech](../Common/CompanionSpeech.cs)、[MultiplayerControlPanel](../Common/MultiplayerControlPanel.cs) | 管道持有同用户传输队列，桥在游戏线程派发。租约持有宿主代次。多人探针持有真人 Player／Socket 绑定及联机消息，客户端持有显示镜像、头顶气泡与有界对话记录。环境反应由服务端只读观测并按冷却发往控制者；面板和施工魔杖通过已有包进入。 | 新协议复用作用域、超时与真实身份校验。UI、气泡与环境反应只呈现只读观察和结果，不取得世界写权限。 |
 | 持久化 · [MultiplayerProfile](../Common/MultiplayerProfile.cs)、[WorldSession](../Common/WorldSession.cs) | 档案维护世界 GUID、保存修订、角色数据和持久设施记录。`SaveWorldData`、`LoadWorldData` 管理检查点。运行时世界会话另持有会话身份。 | 扩展格式时验证版本兼容、错配拒绝及配对存档恢复。会话内执行权不续存。 |
 | 测试与诊断 · [tools](../tools/)、[scripts](../scripts/)、[MultiplayerGoalAcceptance](../Common/MultiplayerGoalAcceptance.cs) | 离线夹具、开发模式换令验收、隔离存档及按需诊断各自产出证据。正式客户端还使用原生游戏状态和镜像。 | 复用现有测试入口和诊断开关。开发指令保留服务端模式门槛，避免正式场景意外使用。 |
 
@@ -415,7 +415,7 @@ Python 先读取当前绑定目标的 **服务端目录**，将授权项及参�
 
 背包查询由服务器读取当前 AI 库存。物品交付按槽计划数量，对副本走原生拆分和地面生成，验证各堆后才写回库存并广播。指定拾取绑定地面槽位和物品对象，核对同一次原生拾取的地面剩余及背包增量。
 
-普通对话使用独立请求和回复 ID，绑定世界、角色代次、控制者及宿主，独立于目标和停止版本。Python 的普通对话调用没有游戏工具，状态类问答由服务器直接回复。每次只接受一条聊天请求。低生命提示读取服务端血量，每段低血量状态只报一次。
+普通对话使用独立请求和回复 ID，绑定世界、角色代次、控制者及宿主，独立于目标和停止版本。Python 的普通对话调用读取 [chat.md](../agent/prompts/chat.md) 并接收服务端 `chat-poll` 附带的只读环境观察，没有游戏工具，状态类问答由服务器直接回复。每次只接受一条聊天请求。服务端 [AmbientReactions](../Common/AmbientReactions.cs) 与纯逻辑 [AmbientDialogue](../Common/AmbientDialogue.cs) 统一负责 42 类情境（337 句无重复台词）的离线反应与分级冷却：地表天气与昼夜按深度门控，群系切换带 2.5 秒停留迟滞，Boss 击杀通过 `AmbientBossKillObserver`（`GlobalNPC.OnKill`）与脱战区分，低血带恢复迟滞并收拢替代原有零散提示；消息经 `MultiplayerProbe` 的 `SpeechKind` 发给控制者，在客户端 [CompanionSpeech](../Common/CompanionSpeech.cs) 绘制头顶气泡并写入 [MultiplayerControlPanel](../Common/MultiplayerControlPanel.cs)「记录」页，高优预警与在线聊天同步进入原生聊天栏。
 
 Python 与游戏线程之间的命名管道和身份字段见 [多人协议](multiplayer-probe.md)。真人停止在服务器直接生效，宿主收尾通过原目标身份申请清除输入。
 

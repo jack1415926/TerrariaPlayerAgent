@@ -786,6 +786,23 @@ class MultiplayerHostTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in exchange.call_args_list], ['chat-poll', 'chat-result'])
         self.assertEqual(exchange.call_args.kwargs['context']['summary'], '对话模型暂时不可用。')
 
+    def test_conversation_injects_readonly_ambient_context_without_tools(self):
+        pending = {'chat': {
+            'id': 'c3',
+            'text': '外面什么情况？',
+            'ambient': {'summary': '夜晚、下雨、血月；位置：地表/森林；生命 80/100，魔力 20/20'},
+        }}
+        answer = {'choices': [{'message': {'content': '外面下着雨还撞上血月了，赶紧把门堵上吧。'}}]}
+        with patch.object(agent, 'pipe_exchange', side_effect=[pending, {}]) as exchange, \
+                patch.object(agent, 'chat', return_value=answer) as model:
+            agent.conversation_tick('host')
+        prompt = model.call_args.args[0][0]['content']
+        self.assertIn('当前环境观察（只读实况）', prompt)
+        self.assertIn('夜晚、下雨、血月', prompt)
+        self.assertNotIn('当前未附带实时环境观察', prompt)
+        self.assertNotIn('tools', model.call_args.kwargs)
+        self.assertEqual(exchange.call_args.kwargs['context']['summary'], '外面下着雨还撞上血月了，赶紧把门堵上吧。')
+
     def request(self, command, expected_revision=None, context=None):
         self.assertEqual(context['agentMode'], 'multiplayer_server')
         self.sent.append((command, copy.deepcopy(context)))
