@@ -6,11 +6,11 @@
 
 ## 环境反应、头顶气泡与面板重构离线回归
 
-2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `22A6855D01B90D515788BE6E1C349B088C0CE57CB612AC5CCDA5257D291BB97E`。
+2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `68DE51ACE82D6E7235FE7BB37976E22ECD5344B92B29B3F7EFE33F646A71E875`。
 
-- `tools/Ambient.SelfCheck` 3,149 项 PASS：覆盖 42 类情境、337 句全局唯一中文台词、禁词与长度检查、基线静默与紧急首帧插队、地表天气深度门控、Boss 确认击杀与脱战区分、群系 2.5 秒停留迟滞及长冷却、低血与恢复迟滞、重生/木屋建成里程碑、暗处/闲置等待、防近期重复抽句及只读环境摘要生成。
+- `tools/Ambient.SelfCheck` 4,116 项 PASS：覆盖 59 类情境、439 句全局唯一中文台词、禁词与长度检查、基线静默与紧急首帧插队、地表天气深度门控、Boss 确认击杀与脱战区分、群系 2.5 秒停留迟滞及长冷却、低血与背包空位迟滞、玩家残血/阵亡/复活（含复活防误报走散保护期）/溺水/负面状态/走散、局部发现格式化、木屋/仓库整理/制作完工里程碑、暗处/闲置等待、防近期重复抽句及扩展只读摘要生成。
 - `tools/DisplaySync.SelfCheck` 102 项 PASS。
-- Python 宿主 `agent/test_run.py` 74 项 PASS（1 项需独立管道 DLL 的原有测试跳过），含新增的 `chat.md` 人设加载与只读 `ambient` 上下文注入且不暴露工具的断言。
+- Python 宿主 `agent/test_run.py` 74 项 PASS（1 项需独立管道 DLL 的原有测试跳过），含 `chat.md` 人设加载与只读 `ambient` 上下文注入且不暴露工具的断言。
 - 未运行 Host & Play 实机画面、客户端气泡缩放与面板拖拽手感和真实模型 API；这些条目记入 [环境反应与面板复验](acceptance-checklist.md#环境反应与面板复验)。
 
 ## 第十三批施工回归

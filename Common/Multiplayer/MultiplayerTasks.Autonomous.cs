@@ -280,5 +280,7 @@ public sealed partial class MultiplayerTasks
         string progress = task.HasProgress && status != "succeeded" ? "已完成的入包与施工保留。" : "";
         Remember($"{reason}。{progress}");
         Probe.NotifyController($"[TPA] {lastResult}");
+        if (status == "succeeded")
+            Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>().TriggerMilestone(AmbientEvent.CraftingDone);
     }
 }

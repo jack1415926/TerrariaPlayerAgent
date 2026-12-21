@@ -84,7 +84,24 @@ public enum AmbientEvent : byte
     Respawned,
     TooDark,
     HouseBuilt,
-    IdleCompanion
+    WarehouseSorted,
+    CraftingDone,
+    IdleCompanion,
+    PlayerLowHealth,
+    PlayerDied,
+    PlayerRespawned,
+    PlayerDrowning,
+    PlayerDebuffed,
+    PlayerFarAway,
+    InventoryAlmostFull,
+    ActorDrowning,
+    ActorDebuffed,
+    SurroundedByHostiles,
+    FoundLifeCrystal,
+    FoundBoundNpc,
+    FoundTravelingMerchant,
+    FoundRareCreature,
+    FoundTreasureChest
 }
 
 public readonly struct AmbientSnapshot
@@ -114,6 +131,25 @@ public readonly struct AmbientSnapshot
     public bool PeacefulIdle { get; init; }
     public int NearbyHostiles { get; init; }
     public string Activity { get; init; }
+
+    // Self detailed state
+    public int FreeInventorySlots { get; init; }
+    public bool HasInventoryInfo { get; init; }
+    public bool ActorDrowning { get; init; }
+    public string ActorDebuff { get; init; }
+
+    // Human controller (player) state
+    public bool HasPlayer { get; init; }
+    public int PlayerLife { get; init; }
+    public int PlayerMaxLife { get; init; }
+    public bool PlayerDead { get; init; }
+    public bool PlayerDrowning { get; init; }
+    public string PlayerDebuff { get; init; }
+    public float PlayerDistancePx { get; init; }
+
+    // Local visible discovery summary (for LLM chat context & dynamic formatting)
+    public string DiscoveryLabel { get; init; }
+    public string NearbyHighlights { get; init; }
 }
 
 public readonly record struct AmbientSpeech(
@@ -310,7 +346,7 @@ public static class AmbientDialogue
             [
                 "{boss}来了！拉开身位，注意躲弹幕和冲撞。",
                 "小心，{boss}刷出来了，药水和走位准备好了吗？",
-                "{boss}现身了，我先找机会牵制输出，你注意血量。",
+                "{boss}现身了，你注意走位和血量，小心别被贴脸！",
                 "大的来了——{boss}出现，这波咱们稳着打！",
                 "{boss}已经进场，别贪刀，看清它的攻击前摇再出手。",
                 "警报！{boss}就在附近，先拉开空间别被贴脸秒了。",
@@ -579,17 +615,170 @@ public static class AmbientDialogue
                 "新房子落成，回头再顺手多放几个箱子就能当仓库用了。",
                 "搞定收工，简洁实用，NPC 应该挑不出毛病。"
             ],
+            [AmbientEvent.WarehouseSorted] =
+            [
+                "仓库理顺了，箱子分类和名称都帮你规整好了。",
+                "箱子都分门别类收拾妥当，回头找材料省事多了。",
+                "整理完工！强迫症看着这一排整齐的箱子应该会很舒服。",
+                "仓库收拾利索了，空出来的格子回头又能囤不少货。",
+                "东西都归位了，以后想查什么材料直接问我就行。",
+                "一通大扫除搞定，箱子总算不再乱成一锅粥啦。"
+            ],
+            [AmbientEvent.CraftingDone] =
+            [
+                "东西都做齐了，需要装备还是存箱直接说一声。",
+                "制作完工！趁热检查一下成果，看看还缺不缺别的。",
+                "清单上的活干完了，剩下的材料我也都好好留着呢。",
+                "装备和物品都做好啦，有下一批需求随时吩咐。",
+                "制作搞定，需要我直接交给你还是放仓库？",
+                "全都打造完毕，这波后勤还算给力吧。"
+            ],
             [AmbientEvent.IdleCompanion] =
             [
-                "这会儿风平浪静的，咱下一步打算干嘛？挖矿还是推 Boss？",
+                "这会儿风平浪静的，咱下一步打算干嘛？挖矿、盖房还是理箱子？",
                 "先在这儿歇口气，你要去哪儿或者干嘛直接叫我。",
                 "趁现在清静，正好可以整理下背包或者看看配方。",
                 "我在这儿候着呢，随时可以出发。",
                 "难得这么安生，要不顺手把箱子理一理，或者去探探没开过的图？",
-                "歇够了喊我一声就行，砍树、挖矿、打架我都能搭把手。",
-                "现在挺太平的，你想先攒装备还是直接去挑战下一个阶段？",
+                "歇够了喊我一声就行，砍树、挖矿、整理箱子、做装备我都能搭把手。",
+                "现在挺太平的，你想先囤点物资还是出门转转？",
                 "先原地待命，有新安排直接发指令或者聊两句就行。",
-                "风平浪静的，感觉暴风雨前都是这种安静。"
+                "风平浪静的，正好喘口气规划下接下来的事。"
+            ],
+            [AmbientEvent.PlayerLowHealth] =
+            [
+                "你血条快见底了（剩 {playerHp}），赶紧拉开距离喝药！",
+                "小心，你只剩 {playerHp} 血了，先撤半步回口状态！",
+                "你血线太危险了（{playerHp}），别硬撑，赶紧补一口！",
+                "注意血量！你那边就剩 {playerHp} 了，保命要紧！",
+                "你快残血了（{playerHp}），先躲一下等药水冷却吧！",
+                "血条告急啊（{playerHp}），先退出来缓口气！"
+            ],
+            [AmbientEvent.PlayerDied] =
+            [
+                "你倒了！先别急，等你复活回来咱再接着弄。",
+                "哎呀，刚才那波伤害太狠了，等你在出生点复活慢慢过来。",
+                "人没了……没事，稳住心态，复活了直接叫我。",
+                "这波属实有点意外，我在附近候着，等你复活汇合。",
+                "先深呼吸，泰拉瑞亚谁还没留过几块墓碑呢，复活咱继续。",
+                "你先安心等倒计时复活，这边我留意着动静。"
+            ],
+            [AmbientEvent.PlayerRespawned] =
+            [
+                "复活回来了？缓口气，需要我回你身边或者接着干活直接说。",
+                "欢迎回来！状态满了吧，咱们重新出发。",
+                "回来了就好，刚才那块墓碑回头顺手记得敲掉。",
+                "人齐了，整理一下装备和药水再过去稳妥点。",
+                "复活归队！这回咱们稍微谨慎点推进。",
+                "回来啦，需要我先帮你补点材料或者整理东西吗？"
+            ],
+            [AmbientEvent.PlayerDrowning] =
+            [
+                "你氧气快见底了！赶紧往上浮或者挖个气室换口气！",
+                "要溺水了，别再往深处潜了，快冒个头呼吸！",
+                "水下气泡快没了，赶紧上岸缓一下！",
+                "小心憋气掉血！快往水面游或者用魔镜回城！",
+                "氧气条快空了，先别贪水底箱子，换口气再下！",
+                "快浮上去，再泡两秒就要开始扣血了！"
+            ],
+            [AmbientEvent.PlayerDebuffed] =
+            [
+                "你身上挂着{playerDebuff}呢，留神血条别掉太快。",
+                "注意下状态栏，你中{playerDebuff}了，撑不住记得提前喝药。",
+                "你这{playerDebuff}一直在扣血，先缓一缓等状态消。",
+                "看着你身上还在冒{playerDebuff}特效，血线稳得住吗？",
+                "小心持续掉血，你现在挂着{playerDebuff}，别再硬吃伤害了。",
+                "中{playerDebuff}了，先拉到安全点的地方等它结束吧。"
+            ],
+            [AmbientEvent.PlayerFarAway] =
+            [
+                "你跑得好快，咱俩隔得有点远了，需要我跟过去记得喊我。",
+                "我都快看不见你人影了，一个人探路留神脚下安全。",
+                "咱们拉得有点散了，要是需要帮忙直接喊「回来」或「跟随我」。",
+                "你走远啦，我先在这边待着，有需要随时叫我过去。",
+                "距离拉得挺远了，那边地形要是复杂的话注意安全。",
+                "隔着大半张屏了，回头要搬东西或者做装备随时喊我汇合。"
+            ],
+            [AmbientEvent.InventoryAlmostFull] =
+            [
+                "我背包快塞满了（剩 {freeSlots} 格），回头找个箱子清一下吧。",
+                "背包快见底了，只剩 {freeSlots} 个空位，再捡东西就装不下啦。",
+                "身上装得满满当当（空余 {freeSlots} 格），要不要回仓库存一波材料？",
+                "提醒一下，我包里快没地方了，回头顺手整理下箱子正好。",
+                "背包快爆仓了（剩 {freeSlots} 格），有不需要的杂物可以清一清。",
+                "我这边背包空间告急，等会儿回据点咱把材料入库吧。"
+            ],
+            [AmbientEvent.ActorDrowning] =
+            [
+                "我快喘不上气了，得赶紧浮上去换口气！",
+                "水里憋不住了，氧气快见底啦！",
+                "要溺水了！赶紧找个水面或者高处冒头！",
+                "气泡快掉光了，我得先离开水底！",
+                "水下待太久了，再不换气就要掉血了！",
+                "快没氧气了，先把我往水面带一下！"
+            ],
+            [AmbientEvent.ActorDebuffed] =
+            [
+                "身上挂了个{actorDebuff}，一直在掉血有点烦人。",
+                "中{actorDebuff}了，我先稳着点等这状态过去。",
+                "嘶，这{actorDebuff}扣血挺疼，希望别再挨下一下。",
+                "沾上{actorDebuff}了，我留神着自己血条呢。",
+                "这波不小心吃了个{actorDebuff}，稍微缓两秒。",
+                "状态栏挂着{actorDebuff}，先避开怪等它消掉。"
+            ],
+            [AmbientEvent.SurroundedByHostiles] =
+            [
+                "周围怪越聚越多了，咱别被包饺子，先拉开点空间！",
+                "附近一下子刷出好多怪，注意走位别被卡在角落里。",
+                "这儿怪密度有点高，先撤到开阔处或者回安全点吧。",
+                "四面八方都有怪围过来了，先别站原地翻背包或挖矿了！",
+                "敌怪有点扎堆，咱们拉扯一下，别同时吃好几只的伤害。",
+                "附近刷怪太勤了，感觉这儿像放了根水蜡烛似的。"
+            ],
+            [AmbientEvent.FoundLifeCrystal] =
+            [
+                "那边瞅见一颗{discovery}！赶紧过去敲掉提升血量上限。",
+                "发现好东西了——附近有{discovery}，别漏过去！",
+                "看旁边，有颗{discovery}，下洞这趟直接回本了。",
+                "视野里刷出{discovery}啦，先清一下周围陷阱再去拿。",
+                "那边亮晶晶的是{discovery}！记得收进兜里。",
+                "运气不错，附近正好有一颗{discovery}。"
+            ],
+            [AmbientEvent.FoundBoundNpc] =
+            [
+                "附近看到{discovery}了！快过去右键点一下解救他。",
+                "别走太快，旁边角落里有个{discovery}，救下来就能入住了。",
+                "撞见{discovery}啦！这可是重要 NPC，千万别错过。",
+                "那边躺着一个{discovery}，先清清周围怪再去帮他松绑。",
+                "好家伙，终于碰上{discovery}了，赶紧过去搭把手。",
+                "视野里有{discovery}，快去救一下，免得走远刷新没了。"
+            ],
+            [AmbientEvent.FoundTravelingMerchant] =
+            [
+                "{discovery}就在附近！快去逛逛他今天带了什么稀罕货。",
+                "碰到{discovery}了，趁他还没走，赶紧看看货架。",
+                "那边有{discovery}，说不定今天刷出好用的饰品或材料。",
+                "{discovery}来串门啦，荷包准备好了吗，过去瞅两眼？",
+                "视野里看见{discovery}了，错过这波下次刷新不知道得等啥时候。",
+                "快去看一眼{discovery}，偶尔能淘到超实用的好东西。"
+            ],
+            [AmbientEvent.FoundRareCreature] =
+            [
+                "附近出现稀有目标：{discovery}！快留意一下！",
+                "快看那边，刷出一只{discovery}，平时可不多见！",
+                "运气爆棚，视野里碰到{discovery}了！",
+                "别错过了，旁边有只{discovery}，抓还是打你拿主意。",
+                "少见啊，这儿竟然刷了{discovery}，走远可就刷没了！",
+                "注意附近，刚瞄到一只{discovery}！"
+            ],
+            [AmbientEvent.FoundTreasureChest] =
+            [
+                "那边发现一个{discovery}！打开前先瞄一眼脚下有没有压力板和炸药。",
+                "附近瞅见一只{discovery}，过去开箱摸奖吧！",
+                "视野里有{discovery}！记得先确认不是死人宝箱再开。",
+                "探图收获来了，旁边藏着一个{discovery}，顺手搜刮一下。",
+                "看见一只{discovery}，拆空之后连箱子也能顺手撬回家用。",
+                "前面有个{discovery}，看看今天手气能不能开出好饰品。"
             ]
         };
 
@@ -601,8 +790,18 @@ public static class AmbientDialogue
         if (template.IndexOf('{') < 0) return template;
         string boss = string.IsNullOrWhiteSpace(snap.BossName) ? "Boss" : snap.BossName.Trim();
         string hp = $"{snap.Life}/{Math.Max(1, snap.MaxLife)}";
-        return template.Replace("{boss}", boss, StringComparison.Ordinal)
-            .Replace("{hp}", hp, StringComparison.Ordinal);
+        string playerHp = $"{snap.PlayerLife}/{Math.Max(1, snap.PlayerMaxLife)}";
+        string actorDebuff = string.IsNullOrWhiteSpace(snap.ActorDebuff) ? "负面状态" : snap.ActorDebuff.Trim();
+        string playerDebuff = string.IsNullOrWhiteSpace(snap.PlayerDebuff) ? "负面状态" : snap.PlayerDebuff.Trim();
+        string discovery = string.IsNullOrWhiteSpace(snap.DiscoveryLabel) ? "好东西" : snap.DiscoveryLabel.Trim();
+        return template
+            .Replace("{boss}", boss, StringComparison.Ordinal)
+            .Replace("{hp}", hp, StringComparison.Ordinal)
+            .Replace("{playerHp}", playerHp, StringComparison.Ordinal)
+            .Replace("{actorDebuff}", actorDebuff, StringComparison.Ordinal)
+            .Replace("{playerDebuff}", playerDebuff, StringComparison.Ordinal)
+            .Replace("{freeSlots}", Math.Max(0, snap.FreeInventorySlots).ToString(), StringComparison.Ordinal)
+            .Replace("{discovery}", discovery, StringComparison.Ordinal);
     }
 
     public static string BiomeName(AmbientBiome biome) => biome switch
@@ -644,6 +843,11 @@ public sealed class AmbientReactionEngine
     public const long BiomeDwellMs = 2_500;
     public const long DarknessDwellMs = 8_000;
     public const long IdleDwellMs = 90_000;
+    public const long DebuffDwellMs = 2_500;
+    public const long PlayerFarDwellMs = 6_000;
+    public const long SurroundedDwellMs = 2_000;
+    public const float PlayerFarDistancePx = 1200f;
+    public const float PlayerNearRearmPx = 720f;
 
     private readonly Random rng;
     private readonly Dictionary<AmbientEvent, long> lastEventAt = new();
@@ -660,8 +864,16 @@ public sealed class AmbientReactionEngine
     private long pendingDepthSinceMs;
     private long darknessSinceMs;
     private long idleSinceMs;
+    private long actorDebuffSinceMs;
+    private long playerDebuffSinceMs;
+    private long playerFarSinceMs;
+    private long playerRespawnedAtMs = long.MinValue / 4;
+    private long surroundedSinceMs;
     private bool lowHealthArmed = true;
     private bool wasLowHealth;
+    private bool playerLowHealthArmed = true;
+    private bool inventoryFullArmed = true;
+    private bool playerFarArmed = true;
     private long lastBossKilledAtMs = long.MinValue / 4;
     private long lastAmbientAtMs = long.MinValue / 4;
     private long lastAlertAtMs = long.MinValue / 4;
@@ -683,8 +895,16 @@ public sealed class AmbientReactionEngine
         pendingDepthSinceMs = 0;
         darknessSinceMs = 0;
         idleSinceMs = 0;
+        actorDebuffSinceMs = 0;
+        playerDebuffSinceMs = 0;
+        playerFarSinceMs = 0;
+        playerRespawnedAtMs = long.MinValue / 4;
+        surroundedSinceMs = 0;
         lowHealthArmed = true;
         wasLowHealth = false;
+        playerLowHealthArmed = true;
+        inventoryFullArmed = true;
+        playerFarArmed = true;
         lastBossKilledAtMs = long.MinValue / 4;
         lastAmbientAtMs = long.MinValue / 4;
         lastAlertAtMs = long.MinValue / 4;
@@ -707,6 +927,9 @@ public sealed class AmbientReactionEngine
             idleSinceMs = snap.PeacefulIdle ? nowMs : 0;
             lowHealthArmed = snap.MaxLife <= 0 || snap.Life * 4 > snap.MaxLife;
             wasLowHealth = !lowHealthArmed;
+            playerLowHealthArmed = !snap.HasPlayer || snap.PlayerMaxLife <= 0 || snap.PlayerLife * 4 > snap.PlayerMaxLife;
+            inventoryFullArmed = !snap.HasInventoryInfo || snap.FreeInventorySlots > 2;
+            playerFarArmed = !snap.HasPlayer || snap.PlayerDistancePx < PlayerFarDistancePx;
 
             // Only emit urgent danger if spawned straight into active Boss or critical HP.
             if (!snap.Dead && snap.BossActive)
@@ -716,6 +939,11 @@ public sealed class AmbientReactionEngine
                 lowHealthArmed = false;
                 wasLowHealth = true;
                 return TryEmit(AmbientEvent.LowHealth, snap, nowMs, out speech);
+            }
+            if (!snap.Dead && IsPlayerLowHealth(snap))
+            {
+                playerLowHealthArmed = false;
+                return TryEmit(AmbientEvent.PlayerLowHealth, snap, nowMs, out speech);
             }
             return false;
         }
@@ -727,6 +955,8 @@ public sealed class AmbientReactionEngine
         {
             darknessSinceMs = 0;
             idleSinceMs = 0;
+            actorDebuffSinceMs = 0;
+            surroundedSinceMs = 0;
             return false;
         }
 
@@ -737,6 +967,8 @@ public sealed class AmbientReactionEngine
             wasLowHealth = false;
             darknessSinceMs = 0;
             idleSinceMs = 0;
+            actorDebuffSinceMs = 0;
+            surroundedSinceMs = 0;
             stableBiome = pendingBiome = snap.Biome;
             pendingBiomeSinceMs = nowMs;
             stableDepth = pendingDepth = snap.Depth;
@@ -744,7 +976,43 @@ public sealed class AmbientReactionEngine
             return TryEmit(AmbientEvent.Respawned, snap, nowMs, out speech);
         }
 
-        // 1. High-priority alerts (can preempt normal ambient cooldown)
+        // 1. High-priority alerts: human player safety, self critical safety, world alerts
+        if (snap.HasPlayer)
+        {
+            if (snap.PlayerDead && !old.PlayerDead)
+            {
+                playerLowHealthArmed = true;
+                playerDebuffSinceMs = 0;
+                playerFarSinceMs = 0;
+                if (TryEmit(AmbientEvent.PlayerDied, snap, nowMs, out speech)) return true;
+            }
+            else if (!snap.PlayerDead && old.PlayerDead)
+            {
+                playerLowHealthArmed = true;
+                playerDebuffSinceMs = 0;
+                playerFarSinceMs = 0;
+                playerRespawnedAtMs = nowMs;
+                if (TryEmit(AmbientEvent.PlayerRespawned, snap, nowMs, out speech)) return true;
+            }
+            else if (!snap.PlayerDead)
+            {
+                if (snap.PlayerMaxLife > 0 && snap.PlayerLife * 2 > snap.PlayerMaxLife)
+                    playerLowHealthArmed = true;
+                if (playerLowHealthArmed && IsPlayerLowHealth(snap))
+                {
+                    if (TryEmit(AmbientEvent.PlayerLowHealth, snap, nowMs, out speech))
+                    {
+                        playerLowHealthArmed = false;
+                        return true;
+                    }
+                }
+                if (snap.PlayerDrowning && !old.PlayerDrowning)
+                    if (TryEmit(AmbientEvent.PlayerDrowning, snap, nowMs, out speech)) return true;
+            }
+        }
+
+        if (snap.ActorDrowning && !old.ActorDrowning)
+            if (TryEmit(AmbientEvent.ActorDrowning, snap, nowMs, out speech)) return true;
         if (snap.MaxLife > 0 && snap.Life * 2 > snap.MaxLife)
         {
             if (wasLowHealth)
@@ -869,7 +1137,81 @@ public sealed class AmbientReactionEngine
                 return true;
         }
 
-        // 5. Sustained darkness
+        // 5. Player debuff, separation, self debuff, bag space, and surrounding threats
+        if (snap.HasPlayer && !snap.PlayerDead)
+        {
+            if (!string.IsNullOrWhiteSpace(snap.PlayerDebuff))
+            {
+                if (playerDebuffSinceMs == 0) playerDebuffSinceMs = nowMs;
+                else if (nowMs - playerDebuffSinceMs >= DebuffDwellMs &&
+                         TryEmit(AmbientEvent.PlayerDebuffed, snap, nowMs, out speech))
+                {
+                    playerDebuffSinceMs = 0;
+                    return true;
+                }
+            }
+            else playerDebuffSinceMs = 0;
+
+            if (snap.PlayerDistancePx <= PlayerNearRearmPx)
+            {
+                playerFarArmed = true;
+                playerFarSinceMs = 0;
+            }
+            else if (playerFarArmed && snap.PlayerDistancePx >= PlayerFarDistancePx &&
+                     nowMs - playerRespawnedAtMs > 10_000)
+            {
+                if (playerFarSinceMs == 0) playerFarSinceMs = nowMs;
+                else if (nowMs - playerFarSinceMs >= PlayerFarDwellMs &&
+                         TryEmit(AmbientEvent.PlayerFarAway, snap, nowMs, out speech))
+                {
+                    playerFarArmed = false;
+                    playerFarSinceMs = 0;
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            playerDebuffSinceMs = 0;
+            playerFarSinceMs = 0;
+        }
+
+        if (!string.IsNullOrWhiteSpace(snap.ActorDebuff))
+        {
+            if (actorDebuffSinceMs == 0) actorDebuffSinceMs = nowMs;
+            else if (nowMs - actorDebuffSinceMs >= DebuffDwellMs &&
+                     TryEmit(AmbientEvent.ActorDebuffed, snap, nowMs, out speech))
+            {
+                actorDebuffSinceMs = 0;
+                return true;
+            }
+        }
+        else actorDebuffSinceMs = 0;
+
+        if (!snap.BossActive && snap.NearbyHostiles >= 5)
+        {
+            if (surroundedSinceMs == 0) surroundedSinceMs = nowMs;
+            else if (nowMs - surroundedSinceMs >= SurroundedDwellMs &&
+                     TryEmit(AmbientEvent.SurroundedByHostiles, snap, nowMs, out speech))
+            {
+                surroundedSinceMs = 0;
+                return true;
+            }
+        }
+        else surroundedSinceMs = 0;
+
+        if (snap.HasInventoryInfo)
+        {
+            if (snap.FreeInventorySlots >= 6) inventoryFullArmed = true;
+            else if (inventoryFullArmed && snap.FreeInventorySlots <= 2 &&
+                     TryEmit(AmbientEvent.InventoryAlmostFull, snap, nowMs, out speech))
+            {
+                inventoryFullArmed = false;
+                return true;
+            }
+        }
+
+        // 6. Sustained darkness
         if (snap.InDarkness && snap.NearbyHostiles == 0)
         {
             if (darknessSinceMs == 0) darknessSinceMs = nowMs;
@@ -939,10 +1281,25 @@ public sealed class AmbientReactionEngine
             sb.Append($"、正在遭遇{(string.IsNullOrWhiteSpace(snap.BossName) ? "Boss" : snap.BossName)}");
 
         sb.Append($"；位置：{AmbientDialogue.DepthName(snap.Depth)}/{AmbientDialogue.BiomeName(snap.Biome)}");
-        if (snap.Dead) sb.Append("；当前已死亡等待重生");
-        else sb.Append($"；生命 {snap.Life}/{snap.MaxLife}，魔力 {snap.Mana}/{snap.MaxMana}");
+        if (snap.Dead) sb.Append("；我已死亡等待重生");
+        else sb.Append($"；我生命 {snap.Life}/{snap.MaxLife}，魔力 {snap.Mana}/{snap.MaxMana}");
+        if (!string.IsNullOrWhiteSpace(snap.ActorDebuff) && !snap.Dead) sb.Append($"（{snap.ActorDebuff}）");
+        if (snap.HasInventoryInfo) sb.Append($"，背包空余 {snap.FreeInventorySlots} 格");
         if (snap.InDarkness && !snap.Dead) sb.Append("，周围较黑");
         if (snap.NearbyHostiles > 0) sb.Append($"，附近有 {snap.NearbyHostiles} 个敌怪");
+
+        if (snap.HasPlayer)
+        {
+            if (snap.PlayerDead) sb.Append("；玩家已死亡等待重生");
+            else
+            {
+                int tiles = Math.Max(0, (int)Math.Round(snap.PlayerDistancePx / 16f));
+                sb.Append($"；玩家生命 {snap.PlayerLife}/{snap.PlayerMaxLife}，距我约 {tiles} 格");
+                if (!string.IsNullOrWhiteSpace(snap.PlayerDebuff)) sb.Append($"（{snap.PlayerDebuff}）");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(snap.NearbyHighlights))
+            sb.Append($"；附近可见：{snap.NearbyHighlights}");
         if (!string.IsNullOrWhiteSpace(snap.Activity)) sb.Append($"；当前状态：{snap.Activity}");
         if (recentLines.Count > 0)
             sb.Append($"；刚才说过：「{string.Join("」「", recentLines)}」");
@@ -1015,8 +1372,16 @@ public sealed class AmbientReactionEngine
     private static bool IsLowHealth(in AmbientSnapshot snap) =>
         snap.MaxLife > 0 && snap.Life > 0 && snap.Life * 4 <= snap.MaxLife;
 
+    private static bool IsPlayerLowHealth(in AmbientSnapshot snap) =>
+        snap.HasPlayer && !snap.PlayerDead && snap.PlayerMaxLife > 0 && snap.PlayerLife > 0 &&
+        snap.PlayerLife * 4 <= snap.PlayerMaxLife;
+
     private static bool IsAlert(AmbientEvent evt) => evt is
         AmbientEvent.LowHealth or
+        AmbientEvent.PlayerLowHealth or
+        AmbientEvent.PlayerDied or
+        AmbientEvent.PlayerDrowning or
+        AmbientEvent.ActorDrowning or
         AmbientEvent.BossAppeared or
         AmbientEvent.BloodMoon or
         AmbientEvent.SolarEclipse or
@@ -1030,12 +1395,21 @@ public sealed class AmbientReactionEngine
 
     private static long CooldownFor(AmbientEvent evt) => evt switch
     {
-        AmbientEvent.LowHealth => LowHealthCooldownMs,
+        AmbientEvent.LowHealth or AmbientEvent.PlayerLowHealth => LowHealthCooldownMs,
+        AmbientEvent.PlayerDied or AmbientEvent.PlayerRespawned => 15_000,
+        AmbientEvent.PlayerDrowning or AmbientEvent.ActorDrowning => 20_000,
+        AmbientEvent.PlayerDebuffed or AmbientEvent.ActorDebuffed => 75_000,
+        AmbientEvent.PlayerFarAway => 180_000,
+        AmbientEvent.InventoryAlmostFull => 300_000,
+        AmbientEvent.SurroundedByHostiles => 90_000,
+        AmbientEvent.FoundLifeCrystal or AmbientEvent.FoundBoundNpc or
+            AmbientEvent.FoundTravelingMerchant or AmbientEvent.FoundRareCreature or
+            AmbientEvent.FoundTreasureChest => 35_000,
         AmbientEvent.BossAppeared => 25_000,
         AmbientEvent.BossDefeated => 45_000,
         AmbientEvent.BossEscaped => 45_000,
         AmbientEvent.Respawned => 15_000,
-        AmbientEvent.HouseBuilt => 30_000,
+        AmbientEvent.HouseBuilt or AmbientEvent.WarehouseSorted or AmbientEvent.CraftingDone => 30_000,
         AmbientEvent.RecoveredHealth => 60_000,
         AmbientEvent.TooDark => DarkCooldownMs,
         AmbientEvent.IdleCompanion => IdleCooldownMs,

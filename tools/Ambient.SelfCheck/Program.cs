@@ -21,6 +21,9 @@ internal static class Program
         LowHealthHysteresisAndRecovery();
         RespawnAndMilestoneTriggers();
         DarknessAndIdleDwell();
+        PlayerCareReactionsAndGracePeriods();
+        SelfStateAndInventoryHysteresis();
+        DiscoveriesAndLogisticsMilestones();
         LinePickerAvoidsConsecutiveRepeats();
         ContextSummaryIncludesWorldAndRecentLines();
 
@@ -62,7 +65,7 @@ internal static class Program
                     Check($"no '{bad}' in {evt}", !line.Contains(bad, StringComparison.Ordinal));
             }
         }
-        Check($"total handcrafted lines >= 300 (got {totalLines})", totalLines >= 300);
+        Check($"total handcrafted lines >= 430 (got {totalLines})", totalLines >= 430);
     }
 
     private static void BaselineDoesNotSpamRoutineEvents()
@@ -212,6 +215,99 @@ internal static class Program
         Check("idle event", idle.Event == AmbientEvent.IdleCompanion);
     }
 
+    private static void PlayerCareReactionsAndGracePeriods()
+    {
+        var engine = new AmbientReactionEngine(seed: 20);
+        long t = 100_000;
+        engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDistancePx = 100f }, t, out _);
+
+        // Player drops to <=25% -> Alert
+        t += 1_000;
+        Check("player low hp alerts", engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 24, PlayerMaxLife = 100 }, t, out var pLow));
+        Check("player low hp event+format", pLow.Event == AmbientEvent.PlayerLowHealth && pLow.Channel == SpeechChannel.Alert && pLow.Text.Contains("24/100", StringComparison.Ordinal));
+
+        // Player dies -> Alert
+        t += 8_000;
+        Check("player death alerts", engine.Evaluate(Base() with { HasPlayer = true, PlayerDead = true, PlayerLife = 0, PlayerMaxLife = 100 }, t, out var pDead));
+        Check("player died event", pDead.Event == AmbientEvent.PlayerDied && pDead.Channel == SpeechChannel.Alert);
+
+        // Player respawns far away -> PlayerRespawned fires, and PlayerFarAway is suppressed during 10s grace period
+        t += 25_000;
+        Check("player respawned fires", engine.Evaluate(Base() with { HasPlayer = true, PlayerDead = false, PlayerLife = 100, PlayerMaxLife = 100, PlayerDistancePx = 2000f }, t, out var pResp));
+        Check("player respawned event", pResp.Event == AmbientEvent.PlayerRespawned);
+        Check("far away suppressed right after respawn", !engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDistancePx = 2000f }, t + 7_000, out _));
+
+        // After grace period + 6s dwell -> PlayerFarAway fires
+        t += 30_000;
+        engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDistancePx = 1500f }, t, out _);
+        Check("far away fires after dwell", engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDistancePx = 1500f }, t + 6_500, out var pFar));
+        Check("far away event", pFar.Event == AmbientEvent.PlayerFarAway);
+
+        // Player drowning -> Alert preempts ambient cooldown
+        t += 8_000;
+        Check("player drowning alerts", engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDrowning = true }, t, out var pDrown));
+        Check("player drowning event", pDrown.Event == AmbientEvent.PlayerDrowning && pDrown.Channel == SpeechChannel.Alert);
+
+        // Player sustained debuff >= 2.5s
+        t += 30_000;
+        Check("debuff start waits", !engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDebuff = "中毒" }, t, out _));
+        Check("debuff fires after dwell", engine.Evaluate(Base() with { HasPlayer = true, PlayerLife = 100, PlayerMaxLife = 100, PlayerDebuff = "中毒" }, t + 3_000, out var pDeb));
+        Check("debuff event+name", pDeb.Event == AmbientEvent.PlayerDebuffed && pDeb.Text.Contains("中毒", StringComparison.Ordinal));
+    }
+
+    private static void SelfStateAndInventoryHysteresis()
+    {
+        var engine = new AmbientReactionEngine(seed: 21);
+        long t = 100_000;
+        engine.Evaluate(Base() with { HasInventoryInfo = true, FreeInventorySlots = 15 }, t, out _);
+
+        t += 1_000;
+        Check("inventory <=2 triggers", engine.Evaluate(Base() with { HasInventoryInfo = true, FreeInventorySlots = 2 }, t, out var bag));
+        Check("inventory event+count", bag.Event == AmbientEvent.InventoryAlmostFull && bag.Text.Contains("2", StringComparison.Ordinal));
+
+        // Staying at 1-4 slots does not re-trigger
+        t += 400_000;
+        Check("inventory disarmed at 4 slots", !engine.Evaluate(Base() with { HasInventoryInfo = true, FreeInventorySlots = 4 }, t, out _));
+        // Clearing to >=6 re-arms
+        engine.Evaluate(Base() with { HasInventoryInfo = true, FreeInventorySlots = 8 }, t + 1_000, out _);
+        Check("inventory re-triggers at 1 slot", engine.Evaluate(Base() with { HasInventoryInfo = true, FreeInventorySlots = 1 }, t + 2_000, out var bag2));
+        Check("inventory second trigger", bag2.Event == AmbientEvent.InventoryAlmostFull);
+
+        // Actor drowning alerts immediately
+        t += 10_000;
+        Check("actor drowning alerts", engine.Evaluate(Base() with { ActorDrowning = true }, t, out var drown));
+        Check("actor drowning event", drown.Event == AmbientEvent.ActorDrowning && drown.Channel == SpeechChannel.Alert);
+
+        // Surrounded by >=5 hostiles dwell
+        t += 30_000;
+        engine.Evaluate(Base(hostiles: 5), t, out _);
+        Check("surrounded fires after 2s dwell", engine.Evaluate(Base(hostiles: 6), t + 2_500, out var surr));
+        Check("surrounded event", surr.Event == AmbientEvent.SurroundedByHostiles);
+    }
+
+    private static void DiscoveriesAndLogisticsMilestones()
+    {
+        var engine = new AmbientReactionEngine(seed: 22);
+        long t = 100_000;
+        engine.Evaluate(Base(), t, out _);
+
+        t += 25_000;
+        Check("life crystal discovery", engine.TryTriggerMilestone(AmbientEvent.FoundLifeCrystal, Base() with { DiscoveryLabel = "生命水晶" }, t, out var lc));
+        Check("life crystal formatted", lc.Event == AmbientEvent.FoundLifeCrystal && lc.Text.Contains("生命水晶", StringComparison.Ordinal));
+
+        t += 25_000;
+        Check("bound npc discovery", engine.TryTriggerMilestone(AmbientEvent.FoundBoundNpc, Base() with { DiscoveryLabel = "被绑住的哥布林工匠" }, t, out var npc));
+        Check("bound npc formatted", npc.Event == AmbientEvent.FoundBoundNpc && npc.Text.Contains("哥布林工匠", StringComparison.Ordinal));
+
+        t += 25_000;
+        Check("warehouse sorted milestone", engine.TryTriggerMilestone(AmbientEvent.WarehouseSorted, Base(), t, out var wh));
+        Check("warehouse event", wh.Event == AmbientEvent.WarehouseSorted);
+
+        t += 25_000;
+        Check("crafting done milestone", engine.TryTriggerMilestone(AmbientEvent.CraftingDone, Base(), t, out var cr));
+        Check("crafting event", cr.Event == AmbientEvent.CraftingDone);
+    }
+
     private static void LinePickerAvoidsConsecutiveRepeats()
     {
         var engine = new AmbientReactionEngine(seed: 9);
@@ -232,13 +328,24 @@ internal static class Program
     {
         var engine = new AmbientReactionEngine(seed: 10);
         var snap = Base(day: false, rain: true, biome: AmbientBiome.Corruption, depth: AmbientDepth.Surface,
-            life: 65, maxLife: 100, hostiles: 2, activity: "正在挖矿");
+            life: 65, maxLife: 100, hostiles: 2, activity: "正在挖矿") with
+        {
+            HasInventoryInfo = true,
+            FreeInventorySlots = 3,
+            HasPlayer = true,
+            PlayerLife = 40,
+            PlayerMaxLife = 100,
+            PlayerDistancePx = 160f,
+            NearbyHighlights = "生命水晶、旅商"
+        };
         engine.Evaluate(Base(day: true, depth: AmbientDepth.Surface), 10_000, out _);
         engine.Evaluate(snap, 20_000, out var emitted);
         string summary = engine.BuildContextSummary(snap);
         Check("summary has night+rain on surface", summary.Contains("夜晚", StringComparison.Ordinal) && summary.Contains("下雨", StringComparison.Ordinal));
         Check("summary has biome+depth", summary.Contains("地表/腐化之地", StringComparison.Ordinal));
         Check("summary has vitals+hostiles", summary.Contains("65/100", StringComparison.Ordinal) && summary.Contains("2 个敌怪", StringComparison.Ordinal));
+        Check("summary has bag+player+highlights", summary.Contains("背包空余 3 格", StringComparison.Ordinal) &&
+            summary.Contains("玩家生命 40/100", StringComparison.Ordinal) && summary.Contains("生命水晶、旅商", StringComparison.Ordinal));
         Check("summary includes recent spoken line", summary.Contains(emitted.Text, StringComparison.Ordinal));
 
         string undergroundSummary = engine.BuildContextSummary(Base(day: false, rain: true, biome: AmbientBiome.Dungeon, depth: AmbientDepth.Underground));

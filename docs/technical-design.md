@@ -415,7 +415,7 @@ Python 先读取当前绑定目标的 **服务端目录**，将授权项及参�
 
 背包查询由服务器读取当前 AI 库存。物品交付按槽计划数量，对副本走原生拆分和地面生成，验证各堆后才写回库存并广播。指定拾取绑定地面槽位和物品对象，核对同一次原生拾取的地面剩余及背包增量。
 
-普通对话使用独立请求和回复 ID，绑定世界、角色代次、控制者及宿主，独立于目标和停止版本。Python 的普通对话调用读取 [chat.md](../agent/prompts/chat.md) 并接收服务端 `chat-poll` 附带的只读环境观察，没有游戏工具，状态类问答由服务器直接回复。每次只接受一条聊天请求。服务端 [AmbientReactions](../Common/AmbientReactions.cs) 与纯逻辑 [AmbientDialogue](../Common/AmbientDialogue.cs) 统一负责 42 类情境（337 句无重复台词）的离线反应与分级冷却：地表天气与昼夜按深度门控，群系切换带 2.5 秒停留迟滞，Boss 击杀通过 `AmbientBossKillObserver`（`GlobalNPC.OnKill`）与脱战区分，低血带恢复迟滞并收拢替代原有零散提示；消息经 `MultiplayerProbe` 的 `SpeechKind` 发给控制者，在客户端 [CompanionSpeech](../Common/CompanionSpeech.cs) 绘制头顶气泡并写入 [MultiplayerControlPanel](../Common/MultiplayerControlPanel.cs)「记录」页，高优预警与在线聊天同步进入原生聊天栏。
+普通对话使用独立请求和回复 ID，绑定世界、角色代次、控制者及宿主，独立于目标和停止版本。Python 的普通对话调用读取 [chat.md](../agent/prompts/chat.md) 并接收服务端 `chat-poll` 附带的只读环境观察（含世界天气事件、玩家血量/存活/相对距离、AI 背包空位及附近可见发现），没有游戏工具，状态类问答由服务器直接回复。每次只接受一条聊天请求。服务端 [AmbientReactions](../Common/AmbientReactions.cs) 与纯逻辑 [AmbientDialogue](../Common/AmbientDialogue.cs) 统一负责 59 类情境（439 句无重复台词）的离线反应与分级冷却：地表天气与昼夜按深度门控，群系切换带 2.5 秒停留迟滞，Boss 击杀通过 `AmbientBossKillObserver`（`GlobalNPC.OnKill`）与脱战区分，低血与背包空位带迟滞，玩家状态（残血/阵亡/复活/溺水/负面状态/走散）直接读取控制者权威对象，周边发现严格限制在可视线段范围内并按坐标/实体去重，木屋/仓库整理/制作完工触发后勤里程碑；消息经 `MultiplayerProbe` 的 `SpeechKind` 发给控制者，在客户端 [CompanionSpeech](../Common/CompanionSpeech.cs) 绘制头顶气泡并写入 [MultiplayerControlPanel](../Common/MultiplayerControlPanel.cs)「记录」页，高优预警与在线聊天同步进入原生聊天栏。
 
 Python 与游戏线程之间的命名管道和身份字段见 [多人协议](multiplayer-probe.md)。真人停止在服务器直接生效，宿主收尾通过原目标身份申请清除输入。
 

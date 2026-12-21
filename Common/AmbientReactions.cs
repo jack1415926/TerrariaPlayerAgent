@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameContent.Events;
@@ -8,12 +9,20 @@ using Terraria.ModLoader;
 namespace TerrariaPlayerAgent.Common;
 
 // Thin server-side Terraria adapter over AmbientReactionEngine.
-// Reads authoritative server world/actor state only; never writes to world or player inputs.
+// Reads authoritative server world, actor, and human controller state only; never writes to world or inputs.
 public sealed class AmbientReactions : ModSystem
 {
+    private const int DiscoveryScanIntervalTicks = 30;
+    private const int MaxRememberedPoints = 256;
+    private const int MaxRememberedNpcs = 128;
+
     private readonly AmbientReactionEngine engine = new();
+    private readonly HashSet<Point> reportedTiles = new();
+    private readonly HashSet<string> reportedNpcKeys = new();
     private int boundGeneration = -1;
     private string boundWorld = "";
+    private ulong nextDiscoveryScanTick;
+    private string cachedHighlights = "";
 
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
@@ -24,8 +33,12 @@ public sealed class AmbientReactions : ModSystem
     internal void Reset()
     {
         engine.Reset();
+        reportedTiles.Clear();
+        reportedNpcKeys.Clear();
         boundGeneration = -1;
         boundWorld = "";
+        nextDiscoveryScanTick = 0;
+        cachedHighlights = "";
     }
 
     internal void Tick()
@@ -35,9 +48,19 @@ public sealed class AmbientReactions : ModSystem
             return;
 
         EnsureBound();
-        AmbientSnapshot snap = Capture(actor);
-        if (engine.Evaluate(snap, Environment.TickCount64, out AmbientSpeech speech))
+        long nowMs = Environment.TickCount64;
+        AmbientSnapshot snap = Capture(actor, includeHighlights: false);
+        if (engine.Evaluate(snap, nowMs, out AmbientSpeech speech))
+        {
             Probe.SendSpeech(speech.Channel, speech.Text, speech.MirrorToChat, speech.ShowBubble);
+            return;
+        }
+
+        if (!actor.dead && Main.GameUpdateCount >= nextDiscoveryScanTick)
+        {
+            nextDiscoveryScanTick = Main.GameUpdateCount + DiscoveryScanIntervalTicks;
+            TryEmitLocalDiscovery(actor, snap, nowMs);
+        }
     }
 
     internal void TriggerMilestone(AmbientEvent evt)
@@ -47,7 +70,7 @@ public sealed class AmbientReactions : ModSystem
             return;
 
         EnsureBound();
-        AmbientSnapshot snap = Capture(actor);
+        AmbientSnapshot snap = Capture(actor, includeHighlights: false);
         if (engine.TryTriggerMilestone(evt, snap, Environment.TickCount64, out AmbientSpeech speech))
             Probe.SendSpeech(speech.Channel, speech.Text, speech.MirrorToChat, speech.ShowBubble);
     }
@@ -58,7 +81,7 @@ public sealed class AmbientReactions : ModSystem
             Demo.Actor is not { active: true } actor || !NativeCombat.IsAuthoritativeActor(actor))
             return null;
 
-        AmbientSnapshot snap = Capture(actor);
+        AmbientSnapshot snap = Capture(actor, includeHighlights: true);
         return new
         {
             summary = engine.BuildContextSummary(snap),
@@ -70,8 +93,14 @@ public sealed class AmbientReactions : ModSystem
             mana = snap.Mana,
             maxMana = snap.MaxMana,
             dead = snap.Dead,
+            freeInventorySlots = snap.FreeInventorySlots,
             boss = snap.BossActive ? snap.BossName : "",
             nearbyHostiles = snap.NearbyHostiles,
+            playerLife = snap.HasPlayer ? snap.PlayerLife : 0,
+            playerMaxLife = snap.HasPlayer ? snap.PlayerMaxLife : 0,
+            playerDead = snap.HasPlayer && snap.PlayerDead,
+            playerDistanceTiles = snap.HasPlayer ? (int)Math.Round(snap.PlayerDistancePx / 16f) : -1,
+            nearbyHighlights = snap.NearbyHighlights,
             activity = snap.Activity
         };
     }
@@ -80,12 +109,20 @@ public sealed class AmbientReactions : ModSystem
     {
         string world = MultiplayerTasks.WorldId;
         if (boundGeneration == Demo.ActorGeneration && boundWorld == world) return;
+        bool worldChanged = boundWorld != world;
         engine.Reset();
+        if (worldChanged)
+        {
+            reportedTiles.Clear();
+            reportedNpcKeys.Clear();
+        }
         boundGeneration = Demo.ActorGeneration;
         boundWorld = world;
+        nextDiscoveryScanTick = 0;
+        cachedHighlights = "";
     }
 
-    private AmbientSnapshot Capture(Player actor)
+    private AmbientSnapshot Capture(Player actor, bool includeHighlights)
     {
         bool bossActive = false;
         string bossName = "";
@@ -107,7 +144,6 @@ public sealed class AmbientReactions : ModSystem
         AmbientDepth depth = ResolveDepth(actor);
         AmbientBiome biome = ResolveBiome(actor);
 
-        // Server does not run full client lighting; approximate darkness from depth + night + no nearby torch/light pet.
         bool inDarkness = !actor.dead && IsLikelyDark(actor, depth);
         string activity = Tasks.Activity;
         bool peacefulIdle = !actor.dead &&
@@ -116,6 +152,29 @@ public sealed class AmbientReactions : ModSystem
              activity.StartsWith("待命", StringComparison.Ordinal) ||
              activity.StartsWith("跟随", StringComparison.Ordinal)) &&
             actor.velocity.LengthSquared() < 0.25f;
+
+        int freeSlots = CountFreeBagSlots(actor);
+        bool actorDrowning = !actor.dead && actor.wet && actor.breathMax > 0 && actor.breath * 3 < actor.breathMax;
+        string actorDebuff = actor.dead ? "" : DetectHarmfulDebuff(actor);
+
+        bool hasPlayer = false;
+        int playerLife = 0, playerMaxLife = 0;
+        bool playerDead = false, playerDrowning = false;
+        string playerDebuff = "";
+        float playerDistancePx = 0f;
+        int controllerSlot = Probe.ControllerSlot;
+        if (controllerSlot >= 0 && controllerSlot < Main.maxPlayers && Main.player[controllerSlot] is { active: true } human)
+        {
+            hasPlayer = true;
+            playerLife = human.statLife;
+            playerMaxLife = human.statLifeMax2;
+            playerDead = human.dead;
+            playerDrowning = !human.dead && human.wet && human.breathMax > 0 && human.breath * 3 < human.breathMax;
+            playerDebuff = human.dead ? "" : DetectHarmfulDebuff(human);
+            playerDistancePx = Vector2.Distance(actor.Center, human.Center);
+        }
+
+        string highlights = includeHighlights ? ScanHighlightsText(actor, depth, biome) : cachedHighlights;
 
         return new AmbientSnapshot
         {
@@ -143,8 +202,260 @@ public sealed class AmbientReactions : ModSystem
             InDarkness = inDarkness,
             PeacefulIdle = peacefulIdle,
             NearbyHostiles = nearbyHostiles,
-            Activity = activity
+            Activity = activity,
+            FreeInventorySlots = freeSlots,
+            HasInventoryInfo = true,
+            ActorDrowning = actorDrowning,
+            ActorDebuff = actorDebuff,
+            HasPlayer = hasPlayer,
+            PlayerLife = playerLife,
+            PlayerMaxLife = playerMaxLife,
+            PlayerDead = playerDead,
+            PlayerDrowning = playerDrowning,
+            PlayerDebuff = playerDebuff,
+            PlayerDistancePx = playerDistancePx,
+            NearbyHighlights = highlights
         };
+    }
+
+    private void TryEmitLocalDiscovery(Player actor, in AmbientSnapshot baseSnap, long nowMs)
+    {
+        var visibleHighlights = new List<string>(4);
+
+        // 1. Scan nearby visible NPCs (within 560 px) for bound NPCs, merchants, and rare creatures
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC npc = Main.npc[i];
+            if (!npc.active || Vector2.DistanceSquared(npc.Center, actor.Center) > 560f * 560f) continue;
+            if (!TryClassifyNotableNpc(npc, out AmbientEvent evt, out string label)) continue;
+            if (!Collision.CanHitLine(actor.Center, 1, 1, npc.Center, 1, 1)) continue;
+
+            if (visibleHighlights.Count < 4 && !visibleHighlights.Contains(label))
+                visibleHighlights.Add(label);
+
+            string key = $"{npc.whoAmI}:{npc.type}:{npc.GivenName}";
+            if (reportedNpcKeys.Contains(key)) continue;
+
+            AmbientSnapshot discoverySnap = baseSnap with { DiscoveryLabel = label };
+            if (engine.TryTriggerMilestone(evt, discoverySnap, nowMs, out AmbientSpeech speech))
+            {
+                RememberNpc(key);
+                Probe.SendSpeech(speech.Channel, speech.Text, speech.MirrorToChat, speech.ShowBubble);
+                cachedHighlights = string.Join("、", visibleHighlights);
+                return;
+            }
+        }
+
+        // 2. Scan nearby visible tiles (±20x12 tiles, strict line-of-sight) for life crystals/fruits and adventure chests
+        Point center = actor.Center.ToTileCoordinates();
+        bool allowWildChests = baseSnap.Depth != AmbientDepth.Surface ||
+            baseSnap.Biome is AmbientBiome.Ocean or AmbientBiome.Dungeon or AmbientBiome.Temple;
+
+        for (int dx = -20; dx <= 20; dx++)
+        for (int dy = -12; dy <= 12; dy++)
+        {
+            int x = center.X + dx, y = center.Y + dy;
+            if (!WorldGen.InWorld(x, y, 2)) continue;
+            Tile tile = Main.tile[x, y];
+            if (!tile.HasTile) continue;
+
+            AmbientEvent tileEvent = AmbientEvent.None;
+            string label = "";
+            Point anchor = new(x, y);
+
+            if (tile.TileType == TileID.Heart)
+            {
+                anchor = new Point(x - (tile.TileFrameX % 36) / 18, y - (tile.TileFrameY % 36) / 18);
+                tileEvent = AmbientEvent.FoundLifeCrystal;
+                label = "生命水晶";
+            }
+            else if (tile.TileType == TileID.LifeFruit)
+            {
+                anchor = new Point(x - (tile.TileFrameX % 36) / 18, y - (tile.TileFrameY % 36) / 18);
+                tileEvent = AmbientEvent.FoundLifeCrystal;
+                label = "生命果";
+            }
+            else if (allowWildChests && tile.TileType is TileID.Containers or TileID.Containers2 &&
+                     tile.TileFrameX % 36 == 0 && tile.TileFrameY % 36 == 0 &&
+                     TryClassifyAdventureChest(tile, x, y, out string chestLabel))
+            {
+                anchor = new Point(x, y);
+                tileEvent = AmbientEvent.FoundTreasureChest;
+                label = chestLabel;
+            }
+            else
+            {
+                continue;
+            }
+
+            Vector2 worldTarget = new((anchor.X + 1) * 16f, (anchor.Y + 1) * 16f);
+            if (!Collision.CanHitLine(actor.Center, 1, 1, worldTarget, 1, 1)) continue;
+
+            if (visibleHighlights.Count < 4 && !visibleHighlights.Contains(label))
+                visibleHighlights.Add(label);
+
+            if (reportedTiles.Contains(anchor)) continue;
+
+            AmbientSnapshot discoverySnap = baseSnap with { DiscoveryLabel = label };
+            if (engine.TryTriggerMilestone(tileEvent, discoverySnap, nowMs, out AmbientSpeech speech))
+            {
+                RememberTile(anchor);
+                Probe.SendSpeech(speech.Channel, speech.Text, speech.MirrorToChat, speech.ShowBubble);
+                cachedHighlights = string.Join("、", visibleHighlights);
+                return;
+            }
+        }
+
+        cachedHighlights = string.Join("、", visibleHighlights);
+    }
+
+    private string ScanHighlightsText(Player actor, AmbientDepth depth, AmbientBiome biome)
+    {
+        var items = new List<string>(4);
+        for (int i = 0; i < Main.maxNPCs && items.Count < 4; i++)
+        {
+            NPC npc = Main.npc[i];
+            if (!npc.active || Vector2.DistanceSquared(npc.Center, actor.Center) > 560f * 560f) continue;
+            if (TryClassifyNotableNpc(npc, out _, out string label) &&
+                Collision.CanHitLine(actor.Center, 1, 1, npc.Center, 1, 1) &&
+                !items.Contains(label))
+                items.Add(label);
+        }
+
+        Point center = actor.Center.ToTileCoordinates();
+        bool allowWildChests = depth != AmbientDepth.Surface ||
+            biome is AmbientBiome.Ocean or AmbientBiome.Dungeon or AmbientBiome.Temple;
+        for (int dx = -18; dx <= 18 && items.Count < 4; dx++)
+        for (int dy = -10; dy <= 10 && items.Count < 4; dy++)
+        {
+            int x = center.X + dx, y = center.Y + dy;
+            if (!WorldGen.InWorld(x, y, 2)) continue;
+            Tile tile = Main.tile[x, y];
+            if (!tile.HasTile) continue;
+            string? label = null;
+            if (tile.TileType == TileID.Heart && tile.TileFrameX % 36 == 0 && tile.TileFrameY % 36 == 0) label = "生命水晶";
+            else if (tile.TileType == TileID.LifeFruit && tile.TileFrameX % 36 == 0 && tile.TileFrameY % 36 == 0) label = "生命果";
+            else if (allowWildChests && tile.TileType is TileID.Containers or TileID.Containers2 &&
+                     tile.TileFrameX % 36 == 0 && tile.TileFrameY % 36 == 0 &&
+                     TryClassifyAdventureChest(tile, x, y, out string chestLabel))
+                label = chestLabel;
+            if (label != null && !items.Contains(label) &&
+                Collision.CanHitLine(actor.Center, 1, 1, new Vector2((x + 1) * 16f, (y + 1) * 16f), 1, 1))
+                items.Add(label);
+        }
+        return string.Join("、", items);
+    }
+
+    private void RememberTile(Point p)
+    {
+        if (reportedTiles.Count >= MaxRememberedPoints) reportedTiles.Clear();
+        reportedTiles.Add(p);
+    }
+
+    private void RememberNpc(string key)
+    {
+        if (reportedNpcKeys.Count >= MaxRememberedNpcs) reportedNpcKeys.Clear();
+        reportedNpcKeys.Add(key);
+    }
+
+    private static bool TryClassifyNotableNpc(NPC npc, out AmbientEvent evt, out string label)
+    {
+        evt = AmbientEvent.None;
+        label = "";
+        switch (npc.type)
+        {
+            case NPCID.BoundGoblin: evt = AmbientEvent.FoundBoundNpc; label = "被绑住的哥布林工匠"; return true;
+            case NPCID.BoundMechanic: evt = AmbientEvent.FoundBoundNpc; label = "被绑住的机械师"; return true;
+            case NPCID.BoundWizard: evt = AmbientEvent.FoundBoundNpc; label = "被绑住的巫师"; return true;
+            case NPCID.WebbedStylist: evt = AmbientEvent.FoundBoundNpc; label = "被蛛网缠住的发型师"; return true;
+            case NPCID.BartenderUnconscious: evt = AmbientEvent.FoundBoundNpc; label = "昏迷的酒馆老板"; return true;
+            case NPCID.GolferRescue: evt = AmbientEvent.FoundBoundNpc; label = "被困的高尔夫球手"; return true;
+            case NPCID.TravellingMerchant: evt = AmbientEvent.FoundTravelingMerchant; label = "旅商"; return true;
+            case NPCID.SkeletonMerchant: evt = AmbientEvent.FoundTravelingMerchant; label = "骷髅商人"; return true;
+            case NPCID.LostGirl: evt = AmbientEvent.FoundRareCreature; label = "迷失女孩（小心是宁芙伪装！）"; return true;
+            case NPCID.Nymph: evt = AmbientEvent.FoundRareCreature; label = "宁芙"; return true;
+            case NPCID.Pinky: evt = AmbientEvent.FoundRareCreature; label = "粉史莱姆"; return true;
+            case NPCID.DungeonSlime: evt = AmbientEvent.FoundRareCreature; label = "地牢史莱姆"; return true;
+            case NPCID.Tim: evt = AmbientEvent.FoundRareCreature; label = "蒂姆"; return true;
+            case NPCID.RuneWizard: evt = AmbientEvent.FoundRareCreature; label = "符文巫师"; return true;
+        }
+        if (npc.CountsAsACritter && npc.rarity >= 2)
+        {
+            evt = AmbientEvent.FoundRareCreature;
+            label = string.IsNullOrWhiteSpace(npc.GivenOrTypeName) ? "稀有金色小动物" : npc.GivenOrTypeName;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryClassifyAdventureChest(Tile tile, int x, int y, out string label)
+    {
+        label = "";
+        int chestIndex = Chest.FindChest(x, y);
+        if (chestIndex < 0 || chestIndex >= Main.maxChests || Main.chest[chestIndex] is not { } chest)
+            return false;
+        // Skip player-named base chests and already-emptied chests.
+        if (!string.IsNullOrWhiteSpace(chest.name)) return false;
+        bool hasAnyItem = false;
+        for (int i = 0; i < chest.item.Length; i++)
+            if (chest.item[i] is { IsAir: false }) { hasAnyItem = true; break; }
+        if (!hasAnyItem) return false;
+
+        int style = tile.TileFrameX / 36;
+        if (tile.TileType == TileID.Containers)
+        {
+            label = style switch
+            {
+                1 => "金箱",
+                2 => "上锁的金箱",
+                3 => "暗影箱",
+                4 => "上锁的暗影箱",
+                10 => "常春藤箱",
+                11 => "冰冻箱",
+                12 => "生命木箱",
+                13 => "天域箱",
+                14 => "蛛丝箱",
+                16 => "丛林蜥蜴箱",
+                17 => "水中箱",
+                23 => "丛林生物群系箱",
+                24 => "腐化生物群系箱",
+                25 => "猩红生物群系箱",
+                26 => "神圣生物群系箱",
+                27 => "冰雪生物群系箱",
+                _ => ""
+            };
+            return label.Length > 0;
+        }
+        if (tile.TileType == TileID.Containers2)
+        {
+            label = style switch
+            {
+                10 => "沙岩箱",
+                13 => "沙漠生物群系箱",
+                _ => ""
+            };
+            return label.Length > 0;
+        }
+        return false;
+    }
+
+    private static int CountFreeBagSlots(Player actor)
+    {
+        int free = 0;
+        for (int i = 0; i < 50 && i < actor.inventory.Length; i++)
+            if (actor.inventory[i].IsAir) free++;
+        return free;
+    }
+
+    private static string DetectHarmfulDebuff(Player player)
+    {
+        if (player.HasBuff(BuffID.OnFire) || player.HasBuff(BuffID.OnFire3)) return "着火";
+        if (player.HasBuff(BuffID.CursedInferno)) return "咒火";
+        if (player.HasBuff(BuffID.Frostburn) || player.HasBuff(BuffID.Frostburn2)) return "霜冻";
+        if (player.HasBuff(BuffID.Venom)) return "酸性毒液";
+        if (player.HasBuff(BuffID.Poisoned)) return "中毒";
+        if (player.HasBuff(BuffID.Bleeding)) return "流血";
+        return "";
     }
 
     internal static bool IsTrackedBoss(NPC npc) =>
