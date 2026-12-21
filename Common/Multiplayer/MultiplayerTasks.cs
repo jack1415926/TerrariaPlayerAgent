@@ -53,9 +53,9 @@ public sealed partial class MultiplayerTasks : ModSystem
     private object? lastWoodCollection;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
-    internal static bool Enabled => Program.LaunchParameters.ContainsKey("-tpatest") ||
-        Environment.GetEnvironmentVariable("TPA_MP_READONLY_BRIDGE") == "1";
-    internal static bool ActionsEnabled => Enabled && Environment.GetEnvironmentVariable("TPA_MP_AGENT") == "1";
+    // Enabled by default for normal Steam/Workshop play; explicit "0" still allows read-only or disabled dev runs.
+    internal static bool Enabled => Environment.GetEnvironmentVariable("TPA_MP_READONLY_BRIDGE") != "0";
+    internal static bool ActionsEnabled => Enabled && Environment.GetEnvironmentVariable("TPA_MP_AGENT") != "0";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     private void Remember(string message)

@@ -1,5 +1,5 @@
-displayName = Terraria Player Agent - Demo
+displayName = Terraria Player Agent
 author = TerrariaPlayerAgent contributors
-version = 0.1.1
+version = 0.2.0
 side = Both
-buildIgnore = .git/*, .local/*, docs/*, scripts/*, tools/*, bin/*, obj/*, *.csproj, global.json, README.md
+buildIgnore = .git/*, .local/*, docs/*, scripts/*, tools/*, bin/*, obj/*, *.csproj, global.json, README.md, TODO.md, AGENTS.md, .env, .env.example, agent/*.py, agent/__pycache__/*

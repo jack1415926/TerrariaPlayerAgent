@@ -4,6 +4,15 @@
 
 本页按时间保留实测、失败和修复证据。各节中的状态和测试数量以当批构建为准。当前验收结论与操作分别见 [集中清单](acceptance-checklist.md) 和 [测试说明](testing.md)。
 
+## 内置 C# Agent 运行时与创意工坊适配离线回归
+
+2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `BD1F9B98E8A78E1DE7FE90718CB7486C51641E4F4462CBDAB4D7D153506B0C7C`（`build.txt` 排除 `agent/*.py` 仅保留 `agent/prompts/*.md`）。
+
+- **正常启动与隐私边界**：`MultiplayerTasks.Enabled` 与 `ActionsEnabled` 改为默认启用，`TestControlsEnabled` 默认关闭；私有 `llm.json` 仅存服务端本机且从不经联机包同步，`/tpamp llm [reload]` 仅展示脱敏 Key 与状态。
+- `tools/Unit.SelfCheck` 4,290 项 PASS（`ambient` 4,116、`display` 102、`inventory` 14、`policy` 32、新增 `agent` 26）：覆盖 `llm.json` 热加载与本地免 Key Ollama、Key 脱敏、401/429/取消故障注入、与外部宿主租约共存让位、按世界/角色代次隔离的多轮短期聊天记忆、过期停止版本不调模型、同轮多写拒绝且保留只读结果、`plan-submit` + `replanning` 闭环，以及写入回执不确定时查 `skill-status` 对账不重放。
+- `tools/Gameplay.SelfCheck` 594 项 PASS；外部开发宿主回归 `agent/test_run.py` 73 项 PASS。
+- 未运行真实 Host & Play 联机画面和真实远端/本地模型 API；记入 [内置 C# 模型与创意工坊复验](acceptance-checklist.md#内置-c-模型与创意工坊复验)。
+
 ## 环境反应、头顶气泡与面板重构离线回归
 
 2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `409FA7F85D06254CA49DFA5187774246D48E05AA2F8CC635885A7833646B0796`。

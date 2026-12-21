@@ -10,6 +10,7 @@ using Terraria.Chat;
 using Terraria.Localization;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
+using TerrariaPlayerAgent.Common.BuiltInAgent;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -46,8 +47,9 @@ public sealed class MultiplayerProbe : ModSystem
     private AvatarPoseWire mirrorPose;
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static double Now => Environment.TickCount64 / 1000.0;
+    // Test HP/death buttons default OFF for normal Workshop play; scripts/play.ps1 opts in via TPA_MP_TEST_CONTROLS=1.
     private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
-        Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") != "0";
+        Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
     internal bool HasActor => mirror != null;
     internal Vector2? MirrorTopWorld => mirror is { active: true, dead: false }
         ? new Vector2(mirror.Center.X, mirror.Top.Y + mirror.gfxOffY)
@@ -215,6 +217,14 @@ public sealed class MultiplayerProbe : ModSystem
                 reply = Demo.Status(Main.player[sender]);
                 var tasks = ModContent.GetInstance<MultiplayerTasks>();
                 if (Demo.Actor != null) reply += $" {tasks.DescribeActivity()}。";
+            }
+            else if (action is "llm_status" or "llm_reload")
+            {
+                if (controller >= 0 && (!ControllerValid || controller != sender))
+                    reply = "[TPA] 仅当前 AI 控制者可查看或重载本机模型配置。";
+                else
+                    reply = ModContent.GetInstance<BuiltInAgentSystem>()?.DescribeStatus(action == "llm_reload")
+                        ?? "[TPA] 内置模型系统未加载。";
             }
             else if (controller >= 0 && (!ControllerValid || controller != sender))
                 reply = "Only the player who spawned this probe can control it.";

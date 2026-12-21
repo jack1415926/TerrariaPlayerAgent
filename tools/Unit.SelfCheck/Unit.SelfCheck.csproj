@@ -23,6 +23,9 @@
     <Compile Include="..\..\Common\Multiplayer\WindowsAgentPipe.cs" Link="Shared\WindowsAgentPipe.cs" />
     <Compile Include="..\..\Common\Multiplayer\AgentHostLease.cs" Link="Shared\AgentHostLease.cs" />
     <Compile Include="..\..\Common\FollowMovement.cs" Link="Shared\FollowMovement.cs" />
+    <Compile Include="..\..\Common\BuiltInAgent\LlmConfig.cs" Link="Shared\LlmConfig.cs" />
+    <Compile Include="..\..\Common\BuiltInAgent\LlmClient.cs" Link="Shared\LlmClient.cs" />
+    <Compile Include="..\..\Common\BuiltInAgent\BuiltInAgentCore.cs" Link="Shared\BuiltInAgentCore.cs" />
   </ItemGroup>
 
 </Project>

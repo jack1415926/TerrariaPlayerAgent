@@ -11,7 +11,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
 {
     public override string Command => "tpamp";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/tpamp spawn [new] | status | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
+    public override string Usage => "/tpamp spawn [new] | status | llm [reload] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
     public override string Description => "Experimental multiplayer player probe.";
 
     public override void Action(CommandCaller caller, string input, string[] args)
@@ -58,6 +58,21 @@ public sealed class MultiplayerProbeCommand : ModCommand
         if (action == "diag" && args.Length == 1)
         {
             ModContent.GetInstance<MultiplayerProbe>().PrintDiagnostics(caller);
+            return;
+        }
+        if (action == "llm")
+        {
+            if (args.Length == 1)
+            {
+                ModContent.GetInstance<MultiplayerProbe>().Request("llm_status");
+                return;
+            }
+            if (args.Length == 2 && args[1].Equals("reload", StringComparison.OrdinalIgnoreCase))
+            {
+                ModContent.GetInstance<MultiplayerProbe>().Request("llm_reload");
+                return;
+            }
+            caller.Reply("Usage: /tpamp llm [reload]");
             return;
         }
         if (action == "equip")

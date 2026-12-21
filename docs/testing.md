@@ -394,8 +394,8 @@ $env:TPA_TEST_MAILBOX = "$PWD\.local\test-mailbox"
 python -B -m unittest discover -s agent -p test_run.py -v
 
 dotnet run --project tools/Unit.SelfCheck -c Release
-# 定向只跑单个套件：ambient / display / inventory / policy
-dotnet run --project tools/Unit.SelfCheck -c Release -- --suite ambient
+# 定向只跑单个套件：ambient / display / inventory / policy / agent
+dotnet run --project tools/Unit.SelfCheck -c Release -- --suite agent
 
 $env:TPA_PIPE_SMOKE_DLL = "$PWD\tools\Unit.SelfCheck\bin\Release\net8.0\Unit.SelfCheck.dll"
 python -B -m unittest discover -s agent -p test_pipe_transport.py -v

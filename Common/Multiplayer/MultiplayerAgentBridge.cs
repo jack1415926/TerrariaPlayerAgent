@@ -5,6 +5,7 @@ using System.Text.Json;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
+using TerrariaPlayerAgent.Common.BuiltInAgent;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -42,10 +43,13 @@ public sealed class MultiplayerAgentBridge : ModSystem
             pipe = new WindowsAgentPipe(name);
             Mod.Logger.Info($"[TPA-MP] pipe={name}");
         }
+        if (directory.Length != 0)
+            ModContent.GetInstance<BuiltInAgentSystem>()?.EnsureStarted(directory);
         if (++pollTicks % 3 != 0) return;
         long started = measureUpdates ? Stopwatch.GetTimestamp() : 0;
         // Keep dispatch and task updates in the same hook so requests take effect before tasks advance.
         if (OperatingSystem.IsWindows()) pipe?.Dispatch(ProcessRequest);
+        ModContent.GetInstance<BuiltInAgentSystem>()?.Dispatch(ProcessRequest);
         Tasks.UpdateOwnershipAndCompanion();
         UpdateConversation();
         Tasks.Advance();
@@ -85,7 +89,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
             Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(statusReply), mirrorToChat: false, showBubble: true);
             return statusReply;
         }
-        if (!Tasks.TryHost(out string hostSession)) return "[TPA] 对话宿主未联机。";
+        if (!Tasks.TryHost(out string hostSession))
+            return "[TPA] 未连接模型服务。请在本机 llm.json 配置 apiKey（输入 /tpamp llm 查看路径），或启动外部宿主。";
         long now = Environment.TickCount64;
         if (conversation != null || now < nextChatAt) return "[TPA] 请稍后再发一条对话。";
         conversation = new Conversation(Guid.NewGuid().ToString("N"), text, MultiplayerTasks.WorldId, Demo.ActorGeneration,
