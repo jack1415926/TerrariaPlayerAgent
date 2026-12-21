@@ -6,11 +6,12 @@
 
 ## 环境反应、头顶气泡与面板重构离线回归
 
-2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `68DE51ACE82D6E7235FE7BB37976E22ECD5344B92B29B3F7EFE33F646A71E875`。
+2026-12-21。正式脚本 `scripts/build.ps1` 构建与打包通过，0 警告、0 错误；打包产物 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `409FA7F85D06254CA49DFA5187774246D48E05AA2F8CC635885A7833646B0796`。
 
-- `tools/Ambient.SelfCheck` 4,116 项 PASS：覆盖 59 类情境、439 句全局唯一中文台词、禁词与长度检查、基线静默与紧急首帧插队、地表天气深度门控、Boss 确认击杀与脱战区分、群系 2.5 秒停留迟滞及长冷却、低血与背包空位迟滞、玩家残血/阵亡/复活（含复活防误报走散保护期）/溺水/负面状态/走散、局部发现格式化、木屋/仓库整理/制作完工里程碑、暗处/闲置等待、防近期重复抽句及扩展只读摘要生成。
-- `tools/DisplaySync.SelfCheck` 102 项 PASS。
-- Python 宿主 `agent/test_run.py` 74 项 PASS（1 项需独立管道 DLL 的原有测试跳过），含 `chat.md` 人设加载与只读 `ambient` 上下文注入且不暴露工具的断言。
+- **测试套件整合**：将原先 4 个独立纯 C# 自检（`Ambient`、`DisplaySync`、`InventorySync`、`Combat`）合并为统一入口 [tools/Unit.SelfCheck](../tools/Unit.SelfCheck/Program.cs)（支持 `--suite ambient|display|inventory|policy` 与 `--pipe-smoke`），移除已被真实程序集测试替代的源码字符串匹配断言及重复校验，并补齐 `Gameplay.SelfCheck` 的 `AmbientReactions` 注册与空安全调用。
+- `tools/Unit.SelfCheck` 4,264 项 PASS（`ambient` 4,116、`display` 102、`inventory` 14、`policy` 32）。
+- `tools/Gameplay.SelfCheck` 594 项 PASS（含真实游戏程序集全套玩法回归）。
+- Python 宿主 `agent/test_run.py` 73 项 PASS，Windows 命名管道互通 `agent/test_pipe_transport.py`（配合 `Unit.SelfCheck.dll --pipe-smoke`）1 项 PASS。
 - 未运行 Host & Play 实机画面、客户端气泡缩放与面板拖拽手感和真实模型 API；这些条目记入 [环境反应与面板复验](acceptance-checklist.md#环境反应与面板复验)。
 
 ## 第十三批施工回归

@@ -393,15 +393,15 @@ New-Item -ItemType Directory -Force .local/test-mailbox | Out-Null
 $env:TPA_TEST_MAILBOX = "$PWD\.local\test-mailbox"
 python -B -m unittest discover -s agent -p test_run.py -v
 
-dotnet run --project tools/InventorySync.SelfCheck -c Release
-dotnet run --project tools/DisplaySync.SelfCheck -c Release
-dotnet run --project tools/Combat.SelfCheck -c Release
+dotnet run --project tools/Unit.SelfCheck -c Release
+# 定向只跑单个套件：ambient / display / inventory / policy
+dotnet run --project tools/Unit.SelfCheck -c Release -- --suite ambient
 
-$env:TPA_PIPE_SMOKE_DLL = "$PWD\tools\Combat.SelfCheck\bin\Release\net8.0\Combat.SelfCheck.dll"
+$env:TPA_PIPE_SMOKE_DLL = "$PWD\tools\Unit.SelfCheck\bin\Release\net8.0\Unit.SelfCheck.dll"
 python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ```
 
-最后一项需要 Windows 和已经构建的 Combat 自检 DLL。库存自检使用替身，显示自检回放协议，战斗自检验证策略和调用契约。本机实际 tModLoader 程序集夹具单独记入验证记录，完整 Host & Play 仍按相应场景取证。
+最后一项需要 Windows 和已经构建的 `Unit.SelfCheck.dll`。`Unit.SelfCheck` 合并了原先分散的 `Ambient`、`DisplaySync`、`InventorySync` 与 `Combat` 纯 C# 自检，已移除被真实程序集测试替代的源码字符串匹配检查，并保留 `--pipe-smoke` 供跨进程命名管道测试复用。本机实际 tModLoader 程序集夹具仍走 `tools/Gameplay.SelfCheck`，完整 Host & Play 按相应场景取证。
 
 ## 单人历史 smoke 入口
 

@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-// Test-only stand-ins for the Terraria members StartingInventory touches. The real signatures were
-// checked against the tModLoader 2026.08.3.0 assembly; this shim only makes the file replayable offline.
+// Test-only stand-ins for the Terraria members StartingInventory touches.
 namespace Terraria
 {
     internal sealed class Item

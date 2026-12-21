@@ -119,7 +119,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
                 Probe.NotifyController("[TPA] 对话超时。");
             }
         }
-        ModContent.GetInstance<AmbientReactions>().Tick();
+        ModContent.GetInstance<AmbientReactions>()?.Tick();
     }
 
     private static string StripPrefix(string text) =>
@@ -183,7 +183,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
             {
                 if (current.claimed) return new { id, ok = true, accepted = false };
                 conversation = current with { claimed = true };
-                object? ambient = ModContent.GetInstance<AmbientReactions>().BuildChatContext();
+                object? ambient = ModContent.GetInstance<AmbientReactions>()?.BuildChatContext();
                 return new { id, ok = true, accepted = true, chat = new { current.id, current.text, ambient } };
             }
             if (!current.claimed || Text(root, "chatId") != current.id)

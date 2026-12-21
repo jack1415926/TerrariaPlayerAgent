@@ -62,7 +62,7 @@ static void Run()
     var demo = New("DemoPlayerSystem"); var mining = New("NativeMining"); var tasks = New("MultiplayerTasks"); var bridge = New("MultiplayerAgentBridge");
     var profile = New("MultiplayerProfile");
     var world = New("WorldSession"); var probe = New("MultiplayerProbe");
-    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, New("FacilityMemory"), New("MultiplayerGoalAcceptance")})
+    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, New("FacilityMemory"), New("MultiplayerGoalAcceptance"), New("AmbientReactions")})
     {
         typeof(Terraria.ModLoader.ModType).GetField("<Mod>k__BackingField", all)!.SetValue(system,gameMod);
         register.Invoke(null,new[]{system});

@@ -127,7 +127,7 @@ public sealed partial class MultiplayerTasks
                 _ => AmbientEvent.None
             };
             if (milestone != AmbientEvent.None)
-                Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>().TriggerMilestone(milestone);
+                Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()?.TriggerMilestone(milestone);
         }
     }
 }

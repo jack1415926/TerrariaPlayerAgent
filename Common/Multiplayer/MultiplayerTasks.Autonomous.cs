@@ -281,6 +281,6 @@ public sealed partial class MultiplayerTasks
         Remember($"{reason}。{progress}");
         Probe.NotifyController($"[TPA] {lastResult}");
         if (status == "succeeded")
-            Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>().TriggerMilestone(AmbientEvent.CraftingDone);
+            Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()?.TriggerMilestone(AmbientEvent.CraftingDone);
     }
 }
