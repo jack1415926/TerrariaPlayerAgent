@@ -35,6 +35,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     internal RegisteredRecipes.CraftResult? Product => final;
     internal SharedChest? LastTake { get; private set; }
     internal RegisteredRecipes.CraftResult? LastCraft { get; private set; }
+    internal bool CraftedRequestedItem { get; private set; }
     internal (int Remaining, int Duration) ConstructionAnimation => placement?.DisplayAnimation ?? default;
     internal ulong Deadline => deadline;
     internal bool Expired => Main.GameUpdateCount >= deadline;
@@ -240,6 +241,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
             return null;
         }
         LastCraft = craft;
+        CraftedRequestedItem |= craft.output.itemType == type;
         committed.Add(new { action = "craft", craft.output, craft.consumed });
         if (step.Final)
         {

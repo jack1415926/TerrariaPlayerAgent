@@ -51,7 +51,8 @@ public sealed partial class MultiplayerTasks
             Probe.NotifyController($"[TPA] {result.Description}");
         });
         lastConstruction = null;
-        message = $"[TPA] 已接{order.Activity}。预计材料 {order.Estimate}";
+        message = $"[TPA] 已接{order.Activity}。预计材料 {order.Estimate}。" +
+            (craft ? "本单允许按原生配方制作缺少的材料。" : "本单只使用已有成品。");
         return true;
     }
 

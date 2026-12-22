@@ -157,8 +157,11 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
             !WorldGen.InWorld(cover.X, cover.Y, 2) || !InScope(cover.X, cover.Y)) return false;
         Tile tile = Main.tile[cover.X, cover.Y], above = Main.tile[cover.X, cover.Y - 1];
         if (above.HasTile && (TileID.Sets.Falling[above.TileType] || ResourceTiles.NaturalPlant(above.TileType))) return false;
+        // A bare surface dirt cap can expose an ore below it without touching the surrounding sand.
+        bool bareOreCap = tile.TileType == TileID.Dirt && cover.Y + 1 == goal.Y && !above.HasTile &&
+            TileID.Sets.Ore[Main.tile[goal.X, goal.Y].TileType];
         return tile.HasTile && ResourceTiles.OpeningBlock(tile.TileType) && !ResourceTiles.Protected(tile) &&
-            tile.WallType != WallID.None && !tile.IsHalfBlock && tile.Slope == SlopeType.Solid &&
+            (tile.WallType != WallID.None || bareOreCap) && !tile.IsHalfBlock && tile.Slope == SlopeType.Solid &&
             HasExposedFace(cover.X, cover.Y) && ClearNeighbors(cover.X, cover.Y) && WorldGen.CanKillTile(cover.X, cover.Y);
     }
 

@@ -149,6 +149,7 @@ internal sealed partial class TerrainRoute
         {
             airborne |= !grounded;
             bool navigationFailed = hasHorizontalNavigation && demo.NavigationFailed;
+            Vector2 landing = step.Motion == Motion.Fall ? step.LandingHint ?? step.Feet : step.Feet;
             if (step.Motion != Motion.Walk)
             {
                 if (step.Motion == Motion.Drop && feet.Y > takeoffY) demo.ReleaseDrop();
@@ -164,6 +165,14 @@ internal sealed partial class TerrainRoute
                 if ((!airborne && preparing || airborne && !grounded &&
                     now - lastVerticalProgress < NoVerticalProgressTicks) && !navigationFailed)
                     return RouteProgress.Moving;
+
+                // Walking down a slope can briefly lose and regain support on
+                // the same tile. Keep steering only if the remaining descent
+                // from that contact still leads to the planned landing.
+                if (step.Motion == Motion.Fall && airborne && grounded && !navigationFailed &&
+                    demo.NavigationActive && now - lastVerticalProgress < NoVerticalProgressTicks &&
+                    feet.Y < step.Feet.Y - 16 && CanWalkDown(actor, feet, step.Feet, step.Risky))
+                    return RouteProgress.Moving;
             }
             if (step.Motion == Motion.Walk && demo.NavigationActive)
             {
@@ -173,7 +182,7 @@ internal sealed partial class TerrainRoute
                 DiscardPlan();
             }
             if (navigationFailed || step.Motion != Motion.Walk &&
-                (!airborne || !grounded || Math.Abs(feet.Y - step.Feet.Y) > 16 || Math.Abs(feet.X - step.Feet.X) > 20))
+                (!airborne || !grounded || Math.Abs(feet.Y - landing.Y) > 16 || Math.Abs(feet.X - landing.X) > 20))
             {
                 string failure = navigationFailed ? demo.MovementBlockedReason :
                     !grounded ? "air_step_no_progress" : !airborne ? "no_takeoff" : "landing_missed";
@@ -306,6 +315,9 @@ internal sealed partial class TerrainRoute
                 next = new(goal, goal.Y - feet.Y > 48 ? Motion.Fall : Motion.Walk);
             if (next == null && !skipFirstWalk && TryApproachPlatformEdge(actor, feet, goal, out Vector2 takeoff))
                 next = new(takeoff, Motion.Walk);
+            if (next == null && !skipFirstWalk && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
+                TryWalkOffPlatform(actor, motion, feet, goal, Math.Clamp(horizontal, 2, GroundNavigation.Tolerance), out Vector2 landing))
+                next = new(goal, Motion.Fall, LandingHint: landing);
 
             // Close the distance to a door on supported ground and let the native door opener try it.
             if (next == null && !risk && !findDetour && !skipFirstWalk && Math.Abs(offsetX) > horizontal &&
@@ -487,7 +499,7 @@ internal sealed partial class TerrainRoute
         for (int i = 1; i <= samples; i++)
         {
             Vector2 sample = from + new Vector2(distance * i / samples, 0);
-            if (!Standable(actor, sample) || LiquidAtCenter(actor, sample) != null) return false;
+            if (!Standable(actor, sample) || LiquidAtFeet(actor, sample) != null) return false;
         }
         return true;
     }
@@ -507,7 +519,7 @@ internal sealed partial class TerrainRoute
             while (true)
             {
                 Vector2 feet = new(x, floorY);
-                if (!ClearBody(actor, feet) || LiquidAtCenter(actor, feet) != null) return false;
+                if (!ClearBody(actor, feet) || LiquidAtFeet(actor, feet) != null) return false;
                 if (LocalTerrain.HasSupport(feet, actor.width - 2)) break;
                 if (floorY >= to.Y) return false;
                 if (descent > 48)
@@ -520,6 +532,43 @@ internal sealed partial class TerrainRoute
             }
         }
         return to.Y - floorY < 2;
+    }
+
+    private static bool TryWalkOffPlatform(Player actor, NativeMotion? motion, Vector2 from, Vector2 to,
+        float tolerance, out Vector2 landing)
+    {
+        landing = from;
+        if (to.Y - from.Y is <= 0 or > 48 ||
+            motion is not { CanPredictJump: true, Wet: false, Acceleration: > 0, MaxRunSpeed: > 0, Slowdown: > 0 } sample ||
+            !LocalTerrain.IsPlatform(actor, from) || !LocalTerrain.IsPlatform(actor, to) ||
+            !LocalTerrain.AllowsDryFall(actor, from, to)) return false;
+
+        Vector2 bodyOffset = new(actor.width / 2f, actor.height);
+        Vector2 velocity = actor.velocity;
+        var flags = (Collision.up, Collision.down);
+        try
+        {
+            // The stationary fall probes used for solid ledges miss gaps that a
+            // player crosses by continuing to move horizontally while falling.
+            for (int tick = 0; tick < 96; tick++)
+            {
+                int direction = GroundNavigation.Steer(to.X - landing.X, tolerance, velocity.X, sample.Slowdown);
+                if (direction == 0)
+                    velocity.X = Math.Sign(velocity.X) * Math.Max(0, Math.Abs(velocity.X) - sample.Slowdown);
+                else if (velocity.X * direction < sample.MaxRunSpeed)
+                    velocity.X = direction * Math.Min(sample.MaxRunSpeed, velocity.X * direction + sample.Acceleration);
+                velocity.Y = Math.Min(velocity.Y + sample.Gravity, sample.MaxFallSpeed > 0 ? sample.MaxFallSpeed : 10);
+                Vector2 travel = Collision.TileCollision(landing - bodyOffset, velocity, actor.width, actor.height);
+                if (travel.X != velocity.X) return false;
+                landing += travel;
+                if (LiquidAtFeet(actor, landing) != null || landing.Y > to.Y) return false;
+                if (landing.Y == to.Y && travel.Y < velocity.Y)
+                    return Standable(actor, landing) && CanWalkStraight(actor, landing, to.X - landing.X);
+                velocity = travel;
+            }
+            return false;
+        }
+        finally { (Collision.up, Collision.down) = flags; }
     }
 
     private static bool TryApproachPlatformEdge(Player actor, Vector2 from, Vector2 to, out Vector2 takeoff)
@@ -569,15 +618,20 @@ internal sealed partial class TerrainRoute
             if (sample.MaxRunSpeed > 0 && sample.Acceleration > 0)
             {
                 float velocity = from == actor.Bottom ? actor.velocity.X * Math.Sign(dx) : 0;
-                float Reach(int ticks) => sample.ForwardDistance(velocity, sample.LandingTicks(rise, ticks)) + 8;
-                if (Reach(maxPress) < Math.Abs(dx)) return false;
-                // Shorten an upward jump only if it still has time to clear
-                // the obstacle and travel sideways before it comes back down.
-                if (rise > 0)
+                float distance = Math.Abs(dx);
+                float Reach(int ticks) => sample.ForwardDistance(velocity, sample.LandingTicks(rise, ticks));
+                if (Reach(maxPress) + 8 < distance) return false;
+                // Use the shortest hold that clears the rise and still reaches
+                // the landing with a horizontal margin. Keep the original
+                // maximum-press reach at the limit where that margin is absent.
+                int lo = rise > 0 ? sample.PressForRise(rise + 12) : 1, hi = maxPress;
+                while (lo < hi)
                 {
-                    int shorter = sample.PressForRise(rise + 12);
-                    if (Reach(shorter) >= Math.Abs(dx) + 8) press = shorter;
+                    int mid = (lo + hi) / 2;
+                    if (Reach(mid) >= distance) hi = mid;
+                    else lo = mid + 1;
                 }
+                press = lo;
             }
             peakRise = sample.PeakRise(press);
         }
@@ -634,7 +688,7 @@ internal sealed partial class TerrainRoute
             return TryRope(actor, motion, from, step.Feet, step.End, out updated) &&
                 demo.CanTargetRouteX(actor, updated.Anchor.ToWorldCoordinates().X);
         if (step.Motion == Motion.Swim)
-            return TrySwim(actor, from, step.Feet, step.End, actor.accFlipper, out updated);
+            return TrySwim(actor, motion, from, step.Feet, step.End, actor.accFlipper, out updated);
         if (from.Contact != Contact.Ground) return false;
         switch (step.Motion)
         {

@@ -545,7 +545,7 @@ public sealed class DemoPlayerSystem : ModSystem
         int slot = Actor.whoAmI;
         if (NativeCombat.IsAuthoritativeActor(Actor) && Main.netMode == NetmodeID.Server)
             foreach (Projectile projectile in Main.ActiveProjectiles)
-                if (projectile.owner == slot && projectile.type is ProjectileID.Puppy or ProjectileID.ShadowOrb or ProjectileID.Wisp)
+                if (projectile.owner == slot && SurvivalEquipment.IsPetProjectile(projectile.type))
                     projectile.Kill();
         ActorGeneration++;
         // A connecting real client takes priority over the experimental virtual slot.

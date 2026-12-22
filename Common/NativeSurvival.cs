@@ -74,7 +74,8 @@ public sealed class NativeSurvival : ModSystem
 
     private static void PetOwners(ILContext il)
     {
-        foreach (string field in new[] { nameof(Player.lightOrb), nameof(Player.puppy), nameof(Player.wisp) })
+        // All three Fairy Bell variants share the native spawn branch after greenFairy.
+        foreach (string field in new[] { nameof(Player.lightOrb), nameof(Player.puppy), nameof(Player.wisp), nameof(Player.greenFairy) })
         {
             var cursor = new ILCursor(il);
             cursor.GotoNext(i => i.MatchStfld<Player>(field));

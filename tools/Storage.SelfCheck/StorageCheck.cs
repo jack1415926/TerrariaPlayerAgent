@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -166,6 +167,43 @@ public sealed partial class StorageCheck : ModSystem
         }
         Check(result?.Status == "succeeded" && Main.chest[index].item[0].stack == 1 &&
             Main.tile[1001, 99].WallType == WallID.Wood, $"chest to workbench to wall {result?.Description} {supplied.Activity}");
+
+        // Recreate the live shortage: the house needs 55 walls and already has 12 in the bag.
+        for (int x = 938; x <= 963; x++)
+        for (int y = 90; y <= 103; y++)
+        {
+            var tile = Main.tile[x, y];
+            tile.ClearEverything();
+            if (y == 100) { tile.HasTile = true; tile.TileType = TileID.Stone; }
+        }
+        Check(WorldGen.PlaceObject(957, 99, TileID.WorkBenches, mute: true), "external workbench for the raw-wood house");
+        for (int i = 0; i < stock.Length; i++) actor.inventory[i] = new Item(stock[i], i == 0 ? 31 : i == 1 ? 12 : 1);
+        actor.Bottom = new Vector2(958 * 16 + 8, 100 * 16);
+        var rawWoodHouse = ConstructionBatch.Plan("raw-wood-house", actor, new Rectangle(942, 94, 13, 7), "建木屋",
+            0, [], null, true, out reason) ?? throw new Exception(reason);
+        result = null;
+        bool wallsReady = false;
+        for (int k = 0; k < 550 && result == null; k++)
+        {
+            wallsReady |= actor.inventory.Take(50).Where(i => i.type == ItemID.WoodWall).Sum(i => i.stack) >= 55;
+            if (wallsReady && rawWoodHouse.Target is Point p)
+            {
+                int stand = p.X < 948 ? 945 : p.X == 949 ? 952 : p.X >= 952 ? 950 : 948;
+                actor.Bottom = new Vector2(stand * 16 + 8, Math.Min(100, p.Y + 5) * 16);
+            }
+            clock.SetValue(null, Main.GameUpdateCount + 35);
+            result = rawWoodHouse.AdvanceWork(demo, () => true);
+        }
+        Check(wallsReady && result?.ReasonCode == "housing_valid", $"raw wood becomes a native valid house in one order: {result?.Description} {rawWoodHouse.Activity}");
+        JsonElement houseReceipt = JsonSerializer.SerializeToElement(rawWoodHouse.Evidence(result!));
+        JsonElement materials = houseReceipt.GetProperty("materials");
+        JsonElement wallCraft = materials.GetProperty("history")[0].GetProperty("completed").EnumerateArray()
+            .Single(action => action.GetProperty("action").GetString() == "craft");
+        Check(houseReceipt.GetProperty("id").GetString() == "raw-wood-house" && houseReceipt.GetProperty("changed").GetInt32() == 79 &&
+            materials.GetProperty("made").GetInt32() == 1 && wallCraft.GetProperty("output").GetProperty("quantity").GetInt32() == 44 &&
+            wallCraft.GetProperty("consumed")[0].GetProperty("quantity").GetInt32() == 11 && actor.inventory[0].IsAir &&
+            actor.inventory.Take(50).Where(i => i.type == ItemID.WoodWall).Sum(i => i.stack) == 1,
+            "one house receipt confirms eleven native wall batches, 79 edits and one leftover wall");
         clock.SetValue(null, saved);
     }
 

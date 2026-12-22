@@ -78,13 +78,13 @@ public sealed partial class MultiplayerTasks
                 message = ok ? $"[TPA] 已确认{text}。" : "[TPA] 原生快捷坐骑操作未达到目标状态。";
                 return ok;
             }
-            message = "[TPA] 请先装备狗哨、暗影珠或瓶中精灵，检查增益免疫。";
+            message = "[TPA] 请先装备狗哨、暗影珠、瓶中精灵或仙灵铃铛，检查增益免疫。";
             if (equipped.ModItem != null || SurvivalEquipment.MiscSlot(equipped) != slot ||
                 SurvivalEquipment.PetProjectile(equipped.buffType) == 0 ||
-                !dismiss && (actor.buffImmune[equipped.buffType] || !WorldChest.Available(equipped))) return false;
+                !dismiss && (SurvivalEquipment.PetBuffImmune(actor, equipped.buffType) || !WorldChest.Available(equipped))) return false;
             StopKeepingFollow();
             actor.hideMisc[slot] = dismiss;
-            if (dismiss) actor.ClearBuff(equipped.buffType);
+            if (dismiss) SurvivalEquipment.ClearPetBuff(actor, equipped.buffType);
             equipmentCheck = new(actor, slot, equipped, dismiss);
             message = "[TPA] 等待原生宠物状态更新。";
             return true;

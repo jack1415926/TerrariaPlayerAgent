@@ -23,15 +23,44 @@ internal static class SurvivalEquipment
     internal static bool Rideable(Item item) => item.ModItem == null && MiscSlot(item) == 3 &&
         item.mountType is MountID.Bunny or MountID.Slime;
 
-    internal static readonly int[] PetBuffs = [BuffID.Puppy, BuffID.ShadowOrb, BuffID.Wisp];
+    private static readonly int[] FairyBuffs = [BuffID.FairyBlue, BuffID.FairyRed, BuffID.FairyGreen];
+    // The first three bits in the existing mirror packet keep their original meanings.
+    internal static readonly int[] PetBuffs = [BuffID.Puppy, BuffID.ShadowOrb, BuffID.Wisp, .. FairyBuffs];
 
     internal static int PetProjectile(int buff) => buff switch
     {
         BuffID.Puppy => ProjectileID.Puppy,
         BuffID.ShadowOrb => ProjectileID.ShadowOrb,
         BuffID.Wisp => ProjectileID.Wisp,
+        BuffID.FairyBlue => ProjectileID.BlueFairy,
+        BuffID.FairyRed => ProjectileID.PinkFairy,
+        BuffID.FairyGreen => ProjectileID.GreenFairy,
         _ => 0
     };
+
+    internal static bool IsPetProjectile(int projectile) =>
+        projectile > 0 && PetBuffs.Any(buff => PetProjectile(buff) == projectile);
+
+    internal static bool MatchesPetProjectile(int buff, int projectile) =>
+        projectile > 0 && (Array.IndexOf(FairyBuffs, buff) >= 0
+            ? FairyBuffs.Any(color => PetProjectile(color) == projectile)
+            : PetProjectile(buff) == projectile);
+
+    internal static bool HasPetBuff(Player actor, int buff) =>
+        buff == BuffID.FairyBlue ? FairyBuffs.Any(actor.HasBuff) : actor.HasBuff(buff);
+
+    internal static bool PetBuffImmune(Player actor, int buff) =>
+        buff == BuffID.FairyBlue ? FairyBuffs.All(color => actor.buffImmune[color]) : actor.buffImmune[buff];
+
+    internal static void ClearPetBuff(Player actor, int buff)
+    {
+        if (buff == BuffID.FairyBlue)
+        {
+            // UpdatePetLight chooses one of the three colors for this equipped buff.
+            foreach (int color in FairyBuffs) actor.ClearBuff(color);
+        }
+        else if (PetProjectile(buff) > 0) actor.ClearBuff(buff);
+    }
 
     internal static void UpdatePets(Player actor)
     {
@@ -40,7 +69,7 @@ internal static class SurvivalEquipment
         {
             Item item = actor.miscEquips[slot];
             if (actor.hideMisc[slot] || MiscSlot(item) != slot || item.ModItem != null ||
-                PetProjectile(item.buffType) == 0 || actor.HasBuff(item.buffType)) continue;
+                PetProjectile(item.buffType) == 0 || HasPetBuff(actor, item.buffType)) continue;
             if (slot == 0) actor.UpdatePet(actor.whoAmI);
             else actor.UpdatePetLight(actor.whoAmI);
         }
@@ -67,7 +96,7 @@ internal static class SurvivalEquipment
         if (slot < 2)
         {
             actor.hideMisc[slot] = true;
-            if (PetProjectile(old.buffType) > 0) actor.ClearBuff(old.buffType);
+            ClearPetBuff(actor, old.buffType);
         }
         return true;
     }
@@ -174,10 +203,10 @@ internal sealed class EquipmentCheck(Player actor, int slot, Item expected, bool
     {
         if (dismissPet is bool dismiss)
         {
-            int projectile = SurvivalEquipment.PetProjectile(expected.buffType);
-            bool exists = Main.projectile.Any(p => p.active && p.owner == actor.whoAmI && p.type == projectile);
+            bool exists = Main.projectile.Any(p => p.active && p.owner == actor.whoAmI &&
+                SurvivalEquipment.MatchesPetProjectile(expected.buffType, p.type));
             Confirmed = ReferenceEquals(actor.miscEquips[slot], expected) &&
-                actor.HasBuff(expected.buffType) != dismiss && exists != dismiss;
+                SurvivalEquipment.HasPetBuff(actor, expected.buffType) != dismiss && exists != dismiss;
             if (Confirmed || Main.GameUpdateCount >= deadline)
                 Reply = Confirmed ? $"已确认{(dismiss ? "解除" : "召唤")}{SurvivalEquipment.MiscNames[slot]}" :
                     "宠物增益与所属实体未完整确认";

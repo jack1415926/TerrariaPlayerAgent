@@ -50,9 +50,13 @@ public sealed partial class MultiplayerTasks
 
     private bool QueueCapture(string text, Player actor, string name, out string message)
     {
-        message = "[TPA] 附近没有可以捕捉的指定生物。可说「捕捉兔子」。";
-        if (actor.dead || text.Contains('?') || text.Contains('？') || CritterCapture.Choose(actor, name) is not { } target)
+        message = "[TPA] 请明确指定要捕捉的生物。可说「捕捉兔子」。";
+        if (actor.dead || name.Length == 0 || text.Contains('?') || text.Contains('？')) return false;
+        if (CritterCapture.Choose(actor, name, out string failure) is not { } target)
+        {
+            message = $"[TPA] {failure}";
             return false;
+        }
         if (Array.FindIndex(actor.inventory, 0, 50, CritterCapture.Net) < 0)
         {
             message = "[TPA] 背包没有可用的原生捕虫网。";
@@ -66,6 +70,7 @@ public sealed partial class MultiplayerTasks
             Remember(result.Description);
             Probe.NotifyController($"[TPA] {result.Description}。");
         });
+        Mod.Logger.Info($"[TPA-Capture] goal={goal.id}, npc={target.type}, slot={target.whoAmI}, item={target.catchItem}, distance={MathF.Sqrt(actor.DistanceSQ(target.Center)):F1}px");
         message = $"[TPA] 已接收捕捉目标 {target.FullName}。";
         return true;
     }
@@ -123,7 +128,6 @@ public sealed partial class MultiplayerTasks
             {
                 "housing_valid" => AmbientEvent.HouseBuilt,
                 "warehouse_sorted" => AmbientEvent.WarehouseSorted,
-                "list_complete" => AmbientEvent.CraftingDone,
                 _ => AmbientEvent.None
             };
             if (milestone != AmbientEvent.None)

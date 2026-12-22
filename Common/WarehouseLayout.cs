@@ -44,8 +44,8 @@ internal static class WarehouseLayout
     }
     internal sealed record Move(int From, int Slot, int To);
 
-    // The quota for a large group may span several bins. Fill unclaimed bins first,
-    // then pack small groups into residual space. Keep existing stacks up to each quota.
+    // Keep a group together when one bin can fit it. Prefer a dedicated bin among
+    // those that fit. Larger groups still span bins, keeping existing stacks up to quota.
     internal static List<Move> Plan(View[] bins)
     {
         int[] room = bins.Select(b => b.Usable).ToArray();
@@ -55,10 +55,11 @@ internal static class WarehouseLayout
         foreach (var group in groups)
         {
             var here = group.ToLookup(x => x.Bin, x => x.Item);
-            int left = group.Count();
+            int groupSize = group.Count(), left = groupSize;
             var quota = new int[bins.Length];
             foreach (int n in Enumerable.Range(0, bins.Length).Where(n => room[n] > 0)
-                .OrderByDescending(n => room[n] == bins[n].Usable)
+                .OrderByDescending(n => room[n] >= groupSize)
+                .ThenByDescending(n => room[n] == bins[n].Usable)
                 .ThenByDescending(n => Math.Min(room[n], here[n].Count()))
                 .ThenByDescending(n => room[n]))
             {

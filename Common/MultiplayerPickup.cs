@@ -9,7 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class MultiplayerPickup(string id, Player actor, int slot) : WorldWorkOrder(actor, 480)
 {
-    private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:拾取|捡起|捡|把)\s*(?:附近(?:的)?|地上(?:的)?)?(?<name>.+?)\s*(?:捡起来|捡起|起来)?$");
+    private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:(?:拾取|捡起来|捡起|捡)\s*(?<name>.+?)\s*(?:捡起来|捡起|起来)?|把\s*(?<name>.+?)\s*(?:捡起来|捡起|捡了|拾取))\s*吧?$");
     private const int SearchWidth = 12 * 16, SearchHeight = 8 * 16, ApproachMargin = 2 * 16;
     private readonly Item target = Main.item[slot];
     private readonly int targetType = Main.item[slot].type;
@@ -123,9 +123,11 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     {
         var nearby = NearbySlots(actor).Take(8).ToArray();
         return nearby.Length == 0 ? "[TPA] AI 附近没有地面掉落物。" : "[TPA] " +
-            string.Join("、", nearby.Select(slot => $"#{slot} {Main.item[slot].AffixName()}×{Main.item[slot].stack}" +
-                $"（{RelativePosition(actor, Main.item[slot])}）"));
+            string.Join("、", nearby.Select(slot => $"#{slot} {DescribeDrop(actor, Main.item[slot])}"));
     }
+
+    internal static string DescribeDrop(Player actor, Item item) =>
+        $"{item.AffixName()}×{item.stack}（{RelativePosition(actor, item)}）";
 
     private static string RelativePosition(Player actor, Item item)
     {
@@ -135,34 +137,38 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         return x.Length + y.Length == 0 ? "身边" : x + y;
     }
 
-    internal static int Resolve(Player actor, string text)
+    internal static int Resolve(Player actor, string text, out int[] choices)
     {
-        if (text.StartsWith("把", StringComparison.Ordinal) && !text.Contains("捡")) return -3;
+        choices = [];
         Match match = Request.Match(text);
         if (!match.Success) return -3;
-        string name = match.Groups["name"].Value.Trim();
-        if (name.Length > 2 && (name.StartsWith("这把", StringComparison.Ordinal) || name.StartsWith("这堆", StringComparison.Ordinal)))
-            name = name[2..];
+        string name = Regex.Replace(match.Groups["name"].Value.Trim(), @"^(?:附近|地上)的?\s*", "");
+        int side = name.StartsWith("左边", StringComparison.Ordinal) ? -1 :
+            name.StartsWith("右边", StringComparison.Ordinal) ? 1 : 0;
+        if (side != 0) name = name[2..].TrimStart().TrimStart('的').TrimStart();
+        name = Regex.Replace(name, @"^[这那][堆把个件]\s*", "");
         if (name.StartsWith('#'))
             return int.TryParse(name.AsSpan(1), out int slot) && slot >= 0 && slot < Main.maxItems &&
-                IsNearby(actor, Main.item[slot]) ? slot : -1;
-        int[] namedTypes = CraftingRequest.ResolveItem(name);
-        var options = Enumerable.Range(0, Main.maxItems).Where(index =>
+                side == 0 && IsNearby(actor, Main.item[slot]) ? slot : -1;
+        int[] namedTypes = name.Length == 0 ? [] : CraftingRequest.ResolveItem(name);
+        var options = NearbySlots(actor).Where(index =>
         {
             Item item = Main.item[index];
-            if (!IsNearby(actor, item)) return false;
+            if (side != 0 && side * (item.Center.X - actor.Center.X) < 8) return false;
             return name switch
             {
-                "这件东西" or "这个东西" or "掉落物" or "东西" => true,
-                "剑" or "这把剑" => item.Name.EndsWith("剑", StringComparison.Ordinal) ||
+                "" or "掉落物" or "东西" => true,
+                "剑" => item.Name.EndsWith("剑", StringComparison.Ordinal) ||
                     item.type is MultiplayerAttackPolicy.WoodenSword or MultiplayerAttackPolicy.IronBroadsword or StartingKit.CopperShortsword,
                 _ => namedTypes.Contains(item.type) || item.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                     item.AffixName().Equals(name, StringComparison.OrdinalIgnoreCase)
             };
-        }).OrderBy(index => Vector2.DistanceSquared(actor.Center, Main.item[index].Center)).Take(2).ToArray();
+        }).Take(4).ToArray();
         if (options.Length < 2) return options.Length == 1 ? options[0] : -1;
         float near = Vector2.Distance(actor.Center, Main.item[options[0]].Center);
         float far = Vector2.Distance(actor.Center, Main.item[options[1]].Center);
-        return far - near >= 32 ? options[0] : -2;
+        if (far - near >= 32) return options[0];
+        choices = options;
+        return -2;
     }
 }

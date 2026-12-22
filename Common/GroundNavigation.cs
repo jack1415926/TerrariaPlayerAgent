@@ -80,13 +80,19 @@ internal sealed class GroundNavigation
     }
 
     internal static float BrakingDistance(Player player, float speed) =>
-        speed * speed / (2 * Math.Max(0.05f, player.runSlowdown));
+        BrakingDistance(speed, player.runSlowdown);
+
+    private static float BrakingDistance(float speed, float slowdown) =>
+        speed * speed / (2 * Math.Max(0.05f, slowdown));
 
     internal static int Steer(Player player, float error, float tolerance)
+        => Steer(error, tolerance, player.velocity.X, player.runSlowdown);
+
+    internal static int Steer(float error, float tolerance, float velocity, float slowdown)
     {
         if (Math.Abs(error) <= tolerance) return 0;
         int direction = Math.Sign(error);
-        return direction * player.velocity.X > 0 && Math.Abs(error) <= BrakingDistance(player, player.velocity.X) + 4
+        return direction * velocity > 0 && Math.Abs(error) <= BrakingDistance(velocity, slowdown) + 4
             ? 0 : direction;
     }
 

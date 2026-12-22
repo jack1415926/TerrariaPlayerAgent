@@ -15,6 +15,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     private readonly List<SharedChest> allowances = [];
     private readonly List<object> history = [];
     private readonly List<string> results = [];
+    private readonly Dictionary<int, int> boxProducts = [];
     private readonly Dictionary<int, Parcel> surplus = [];
     private readonly HashSet<int> reserved = [];
     private readonly Queue<Parcel> pending = [];
@@ -30,6 +31,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     internal override string Activity => $"制作清单 {index}/{targets.Length}，已制 {made} 项 · " +
         (visit?.Activity ?? current?.Activity ?? (pending.Count > 0 ? "交付" : "规划"));
     internal override string TimeoutReason => "制作清单达到总时限";
+    internal bool HasBoxDelivery => boxProducts.Count > 0;
     internal void ObserveEquipment(Player player) => current?.ObserveEquipment(player);
     internal bool CarriesAmmunition => reserved.Concat(surplus.Keys).Any(slot =>
         Actor.inventory[slot] is { ammo: > 0 } or { consumable: true, damage: > 0 });
@@ -49,6 +51,11 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         sourceCore = network?.Core.ToString(), destinationCore = store?.Core.ToString(),
         networkReceipts = network?.Receipts, storeReceipts = store == network ? null : store?.Receipts,
         inspected, made, deposited, dropped, equipped, returned, history, active = current?.Snapshot(),
+        boxDelivery = HasBoxDelivery && destination is { } box ? new
+        {
+            box.Name, x = box.Tile.X, y = box.Tile.Y,
+            items = boxProducts.Select(product => new { itemType = product.Key, quantity = product.Value }).ToArray()
+        } : null,
         results = results.ToArray(), pending = pending.Select(p => new { p.Slot, p.Expected.type, p.Count, p.Surplus }).ToArray()
     };
 
@@ -57,12 +64,21 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         bool changed = progress || current?.HasProgress == true;
         string receipt = string.Join("；", results);
         string incomplete = pending.Count == 0 ? "" : $"，仍有 {pending.Count} 堆未交付或归还，请核对 AI 背包";
+        string? delivery = HasBoxDelivery && destination is { } box
+            ? $"已存入「{box.Name}」（{box.Tile.X},{box.Tile.Y}），成品为" +
+                string.Join("、", boxProducts.Select(p => $"{Lang.GetItemNameValue(p.Key)}×{p.Value}"))
+            : null;
+        string summary = $"已制作 {made}/{targets.Length} 项，已装备 {equipped} 项，存入 {deposited} 件，" +
+            $"丢出待拾取 {dropped} 件，归还余料 {returned} 件{incomplete}。{receipt}";
+        if (delivery != null)
+            summary = result.Status == "succeeded"
+                ? delivery + (returned > 0 ? $"，另归还余料 {returned} 件。" : "。")
+                : $"{delivery}。{summary}";
         return result with
         {
             Status = result.Status == "failed" && changed ? "partial" : result.Status,
             Committed = result.Committed == null ? null : changed,
-            Description = $"{result.Description}。已制作 {made}/{targets.Length} 项，已装备 {equipped} 项，存入 {deposited} 件，" +
-                $"丢出待拾取 {dropped} 件，归还余料 {returned} 件{incomplete}。{receipt}"
+            Description = $"{result.Description}。{summary}"
         };
     }
 
@@ -143,6 +159,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         history.Add(current.Snapshot(outcome.Value.Status, outcome.Value.Reason));
         if (replenish)
         {
+            if (current.CraftedRequestedItem) made++;
             if (outcome.Value.Status != "succeeded")
                 return new(outcome.Value.Status, "material_gap", $"{name} 备料失败，{outcome.Value.Reason}");
             results.Add($"{name} 已备");
@@ -219,9 +236,13 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             if (!arrival.Success) return new("failed", "delivery_unavailable", arrival.Reason);
             string? error = box.Deposit(Actor, parcel.Slot, parcel.Expected, box.ObserveStock(null), owns, parcel.Count);
             if (error != null) return new("failed", "delivery_rejected", error);
-            FacilityMemory.Current.Observe(box, readStock: true);
             if (parcel.Surplus) returned += parcel.Count;
-            else deposited += parcel.Count;
+            else
+            {
+                deposited += parcel.Count;
+                boxProducts[parcel.Expected.type] = boxProducts.GetValueOrDefault(parcel.Expected.type) + parcel.Count;
+            }
+            FacilityMemory.Current.Observe(box, readStock: true);
         }
         else
         {

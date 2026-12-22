@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -8,13 +9,18 @@ using Terraria.ID;
 namespace TerrariaPlayerAgent.Common;
 
 // Tracks one accepted combat instruction against the latest authoritative target state.
-internal sealed class LocalCombat(Player actor, NPC target, int weapon, string instruction, bool repeat, bool flexible = false)
+internal sealed class LocalCombat(Player actor, NPC target, int weapon, string instruction, bool repeat, bool flexible, int? requestedHits)
 {
+    internal const int MaxRequestedHits = 20;
+    internal const int WoodenArrowAimRange = 24 * 16;
+    private const int MaxHorizontalTravel = 480;
+    private static readonly Regex HitCountPattern = new(@"(?<count>[+\-−－]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万亿]+))\s*次",
+        RegexOptions.CultureInvariant);
     private readonly TerrainRoute route = new();
     private readonly Vector2 origin = actor.Bottom;
     private readonly ulong deadline = Main.GameUpdateCount + 1200;
-    private readonly bool single = target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
-        instruction.Contains("一次") || instruction.Contains("一箭") || IsRetreatOrder(instruction);
+    private readonly int? hitLimit = requestedHits ?? (target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
+        instruction.Contains("一箭") || IsRetreatOrder(instruction) ? 1 : (int?)null);
     private readonly bool retreat = IsRetreatOrder(instruction);
     private readonly bool retreatBeforeShot = actor.inventory.Take(50).Any(item => item.type == weapon && CombatWeapon.Form(item) == AttackForm.Shot) &&
         (instruction.Contains("远一点") || instruction.Contains("先退") || instruction.Contains("退远") ||
@@ -30,6 +36,17 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private bool positioned, equipped;
     private Vector2? retreatFrom;
     internal int HitCount { get; private set; }
+
+    internal static bool TryParseHitCount(string instruction, out int? requested)
+    {
+        requested = null;
+        Match match = HitCountPattern.Match(instruction);
+        if (!match.Success) return true;
+        int count = WoodCollectionPolicy.ParseQuantity(match.Groups["count"].Value.Normalize(System.Text.NormalizationForm.FormKC));
+        if (count is < 1 or > MaxRequestedHits || match.NextMatch().Success) return false;
+        requested = count;
+        return true;
+    }
 
     internal static bool IsHostile(NPC npc) => npc.active && npc.life > 0 && npc.damage > 0 &&
         !npc.friendly && !npc.dontTakeDamage && npc.type != NPCID.TargetDummy;
@@ -52,7 +69,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (HitCount > 0 ? HitSummary() : "") + why;
 
         if (now >= deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
-        if (single && HitCount > 0)
+        if (hitLimit is int limit && HitCount >= limit)
         {
             if (!retreat) return HitSummary();
             if (actor.itemAnimation > 0) return null;
@@ -72,12 +89,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             };
         }
         if (current == null)
-            return target.life <= 0 && HitCount > 0 && !single ? HitSummary() + "目标已击败。" : Fail("目标已失效，无法继续攻击。");
-        if (Math.Abs(actor.Bottom.X - origin.X) > 480 || !actor.WithinRange(current.Center, 544))
+        {
+            if (target.life > 0 || HitCount == 0) return Fail("目标已失效，无法继续攻击。");
+            return hitLimit is int count ? Fail($"目标已击败，未达到指定的 {count} 次命中。") : HitSummary() + "目标已击败。";
+        }
+        if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
-        bool movingAway = !retreatBeforeShot && current.type != NPCID.TargetDummy && Reposition(demo, current, now);
+        bool repositioning = !retreatBeforeShot && current.type != NPCID.TargetDummy &&
+            (Reposition(demo, current, now) || KeepBowDistance(demo, current));
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
-        if (single && pendingHits.Count > 0 && now < confirmUntil) return null;
+        if (hitLimit.HasValue && pendingHits.Count > 0)
+        {
+            if (now < confirmUntil) return null;
+            pendingHits.Clear();
+        }
         int craftedSlot = demo.CraftedSlot(actor, selectedWeapon);
         int slot = flexible && !retreatBeforeShot
             ? SurvivalEquipment.WeaponSlot(actor, current)
@@ -96,7 +121,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                     if (manaWaitUntil == 0) manaWaitUntil = now + 240;
                     if (now < manaWaitUntil)
                     {
-                        if (!movingAway && actor.selectedItem != magic) demo.SelectItem(magic);
+                        if (!repositioning && actor.selectedItem != magic) demo.SelectItem(magic);
                         return null;
                     }
                 }
@@ -106,7 +131,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         manaWaitUntil = 0;
         if (actor.selectedItem != slot)
         {
-            if (movingAway) return null;
+            if (repositioning) return null;
             if (!demo.SelectItem(slot)) return Fail("背包里没有可用的指定武器。");
             equipped = true;
             route.Clear();
@@ -115,7 +140,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         Item item = actor.HeldItem;
         AttackForm form = CombatWeapon.Form(item);
         bool ranged = form == AttackForm.Shot;
-        if (single && attacks >= (ranged ? 1 : 3)) return Fail("出招后没有确认命中指定目标。");
+        if (hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
+            return Fail($"出招后未确认达到指定的 {requested} 次命中。");
 
         float dx = current.Center.X - actor.Center.X;
         int direction = dx < 0 ? -1 : 1;
@@ -140,7 +166,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim))
         {
-            if (!movingAway) route.Clear();
+            if (repositioning && !route.OwnsInput(demo)) return null;
+            if (!repositioning) route.Clear();
             blockedSince = 0;
             attackDirection = direction;
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
@@ -156,7 +183,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             }
             Vector2? shotAim = NativeCombat.IsAimed(item) ? aim : null;
             int pressTicks = CombatWeapon.PressTicks(form);
-            if (movingAway && route.OwnsInput(demo)) demo.AttackWhileMoving(direction, pressTicks, shotAim, ReadyAtUse);
+            if (repositioning) demo.AttackWhileMoving(direction, pressTicks, shotAim, ReadyAtUse);
             else demo.Attack(direction, pressTicks, shotAim, ReadyAtUse);
             pendingHits.Add(demo.AttackSequence, selectedWeapon);
             attacks++;
@@ -165,7 +192,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return null;
         }
 
-        if (movingAway) return null;
+        if (repositioning) return null;
         float standOff = retreatBeforeShot ? retreatStandOff : StandOff(actor, item);
         int side = minimumShotDistance > 0 && !positioned ? initialDirection : direction;
         Vector2 goal = retreatBeforeShot ? LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0)) :
@@ -243,6 +270,29 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return true;
     }
 
+    private bool KeepBowDistance(DemoPlayerSystem demo, NPC target)
+    {
+        Item bow = actor.HeldItem;
+        if (bow.type != ItemID.WoodenBow || !NativeCombat.CanAttack(actor, bow) ||
+            Math.Abs(target.Bottom.Y - actor.Bottom.Y) > 48 ||
+            !Collision.CanHitLine(actor.position, actor.width, actor.height, target.position, target.width, target.height))
+            return false;
+
+        float offset = target.Center.X - actor.Center.X;
+        float gap = Math.Abs(offset);
+        float preferred = StandOff(actor, bow);
+        // Leave room for target motion without asking for a new route for small distance changes.
+        bool retreating = gap < preferred * 0.70f;
+        if (!retreating && gap <= preferred * 1.35f) return false;
+
+        int side = offset < 0 ? -1 : 1;
+        Vector2 station = AttackStation(target, bow, AttackForm.Shot, side, preferred);
+        int moveDirection = retreating ? -side : side;
+        if ((station.X - actor.Center.X) * moveDirection < 16 || Math.Abs(station.X - origin.X) > MaxHorizontalTravel)
+            return false;
+        return route.Advance(demo, actor, station, 12, 16) == RouteProgress.Moving;
+    }
+
     private static bool Incoming(Player actor, Vector2 center, Vector2 velocity, Vector2 size, float horizon)
     {
         Vector2 offset = center - actor.Center;
@@ -307,7 +357,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
         bool woodenArrow = projectile == ProjectileID.WoodenArrowFriendly;
         bool dry = !player.wet && !npc.wet;
-        if (extended && dry && woodenArrow) range = 384;
+        if (extended && dry && woodenArrow) range = WoodenArrowAimRange;
         else if (extended && dry && item.mana > 0) range = Math.Max(range, 416);
         if (offset.LengthSquared() > range * range) return false;
 

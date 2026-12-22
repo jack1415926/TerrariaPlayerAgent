@@ -11,9 +11,11 @@ namespace TerrariaPlayerAgent.Common;
 // A finite list of authorized cells. Only ConstructionOrder commits an edit.
 internal sealed class ConstructionBatch : WorldWorkOrder
 {
+    private const string CraftPermissionHint = "本单只使用已有成品。若要按原生配方补料，请在施工指令末尾加「，允许制作」";
     private readonly string id;
     private readonly Rectangle area;
     private readonly bool house;
+    private readonly bool craftAllowed;
     private readonly List<ConstructionRequest> steps = [];
     private readonly List<object> receipts = [];
     private CraftBatchOrder? supply;
@@ -36,11 +38,12 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         supply?.ResetRoute();
     }
 
-    private ConstructionBatch(string id, Player actor, Rectangle area, bool house, ulong next) : base(actor, 54000)
+    private ConstructionBatch(string id, Player actor, Rectangle area, bool house, bool craftAllowed, ulong next) : base(actor, 54000)
     {
         this.id = id;
         this.area = area;
         this.house = house;
+        this.craftAllowed = craftAllowed;
         NextEdit = next;
     }
 
@@ -48,7 +51,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         WorldChest[] boxes, MagicNetwork? network, bool craft, out string reason)
     {
         bool house = task is "建木屋" or "建造一个基础木屋" or "建造木屋";
-        var plan = new ConstructionBatch(id, actor, area, house, next);
+        var plan = new ConstructionBatch(id, actor, area, house, craft, next);
         reason = "选区或施工目标无效";
         if (!WorldConstruction.InBounds(area) || area.Width is < 1 or > 80 || area.Height is < 1 or > 16 ||
             area.Width * area.Height > 320) return null;
@@ -74,7 +77,8 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         {
             if (!craft && boxes.Length == 0 && network == null)
             {
-                reason = "背包缺少 " + string.Join("、", gaps.Select(t => $"{Lang.GetItemNameValue(t.Type)}×{Missing(t)}"));
+                reason = "背包缺少 " + string.Join("、", gaps.Select(t => $"{Lang.GetItemNameValue(t.Type)}×{Missing(t)}")) +
+                    "。" + CraftPermissionHint;
                 return null;
             }
             plan.supply = new(id, actor, needs, boxes, null, null, false, false, !craft, network, replenish: true);
@@ -129,6 +133,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
 
     private string? Fill(string task)
     {
+        task = ConstructionArea.NormalizeBatchTask(task);
         if (task == "摆放桌椅")
         {
             if (area.Width < 3 || area.Height < 2) return "桌椅至少需要 3×2 的室内净空";
@@ -144,7 +149,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         };
         if (type < 0 && task.StartsWith("铺满 ", StringComparison.Ordinal) && CraftingRequest.ResolveItem(task[3..].Trim()) is [int item])
             type = item;
-        if (type < 0) return "无法识别施工方案";
+        if (type < 0) return $"无法识别施工方案「{task}」。可用「搭桥」或「搭平台」铺设单行平台桥";
         if (task == "搭桥" && area.Height != 1 || task == "放置绳索" && area.Width != 1)
             return "桥请选择单行，绳索请选择单列";
         Item? sample = type > 0 ? new Item(type) : null;
@@ -205,6 +210,8 @@ internal sealed class ConstructionBatch : WorldWorkOrder
             materials = supply.Evidence(result);
             supplied = result.Committed == true;
             supply = null;
+            if (!craftAllowed && result.ReasonCode == "material_gap")
+                result = result with { Description = result.Description.TrimEnd('。') + "。" + CraftPermissionHint };
             return result.Status == "succeeded" ? null : result;
         }
         if (index == steps.Count)
@@ -281,6 +288,6 @@ internal sealed class ConstructionBatch : WorldWorkOrder
     }
 
     internal override object Evidence(WorldWorkResult result) => new { id, status = result.Status, reason = result.Description, index, total = steps.Count, changed, used,
-        housingChecked = checkedHouse, housing, materials = materials ?? supply?.Evidence(result),
+        housingChecked = checkedHouse, housing, craftAllowed, materials = materials ?? supply?.Evidence(result),
         receipts = result.Status == "running" ? null : receipts.ToArray(), current = Current?.Snapshot() };
 }

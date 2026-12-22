@@ -212,7 +212,8 @@ internal static class WorldConstruction
 
     internal static bool CanPlanFurniture(Player actor, Point target, Item item, Rectangle allowed)
     {
-        return FindObjectPlacement(actor, target, item, out _, out Rectangle area) && allowed.Contains(area) &&
+        return (item.createTile != TileID.Platforms || PlatformAttached(target)) &&
+            FindObjectPlacement(actor, target, item, out _, out Rectangle area) && allowed.Contains(area) &&
             InBounds(area) && !Occupied(area) && Cells(area).All(p => !Read(p).Present);
     }
 
@@ -225,8 +226,19 @@ internal static class WorldConstruction
         !wall && item.createTile == TileID.Rope && (Read(p).Wall != 0 ||
             Sides.Any(d => Read(p + d) is { Present: true, Type: TileID.Rope }));
 
+    private static bool PlatformAttached(Point p)
+    {
+        if (Read(p).Wall != WallID.None) return true;
+        // The installed Player placement check accepts a neighboring tile, including diagonals.
+        foreach (Point neighbor in Cells(new Rectangle(p.X - 1, p.Y - 1, 3, 3)))
+            if (neighbor != p && Main.tile[neighbor.X, neighbor.Y].HasTile) return true;
+        return false;
+    }
+
     internal static string? PlacementSupportFailure(ConstructionRequest request, Item item) => request.Action switch
     {
+        ConstructionAction.PlaceTile when item.createTile == TileID.Platforms && !PlatformAttached(request.Target) =>
+            "平台需要邻近方块、平台或该格的背景墙，请从屋顶边缘等已有支撑处开始",
         ConstructionAction.PlaceTile when !Furniture(item.createTile) && !Support(request.Target, item, false) =>
             "方块需要相邻支撑，请标记紧贴实心方块或平台的空格",
         ConstructionAction.PlaceWall when !Attached(request.Target, wall: true) => "背景墙需要连接相邻墙或方块",
@@ -242,14 +254,12 @@ internal static class WorldConstruction
         var area = new Rectangle(x, y, 1, 1);
         bool multi = !wall && Furniture(type);
         TileObject placement = default;
+        if (PlacementSupportFailure(request, item) is { } supportFailure) return new("failed", supportFailure);
         if (multi)
         {
             if (!FindObjectPlacement(actor, request.Target, item, out placement, out area))
                 return new("failed", "原生放置检查拒绝。请检查物体原点、支撑、空间和朝向");
         }
-        else if (PlacementSupportFailure(request, item) is { } supportFailure)
-            return new("failed", supportFailure);
-
         if (request.AllowedArea is Rectangle allowed && !allowed.Contains(area))
             return new("failed", "家具完整占地已超出施工选区");
         if (!InBounds(area) || !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
@@ -268,8 +278,8 @@ internal static class WorldConstruction
             !InReach(actor, request, item) || CheckTarget(request, area) != null ||
             !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
             return new("cancelled", "提交前授权、材料或施工范围已变化");
-        if (multi ? !FindObjectPlacement(actor, request.Target, item, out placement, out Rectangle latest) || latest != area :
-            !Support(request.Target, item, wall))
+        if (PlacementSupportFailure(request, item) != null ||
+            multi && (!FindObjectPlacement(actor, request.Target, item, out placement, out Rectangle latest) || latest != area))
             return new("failed", "提交前支撑或放置原点已变化");
 
         int index = -1;

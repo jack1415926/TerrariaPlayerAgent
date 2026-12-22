@@ -239,6 +239,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (QueuePickupAnswer(text, normalized, actor, out string pickupAnswer) is bool pickedOption)
+        {
+            message = pickupAnswer;
+            return pickedOption;
+        }
         if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
         {
             message = ConstructionRequest.Usage;
@@ -536,11 +541,16 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
         }
-        int pickupSlot = MultiplayerPickup.Resolve(actor, normalized);
+        int pickupSlot = MultiplayerPickup.Resolve(actor, normalized, out int[] pickupOptions);
         bool pickupRequested = pickupSlot != -3;
+        if (pickupRequested && (text.Contains('?') || text.Contains('？')))
+        {
+            message = "[TPA] 请用明确指令指定要捡的掉落物。";
+            return false;
+        }
         if (pickupRequested && pickupSlot < 0)
         {
-            message = pickupSlot == -2 ? "[TPA] 附近有多个匹配的掉落物，请说物品名或走近你要捡的那一堆。" :
+            message = pickupSlot == -2 ? AskPickupChoice(text, actor, pickupOptions) :
                 "[TPA] AI 附近没有找到你指定的地面掉落物。";
             return false;
         }
@@ -568,15 +578,35 @@ public sealed partial class MultiplayerTasks : ModSystem
         bool attack = text.Contains("攻击") || text.Contains("打中") || text.Contains("击中") || text.Contains("命中") ||
             text.Contains("射") || text.Contains("消灭") || text.Contains("打死") || text.Contains("击败") ||
             (wantsDummy || wantsSlime) && (text.Contains("打") || text.Contains("刺") || text.Contains("杀"));
+        int? requestedHits = null;
         if (!pickupRequested && !woodAmount.HasValue && mining == null && (attack || repeat))
         {
+            if (!LocalCombat.TryParseHitCount(normalized, out requestedHits))
+            {
+                message = $"[TPA] 请指定一个 1–{LocalCombat.MaxRequestedHits} 次的命中次数。";
+                return false;
+            }
             if (HoldFire && protectedNpc == null)
             {
                 message = "[TPA] 当前已禁攻，请先说「允许攻击」。";
                 return false;
             }
+            int specified = MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.None);
+            if (specified == 0)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(normalized,
+                    @"(?:^|[，,。；;]\s*)(?:再\s*)?(?:使用|用)\s*(?<item>[^，,。；;]+?)\s*(?:攻击|射击|刺击|击败|打死|消灭)");
+                if (match.Success && CraftingRequest.ResolveItem(match.Groups["item"].Value.Trim()) is [int type])
+                    specified = type;
+                else if (MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.WoodenSword) == 0)
+                {
+                    message = "请指定一件受支持武器，例如「用 #物品ID 攻击蓝史莱姆一次」。";
+                    return false;
+                }
+            }
+            int hostileRange = specified == ItemID.WoodenBow ? LocalCombat.WoodenArrowAimRange : 240;
             if (normalized.Contains("这只怪") && Main.npc.Count(n => LocalCombat.IsHostile(n) &&
-                actor.WithinRange(n.Center, 240)) > 1)
+                actor.WithinRange(n.Center, hostileRange)) > 1)
             {
                 message = "[TPA] 附近有多只敌怪，无法确定你指的是哪一只。请指定种类。";
                 return false;
@@ -587,7 +617,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
-            int range = wantsDummy ? 480 : 240;
+            int range = wantsDummy ? 480 : hostileRange;
             NPC? npc;
             if (repeat)
             {
@@ -613,19 +643,6 @@ public sealed partial class MultiplayerTasks : ModSystem
             {
                 message = $"[TPA] {FireRestriction}，请先说「允许攻击」。";
                 return false;
-            }
-            int specified = MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.None);
-            if (specified == 0)
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(normalized,
-                    @"(?:^|[，,。；;]\s*)(?:再\s*)?(?:使用|用)\s*(?<item>[^，,。；;]+?)\s*(?:攻击|射击|刺击|击败|打死|消灭)");
-                if (match.Success && CraftingRequest.ResolveItem(match.Groups["item"].Value.Trim()) is [int type])
-                    specified = type;
-                else if (MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.WoodenSword) == 0)
-                {
-                    message = "请指定一件受支持武器，例如「用 #物品ID 攻击蓝史莱姆一次」。";
-                    return false;
-                }
             }
             flexibleWeapon = specified == 0;
             int slot = flexibleWeapon ? SurvivalEquipment.WeaponSlot(actor, npc) : Array.FindIndex(actor.inventory, 0, 50,
@@ -661,7 +678,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             activeGoal = goal;
             goalTarget = target;
             lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
-            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon);
+            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
             return true;
         }
@@ -671,7 +688,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     private Goal CreateGoal(string text, string host, CombatTarget? target = null, int? weapon = null,
         CraftingRequest? recipeRequest = null, int? woodAmount = null) =>
         new(Guid.NewGuid().ToString("N"), text, ServerAgentMode, Demo.StopRevision + 1,
-            WorldId, Demo.ActorGeneration, Probe.ControllerToken!, host, target?.Slot, weapon, recipeRequest, woodAmount)
+            WorldId, Demo.Actor!.whoAmI, Demo.ActorGeneration, Probe.ControllerToken!, host, target?.Slot, weapon, recipeRequest, woodAmount)
         { Lease = HostLease.Generation };
 
     private bool TryModelHost(out string host, out string message)
@@ -907,6 +924,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void CancelGoal(string reason = "目标已替换或取消", string reasonCode = "cancelled")
     {
+        pickupChoice = null;
         survivalUse?.RestoreSelection();
         survivalUse = null;
         equipmentCheck = null;
@@ -1454,7 +1472,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         string? agentMode = null, string? worldSession = null, int? actorGeneration = null,
         string? controllerToken = null, string? goalId = null, string? hostSession = null);
     internal sealed record Goal(string id, string text, string agentMode, long stopRevision, string worldSession,
-        int actorGeneration, string controllerToken, string hostSession, int? attackTargetSlot, int? attackWeapon,
+        int actorSlot, int actorGeneration, string controllerToken, string hostSession, int? attackTargetSlot, int? attackWeapon,
         [property: JsonIgnore] CraftingRequest? RecipeRequest, int? woodAmount)
     {
         internal long Lease { get; init; }

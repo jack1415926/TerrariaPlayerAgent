@@ -416,11 +416,7 @@ public sealed class MultiplayerProbe : ModSystem
             mirrorServerAnimationMax = itemAnimationMax;
             mirrorAnimationReceivedAt = Main.GameUpdateCount;
             mirrorServerTick = serverTick;
-            if (mirrorPose.Swing.HasValue && !pose.Swing.HasValue)
-            {
-                mirror.itemRotation = 0;
-                mirror.itemLocation = mirror.Center;
-            }
+            if (mirrorPose.Swing.HasValue && !pose.Swing.HasValue) ClearSwingPose(mirror);
             mirrorPose = pose;
             ApplyMirrorLife();
             if (pose.Corpse is { } corpse)
@@ -542,7 +538,7 @@ public sealed class MultiplayerProbe : ModSystem
         if (!mirror.dead)
         {
             position = KeepDisplayOutOfTiles(mirror, position, sample);
-            if (mirror.gfxOffY != 0 && DisplayOverlapsTerrain(mirror, position + Vector2.UnitY * mirror.gfxOffY))
+            if (mirror.gfxOffY != 0 && DisplayOverlapsTerrain(mirror, position + Vector2.UnitY * mirror.gfxOffY, sample))
                 mirror.gfxOffY = 0;
         }
         float correction = Vector2.Distance(mirror.position, position);
@@ -559,21 +555,21 @@ public sealed class MultiplayerProbe : ModSystem
 
     private static Vector2 KeepDisplayOutOfTiles(Player player, Vector2 position, in DisplaySample sample)
     {
-        if (!DisplayOverlapsTerrain(player, position)) return position;
+        if (!DisplayOverlapsTerrain(player, position, sample)) return position;
 
         Vector2 before = new(sample.Before.X, sample.Before.Y);
         Vector2 after = new(sample.After.X, sample.After.Y);
         // Drawing diagonally between two clear snapshots can cut through a step.
         Vector2 aboveStep = new(position.X, Math.Min(before.Y, after.Y));
-        if (!DisplayOverlapsTerrain(player, aboveStep)) return aboveStep;
+        if (!DisplayOverlapsTerrain(player, aboveStep, sample)) return aboveStep;
 
         if (Vector2.DistanceSquared(position, after) < Vector2.DistanceSquared(position, before))
             (before, after) = (after, before);
-        if (!DisplayOverlapsTerrain(player, before)) return before;
-        return DisplayOverlapsTerrain(player, after) ? position : after;
+        if (!DisplayOverlapsTerrain(player, before, sample)) return before;
+        return DisplayOverlapsTerrain(player, after, sample) ? position : after;
     }
 
-    private static bool DisplayOverlapsTerrain(Player player, Vector2 position)
+    private static bool DisplayOverlapsTerrain(Player player, Vector2 position, in DisplaySample sample)
     {
         if (!Collision.SolidCollision(position, player.width, player.height)) return false;
 
@@ -587,7 +583,16 @@ public sealed class MultiplayerProbe : ModSystem
         for (int x = first.X; x <= last.X; x++)
         for (int y = first.Y; y <= last.Y; y++)
         {
-            if (!WorldGen.InWorld(x, y, 1) || Main.tileSolidTop[Main.tile[x, y].TileType]) continue;
+            if (!WorldGen.InWorld(x, y, 1)) continue;
+            Tile tile = Main.tile[x, y];
+            if (Main.tileSolidTop[tile.TileType]) continue;
+            // Door packets update the world immediately, while the mirror plays older
+            // positions. An authoritative endpoint inside this cell proves the door
+            // did not block the recorded passage. Extrapolation has no such bracket.
+            if (tile.HasTile && tile.TileType == TileID.ClosedDoor &&
+                sample.Before.Sequence != sample.After.Sequence &&
+                (SnapshotOverlapsTile(player, sample.Before, x, y, inset) ||
+                 SnapshotOverlapsTile(player, sample.After, x, y, inset))) continue;
             float left = Math.Max(min.X, x * 16);
             float top = Math.Max(min.Y, y * 16);
             float right = Math.Min(max.X, MathF.BitDecrement((x + 1) * 16f));
@@ -600,6 +605,10 @@ public sealed class MultiplayerProbe : ModSystem
         }
         return false;
     }
+
+    private static bool SnapshotOverlapsTile(Player player, in SyncSnapshot snapshot, int x, int y, float inset) =>
+        snapshot.X + inset < (x + 1) * 16 && snapshot.X + player.width - inset >= x * 16 &&
+        snapshot.Y + inset < (y + 1) * 16 && snapshot.Y + player.height - inset >= y * 16;
 
     private void ApplyMirrorLife()
     {
@@ -621,13 +630,19 @@ public sealed class MultiplayerProbe : ModSystem
         {
             // Native client updates must not leave an old use animation visible after a server stop.
             mirror.itemTime = mirror.itemTimeMax = 0;
-            if (mirrorPose.Swing.HasValue) mirror.itemRotation = 0;
+            if (mirrorPose.Swing.HasValue) ClearSwingPose(mirror);
         }
         else if (mirrorPose.Swing is { } swing)
         {
             mirror.itemLocation = mirror.position + new Vector2(swing.OffsetX, swing.OffsetY);
             mirror.itemRotation = swing.Rotation;
         }
+    }
+
+    private static void ClearSwingPose(Player player)
+    {
+        player.itemRotation = 0;
+        player.itemLocation = player.Center;
     }
 
     private static void ApplyCorpse(Player player, CorpsePoseWire pose)

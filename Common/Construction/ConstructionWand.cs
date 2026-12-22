@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
@@ -87,33 +88,71 @@ public sealed class ConstructionWandSelection : ModPlayer
         }
         Area = selected;
         firstCorner = null;
-        Main.NewText($"已锁定 {selected.Width} × {selected.Height} 格施工选区。", Color.LightCyan);
+        Main.NewText($"已锁定 {SizeLabel(selected)} 格施工选区。", Color.LightCyan);
     }
 
-    internal Rectangle? VisibleSelection => Area ?? ((Mark ?? firstCorner) is Point point ?
-        new Rectangle(point.X, point.Y, 1, 1) : null);
+    private static string SizeLabel(Rectangle area) => $"{area.Width} × {area.Height}";
+
+    internal (Rectangle Bounds, string? Label, bool CanLock)? GetVisualSelection(Point cursor)
+    {
+        if (Area is Rectangle locked) return (locked, SizeLabel(locked), true);
+        if (firstCorner is Point first)
+        {
+            bool canLock = ConstructionArea.TryFromCorners(first, cursor, out Rectangle preview);
+            return preview.IsEmpty ? (new Rectangle(first.X, first.Y, 1, 1), null, false) :
+                (preview, SizeLabel(preview), canLock);
+        }
+        return Mark is Point point ? (new Rectangle(point.X, point.Y, 1, 1), null, true) : null;
+    }
 }
 
 public sealed class ConstructionWandOverlay : ModSystem
 {
     public override void PostDrawTiles()
     {
-        if (Main.gameMenu || Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().VisibleSelection is not Rectangle area)
+        if (Main.gameMenu || Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>()
+            .GetVisualSelection(Main.MouseWorld.ToTileCoordinates()) is not { } selection)
             return;
+        var (area, label, canLock) = selection;
         Point start = (new Vector2(area.X * 16, area.Y * 16) - Main.screenPosition).ToPoint();
         int width = area.Width * 16, height = area.Height * 16;
-        if (!new Rectangle(start.X, start.Y, width, height).Intersects(new Rectangle(0, 0, Main.screenWidth, Main.screenHeight)))
-            return;
+        Matrix view = Main.GameViewMatrix.TransformationMatrix;
+        Vector2 first = Vector2.Transform(new Vector2(start.X, start.Y), view);
+        Vector2 last = Vector2.Transform(new Vector2(start.X + width, start.Y + height), view);
+        Vector2 min = Vector2.Min(first, last), max = Vector2.Max(first, last);
+        if (max.X <= 0 || max.Y <= 0 || min.X >= Main.screenWidth || min.Y >= Main.screenHeight) return;
+
         var sprite = Main.spriteBatch;
         var pixel = TextureAssets.MagicPixel.Value;
-        var color = new Color(83, 230, 199, 220);
+        Color color = canLock ? new Color(83, 230, 199, 220) : new Color(255, 162, 79, 230);
         sprite.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
-            DepthStencilState.None, RasterizerState.CullNone, null, Main.GameViewMatrix.TransformationMatrix);
+            DepthStencilState.None, RasterizerState.CullNone, null, view);
         sprite.Draw(pixel, new Rectangle(start.X, start.Y, width, height), color * 0.12f);
         sprite.Draw(pixel, new Rectangle(start.X, start.Y, width, 2), color);
         sprite.Draw(pixel, new Rectangle(start.X, start.Y + height - 2, width, 2), color);
         sprite.Draw(pixel, new Rectangle(start.X, start.Y, 2, height), color);
         sprite.Draw(pixel, new Rectangle(start.X + width - 2, start.Y, 2, height), color);
+        sprite.End();
+
+        if (label == null) return;
+        DrawSizeLabel(sprite, label, min, max, color);
+    }
+
+    private static void DrawSizeLabel(SpriteBatch sprite, string label, Vector2 min, Vector2 max, Color color)
+    {
+        const float margin = 4f;
+        var font = FontAssets.MouseText.Value;
+        Vector2 size = font.MeasureString(label);
+        float left = Math.Max(0, min.X), right = Math.Min(Main.screenWidth, max.X);
+        float x = Math.Clamp((left + right - size.X) * 0.5f, margin, Math.Max(margin, Main.screenWidth - size.X - margin));
+        float y = min.Y - size.Y - margin;
+        if (y < margin) y = max.Y + margin;
+        y = Math.Clamp(y, margin, Math.Max(margin, Main.screenHeight - size.Y - margin));
+
+        // Draw in screen space so the label stays upright and readable at any game zoom.
+        sprite.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
+            DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
+        Utils.DrawBorderStringFourWay(sprite, font, label, x, y, color, Color.Black, Vector2.Zero);
         sprite.End();
     }
 }

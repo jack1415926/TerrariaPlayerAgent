@@ -470,7 +470,7 @@ internal sealed partial class TerrainRoute
             Vector2 delta = to - from.Feet;
             if (from.Contact == Contact.Water || end == Contact.Water)
             {
-                if (TrySwim(actor, from, to, end, capabilities.SwimUp, out Step swim)) yield return swim;
+                if (TrySwim(actor, capabilities.Motion, from, to, end, capabilities.SwimUp, out Step swim)) yield return swim;
                 yield break;
             }
             if (from.Contact == Contact.Hook)
@@ -592,17 +592,23 @@ internal sealed partial class TerrainRoute
     {
         Point tile = (feet - new Vector2(0, actor.height / 2f)).ToTileCoordinates();
         if (!WorldGen.InWorld(tile.X, tile.Y, 3)) return null;
-        if (LiquidAtCenter(actor, feet) is int liquid)
+        if (LiquidAtFeet(actor, feet) is int liquid)
             return liquid == Terraria.ID.LiquidID.Water && ClearBody(actor, feet) ? Contact.Water : null;
         return Standable(actor, feet) &&
             LocalTerrain.GroundContact(actor, feet - new Vector2(actor.width / 2f, actor.height)) ? Contact.Ground : null;
     }
 
-    private static int? LiquidAtCenter(Player actor, Vector2 feet)
+    private static int? LiquidAtFeet(Player actor, Vector2 feet)
     {
-        Point tile = (feet - new Vector2(0, actor.height / 2f)).ToTileCoordinates();
-        if (!WorldGen.InWorld(tile.X, tile.Y, 2)) return null;
-        Tile liquid = Main.tile[tile.X, tile.Y];
-        return liquid.LiquidAmount > 0 ? liquid.LiquidType : null;
+        Vector2 position = feet - new Vector2(actor.width / 2f, actor.height);
+        var flags = (Collision.honey, Collision.shimmer);
+        try
+        {
+            if (Collision.LavaCollision(position, actor.width, actor.height)) return Terraria.ID.LiquidID.Lava;
+            if (!Collision.WetCollision(position, actor.width, actor.height)) return null;
+            return Collision.shimmer ? Terraria.ID.LiquidID.Shimmer :
+                Collision.honey ? Terraria.ID.LiquidID.Honey : Terraria.ID.LiquidID.Water;
+        }
+        finally { (Collision.honey, Collision.shimmer) = flags; }
     }
 }

@@ -1211,6 +1211,23 @@ static void Run()
         "profile tag round-trip restores legally observed historical stock");
 
     Check(WorldGen.PlaceObject(36, 86, TileID.WorkBenches, mute: true), "native fixture installs a known workbench");
+    Check(Terraria.Main.recipe.Take(Recipe.numRecipes).Any(recipe => recipe.createItem.type == ItemID.WoodWall &&
+        recipe.createItem.stack == 4 && recipe.requiredTile.Contains(TileID.WorkBenches) &&
+        recipe.requiredItem.Any(item => item.type == ItemID.Wood && item.stack == 1)),
+        "the installed workbench recipe spends one wood for a batch of four walls");
+    actor.inventory[0] = new Item(ItemID.Wood);
+    const string wallSupplyOrder = "批量施工 37 86 3 1 铺满木墙，取料 工料箱";
+    Order(wallSupplyOrder);
+    CompleteConstruction(wallSupplyOrder, "failed");
+    string noCraftReply = (string)Call(tasks, "DescribeActivity")!;
+    Check(noCraftReply.Contains("允许制作") && Stock(ItemID.Wood) == 1 && woodBox.item[0].stack == 2 &&
+        Enumerable.Range(37, 3).All(x => Terraria.Main.tile[x, 86].WallType == WallID.None),
+        $"a raw-material-only construction explains the missing craft permission without spending stock ({noCraftReply})");
+    Work(wallSupplyOrder + "，允许制作");
+    Check(Stock(ItemID.Wood) == 0 && Stock(ItemID.WoodWall) == 1 && woodBox.item[0].stack == 2 &&
+        Enumerable.Range(37, 3).All(x => Terraria.Main.tile[x, 86].WallType == WallID.Wood),
+        "the same authorized construction uses three walls from a whole native batch of four");
+    foreach (Item item in actor.inventory.Take(50).Where(item => item.type == ItemID.WoodWall)) item.TurnToAir();
     DriveAuto("autocraft 24 1", "failed");
     Check(woodBox.item[0].stack == 2 && Stock(ItemID.Wood) == 0,
         "historical stock conveys no autonomous transfer permission");
@@ -1498,6 +1515,19 @@ static void Run()
         actor.inventory[1].IsAir && actor.inventory[2].stack == 2 && rebuiltBox.item.Any(i => i.type == ItemID.Wood && i.stack == 16),
         "explicit material deposit uses compatible storage and keeps favorites");
 
+    for (int i = 0; i < rebuiltBox.item.Length; i++) rebuiltBox.item[i] = new Item();
+    for (int i = 0; i < stoneBox.item.Length - 1; i++) stoneBox.item[i] = new Item(ItemID.Wood) { favorited = true };
+    stoneBox.item[^1] = new Item();
+    for (int i = 0; i < 3; i++) rebuiltBox.item[i] = new Item(ItemID.CopperPickaxe);
+    rebuiltBox.item[3] = new Item(ItemID.WoodenSword);
+    rebuiltBox.item[4] = new Item(ItemID.WoodenBow);
+    var compact = SortWarehouse(sort);
+    Check(compact.GetProperty("moved").GetInt32() == 0 &&
+        rebuiltBox.item.Count(item => item.type is ItemID.WoodenSword or ItemID.WoodenBow) == 2 &&
+        stoneBox.item.Take(stoneBox.item.Length - 1).All(item => item.type == ItemID.Wood && item.favorited && item.stack == 1) &&
+        stoneBox.item[^1].IsAir,
+        $"a one-slot secondary box does not split a category that fits together in the current box ({compact})");
+
     for (int i = 0; i < 49; i++) actor.inventory[i] = new Item(ItemID.WoodenSword);
     for (int i = 0; i < rebuiltBox.item.Length; i++)
     {
@@ -1560,6 +1590,46 @@ static void Run()
                 throw new Exception($"{command} {Activity()} {work.GetProperty("description").GetString()} {work.GetProperty("status")}");
             return work.GetProperty("evidence");
         }
+        (JsonElement Evidence, List<string> Replies, List<string> Speech) CaptureBatch(string command, string status = "succeeded")
+        {
+            var socket = new RecordingSocket();
+            var remote = Netplay.Clients[owner.whoAmI];
+            var before = remote.Socket;
+            var ambientType = asm.GetType("TerrariaPlayerAgent.Common.AmbientReactions")!;
+            var ambient = typeof(Terraria.ModLoader.ModContent).GetMethods().Single(method =>
+                method.Name == "GetInstance" && method.IsGenericMethodDefinition)
+                .MakeGenericMethod(ambientType).Invoke(null, null)!;
+            Call(ambient, "OnWorldUnload");
+            remote.Socket = socket;
+            Field(probe, "controllerSocket", socket);
+            try
+            {
+                JsonElement evidence = Batch(command, status);
+                var replies = new List<string>();
+                var speech = new List<string>();
+                foreach (byte[] packet in socket.Packets)
+                {
+                    if (packet.Length < 5 || packet[2] != 250 || packet[3] != 1) continue;
+                    using var reader = new BinaryReader(new MemoryStream(packet));
+                    reader.BaseStream.Position = 4;
+                    switch (reader.ReadByte())
+                    {
+                        case 3: replies.Add(reader.ReadString()); break;
+                        case 8:
+                            reader.ReadByte(); // channel
+                            reader.ReadByte(); // presentation flags
+                            speech.Add(reader.ReadString());
+                            break;
+                    }
+                }
+                return (evidence, replies, speech);
+            }
+            finally
+            {
+                remote.Socket = before;
+                Field(probe, "controllerSocket", before);
+            }
+        }
         int originalCount = Recipe.numRecipes;
         var saved = Terraria.Main.recipe.Skip(originalCount).Take(24).ToArray();
         Recipe Register(Item result, params Item[] ingredients)
@@ -1580,10 +1650,22 @@ static void Run()
         outbox.name = "交付箱";
         rebuiltBox.item[0] = new Item(ItemID.Wood, 7);
         stoneBox.item[0] = new Item(ItemID.Wood, 10);
-        var receipt = Batch("批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱");
+        var delivery = CaptureBatch("批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱");
+        var receipt = delivery.Evidence;
         Check(receipt.GetProperty("made").GetInt32() == 2 && receipt.GetProperty("deposited").GetInt32() == 2 &&
             rebuiltBox.item[0].stack + stoneBox.item[0].stack == 0 && outbox.item.Any(i => i.type == ItemID.WoodenSword) &&
             outbox.item.Any(i => i.type == ItemID.WoodenBow), "two authorized sources supply a batch and exact equipment reaches its destination");
+        string deliveredSword = Lang.GetItemNameValue(ItemID.WoodenSword) + "×1";
+        string deliveredBow = Lang.GetItemNameValue(ItemID.WoodenBow) + "×1";
+        bool Details(string text) => text.Contains("交付箱") && text.Contains(deliveredSword) && text.Contains(deliveredBow);
+        Check(delivery.Speech.Count == 1 && Details(delivery.Speech[0]) && delivery.Replies.Any(Details),
+            $"the completed batch tells the player what reached the named box (speech={string.Join("|", delivery.Speech)})");
+        var boxDelivery = receipt.GetProperty("boxDelivery");
+        Check(boxDelivery.GetProperty("Name").GetString() == outbox.name && boxDelivery.GetProperty("x").GetInt32() == outbox.x &&
+            boxDelivery.GetProperty("y").GetInt32() == outbox.y && boxDelivery.GetProperty("items").EnumerateArray()
+                .Select(item => (item.GetProperty("itemType").GetInt32(), item.GetProperty("quantity").GetInt32()))
+                .SequenceEqual(new[] { ((int)ItemID.WoodenSword, 1), ((int)ItemID.WoodenBow, 1) }),
+            "the named delivery receipt records the actual box coordinates and both committed quantities");
         actor.inventory[0] = new Item(ItemID.Wood, 10);
         var partial = Batch("批量制作 木剑、木剑", "partial");
         Check(partial.GetProperty("made").GetInt32() == 1 && Stock(ItemID.WoodenSword) == 1 && Stock(ItemID.Wood) == 3,
@@ -1693,9 +1775,21 @@ static void Run()
         EmptyPack();
         actor.inventory[0] = new Item(ItemID.Wood, 7);
         for (int s = 0; s < outbox.item.Length; s++) outbox.item[s] = new Item(ItemID.CopperPickaxe);
-        Batch("批量制作 木剑，存入 交付箱", "partial");
+        var blockedDelivery = CaptureBatch("批量制作 木剑，存入 交付箱", "partial");
         Check(Stock(ItemID.WoodenSword) == 1 && Stock(ItemID.Wood) == 0 &&
-            outbox.item.All(i => i.type == ItemID.CopperPickaxe), "full delivery box keeps actual crafted output in AI inventory");
+            outbox.item.All(i => i.type == ItemID.CopperPickaxe) && blockedDelivery.Speech.Count == 0 &&
+            blockedDelivery.Evidence.GetProperty("deposited").GetInt32() == 0,
+            "full delivery box keeps the crafted product in AI inventory and sends no success speech");
+        EmptyPack();
+        actor.inventory[0] = new Item(ItemID.Wood, 17);
+        outbox.item[0] = new Item();
+        var incompleteDelivery = CaptureBatch("批量制作 木剑、木弓，存入 交付箱", "partial");
+        var recorded = incompleteDelivery.Evidence.GetProperty("boxDelivery").GetProperty("items").EnumerateArray().Single();
+        Check(outbox.item[0].type == ItemID.WoodenSword && Stock(ItemID.WoodenBow) == 1 &&
+            incompleteDelivery.Speech.Count == 0 && recorded.GetProperty("itemType").GetInt32() == ItemID.WoodenSword &&
+            recorded.GetProperty("quantity").GetInt32() == 1 && incompleteDelivery.Replies.Any(reply =>
+                reply.Contains("仍有 1 堆未交付") && reply.Contains("已存入「交付箱」") && reply.Contains(deliveredSword)),
+            "partial delivery reports the sword actually stored and keeps the undelivered bow in the backpack");
         Array.Copy(saved, 0, Terraria.Main.recipe, originalCount, saved.Length);
         Recipe.numRecipes = originalCount;
         EmptyPack();
@@ -2548,36 +2642,59 @@ static void Run()
     Vector2 destinationFeet = new(ledgeOrigin + 24, (upperRow + 2) * 16);
     var savedRun = (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration,
         actor.runSlowdown, actor.gfxOffY, actor.stepSpeed);
-    PutFeet(initialUpperFeet);
-    owner.position = destinationFeet - new Vector2(owner.width / 2f, owner.height);
-    actor.velocity = new Vector2(3, 0);
     actor.maxRunSpeed = actor.accRunSpeed = 3;
     actor.runAcceleration = 0.08f;
     actor.runSlowdown = 0.2f;
-    actor.jump = 0;
-    actor.releaseJump = true;
-    Order("跟随我");
-    Step();
-    Check(actor.controlLeft && !actor.controlJump && CurrentRoute().GetProperty("motion").GetString() == "Walk",
-        "cross-platform follow turns on the upper platform before jumping when moving away from the ledge");
-    bool tookOff = false;
-    int jumps = 0;
-    for (int tick = 0; tick < 140; tick++)
+    (Vector2 Landing, int Held, float Peak, bool WalkedFirst) TracePlatformCrossing(Vector2 origin, Vector2 target, float speed = 0)
     {
-        if (actor.releaseJump && actor.controlJump) jumps++;
+        PutFeet(origin);
+        owner.position = target - new Vector2(owner.width / 2f, owner.height);
+        owner.velocity = Vector2.Zero;
+        actor.velocity = new Vector2(speed, 0);
+        actor.jump = 0;
+        actor.releaseJump = true;
+        actor.gravity = 0.4f;
+        Player.jumpSpeed = 5.01f;
+        Player.jumpHeight = 15;
         Call(actor, "JumpMovement");
-        Call(actor, "HorizontalMovement");
-        actor.velocity.Y += actor.gravity;
-        Call(actor, "DryCollision", false, false);
-        Call(actor, "SlopingCollision", false, false);
-        tookOff |= actor.velocity.Y < 0;
-        if (tookOff && actor.velocity.Y == 0) break;
+        Order("跟随我");
         Step();
+        bool walkedFirst = actor.controlLeft && !actor.controlJump && CurrentRoute().GetProperty("motion").GetString() == "Walk";
+        int held = 0;
+        float peak = 0;
+        bool leftOrigin = false;
+        for (int tick = 0; tick < 160; tick++)
+        {
+            if (actor.controlJump) held++;
+            Call(actor, "JumpMovement");
+            Call(actor, "HorizontalMovement");
+            actor.velocity.Y += actor.gravity;
+            Call(actor, "DryCollision", false, false);
+            Call(actor, "SlopingCollision", false, false);
+            peak = Math.Max(peak, origin.Y - actor.Bottom.Y);
+            leftOrigin |= actor.velocity.Y != 0;
+            if (leftOrigin && actor.velocity.Y == 0) break;
+            Step();
+        }
+        Order("停止");
+        return (actor.Bottom, held, peak, walkedFirst);
     }
-    Check(jumps == 1 && actor.velocity.Y == 0 && actor.Bottom.Y == destinationFeet.Y &&
-        actor.Bottom.X >= ledgeOrigin && actor.Bottom.X < ledgeOrigin + 48,
-        $"first native landing is on the lower platform after moving to the ledge (feet={actor.Bottom}, jumps={jumps})");
-    Order("停止");
+    bool OnLowerPlatform(Vector2 feet) => feet.Y == destinationFeet.Y && feet.X >= ledgeOrigin && feet.X < ledgeOrigin + 48;
+    var walkOff = TracePlatformCrossing(initialUpperFeet, destinationFeet);
+    Check(OnLowerPlatform(walkOff.Landing) && walkOff.Held == 0 && walkOff.Peak == 0,
+        $"the saved two-tile gap allows a native walk off the upper platform ({walkOff})");
+    var turnFirst = TracePlatformCrossing(initialUpperFeet, destinationFeet, speed: 3);
+    Check(turnFirst.WalkedFirst && OnLowerPlatform(turnFirst.Landing),
+        $"cross-platform follow turns on the upper platform before crossing when moving away from the ledge ({turnFirst})");
+    var climb = TracePlatformCrossing(destinationFeet + new Vector2(16, 0), initialUpperFeet - new Vector2(24, 0));
+    Check(climb.Landing.Y == initialUpperFeet.Y && climb.Landing.X >= ledgeOrigin + 80 &&
+        climb.Held > 0 && climb.Peak >= 32,
+        $"the reverse crossing lands on the right platform two tiles above the left ({climb})");
+    Tile leadingPlatform = Terraria.Main.tile[lowerStart + 5, upperRow];
+    leadingPlatform.HasTile = false;
+    var shortCrossing = TracePlatformCrossing(initialUpperFeet - new Vector2(16, 0), destinationFeet + new Vector2(16, 0));
+    Check(OnLowerPlatform(shortCrossing.Landing) && shortCrossing.Held > 0 && shortCrossing.Peak is > 0 and < 64,
+        $"a wider gap still needs a jump and lands below with a short hold ({shortCrossing})");
     (actor.maxRunSpeed, actor.accRunSpeed, actor.runAcceleration, actor.runSlowdown, actor.gfxOffY, actor.stepSpeed) = savedRun;
     for (int x = 0; x <= 12; x++)
     {
@@ -2636,6 +2753,39 @@ static void Run()
         }
         return jumped;
     }
+    ResetPickupRun();
+    Item leftWood = GroundWood(-48);
+    Item rightWood = DropAt(chosenDrop + 1, new Vector2(pickupStart.X + 42, pickupStart.Y - 12));
+    rightWood.stack = 6;
+    Check(Goal("帮我把左边那堆木材捡起来", out string spokenPickup) is true &&
+        TaskState().GetProperty("pickup").GetProperty("slot").GetInt32() == chosenDrop,
+        $"spoken direction uniquely selects the left pile ({spokenPickup})");
+    Order("停止");
+    Check(Goal("捡木材", out string whichPile) is false &&
+        whichPile.Contains("第1堆") && whichPile.Contains("第2堆") && whichPile.Contains("左") && whichPile.Contains("右"),
+        $"an ambiguous request lists directly answerable piles ({whichPile})");
+    Order("第2堆");
+    Check(TaskState().GetProperty("pickup").GetProperty("slot").GetInt32() == chosenDrop + 1,
+        "a short clarification binds only the selected ground item");
+    int beforeClarifiedPickup = WoodCount(actor);
+    rightWood.position = actor.position;
+    Call(actor, "GrabItems", actor.whoAmI);
+    Step();
+    Check(WoodCount(actor) == beforeClarifiedPickup + 6 && leftWood.active && leftWood.stack == 4,
+        "native pickup credits only the chosen pile and leaves the other one in place");
+    DropAt(chosenDrop + 1, new Vector2(pickupStart.X + 42, pickupStart.Y - 12));
+    Check(Goal("捡木材", out _) is false, "a new ambiguity takes a fresh observation");
+    var newDrop = DropAt(chosenDrop + 1, new Vector2(pickupStart.X + 42, pickupStart.Y - 12));
+    Check(Goal("第2堆", out _) is false && newDrop.active && TaskState().GetProperty("worldWork").ValueKind == JsonValueKind.Null,
+        "the answer cannot authorize a replacement item in the same ground slot");
+    Check(Goal("捡木材", out _) is false, "the replaced pile can appear in a new clarification");
+    Order("停止");
+    Check(Goal("第2堆", out _) is false && newDrop.active, "stopping invalidates the pending choice");
+    Check(Goal("捡木材", out _) is false, "ambiguous pickup can be asked again after a stop");
+    Step(1800);
+    Check(Goal("第2堆", out _) is false && newDrop.active, "expired clarification cannot start a pickup");
+    Terraria.Main.item[chosenDrop + 1] = new Item();
+
     ResetPickupRun();
     ConstructionTile(pickupBench, pickupRow - 1, TileID.WorkBenches);
     ConstructionTile(pickupBench + 1, pickupRow - 1, TileID.WorkBenches);
@@ -2798,6 +2948,12 @@ static void Run()
         "a non-applied pickup report closes only the pending goal and preserves follow");
     Order("让模型拾取木材");
     delegatedPickup = Poll();
+    JsonElement pickupState = Pipe("status", delegatedPickup).GetProperty("state");
+    Check(delegatedPickup.TryGetProperty("actorSlot", out JsonElement pickupActorSlot) &&
+        pickupActorSlot.GetInt32() == pickupState.GetProperty("actor").GetProperty("slot").GetInt32() &&
+        delegatedPickup.GetProperty("actorGeneration").GetInt32() == pickupState.GetProperty("actor").GetProperty("generation").GetInt32() &&
+        delegatedPickup.GetProperty("stopRevision").GetInt64() == pickupState.GetProperty("stopRevision").GetInt64(),
+        "the built-in host can match the delegated pickup poll to the real server status before asking the model");
     DropAt(chosenDrop, actor.Center + new Vector2(24, 0));
     var boundedObservation = ObserveDrops();
     Check(boundedObservation.GetProperty("hasAuthorizedDrop").GetBoolean() &&
@@ -2848,7 +3004,7 @@ static void Run()
     int raisedDropIndex = 174;
     Terraria.Main.item[raisedDropIndex] = new Item(ItemID.Wood) { active = true, stack = 4,
         position = actor.Center + new Vector2(170, -20) };
-    int pickup = (int)pickups.GetMethod("Resolve", all)!.Invoke(null, [actor, "捡起地上的木材"])!;
+    int pickup = (int)pickups.GetMethod("Resolve", all)!.Invoke(null, [actor, "捡起地上的木材", null])!;
     Check(ResolveItem("次级治疗药水") is [ItemID.LesserHealingPotion] &&
         ResolveItem("生命水晶") is [ItemID.LifeCrystal] &&
         iron != null && (int)Property(iron, "ItemType")! == ItemID.IronOre && pickup == raisedDropIndex,
@@ -2954,6 +3110,76 @@ static void Run()
             projectile.Update(projectile.whoAmI);
         return farDummy.immune[actor.whoAmI] > 0 || farDummy.life < 1000;
     }
+
+    var observedCombat = (List<object>)demo.GetType().GetField("combatEvents", all)!.GetValue(demo)!;
+    var hitHook = typeof(Terraria.ModLoader.NPCLoader).GetField("HookOnHitByProjectile", all)!.GetValue(null)!;
+    var hitGlobals = hitHook.GetType().GetField("hookGlobals", all)!;
+    var hitGlobalsByType = hitHook.GetType().GetField("hookGlobalsByType", all)!;
+    object? originalHitGlobals = hitGlobals.GetValue(hitHook), originalHitGlobalsByType = hitGlobalsByType.GetValue(hitHook);
+    var dummyHitGlobals = new Terraria.ModLoader.GlobalNPC[NPCID.Count][];
+    Array.Fill(dummyHitGlobals, Array.Empty<Terraria.ModLoader.GlobalNPC>());
+    dummyHitGlobals[NPCID.TargetDummy] = [dummyCombat];
+    hitGlobals.SetValue(hitHook, new[] { dummyCombat });
+    hitGlobalsByType.SetValue(hitHook, dummyHitGlobals);
+    int CopperHitsAfter(int sequence) => observedCombat.Select(entry => JsonSerializer.SerializeToElement(entry))
+        .Count(entry => entry.GetProperty("kind").GetString() == "projectile-hit" &&
+            entry.GetProperty("npc").GetInt32() == farDummy.whoAmI &&
+            entry.GetProperty("item").GetInt32() == ItemID.CopperShortsword &&
+            entry.GetProperty("attackSequence").GetInt32() > sequence);
+    int CombatSequence() => (int)Property(demo, "AttackSequence")!;
+    var copperLaunches = new List<(ulong Tick, int Animation, int Cooldown)>();
+    void StepCopperCombat()
+    {
+        int previousSequence = CombatSequence();
+        Step();
+        bool ordered = CombatSequence() != previousSequence;
+        if (ordered) Check(actor.controlUseItem && actor.itemAnimation == 0 && actor.itemTime == 0,
+            "each counted copper short sword press waits for the native animation and cooldown");
+        Call(actor, "ItemCheck_Inner");
+        if (ordered)
+        {
+            Check(actor.itemAnimation > 0 && actor.itemTime > 0 && Terraria.Main.projectile.Any(p =>
+                p.active && p.owner == actor.whoAmI && p.type == actor.HeldItem.shoot &&
+                findShot.Invoke(null, [p]) is { } shot && (int)Property(shot, "AttackSequence")! == CombatSequence()),
+                "a counted copper short sword press starts a real native stab and item timers");
+            copperLaunches.Add((Terraria.Main.GameUpdateCount, actor.itemAnimation, actor.itemTime));
+        }
+        // The rest of NPC.Update is outside this fixed-target fixture. Preserve its per-update immunity decay.
+        if (farDummy.immune[actor.whoAmI] > 0) farDummy.immune[actor.whoAmI]--;
+        foreach (var projectile in Terraria.Main.projectile)
+            if (projectile.active && projectile.owner == actor.whoAmI) projectile.Update(projectile.whoAmI);
+    }
+
+    SetupOrdinaryShot(ItemID.CopperShortsword, 16);
+    int beforeThreeStabs = CombatSequence();
+    Order("用铜短剑攻击傀儡三次");
+    object? countedCombatId = Property(tasks, "CurrentGoalId");
+    Check(Goal("用铜短剑攻击傀儡0次", out _) is false && Goal("用铜短剑攻击傀儡二十一次", out _) is false &&
+        Equals(Property(tasks, "CurrentGoalId"), countedCombatId),
+        "invalid requested hit counts do not take over an accepted combat order");
+    for (int i = 0; i < 180; i++) StepCopperCombat();
+    string threeStabResult = (string)Call(tasks, "DescribeActivity")!;
+    Check(copperLaunches.Count == 3 && CopperHitsAfter(beforeThreeStabs) == 3 &&
+        Property(tasks, "CurrentGoalId") == null && threeStabResult.Contains("已命中 3 次"),
+        $"the Chinese three-hit order completes exactly three native copper stabs ({copperLaunches.Count} stabs, {CopperHitsAfter(beforeThreeStabs)} hits, {threeStabResult})");
+    Check(copperLaunches.Zip(copperLaunches.Skip(1)).All(pair =>
+        pair.Second.Tick - pair.First.Tick >= (ulong)Math.Max(pair.First.Animation, pair.First.Cooldown)),
+        "consecutive counted stabs consume the native item animation and cooldown between presses");
+
+    SetupOrdinaryShot(ItemID.CopperShortsword, 16);
+    copperLaunches.Clear();
+    int beforeStoppedStabs = CombatSequence();
+    Order("用铜短剑攻击傀儡3次");
+    for (int i = 0; i < 60 && CopperHitsAfter(beforeStoppedStabs) == 0; i++) StepCopperCombat();
+    Check(copperLaunches.Count == 1 && CopperHitsAfter(beforeStoppedStabs) == 1 && actor.itemAnimation > 0 &&
+        Property(tasks, "CurrentGoalId") != null, "stop fixture reaches the first confirmed hit while a three-hit goal and animation remain active");
+    Order("停止");
+    for (int i = 0; i < 100; i++) StepCopperCombat();
+    Check(copperLaunches.Count == 1 && CopperHitsAfter(beforeStoppedStabs) == 1 &&
+        !actor.controlUseItem && actor.itemAnimation == 0 && Property(tasks, "CurrentGoalId") == null,
+        "stopping mid-command leaves the completed stab intact and never launches the next two");
+    hitGlobals.SetValue(hitHook, originalHitGlobals);
+    hitGlobalsByType.SetValue(hitHook, originalHitGlobalsByType);
 
     SetupOrdinaryShot(ItemID.WoodenBow, 20 * 16);
     Call(demo, "Attack", 1, 1, farDummy.Center, null);
@@ -3176,6 +3402,53 @@ static void Run()
     Order("停止");
     Check(!actor.controlUseItem && !actor.controlLeft, "stop clears both coordinated inputs");
 
+    SetupOrdinaryShot(ItemID.WoodenBow, 90);
+    actor.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 20 };
+    Order("用木弓攻击蓝史莱姆");
+    bool bowFiredWhileRetreating = false;
+    void StepBowSpacing(float targetSpeed)
+    {
+        farDummy.velocity = new Vector2(targetSpeed, 0);
+        farDummy.position += Collision.TileCollision(farDummy.position, farDummy.velocity, farDummy.width, farDummy.height);
+        Step();
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y = Math.Min(10, actor.velocity.Y + actor.gravity);
+        Call(actor, "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+        int previousArrows = actor.inventory[54].stack;
+        Call(actor, "ItemCheck_Inner");
+        bowFiredWhileRetreating |= actor.controlLeft && actor.inventory[54].stack < previousArrows &&
+            Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.WoodenArrowFriendly && p.velocity.X > 0);
+        if (farDummy.immune[actor.whoAmI] > 0) farDummy.immune[actor.whoAmI]--;
+        foreach (var projectile in Terraria.Main.projectile)
+            if (projectile.active && projectile.owner == actor.whoAmI) projectile.Update(projectile.whoAmI);
+    }
+    float beforeBowRetreat = actor.Center.X;
+    float beforeBowGap = farDummy.Center.X - actor.Center.X;
+    for (int tick = 0; tick < 32; tick++) StepBowSpacing(-0.75f);
+    float bowRetreat = beforeBowRetreat - actor.Center.X;
+    float afterBowGap = farDummy.Center.X - actor.Center.X;
+    bool firedOnRetreat = bowFiredWhileRetreating;
+    farDummy.position = actor.position + new Vector2(300, 0);
+    float beforeBowApproach = actor.Center.X;
+    int arrowsBeforeApproach = actor.inventory[54].stack;
+    for (int tick = 0; tick < 105; tick++) StepBowSpacing(0.5f);
+    float bowApproach = actor.Center.X - beforeBowApproach;
+    float finalBowGap = farDummy.Center.X - actor.Center.X;
+    Check(bowRetreat >= 24 && afterBowGap > beforeBowGap && firedOnRetreat,
+        $"a wooden bow backs out while firing at a moving enemy before contact range (retreat={bowRetreat:F1}px, gap={beforeBowGap:F1}->{afterBowGap:F1}px, fired={firedOnRetreat})");
+    Check(bowApproach >= 48 && finalBowGap < 284 &&
+        actor.inventory[54].stack < arrowsBeforeApproach && farDummy.life < 1000,
+        $"the same wooden bow goal closes a widening gap while launching native arrows and hitting its target (approach={bowApproach:F1}px, gap=300->{finalBowGap:F1}px, arrows={arrowsBeforeApproach}->{actor.inventory[54].stack}, target life={farDummy.life})");
+    Order("停止");
+    Check(!actor.controlUseItem && !actor.controlLeft && !actor.controlRight, "stopping the bow goal releases its spacing and attack input");
+
+    SetupOrdinaryShot(ItemID.WoodenBow, 300);
+    Check(Goal("用木弓攻击蓝史莱姆", out _) is true, "a named wooden bow target can be acquired inside the dry aiming distance");
+    Order("停止");
+    farDummy.position = actor.position + new Vector2(400, 0);
+    Check(Goal("用木弓攻击蓝史莱姆", out _) is false, "named wooden bow acquisition remains bounded beyond its local aim envelope");
+
     farDummy.type = farDummy.netID = NPCID.TargetDummy;
     farDummy.active = false;
     actor.position = new Vector2(20 * 16, 116 * 16 - 42);
@@ -3211,6 +3484,42 @@ static void Run()
     object?[] oversized = ["施工选区 90 109 25 1 工作台", null, null];
     Check(!(bool)areaType.GetMethod("TryParse", all)!.Invoke(null, oversized)!,
         "the server rejects an oversized wand selection");
+
+    var wandSelection = New("ConstructionWandSelection");
+    (Rectangle Bounds, string? Label, bool CanLock)? WandVisual(Point mouse) =>
+        ((Rectangle, string?, bool)?)Call(wandSelection, "GetVisualSelection", mouse);
+    foreach (var (first, last, size, action) in new[]
+    {
+        (new Point(90, 108), new Point(96, 108), new Point(7, 1), "搭平台"),
+        (new Point(104, 113), new Point(92, 107), new Point(13, 7), "建木屋")
+    })
+    {
+        Call(wandSelection, "OnEnterWorld");
+        Call(wandSelection, "Click", true, first);
+        Call(wandSelection, "Click", false, first);
+        Rectangle expected = new(Math.Min(first.X, last.X), Math.Min(first.Y, last.Y), size.X, size.Y);
+        string label = $"{size.X} × {size.Y}";
+        var preview = WandVisual(last);
+        Check(preview == (expected, label, true) && expected.Contains(first) && expected.Contains(last) &&
+            Property(wandSelection, "Area") == null,
+            $"the unlocked wand follows the cursor with both endpoints and a live {label} label ({preview})");
+        Check(WandVisual(first) is { Label: "1 × 1", CanLock: true }, "the first wand corner counts as its own cell");
+        Call(wandSelection, "Click", false, last);
+        Check(WandVisual(last + new Point(4, 4)) == preview && Equals(Property(wandSelection, "Area"), expected),
+            $"the locked {label} wand stays put and keeps its label after moving the mouse");
+        string command = (string)areaType.GetMethod("SelectionCommand", all)!.Invoke(null, [expected, action])!;
+        object?[] payload = [command, null, null];
+        Check(areaType.GetMethod("TryParse", all)!.Invoke(null, payload) is true && Equals(payload[1], expected) && Equals(payload[2], action),
+            $"the displayed {label} matches the actual server selection for {action}");
+    }
+    Call(wandSelection, "OnEnterWorld");
+    Call(wandSelection, "Click", true, new Point(70, 100));
+    Call(wandSelection, "Click", false, new Point(70, 100));
+    Point tooFar = new(94, 100);
+    Check(WandVisual(tooFar) is { Label: "25 × 1", CanLock: false }, "an oversized preview still shows its real dimensions as invalid");
+    Call(wandSelection, "Click", false, tooFar);
+    Check(Property(wandSelection, "Area") == null && WandVisual(new Point(76, 100)) is { Label: "7 × 1", CanLock: true },
+        "an invalid second corner keeps the first corner available for another selection");
 
     for (int x = 88; x <= 95; x++) ConstructionTile(x, 110, TileID.Stone);
     actor.position = new Vector2(88 * 16, 110 * 16 - actor.height);
@@ -3817,6 +4126,99 @@ static void Run()
         Call(displayProbe, "ApplyDisplay", 4.17);
         Check(Vector2.Distance(clientActor.position, aboveRamp) < 0.01f,
             $"client smoothing accepts an unobstructed position in the open part of a slope (expected={aboveRamp}, shown={clientActor.position})");
+
+        Tilemap beforeDoorTiles = Terraria.Main.tile;
+        Vector2 ownerBeforeDoorTrace = owner.position;
+        try
+        {
+            Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null,
+                new object[] { (ushort)Terraria.Main.maxTilesX, (ushort)Terraria.Main.maxTilesY }, null)!;
+            const int column = 90, floor = 65;
+            float hinge = column * 16;
+            for (int x = column - 12; x <= column + 12; x++) ConstructionTile(x, floor, TileID.Dirt);
+            ConstructionTile(column, floor - 4, TileID.Dirt);
+            Check(WorldGen.PlaceObject(column, floor - 1, TileID.ClosedDoor, mute: true), "native wooden door with floor and lintel for visual replay");
+            double delay = (double)playback.GetType().GetField("InterpolationDelay")!.GetValue(playback)!;
+            foreach (int direction in new[] { 1, -1 })
+            {
+                Terraria.Main.netMode = NetmodeID.Server;
+                Terraria.Main.myPlayer = 255;
+                Order("停止");
+                actor.position = new Vector2(hinge + 8 - actor.width / 2f - direction * 65, floor * 16 - actor.height);
+                owner.position = new Vector2(hinge + 8 - owner.width / 2f + direction * 100, floor * 16 - owner.height);
+                actor.velocity = owner.velocity = Vector2.Zero;
+                actor.maxRunSpeed = actor.accRunSpeed = 3;
+                autoDoorPackets.Clear();
+                Order("跟随我");
+                var crossing = new List<(Vector2 Position, Vector2 Velocity, bool Open)>();
+                float serverMaxStep = 0;
+                bool continuousServer = true, stalledInDoor = false;
+                for (int tick = 0; tick < 96; tick++)
+                {
+                    Vector2 previous = actor.position;
+                    Step();
+                    Call(actor, "HorizontalMovement");
+                    actor.velocity.Y += actor.gravity;
+                    Call(actor, "DryCollision", false, false);
+                    Call(actor, "SlopingCollision", false, false);
+                    float delta = direction * (actor.position.X - previous.X);
+                    serverMaxStep = Math.Max(delta, serverMaxStep);
+                    continuousServer &= actor.position.Y == previous.Y && delta >= 0 && !actor.controlJump &&
+                        !Collision.SolidCollision(actor.position, actor.width, actor.height);
+                    stalledInDoor |= actor.position.X + actor.width > hinge && actor.position.X < hinge + 16 && delta <= 0;
+                    crossing.Add((actor.position, actor.velocity, Has(column, floor - 2, TileID.OpenDoor)));
+                }
+                Check(continuousServer && !stalledInDoor && serverMaxStep <= 3.2f && direction * (actor.Center.X - hinge - 8) > 40 &&
+                    autoDoorPackets.Count(p => p.Type == MessageID.ToggleDoorState && p.X == column && p.Number == 0) == 1 &&
+                    autoDoorPackets.Count(p => p.Type == MessageID.ToggleDoorState && p.X == column && p.Number == 1) == 1,
+                    $"server crosses continuously and opens/closes the supported door once (direction={direction}, peak={serverMaxStep:F2}, clear={continuousServer}, X={actor.Center.X}, packets={string.Join(",", autoDoorPackets)})");
+                Order("停止");
+
+                Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+                Terraria.Main.myPlayer = 0;
+                Call(playback, "Reset");
+                bool openOnClient = false;
+                float shownPeak = 0, maxDisplayError = 0;
+                Vector2 previousDisplay = crossing[0].Position;
+                for (int tick = 0; tick < crossing.Count; tick++)
+                {
+                    var frame = crossing[tick];
+                    if (frame.Open != openOnClient)
+                    {
+                        if (frame.Open) Check(WorldGen.OpenDoor(column, floor - 2, direction), "client applies the native door open");
+                        else Check(WorldGen.CloseDoor(column, floor - 2, forced: true), "client applies the native door close");
+                        openOnClient = frame.Open;
+                    }
+                    double time = 10 + tick / 60.0;
+                    if (tick % 6 == 0) AddDisplaySample((uint)(tick / 6 + 1), tick, time, frame.Position, frame.Velocity);
+                    Call(displayProbe, "ApplyDisplay", time);
+                    float renderTick = Math.Max(0, tick - (float)(delay * 60));
+                    int beforeTick = (int)renderTick / 6 * 6;
+                    int afterTick = Math.Min(beforeTick + 6, tick / 6 * 6);
+                    Vector2 expected = Vector2.Lerp(crossing[beforeTick].Position, crossing[afterTick].Position,
+                        (renderTick - beforeTick) / 6);
+                    maxDisplayError = Math.Max(maxDisplayError, Vector2.Distance(clientActor.position, expected));
+                    shownPeak = Math.Max(shownPeak, Vector2.Distance(previousDisplay, clientActor.position));
+                    previousDisplay = clientActor.position;
+                }
+                Check(shownPeak <= 3.2f && maxDisplayError < 0.01f,
+                    $"client playback crosses continuously when the door closes ahead of the delayed mirror (direction={direction}, peak={shownPeak:F2}, correction={maxDisplayError:F2})");
+            }
+            Call(playback, "Reset");
+            Vector2 beforeClosedDoor = new(hinge - clientActor.width - 1, floor * 16 - clientActor.height);
+            Vector2 towardClosedDoor = new(3, 0);
+            AddDisplaySample(1, 0, 20, beforeClosedDoor, towardClosedDoor);
+            Call(displayProbe, "ApplyDisplay", 20 + delay + 0.05);
+            Check(Has(column, floor - 2, TileID.ClosedDoor) &&
+                Collision.SolidCollision(beforeClosedDoor + towardClosedDoor * 3, clientActor.width, clientActor.height) &&
+                clientActor.position == beforeClosedDoor,
+                "a predicted step without authoritative doorway passage still stops outside the closed door");
+        }
+        finally
+        {
+            Terraria.Main.tile = beforeDoorTiles;
+            owner.position = ownerBeforeDoorTrace;
+        }
         actor.position = beforeMovement;
         actor.velocity = beforeVelocity;
         Call(displayProbe, "ClearMirror");
@@ -4019,6 +4421,73 @@ static void Run()
         Call(actor, "SlopingCollision", false, false);
     }
 
+    const int edgeColumn = 123, edgeRow = 76, edgeFloor = 80;
+    for (int x = edgeColumn - 8; x <= edgeColumn + 8; x++) ConstructionTile(x, edgeFloor, TileID.Dirt);
+    ConstructionTile(edgeColumn, edgeRow, TileID.Dirt);
+    Tile edgeTile = Terraria.Main.tile[edgeColumn, edgeRow];
+    foreach (int side in new[] { -1, 1 })
+    {
+        SlopeType shape = side < 0 ? SlopeType.SlopeDownRight : SlopeType.SlopeDownLeft;
+        edgeTile.Slope = shape;
+        float center = edgeColumn * 16 + 8;
+        Vector2 nearEdge = new(center + side * (8 + actor.width / 2f - 5), edgeRow * 16 - 2);
+        foreach (int targetSide in new[] { side, -side })
+        {
+            Order("停止");
+            Vector2 goal = new(center + targetSide * 60, edgeFloor * 16);
+            PutFeet(nearEdge);
+            actor.velocity = Vector2.Zero;
+            for (int tick = 0; tick < 18; tick++) NativeJumpAndCollision();
+            Vector2 edgeStart = actor.Bottom;
+            Check(edgeStart.X == nearEdge.X && edgeStart.Y == edgeRow * 16 + 11 &&
+                (bool)groundedCheck.Invoke(null, [actor])!,
+                $"native dry and slope collision supports a player overhanging the tile with only five pixels of overlap ({shape})");
+            PlaceForFollow(edgeStart, goal);
+            bool usedJumpOrDrop = false;
+            for (int tick = 0; tick < 160; tick++)
+            {
+                Step();
+                usedJumpOrDrop |= actor.controlJump || actor.controlDown;
+                if (MovementRoute().GetProperty("status").GetString() == "blocked") break;
+                NativeJumpAndCollision();
+            }
+            Check(edgeTile.HasTile && edgeTile.Slope == shape && actor.Bottom.Y == goal.Y &&
+                Math.Abs(actor.Bottom.X - goal.X) <= 20 && actor.velocity.Y == 0 &&
+                MovementRoute().GetProperty("status").GetString() == "arrived" && (targetSide != side || !usedJumpOrDrop),
+                $"follow leaves the narrow {shape} edge with its tile intact (target side {targetSide}, feet={actor.Bottom}, route={MovementRoute()})");
+        }
+    }
+    Order("停止");
+    Vector2 stopEdge = new(edgeColumn * 16 + 16 + actor.width / 2f - 5, edgeRow * 16 + 11);
+    PlaceForFollow(stopEdge, new Vector2(edgeColumn * 16 + 68, edgeFloor * 16));
+    bool leftSlopeContact = false;
+    for (int tick = 0; tick < 20; tick++)
+    {
+        Step();
+        NativeJumpAndCollision();
+        if (actor.Bottom.Y > stopEdge.Y && actor.Bottom.Y < edgeRow * 16 + 16 && actor.velocity.Y > 0)
+        {
+            leftSlopeContact = true;
+            break;
+        }
+    }
+    Order("停止");
+    bool resumedSlopeInput = false;
+    for (int tick = 0; tick < 45; tick++)
+    {
+        Step();
+        resumedSlopeInput |= actor.controlLeft || actor.controlRight || actor.controlJump || actor.controlDown;
+        NativeJumpAndCollision();
+    }
+    Check(leftSlopeContact && !resumedSlopeInput && edgeTile.HasTile,
+        $"stop interrupts a brief loss of contact at the slope edge without resuming movement (loss observed={leftSlopeContact})");
+    edgeTile.HasTile = false;
+    for (int x = edgeColumn - 8; x <= edgeColumn + 8; x++)
+    {
+        Tile floor = Terraria.Main.tile[x, edgeFloor];
+        floor.HasTile = false;
+    }
+
     const int ropeX = 152, ropeFloor = 93, ropeExit = 84;
     Terraria.Main.tileRope[TileID.Rope] = true;
     for (int y = ropeExit - 5; y < ropeFloor; y++) ConstructionTile(ropeX, y, TileID.Rope);
@@ -4193,6 +4662,53 @@ static void Run()
     Step();
     Check(!actor.controlJump && !actor.controlUp && !actor.controlDown, "stopping a swim clears the old movement input");
     actor.accFlipper = actor.wet = owner.wet = false;
+    actor.GetJumpState(flipperJump).Disable();
+
+    // A one-tile bank beside shallow water is a grounded jump for a player without flippers.
+    const int shallowX = 182, shallowFloor = 93;
+    for (int x = shallowX - 1; x <= shallowX + 6; x++)
+    {
+        ConstructionTile(x, shallowFloor, TileID.Dirt);
+        if (x >= shallowX + 1) ConstructionTile(x, shallowFloor - 1, TileID.Dirt);
+        else
+        {
+            Tile liquid = Terraria.Main.tile[x, shallowFloor - 1];
+            liquid.LiquidType = LiquidID.Water;
+            liquid.LiquidAmount = byte.MaxValue;
+        }
+    }
+    Vector2 shallowStart = new(shallowX * 16 + 4, shallowFloor * 16);
+    Vector2 bankGoal = new((shallowX + 3) * 16 + 8, (shallowFloor - 1) * 16);
+    PutFeet(shallowStart);
+    actor.velocity = Vector2.Zero;
+    actor.jump = 0;
+    actor.wet = Collision.WetCollision(actor.position, actor.width, actor.height);
+    Check(actor.wet && (bool)groundedCheck.Invoke(null, [actor])!, "native contact detects a supported shallow-water start");
+    actor.releaseJump = actor.controlJump = true;
+    Call(actor, "UpdateJumpHeight");
+    Call(actor, "JumpMovement");
+    Check(actor.velocity.Y < 0, "a native player without flippers jumps from the floor of shallow water");
+    PlaceForFollow(shallowStart, bankGoal);
+    bool shallowJump = false;
+    for (int tick = 0; tick < 240; tick++)
+    {
+        Call(actor, "UpdateJumpHeight");
+        Step();
+        if (MovementRoute().GetProperty("status").GetString() == "arrived") break;
+        bool launch = actor.controlJump && actor.wet && actor.velocity.Y == 0;
+        Call(actor, "JumpMovement");
+        shallowJump |= launch && actor.velocity.Y < 0;
+        Call(actor, "HorizontalMovement");
+        actor.velocity.Y = Math.Min(10, actor.velocity.Y + actor.gravity);
+        Call(actor, actor.wet ? "WaterCollision" : "DryCollision", false, false);
+        Call(actor, "SlopingCollision", false, false);
+        actor.wet = Collision.WetCollision(actor.position, actor.width, actor.height);
+    }
+    Check(shallowJump && !actor.wet && actor.Bottom.Y == bankGoal.Y && Math.Abs(actor.Bottom.X - bankGoal.X) <= 16 &&
+        MovementRoute().GetProperty("status").GetString() == "arrived",
+        $"follow takes a native jump from shallow water and reaches the dry bank without flippers ({MovementRoute()}, feet={actor.Bottom})");
+    Order("停止");
+    actor.wet = false;
 
     const int deepX = 202, deepTop = 14, deepBottom = 155;
     for (int x = deepX - 1; x <= deepX + 1; x++)
@@ -4875,6 +5391,36 @@ static void Run()
     Check(coversLeft == 3 && !Has(103, 139, TileID.Iron) && Stock(ItemID.IronOre) == 1,
         $"an explicit bounded cover edit opens one face and credits only the mined ore (covers left {coversLeft})");
 
+    // Match the original desert test: solid bare dirt caps a three-wide iron vein surrounded by sand.
+    ResetHarvest(ItemID.CopperPickaxe);
+    Terraria.Main.tileSolid[TileID.Sand] = true;
+    for (int x = 101; x <= 105; x++)
+    for (int y = 142; y <= 145; y++)
+        ConstructionTile(x, y, x is >= 102 and <= 104 && y <= 144 ? TileID.Iron : TileID.Sand);
+    for (int x = 102; x <= 104; x++) ConstructionTile(x, 141, TileID.Dirt);
+    Order("挖1块铁矿石");
+    Check(!TickHarvest(45).Press && Has(102, 141, TileID.Dirt) && Stock(ItemID.IronOre) == 0,
+        "ordinary digging leaves the bare surface cap over the desert vein intact");
+    Vector2 beforeStandingOnCap = owner.Bottom;
+    owner.Bottom = MixedFeet(102, 141);
+    Order("挖1块铁矿石，区域 102 141 102 142，允许开路1块");
+    Check(!TickHarvest(60).Press && Has(102, 141, TileID.Dirt) && Has(102, 142, TileID.Iron),
+        "an opening allowance cannot remove a bare cap supporting the controlling player");
+    owner.Bottom = beforeStandingOnCap;
+    ConstructionTile(102, 140, TileID.Sand);
+    Order("挖1块铁矿石，区域 102 141 102 142，允许开路1块");
+    Check(!TickHarvest(60).Press && Has(102, 140, TileID.Sand) && Has(102, 141, TileID.Dirt),
+        "a bare cap supporting falling sand is still excluded from the opening allowance");
+    Tile supportedSand = Terraria.Main.tile[102, 140];
+    supportedSand.HasTile = false;
+    Order("挖1块铁矿石，允许开路1块");
+    TickHarvest(200, move: true);
+    int desertCapsLeft = Enumerable.Range(102, 3).Count(x => Has(x, 141, TileID.Dirt));
+    int desertOreLeft = Enumerable.Range(102, 3).Count(x => Has(x, 142, TileID.Iron));
+    Check(desertCapsLeft == 2 && desertOreLeft == 2 && Stock(ItemID.IronOre) == 1 &&
+        Has(101, 142, TileID.Sand) && Has(105, 142, TileID.Sand),
+        $"one explicit opening removes one bare dirt cap and collects iron with the native copper pick ({desertCapsLeft} caps, {Stock(ItemID.IronOre)} ore)");
+
     ResetHarvest(ItemID.CopperAxe);
     Terraria.Main.tileAxe[TileID.Cactus] = true;
     Terraria.Main.tileSolid[TileID.Sand] = true;
@@ -4921,6 +5467,69 @@ static void Run()
     Check(actor.Center.X > beforeApproach + 40 && !Has(108, 141, TileID.Iron) && Stock(ItemID.IronOre) == 1,
         $"native movement takes the shared terrain route past a step to mine and collect ore ({actor.Center.X - beforeApproach:F0}px, {Call(tasks, "DescribeActivity")})");
 
+    ResetHarvest(ItemID.GoldPickaxe);
+    ConstructionTile(102, 141, TileID.Iron);
+    Order($"挖1块#{ItemID.IronOre}");
+    var capturePose = probe.GetType().GetMethod("CapturePose", all)!;
+    object? ToolSwing() => Property(capturePose.Invoke(null, [actor, actor.HeldItem])!, "Swing");
+    bool sawMiningPose = false;
+    for (int tick = 0; tick < 150 && Has(102, 141, TileID.Iron); tick++)
+    {
+        TickHarvest(1);
+        sawMiningPose |= ToolSwing() != null;
+    }
+    Check(sawMiningPose && !Has(102, 141, TileID.Iron) && Stock(ItemID.IronOre) == 1 &&
+        (int)Property(mining, "Ticks")! == 0 && !actor.controlUseItem && actor.itemAnimation > 0,
+        "the last native pick hit releases mining input before its original animation ends");
+    Check(ToolSwing() != null,
+        $"the server keeps publishing the last pick swing during its native animation tail (remaining={actor.itemAnimation})");
+    Check(Property(capturePose.Invoke(null, [actor, new Item(ItemID.GoldPickaxe)])!, "Swing") == null,
+        "the mining animation tail belongs to the original held pickaxe instance");
+    byte[] HarvestDisplayPacket()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        Call(probe, "WriteState", writer);
+        return stream.ToArray();
+    }
+    byte[] finalSwingPacket = HarvestDisplayPacket();
+    TickHarvest(60);
+    Check(actor.itemAnimation == 0 && ToolSwing() == null && Stock(ItemID.IronOre) == 1,
+        "the native pick animation reaches idle and its display pose expires without another hit");
+    byte[] idlePickPacket = HarvestDisplayPacket();
+    var miningReplica = New("MultiplayerProbe");
+    void ReceivePickPacket(byte[] packet)
+    {
+        using var reader = new BinaryReader(new MemoryStream(packet));
+        Call(miningReplica, "Receive", reader, 256);
+    }
+    uint beforeMirrorTick = Terraria.Main.GameUpdateCount;
+    Terraria.Main.player[actor.whoAmI] = new Player { whoAmI = actor.whoAmI };
+    Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+    Terraria.Main.myPlayer = owner.whoAmI;
+    try
+    {
+        ReceivePickPacket(finalSwingPacket);
+        Player mirror = Terraria.Main.player[actor.whoAmI];
+        Check(mirror.itemAnimation > 0 && !mirror.controlUseItem && mirror.itemLocation != mirror.Center,
+            "the final pick pose reaches the client without creating a use input");
+        gameTick.SetValue(null, beforeMirrorTick + (uint)mirror.itemAnimation);
+        Call(miningReplica, "ApplyMirrorAnimation");
+        Check(mirror.itemAnimation == 0 && mirror.itemTime == 0 && mirror.itemRotation == 0 && mirror.itemLocation == mirror.Center,
+            "the last snapshot's pick hand pose clears on expiry even before the next idle snapshot");
+        ReceivePickPacket(idlePickPacket);
+        Check(mirror.itemAnimation == 0 && mirror.itemLocation == mirror.Center && !mirror.controlUseItem,
+            "the idle pick snapshot keeps the mirror at rest without issuing a tool press");
+    }
+    finally
+    {
+        Call(miningReplica, "ClearMirror");
+        gameTick.SetValue(null, beforeMirrorTick);
+        Terraria.Main.player[actor.whoAmI] = actor;
+        Terraria.Main.netMode = NetmodeID.Server;
+        Terraria.Main.myPlayer = 255;
+    }
+
     foreach (var (tileType, product) in new[]
     {
         (TileID.Dirt, ItemID.DirtBlock), (TileID.Stone, ItemID.StoneBlock), (TileID.Sand, ItemID.SandBlock)
@@ -4942,10 +5551,11 @@ static void Run()
         var perType = (Terraria.ModLoader.GlobalItem[][])hook.GetType().GetField("hookGlobalsByType", all)!.GetValue(hook)!;
         perType[ItemID.Bunny] = [dropHook];
     }
-    NPC SpawnFixtureBunny(int slot, float dx)
+    NPC SpawnFixtureBunny(int slot, float dx, int type = NPCID.Bunny)
     {
-        var bunny = new NPC { whoAmI = slot, type = NPCID.Bunny, netID = NPCID.Bunny, catchItem = ItemID.Bunny,
-            active = true, life = 5, lifeMax = 5, friendly = true, width = 12, height = 16 };
+        var bunny = new NPC { whoAmI = slot };
+        bunny.SetDefaults(type);
+        bunny.active = true;
         bunny.Bottom = actor.Bottom + new Vector2(dx, 0);
         var probe = (Terraria.ModLoader.GlobalNPC)New("CombatHitProbe");
         typeof(Terraria.ModLoader.GlobalType<Terraria.ModLoader.GlobalNPC>).GetProperty("PerEntityIndex", all)!
@@ -4968,6 +5578,37 @@ static void Run()
     Check(!actor.controlUseItem && otherRabbit.active && Stock(ItemID.Bunny) == 1,
         "stopping a capture cancels the net input and cannot catch another creature");
 
+    ResetHarvest(ItemID.BugNet);
+    for (int x = 113; x <= 122; x++) ConstructionTile(x, 142, TileID.Dirt);
+    NPC visibleRabbit = SpawnFixtureBunny(31, 248);
+    NPC fartherRabbit = SpawnFixtureBunny(32, 270);
+    Check(Goal("捕捉兔子", out string visibleBunnyReply) is true,
+        $"the public capture order can select a normal bunny at the captured scene's gap ({visibleBunnyReply})");
+    TickHarvest(320, move: true);
+    Check(!visibleRabbit.active && fartherRabbit.active && Stock(ItemID.Bunny) == 1,
+        "the native route and bug net catch just the selected bunny starting about sixteen tiles away");
+
+    ResetHarvest(ItemID.BugNet);
+    NPC distantRabbit = SpawnFixtureBunny(31, 400);
+    Check(Goal("捕捉兔兔", out string distantReply) is false && distantReply.Contains("24 格") && distantRabbit.active,
+        "capture reports the AI-centered search boundary without pursuing farther creatures");
+    distantRabbit.active = false;
+    NPC statueRabbit = SpawnFixtureBunny(31, 14);
+    statueRabbit.SpawnedFromStatue = true;
+    Check(Goal("捕捉兔子", out string statueReply) is false && statueReply.Contains("雕像") && statueRabbit.active,
+        "the public order explains the original statue restriction without swinging the net");
+    NPC townRabbit = SpawnFixtureBunny(32, 14, NPCID.TownBunny);
+    Check(Goal($"捕捉#{NPCID.TownBunny}", out string townReply) is false && townReply.Contains("不支持") && townRabbit.active,
+        "a town bunny with no native catch item cannot be captured even by exact type");
+    NPC goldRabbit = SpawnFixtureBunny(33, 12, NPCID.GoldBunny);
+    NPC costumedRabbit = SpawnFixtureBunny(34, 19, NPCID.BunnyXmas);
+    Check(costumedRabbit.catchItem == ItemID.Bunny && goldRabbit.catchItem == ItemID.GoldBunny,
+        "native defaults distinguish a costumed ordinary bunny from a gold bunny");
+    Order("捕捉兔兔");
+    TickHarvest(100);
+    Check(!costumedRabbit.active && statueRabbit.active && goldRabbit.active && townRabbit.active && Stock(ItemID.Bunny) == 1,
+        "the Chinese rabbit alias catches the native costume variant without substituting a gold, town or statue bunny");
+
     ResetHarvest(ItemID.GoldPickaxe);
     actor.inventory[1] = new Item(ItemID.WoodWall, 30);
     for (int x = 113; x <= 138; x++) ConstructionTile(x, 142, TileID.Dirt);
@@ -4981,6 +5622,185 @@ static void Run()
         actor.inventory[1].IsAir && actor.Center.X > 124 * 16,
         $"batch crosses initial construction window via native motion ({actor.Center.X / 16}, {Call(tasks, "DescribeActivity")})");
 
+    ResetHarvest(ItemID.GoldPickaxe);
+    const int bridgeRow = 136, bridgeStart = 106, bridgeWidth = 7;
+    ContentSamples.ItemsByType.TryAdd(ItemID.WoodPlatform, new Item(ItemID.WoodPlatform));
+    for (int x = 99; x < bridgeStart; x++) ConstructionTile(x, bridgeRow, TileID.WoodBlock);
+    for (int y = bridgeRow + 1; y < 142; y++) ConstructionTile(bridgeStart - 1, y, TileID.WoodBlock);
+    actor.Bottom = MixedFeet(104, bridgeRow);
+    Check(TileObject.CanPlace(bridgeStart, bridgeRow, TileID.Platforms, 0, 1, out _) &&
+        WorldGen.PlaceObject(bridgeStart, bridgeRow, TileID.Platforms, mute: true) &&
+        WorldGen.PlaceObject(bridgeStart + 1, bridgeRow, TileID.Platforms, mute: true),
+        "vanilla permits a seven-cell bridge beside the roof and preserves the two initial wooden platforms");
+    actor.inventory[1] = new Item(ItemID.WoodPlatform, 5);
+    Check(Goal($"批量施工 {bridgeStart} {bridgeRow} {bridgeWidth} 1 搭桥", out _) is true,
+        "the canonical single-row roof bridge is accepted with only the five missing platforms");
+    Order("停止施工");
+    const string floatingBridge = "批量施工 112 136 1 1 搭桥";
+    Order(floatingBridge);
+    CompleteConstruction(floatingBridge, "failed");
+    Check(Stock(ItemID.WoodPlatform) == 5 && !Has(112, 136, TileID.Platforms) &&
+        ((string)Call(tasks, "DescribeActivity")!).Contains("平台需要邻近"),
+        "a lone platform without a neighbor or background wall does not spend stock");
+    string WandBridgeOrder(string instruction, int height)
+    {
+        object?[] corners = [new Point(bridgeStart, bridgeRow), new Point(bridgeStart + bridgeWidth - 1, bridgeRow + height - 1), null];
+        object?[] action = [instruction, null];
+        if (areaType.GetMethod("TryFromCorners", all)!.Invoke(null, corners) is not true ||
+            areaType.GetMethod("TryReadSelectionAction", all)!.Invoke(null, action) is not true)
+            throw new InvalidOperationException($"the wand did not recognize {instruction}");
+        return (string)areaType.GetMethod("SelectionCommand", all)!.Invoke(null, [corners[2], action[1]])!;
+    }
+    string bridgeOrder = WandBridgeOrder("在选区搭平台", 1);
+    Check(bridgeOrder == $"批量施工 {bridgeStart} {bridgeRow} {bridgeWidth} 1 搭平台" &&
+        WandBridgeOrder("在选区里搭平台", 1) == bridgeOrder &&
+        Goal(WandBridgeOrder("在选区内搭平台桥", 2), out string tallBridgeReply) is false && tallBridgeReply.Contains("单行"),
+        "the wand preserves the one-row selection and routes bridge aliases to the same height check");
+    Check(Goal(bridgeOrder, out string bridgeReply) is true,
+        $"the natural platform-bridge wording reaches the same batch plan ({bridgeReply})");
+    int BridgePlatforms() => Enumerable.Range(bridgeStart, bridgeWidth).Count(x => Has(x, bridgeRow, TileID.Platforms));
+    void StepBridge()
+    {
+        Step();
+        NativeJumpAndCollision();
+    }
+    for (int tick = 0; tick < 480 && BridgePlatforms() < 4 && Property(tasks, "CurrentGoalId") != null; tick++) StepBridge();
+    Check(BridgePlatforms() == 4 && Stock(ItemID.WoodPlatform) == 3 &&
+        Enumerable.Range(bridgeStart, 4).All(x => Has(x, bridgeRow, TileID.Platforms)) && Property(tasks, "CurrentGoalId") != null,
+        $"the native bridge extends from the roof before stopping ({Call(tasks, "DescribeActivity")})");
+    bool pendingBridgeSwing = false;
+    for (int tick = 0; tick < 125 && BridgePlatforms() == 4; tick++)
+    {
+        StepBridge();
+        if (((ValueTuple<int, int>)Property(tasks, "ConstructionAnimation")!).Item1 > 0)
+        {
+            pendingBridgeSwing = true;
+            break;
+        }
+    }
+    Check(pendingBridgeSwing && BridgePlatforms() == 4, "the next uncommitted platform swing is visible before stopping");
+    Order("停止施工");
+    for (int tick = 0; tick < 60; tick++) StepBridge();
+    Check(BridgePlatforms() == 4 && Stock(ItemID.WoodPlatform) == 3 && BuildStatus() == "cancelled" &&
+        Construction().GetProperty("used").GetInt32() == 2,
+        "stopping a bridge keeps the two new edits and does not spend another platform");
+    Order(bridgeOrder);
+    for (int tick = 0; tick < 560 && Property(tasks, "CurrentGoalId") != null; tick++) StepBridge();
+    Check(BridgePlatforms() == bridgeWidth && Stock(ItemID.WoodPlatform) == 0 && BuildStatus() == "succeeded" &&
+        Construction().GetProperty("used").GetInt32() == 3 && Construction().GetProperty("changed").GetInt32() == 3,
+        $"reissuing the roof bridge lays only the three remaining platforms ({Call(tasks, "DescribeActivity")})");
+
+    typeof(Terraria.Main).GetMethod("Initialize_TileAndNPCData1_Part2", all)!.Invoke(null, null);
+    Item fairyBell = actor.inventory[9] = new Item(ItemID.FairyBell);
+    Check(fairyBell.buffType == BuffID.FairyBlue && Terraria.Main.lightPet[fairyBell.buffType],
+        "the installed Fairy Bell has the native light-pet slot and blue-family buff");
+    Order("gear equip 9");
+    Check(ReferenceEquals(actor.miscEquips[1], fairyBell) && actor.hideMisc[1],
+        "the public equipment command moves the original Fairy Bell to the light-pet slot");
+    Check(Goal("召唤照明宠物", out string summonFairyReply) is true,
+        $"the equipped Fairy Bell is accepted by the public summon command ({summonFairyReply})");
+
+    (int Buff, int Projectile)[] fairyColors = [(BuffID.FairyBlue, ProjectileID.BlueFairy),
+        (BuffID.FairyRed, ProjectileID.PinkFairy), (BuffID.FairyGreen, ProjectileID.GreenFairy)];
+    var survivalEquipment = asm.GetType("TerrariaPlayerAgent.Common.SurvivalEquipment")!;
+    var updatePets = survivalEquipment.GetMethod("UpdatePets", all)!;
+    bool IsOwnedFairy(Projectile p) =>
+        p.active && p.owner == actor.whoAmI && fairyColors.Any(color => color.Projectile == p.type);
+    var syncedFairies = new HashSet<int>();
+    On_NetMessage.hook_SendData captureFairySync = (next, type, remote, ignore, message, number, n2, n3, n4, n5, n6, n7) =>
+    {
+        if (type == MessageID.SyncProjectile && IsOwnedFairy(Terraria.Main.projectile[number]))
+            syncedFairies.Add(Terraria.Main.projectile[number].type);
+        next(type, remote, ignore, message, number, n2, n3, n4, n5, n6, n7);
+    };
+    On_NetMessage.SendData += captureFairySync;
+    try
+    {
+        var observedFairyColors = new HashSet<int>();
+        for (int variant = 0; variant < fairyColors.Length; variant++)
+        {
+            if (variant > 0) Order("召唤照明宠物");
+            int seed = Enumerable.Range(0, 32).First(i => new Terraria.Utilities.UnifiedRandom(i).Next(3) == variant);
+            Terraria.Main.rand = new Terraria.Utilities.UnifiedRandom(seed);
+            actor.position = new Vector2(110 * 16, 110 * 16 - actor.height);
+            actor.velocity = Vector2.Zero;
+            updatePets.Invoke(null, [actor]);
+            actor.UpdateBuffs(actor.whoAmI);
+            int activeBuff = fairyColors.Single(color => actor.HasBuff(color.Buff)).Buff;
+            Projectile fairy = Terraria.Main.projectile.Single(IsOwnedFairy);
+            Call(tasks, "ObserveEquipmentUpdate", actor);
+            var acknowledgement = tasks.GetType().GetField("equipmentCheck", all)!.GetValue(tasks)!;
+            Check(fairy.type == fairyColors.Single(color => color.Buff == activeBuff).Projectile &&
+                syncedFairies.Contains(fairy.type) && (bool)Property(acknowledgement, "Confirmed")!,
+                $"native Fairy Bell color {activeBuff} spawns one matching projectile under the AI slot and broadcasts it");
+            observedFairyColors.Add(activeBuff);
+
+            Vector2 previousFairy = fairy.Center;
+            actor.position.X += 112;
+            float initialGap = Vector2.Distance(actor.Center, fairy.Center);
+            for (int tick = 0; tick < 65 && fairy.active; tick++) fairy.Update(fairy.whoAmI);
+            Check(fairy.active && fairy.Center.X > previousFairy.X + 40 &&
+                Vector2.Distance(actor.Center, fairy.Center) < initialGap,
+                $"native Fairy Bell projectile {fairy.type} follows the authority after the AI moves");
+
+            using var state = new MemoryStream();
+            using var stateWriter = new BinaryWriter(state);
+            Call(probe, "WriteState", stateWriter);
+            state.Position = 0;
+            using var stateReader = new BinaryReader(state);
+            var fairyReplica = New("MultiplayerProbe");
+            var lightField = typeof(Lighting).GetField("_activeEngine", all)!;
+            object? previousLighting = lightField.GetValue(null);
+            try
+            {
+                Terraria.Main.netMode = NetmodeID.MultiplayerClient;
+                Terraria.Main.myPlayer = owner.whoAmI;
+                Call(fairyReplica, "Receive", stateReader, 256);
+                Player fairyMirror = Terraria.Main.player[actor.whoAmI];
+                Call(fairyReplica, "ApplyDisplay", (double)probe.GetType().GetProperty("Now", all)!.GetValue(null)!);
+                fairyMirror.UpdateBuffs(fairyMirror.whoAmI);
+                Check(fairyColors.Count(color => fairyMirror.HasBuff(color.Buff)) == 1 && fairyMirror.HasBuff(activeBuff),
+                    $"state packet mirrors only the active Fairy Bell color {activeBuff}");
+
+                var lighting = new Terraria.Graphics.Light.LightingEngine();
+                lightField.SetValue(null, lighting);
+                fairy.Update(fairy.whoAmI);
+                var lights = (System.Collections.IEnumerable)lighting.GetType().GetField("_perFrameLights", all)!.GetValue(lighting)!;
+                object lamp = lights.Cast<object>().First();
+                Point tile = (Point)lamp.GetType().GetField("Position", all)!.GetValue(lamp)!;
+                Vector3 rgb = (Vector3)lamp.GetType().GetField("Color", all)!.GetValue(lamp)!;
+                var map = (Terraria.Graphics.Light.LightMap)lighting.GetType().GetField("_workingLightMap", all)!.GetValue(lighting)!;
+                map.SetSize(17, 17);
+                map.LightDecayThroughAir = 0.9f;
+                Field(lighting, "_workingProcessedArea", new Rectangle(tile.X - 8, tile.Y - 8, 17, 17));
+                Call(lighting, "ApplyPerFrameLights");
+                map.Blur();
+                Check(rgb.LengthSquared() > 0 && Vector2.Distance(tile.ToWorldCoordinates(), fairy.Center) < 32 &&
+                    map[8, 8].LengthSquared() > 0 && map[9, 8].LengthSquared() > 0,
+                    $"native client lighting receives Fairy Bell projectile {fairy.type} and lights a neighboring tile ({rgb})");
+            }
+            finally
+            {
+                Call(fairyReplica, "ClearMirror");
+                lightField.SetValue(null, previousLighting);
+                Terraria.Main.netMode = NetmodeID.Server;
+                Terraria.Main.myPlayer = 255;
+            }
+
+            Order("解除照明宠物");
+            actor.ResetEffects();
+            actor.UpdateBuffs(actor.whoAmI);
+            for (int tick = 0; tick < 15 && fairy.active; tick++) fairy.Update(fairy.whoAmI);
+            Call(tasks, "ObserveEquipmentUpdate", actor);
+            Check(fairyColors.All(color => !actor.HasBuff(color.Buff)) && !Terraria.Main.projectile.Any(IsOwnedFairy) &&
+                actor.hideMisc[1], $"dismiss clears Fairy Bell color {activeBuff} and lets the native projectile expire");
+        }
+        Check(observedFairyColors.Count == fairyColors.Length, "the native Fairy Bell exercised all three colors");
+        Order("卸下照明宠物");
+        Check(actor.miscEquips[1].IsAir && actor.inventory.Count(item => ReferenceEquals(item, fairyBell)) == 1,
+            "unequip returns the same Fairy Bell without another fairy");
+    }
+    finally { On_NetMessage.SendData -= captureFairySync; }
 
 }
 
@@ -4993,6 +5813,18 @@ static void Check(bool passed, string label)
 internal sealed class WarehouseSampleMod : Terraria.ModLoader.Mod
 {
     public override string Name => "WarehouseFixture";
+}
+
+internal sealed class RecordingSocket : Terraria.Net.Sockets.TcpSocket, Terraria.Net.Sockets.ISocket
+{
+    internal List<byte[]> Packets { get; } = [];
+
+    void Terraria.Net.Sockets.ISocket.AsyncSend(byte[] data, int offset, int size,
+        Terraria.Net.Sockets.SocketSendCallback callback, object state)
+    {
+        Packets.Add(data.AsSpan(offset, size).ToArray());
+        callback(state);
+    }
 }
 
 internal sealed class WarehouseSample : Terraria.ModLoader.ModItem

@@ -41,6 +41,12 @@ public sealed class NativeMining : ModSystem
     internal static bool ActiveChop(Player player) => ActiveServerTool(player) &&
         ModContent.GetInstance<NativeMining>().chopping;
 
+    internal static bool FinishingPickPose(Player player, Item item) =>
+        player.itemAnimation > 0 && !item.channel && SupportedPickaxe(item) && NativeCombat.IsAuthoritativeActor(player) &&
+        ModContent.GetInstance<NativeMining>() is { Ticks: 0 } mining &&
+        ReferenceEquals(mining.miner, player) && ReferenceEquals(mining.selectedTool, item) &&
+        ReferenceEquals(player.HeldItem, item) && mining.itemType == item.type;
+
     internal static Vector2? ToolAim(Player player, Item item)
     {
         if (!ChannelTool(item) || !ReferenceEquals(player.HeldItem, item) || !ActiveServerTool(player)) return null;
@@ -184,7 +190,7 @@ public sealed class NativeMining : ModSystem
     {
         if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) ||
             player.dead || player.noBuilding ||
-            !(opening is Point goal ? area.AllowsCover(new(x, y), goal) && !SupportsPlayer(player, x, y) : area.Allows(x, y))) return false;
+            !(opening is Point goal ? area.AllowsCover(new(x, y), goal) && !SupportsAnyPlayer(x, y) : area.Allows(x, y))) return false;
         bool axe = UsesAxe(x, y) || area.Tree;
         if (axe ? !SupportedAxe(player.HeldItem) : !SupportedPickaxe(player.HeldItem) ||
             PickDamage(player, player.HeldItem, x, y) <= 0) return false;
@@ -300,7 +306,7 @@ public sealed class NativeMining : ModSystem
         if (ActiveServerTool(player) && player.HeldItem.type == itemType && player.HeldItem.pick == pickPower &&
             SupportedPickaxe(player.HeldItem) && !player.noBuilding && SameTile() &&
             (coverFor is Point goal ? surfaceMining?.AllowsCover(new(targetX, targetY), goal) == true &&
-                !SupportsPlayer(player, targetX, targetY) :
+                !SupportsAnyPlayer(targetX, targetY) :
                 surfaceMining?.Allows(targetX, targetY) == true) &&
             CanReachSurfaceTile(player, targetX, targetY))
             return true;
@@ -308,12 +314,10 @@ public sealed class NativeMining : ModSystem
         return false;
     }
 
-    private static bool SupportsPlayer(Player player, int x, int y)
-    {
-        // A cover allowance does not authorize digging out the actor's current support.
-        return Math.Abs(player.Bottom.Y - y * 16) < 8 &&
-            player.Right.X > x * 16 && player.Left.X < (x + 1) * 16;
-    }
+    // Opening a face must not remove the block under the AI or any nearby player.
+    private static bool SupportsAnyPlayer(int x, int y) => Main.player.Any(player =>
+        player is { active: true, dead: false, ghost: false } && Math.Abs(player.Bottom.Y - y * 16) < 8 &&
+        player.Right.X > x * 16 && player.Left.X < (x + 1) * 16);
 
     private bool SameTile() => Main.tile[targetX, targetY].HasTile && Main.tile[targetX, targetY].TileType == currentType;
 

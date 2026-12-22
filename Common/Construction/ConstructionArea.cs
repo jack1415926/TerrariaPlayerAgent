@@ -18,6 +18,37 @@ internal static class ConstructionArea
         return area.Width <= MaxWidth && area.Height <= MaxHeight;
     }
 
+    internal static string NormalizeBatchTask(string task) => task switch
+    {
+        "搭平台" or "搭平台桥" or "搭木平台桥" or "铺设平台桥" => "搭桥",
+        _ => task
+    };
+
+    internal static bool TryReadSelectionAction(string text, out string action)
+    {
+        const string prefix = "在选区";
+        action = "";
+        if (!text.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        string suffix = text[prefix.Length..].TrimStart();
+        if (suffix.StartsWith('里') || suffix.StartsWith('内'))
+        {
+            action = suffix[1..].TrimStart();
+            return true;
+        }
+        string firstClause = suffix.Split(['，', ','], 2)[0];
+        if (NormalizeBatchTask(MultiplayerLocalGoals.Normalize(firstClause)) != "搭桥") return false;
+        action = suffix;
+        return true;
+    }
+
+    internal static string SelectionCommand(Rectangle area, string action)
+    {
+        const string place = "放置";
+        bool single = action.StartsWith(place, StringComparison.Ordinal) && !action.StartsWith("放置绳索", StringComparison.Ordinal);
+        string task = single ? action[place.Length..].TrimStart() : action;
+        return $"{(single ? "施工选区" : "批量施工")} {area.X} {area.Y} {area.Width} {area.Height} {task}";
+    }
+
     internal static bool TryParse(string text, out Rectangle area, out string item)
     {
         area = default;

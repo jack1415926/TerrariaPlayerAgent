@@ -147,21 +147,30 @@ internal sealed partial class TerrainRoute
         return tile.HasTile && !tile.IsActuated && Main.tileSolid[tile.TileType] && !Main.tileSolidTop[tile.TileType];
     }
 
-    private static bool TrySwim(Player actor, Node from, Vector2 goal, Contact end, bool canSwimUp, out Step step)
+    private static bool TrySwim(Player actor, NativeMotion? motion, Node from, Vector2 goal, Contact end, bool canSwimUp, out Step step)
     {
         step = default;
+        // A submerged player can still take off from a solid floor, without a flipper jump.
+        float rise = from.Feet.Y - goal.Y;
+        if (!canSwimUp && from.Contact == Contact.Water && end == Contact.Ground && rise is > 4 and <= 24 &&
+            motion is { Wet: true, CanPredictJump: true } && Math.Abs(from.Feet.X - goal.X) <= 64 &&
+            Standable(actor, from.Feet) && LocalTerrain.GroundContact(actor, from.Feet - new Vector2(actor.width / 2f, actor.height)) &&
+            CanJump(actor, motion, from.Feet, goal, out int press))
+        {
+            step = new(goal, Motion.Swim, Press: press, End: end);
+            return true;
+        }
         if (from.Contact == Contact.Rope || Vector2.DistanceSquared(from.Feet, goal) > 128 * 128 ||
             goal.Y < from.Feet.Y - 4 && !canSwimUp || !ClearSweep(actor, from.Feet, goal)) return false;
         bool water = from.Contact == Contact.Water;
         int samples = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(from.Feet, goal) / 8));
         for (int i = 1; i <= samples; i++)
         {
-            Vector2 center = Vector2.Lerp(from.Feet, goal, i / (float)samples) - new Vector2(0, actor.height / 2f);
-            Point tile = center.ToTileCoordinates();
+            Vector2 feet = Vector2.Lerp(from.Feet, goal, i / (float)samples);
+            Point tile = feet.ToTileCoordinates();
             if (!WorldGen.InWorld(tile.X, tile.Y, 2)) return false;
-            Tile t = Main.tile[tile.X, tile.Y];
-            if (t.LiquidAmount == 0) continue;
-            if (t.LiquidType != LiquidID.Water) return false;
+            if (LiquidAtFeet(actor, feet) is not int liquid) continue;
+            if (liquid != LiquidID.Water) return false;
             water = true;
         }
         if (!water) return false;
@@ -307,6 +316,20 @@ internal sealed partial class TerrainRoute
             case Motion.Swim:
                 if (!actor.wet && modeLeftGround && grounded)
                     return FinishMode(demo, feet, goal, "landing_missed");
+                if (step.Press > 0)
+                {
+                    if (!modeLaunched)
+                    {
+                        if (!actor.wet || !grounded) return FinishMode(demo, feet, goal, "motion_conditions_changed");
+                        if (!actor.releaseJump) break;
+                        modeLaunched = true;
+                        modeDetachTick = now;
+                    }
+                    bool hold = now - modeDetachTick < (ulong)step.Press &&
+                        (now == modeDetachTick || actor.jump > 0 && actor.velocity.Y < 0);
+                    demo.SetRouteInput(steer, jump: hold);
+                    break;
+                }
                 demo.SetRouteInput(steer, feet.Y + 8 < step.Feet.Y ? 1 : 0, jump: feet.Y > step.Feet.Y + 4 &&
                     (actor.releaseJump || actor.jump > 0));
                 break;

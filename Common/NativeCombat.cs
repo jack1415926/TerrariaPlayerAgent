@@ -129,10 +129,11 @@ public sealed class NativeCombat : ModSystem
     internal static bool HasWoodenArrow(Player player, Item bow) =>
         player.ChooseAmmo(bow) is { type: ItemID.WoodenArrow, consumable: true, stack: > 0 };
 
-    // The last chop can finish before the same swing reaches the native melee code.
+    // A tool can finish its last edit before the native swing animation runs out.
     internal static bool HasServerSwingPose(Player player, Item item) => Main.netMode == NetmodeID.Server &&
         (CombatWeapon.UsesMeleeHitbox(item) && (player.itemAnimation > 0 || Demo.OwnsWeaponUse(item)) ||
-         NativeMining.SupportedAxe(item) || NativeMining.ActiveServerTool(player) || NativePlayerInteractions.UsingCatch(player));
+         NativeMining.SupportedAxe(item) || NativeMining.ActiveServerTool(player) ||
+         NativeMining.FinishingPickPose(player, item) || NativePlayerInteractions.UsingCatch(player));
 
     private static void CheckShotResources(On_Player.orig_ItemCheck_Shoot orig, Player player, int slot, Item item, int damage)
     {
@@ -224,7 +225,7 @@ public sealed class NativeCombat : ModSystem
         projectileOwners.Remove(projectile);
         if (source is EntitySource_Buff { Entity: Player petOwner } && IsAuthoritativeActor(petOwner) &&
             projectile.owner == petOwner.whoAmI && SurvivalEquipment.PetBuffs.Any(buff =>
-                SurvivalEquipment.PetProjectile(buff) == projectile.type && petOwner.HasBuff(buff)))
+                SurvivalEquipment.MatchesPetProjectile(buff, projectile.type) && petOwner.HasBuff(buff)))
             NetMessage.SendData(MessageID.SyncProjectile, number: index);
         if (shot != null && IsCurrentShot(projectile, shot) && CombatWeapon.CombatProjectile(projectile.type))
         {

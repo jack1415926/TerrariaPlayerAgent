@@ -9,6 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class CritterCapture(string id, Player actor, NPC target) : WorldWorkOrder(actor, 600)
 {
+    private const int SearchRange = 24 * 16, ChaseRange = SearchRange + 2 * 16;
     private readonly int slot = target.whoAmI;
     private readonly object? spawn = target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
     private readonly int product = target.catchItem;
@@ -32,13 +33,28 @@ internal sealed class CritterCapture(string id, Player actor, NPC target) : Worl
 
     internal static bool Net(Item item) => !item.IsAir && item.ModItem == null && ItemID.Sets.CatchingTool[item.type];
 
-    internal static NPC? Choose(Player actor, string name)
+    internal static NPC? Choose(Player actor, string name, out string reason)
     {
-        int species = name switch { "兔子" => NPCID.Bunny, "松鼠" => NPCID.Squirrel, "青蛙" => NPCID.Frog, _ => -1 };
+        bool ordinaryBunny = name is "兔子" or "兔兔";
+        int species = name switch { "松鼠" => NPCID.Squirrel, "青蛙" => NPCID.Frog, _ => -1 };
         if (name.StartsWith('#') && int.TryParse(name.AsSpan(1), out int id)) species = id;
-        return Main.npc.Where(npc => Eligible(npc) && actor.WithinRange(npc.Center, 192) &&
-            (species >= 0 ? npc.type == species : name.Equals(npc.FullName, StringComparison.OrdinalIgnoreCase)))
-            .OrderBy(npc => actor.DistanceSQ(npc.Center)).FirstOrDefault();
+        bool MatchesName(NPC npc) => species >= 0 ? npc.type == species : ordinaryBunny
+            // The original game gives these costume variants the same ordinary Bunny item.
+            ? npc.type == NPCID.Bunny || npc.type < NPCID.Count && npc.catchItem == ItemID.Bunny
+            : name.Equals(npc.FullName, StringComparison.OrdinalIgnoreCase);
+
+        reason = $"AI 周围 {SearchRange / 16} 格内找不到「{name}」，请让 AI 走近后重试。";
+        NPC? rejected = null;
+        foreach (NPC npc in Main.npc.Where(npc => npc.active && npc.life > 0 &&
+            actor.WithinRange(npc.Center, SearchRange) && MatchesName(npc)).OrderBy(npc => actor.DistanceSQ(npc.Center)))
+        {
+            if (Eligible(npc)) return npc;
+            rejected ??= npc;
+        }
+        if (rejected != null)
+            reason = rejected.SpawnedFromStatue ? $"附近的{rejected.FullName}由雕像生成，原生虫网无法捕捉。" :
+                $"找到了{rejected.FullName}，但当前捕捉任务不支持它。";
+        return null;
     }
 
     private static bool Eligible(NPC npc) => npc.active && npc.life > 0 && npc.catchItem > ItemID.None &&
@@ -87,7 +103,7 @@ internal sealed class CritterCapture(string id, Player actor, NPC target) : Worl
                 new("failed", "catch_drop_lost", "已捕获，掉落物已失效，未确认入包", true) : ConfirmOutcome(result);
         }
         if (!Matches(target)) return new("failed", "critter_changed", "原生捕捉目标已移动出范围或失效");
-        if (!Actor.WithinRange(target.Center, 224)) return new("failed", "out_of_range", "捕捉目标已离开本次范围");
+        if (!Actor.WithinRange(target.Center, ChaseRange)) return new("failed", "out_of_range", "捕捉目标已离开本次范围");
         int toolSlot = Array.FindIndex(Actor.inventory, 0, 50, Net);
         if (toolSlot < 0) return new("failed", "no_net", "背包没有可用的原生捕虫网");
         if (!Actor.ItemSpace(new Item(product)).CanTakeItemToPersonalInventory)

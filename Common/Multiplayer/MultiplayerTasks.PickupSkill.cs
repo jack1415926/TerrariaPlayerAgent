@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -11,9 +12,51 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class MultiplayerTasks
 {
     private const int DropReferenceTicks = 1800;
-    internal sealed record ObservedDrop(int Slot, Item Instance, int Type, ulong Expires);
+    internal sealed record ObservedDrop(int Slot, Item Instance, int Type, ulong Expires)
+    {
+        internal bool IsCurrent(Player actor) => Main.GameUpdateCount < Expires &&
+            ReferenceEquals(Main.item[Slot], Instance) && Instance.type == Type && MultiplayerPickup.IsNearby(actor, Instance);
+    }
     private sealed record PickupInvocation(Goal Goal, string Target, object? Result = null, long ReceiptUntil = 0);
+    private sealed record PickupChoice(Goal Scope, (ObservedDrop Drop, int Quantity)[] Options);
+    private static readonly Regex PickupAnswer = new(@"^第?(?<number>[0-9]+|[一二三四五六七八九十])堆?$");
     private PickupInvocation? modelPickup;
+    private PickupChoice? pickupChoice;
+
+    private string AskPickupChoice(string text, Player actor, int[] slots)
+    {
+        ulong expires = Main.GameUpdateCount + DropReferenceTicks;
+        var options = slots.Select(slot =>
+        {
+            Item item = Main.item[slot];
+            return (new ObservedDrop(slot, item, item.type, expires), item.stack);
+        }).ToArray();
+        pickupChoice = new(CreateGoal(text, "") with { stopRevision = Demo.StopRevision }, options);
+        return "[TPA] 要捡哪一堆？以 AI 的位置为准，可在目标输入里回复「第2堆」。" +
+            string.Join("；", slots.Select((slot, index) => $"第{index + 1}堆 {MultiplayerPickup.DescribeDrop(actor, Main.item[slot])}"));
+    }
+
+    private bool? QueuePickupAnswer(string text, string normalized, Player actor, out string message)
+    {
+        var choice = pickupChoice;
+        pickupChoice = null;
+        message = "[TPA] 拾取选项已失效，请重新说要捡什么。";
+        Match answer = PickupAnswer.Match(normalized);
+        if (!answer.Success || choice == null && !normalized.StartsWith("第", StringComparison.Ordinal) && !normalized.EndsWith('堆'))
+            return null;
+        int number = WoodCollectionPolicy.ParseQuantity(answer.Groups["number"].Value);
+        if (choice == null || !Matches(choice.Scope) || !CanOrderChest(Probe.ControllerSlot, actor) ||
+            number < 1 || number > choice.Options.Length || text.Contains('?') || text.Contains('？')) return false;
+        var (drop, quantity) = choice.Options[number - 1];
+        if (!drop.IsCurrent(actor) || drop.Instance.stack != quantity) return false;
+        if (!actor.ItemSpace(drop.Instance).CanTakeItemToPersonalInventory)
+        {
+            message = "[TPA] 背包没有可用空间。";
+            return false;
+        }
+        message = StartPickup(CreateGoal(text, ""), actor, drop.Slot);
+        return true;
+    }
 
     private bool TryQueuePickupDelegation(string text, string normalized, Player actor, out string message)
     {
@@ -62,10 +105,11 @@ public sealed partial class MultiplayerTasks
 
     private string StartPickup(Goal goal, Player actor, int slot, PendingModel? pending = null)
     {
+        string target = MultiplayerPickup.DescribeDrop(actor, Main.item[slot]);
         var order = new MultiplayerPickup(goal.id, actor, slot);
         StartWorldWork(goal, order, PublishPickup, pending);
         Mod.Logger.Info($"[TPA-MP] Pickup {JsonSerializer.Serialize(order.Snapshot())}");
-        return $"[TPA {goal.id[..6]}] 已接收拾取目标，地面槽位 {slot}。";
+        return $"[TPA {goal.id[..6]}] 开始拾取{target}。";
     }
 
     private object ExecutePickupSkill(SkillCall call)
@@ -78,8 +122,7 @@ public sealed partial class MultiplayerTasks
         if (call.Pending == null)
             return SkillDenied(call.Request, "authorization_lost", "拾取委托已失效。");
         if (call.Goal.DropReferences?.TryGetValue(target, out var observed) != true || observed == null ||
-            Main.GameUpdateCount >= observed.Expires || !ReferenceEquals(Main.item[observed.Slot], observed.Instance) ||
-            observed.Instance.type != observed.Type || !MultiplayerPickup.IsNearby(call.Actor, observed.Instance))
+            !observed.IsCurrent(call.Actor))
             return SkillDenied(call.Request, "stale_target", "掉落物引用已过期或对象已改变，请重新观察。");
         if (observed.Type != call.Goal.pickupItemType)
             return SkillDenied(call.Request, "not_authorized", "掉落物类型与玩家授权不匹配。");

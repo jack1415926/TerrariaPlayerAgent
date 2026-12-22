@@ -136,6 +136,11 @@ public sealed partial class MultiplayerTasks
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
             Remember(result.Description);
             Probe.NotifyController($"[TPA] {result.Description}");
+            if (result.Status != "succeeded") return;
+            if (order.HasBoxDelivery)
+                Probe.SendSpeech(SpeechChannel.Companion, result.Description, mirrorToChat: false, showBubble: true);
+            else if (result.ReasonCode == "list_complete")
+                Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()?.TriggerMilestone(AmbientEvent.CraftingDone);
         });
         message = $"[TPA] 已接 {targets.Count} 项制作，使用 AI 可用背包物资及 {sources.Count} 个授权箱，不主动采集。" + (bound == null ? "" : $" 绑定魔法存储核心 {bound.Core}");
         return true;
