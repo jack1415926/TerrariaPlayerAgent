@@ -118,6 +118,10 @@
 
 只读 `status` 无需活动目标；写入动作必须通过当前目标身份检查。只读快照里 `player=null`，AI 移除后 `actor=null`，命令行 Probe 会明确报无 AI。旧版多人邮箱中的请求与目标不会被新版读取。
 
+### 口语解释协议
+
+内置宿主在 `host-poll` 收到 `intentReady` 后，通过 `intent-poll` 一次性领取当前轮次的目标、补充、候选事实和目录。模型返回的 `intent-result` 绑定 `goalId`、`round` 和当前宿主租约，结果只有结构化提议、澄清或结束。本轮候选编号只在原目标范围内有效。提议由服务器转为带确认编号的真人回执，提交仍走真人目标入口。口语目标不会出现在旧 `host-poll.goal` 字段中。
+
 ### 结构化技能协议 v1
 
 技能请求沿用原命名管道信封。宿主填入 `goalId`、`worldSession`、`actorGeneration`、`controllerToken`、`hostSession` 和 `expectedStopRevision`。技能请求另带数字 `version: 1`。模型只填写目录中的技能标识和参数对象。
