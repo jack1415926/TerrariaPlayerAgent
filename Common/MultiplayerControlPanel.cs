@@ -17,6 +17,7 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class MultiplayerControlPanel : ModSystem
 {
     internal static ModKeybind? ToggleKey;
+    internal static ModKeybind? CompanionChatKey;
     private UserInterface? ui;
     private ControlState? panel;
     private GameTime time = new();
@@ -25,11 +26,32 @@ public sealed class MultiplayerControlPanel : ModSystem
     {
         if (Main.dedServ) return;
         ToggleKey = KeybindLoader.RegisterKeybind(Mod, "AI控制面板", "O");
+        CompanionChatKey = KeybindLoader.RegisterKeybind(Mod, "切换队友聊天", "P");
         ui = new UserInterface();
+        On_Main.DoUpdate_HandleChat += HandleNativeChat;
     }
 
-    public override void Unload() => ToggleKey = null;
-    public override void OnWorldUnload() => ui?.SetState(null);
+    public override void Unload()
+    {
+        if (!Main.dedServ) On_Main.DoUpdate_HandleChat -= HandleNativeChat;
+        ToggleKey = CompanionChatKey = null;
+    }
+
+    private void HandleNativeChat(On_Main.orig_DoUpdate_HandleChat orig)
+    {
+        if (Main.netMode == NetmodeID.MultiplayerClient && !Main.drawingPlayerChat &&
+            panel?.OwnsTextInput == true)
+        {
+            PlayerInput.WritingText = true;
+            return;
+        }
+        orig();
+    }
+    public override void OnWorldUnload()
+    {
+        panel?.ResetInput();
+        ui?.SetState(null);
+    }
 
     internal void Toggle()
     {
@@ -51,7 +73,14 @@ public sealed class MultiplayerControlPanel : ModSystem
         if (index < 0) return;
         layers.Insert(index, new LegacyGameInterfaceLayer("TerrariaPlayerAgent: 控制面板", () =>
         {
-            if (Main.netMode == NetmodeID.MultiplayerClient) ui?.Draw(Main.spriteBatch, time);
+            if (Main.netMode == NetmodeID.MultiplayerClient)
+            {
+                ui?.Draw(Main.spriteBatch, time);
+                var probe = ModContent.GetInstance<MultiplayerProbe>();
+                if (Main.drawingPlayerChat && probe.CanControlActor && probe.CompanionChatMode)
+                    Utils.DrawBorderString(Main.spriteBatch, "队友私聊", new Vector2(12, Main.screenHeight / Main.UIScale - 56),
+                        Color.LightCyan, 0.8f);
+            }
             return true;
         }, InterfaceScaleType.UI));
     }
@@ -120,6 +149,10 @@ public sealed class MultiplayerControlPanel : ModSystem
         private TabButton filterAllBtn = null!, filterChatBtn = null!, filterAmbientBtn = null!;
         private HistoryFilter historyFilter = HistoryFilter.All;
         private int historyScroll;
+        private string draft = "";
+        private bool composing;
+        private ulong? textInputTick;
+        private UIText draftLabel = null!;
 
         private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
         private static CompanionSpeech Speech => ModContent.GetInstance<CompanionSpeech>();
@@ -336,7 +369,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             historyFeed.Left.Set(12, 0);
             historyFeed.Top.Set(44, 0);
             historyFeed.Width.Set(PanelWidth - 24, 0);
-            historyFeed.Height.Set(252, 0);
+            historyFeed.Height.Set(200, 0);
             historyFeed.OnScrollWheel += (evt, _) =>
             {
                 int delta = evt.ScrollWheelValue > 0 ? -1 : 1;
@@ -344,13 +377,31 @@ public sealed class MultiplayerControlPanel : ModSystem
             };
             historyPage.Append(historyFeed);
 
-            AddButton(historyPage, "较新", 12, 304, 72, 26, () => ScrollHistory(-3), () => historyScroll > 0);
-            AddButton(historyPage, "较早", 90, 304, 72, 26, () => ScrollHistory(3), () => historyScroll < historyFeed.MaxScroll);
+            AddButton(historyPage, "较新", 12, 250, 72, 26, () => ScrollHistory(-3), () => historyScroll > 0);
+            AddButton(historyPage, "较早", 90, 250, 72, 26, () => ScrollHistory(3), () => historyScroll < historyFeed.MaxScroll);
+            AddButton(historyPage, "切换聊天模式", 248, 250, 132, 26, () => Probe.ToggleCompanionChat(), Owner);
 
-            var tip = new UIText("用 /tpamp chat 与队友聊天", 0.74f) { TextColor = new Color(138, 156, 184), IgnoresMouseInteraction = true };
-            tip.Left.Set(184, 0);
-            tip.Top.Set(310, 0);
-            historyPage.Append(tip);
+            var input = new UIPanel { BackgroundColor = CardBg, BorderColor = CardBorder };
+            input.Left.Set(12, 0);
+            input.Top.Set(284, 0);
+            input.Width.Set(292, 0);
+            input.Height.Set(32, 0);
+            input.SetPadding(0);
+            input.OnLeftClick += (_, _) =>
+            {
+                if (!Owner()) return;
+                composing = true;
+                Main.clrInput();
+            };
+            draftLabel = new UIText("点击输入队友消息", 0.8f) { IgnoresMouseInteraction = true };
+            draftLabel.Left.Set(8, 0);
+            draftLabel.Top.Set(7, 0);
+            input.Append(draftLabel);
+            historyPage.Append(input);
+            AddButton(historyPage, "发送", 312, 284, 68, 32, SendDraft, () => Owner() && draft.Trim().Length > 0);
+            AddButton(historyPage, "确认", 12, 322, 72, 26, () => Probe.RequestCompanionMessage("确认"),
+                () => Alive() && Probe.ConfirmationToken.Length != 0);
+            AddButton(historyPage, "取消", 90, 322, 72, 26, () => Probe.RequestCompanionMessage("取消任务"), Owner, danger: true);
         }
 
         private TabButton AddHeaderTab(string label, int x, int width, Action onClick, Func<bool> enabled)
@@ -400,6 +451,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             else
             {
                 dragging = false;
+                composing = false;
                 box.Remove();
             }
         }
@@ -407,6 +459,7 @@ public sealed class MultiplayerControlPanel : ModSystem
         private void SwitchPage(PanelPage next)
         {
             if (next == PanelPage.Inventory && !Owner()) next = PanelPage.Overview;
+            if (next != PanelPage.History) composing = false;
             activePage = next;
             overviewPage.Remove();
             inventoryPage.Remove();
@@ -416,7 +469,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             {
                 PanelPage.Overview => OverviewHeight,
                 PanelPage.Inventory => HeaderHeight + 340,
-                PanelPage.History => HeaderHeight + 340,
+                PanelPage.History => HeaderHeight + 358,
                 _ => OverviewHeight
             };
             box.Height.Set(height, 0);
@@ -441,6 +494,39 @@ public sealed class MultiplayerControlPanel : ModSystem
         }
 
         private int OverviewHeight => HeaderHeight + (Probe.PanelTestControls ? 306 : 206);
+
+        internal bool OwnsTextInput => (composing || textInputTick == Main.GameUpdateCount) &&
+            box.Parent != null && activePage == PanelPage.History && Owner();
+
+        internal void ResetInput() { draft = ""; composing = false; textInputTick = null; }
+
+        private void SendDraft()
+        {
+            if (!Owner() || draft.Trim().Length == 0) return;
+            Probe.RequestCompanionMessage(draft);
+            draft = "";
+            composing = false;
+        }
+
+        private void UpdateDraft()
+        {
+            if (Main.drawingPlayerChat || !Owner() || Main.mouseLeft && Main.mouseLeftRelease && !box.IsMouseHovering)
+                composing = false;
+            if (composing)
+            {
+                textInputTick = Main.GameUpdateCount;
+                PlayerInput.WritingText = true;
+                Main.instance.HandleIME();
+                draft = Main.GetInputText(draft);
+                if (draft.Length > 500) draft = draft[..500];
+                if (Main.inputTextEscape) composing = false;
+                else if (Main.inputTextEnter) SendDraft();
+            }
+            string visible = (draft.Length > 70 ? draft[^70..] : draft) + (composing ? "|" : "");
+            var font = FontAssets.MouseText.Value;
+            while (visible.Length > 1 && font.MeasureString(visible).X * 0.8f > 270) visible = visible[1..];
+            draftLabel.SetText(visible.Length == 0 ? "点击输入队友消息" : visible);
+        }
 
         private void ChangeInventoryTab(bool equipment)
         {
@@ -582,7 +668,7 @@ public sealed class MultiplayerControlPanel : ModSystem
 
             if (activePage == PanelPage.Overview) UpdateOverview();
             else if (activePage == PanelPage.Inventory) UpdateInventory();
-            else UpdateHistory();
+            else { UpdateHistory(); UpdateDraft(); }
 
             foreach (var button in styledButtons) button.RefreshStyle();
         }
@@ -971,7 +1057,9 @@ public sealed class MultiplayerPanelInput : ModPlayer
 {
     public override void ProcessTriggers(TriggersSet triggersSet)
     {
-        if (MultiplayerControlPanel.ToggleKey?.JustPressed == true)
+        if (MultiplayerControlPanel.ToggleKey?.JustPressed == true && !PlayerInput.WritingText)
             ModContent.GetInstance<MultiplayerControlPanel>().Toggle();
+        if (MultiplayerControlPanel.CompanionChatKey?.JustPressed == true && !PlayerInput.WritingText)
+            ModContent.GetInstance<MultiplayerProbe>().ToggleCompanionChat();
     }
 }

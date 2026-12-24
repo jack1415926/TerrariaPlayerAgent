@@ -868,6 +868,96 @@ static void Run()
         Goal("向右走三秒", out _) is true && Poll().ValueKind == JsonValueKind.Null,
         "model offline keeps fixed local commands usable");
     Order("停止");
+    Pipe("host-disconnect");
+    var selectionType14P = asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!;
+    var emptySelection14P = Activator.CreateInstance(selectionType14P)!;
+    string Speak14P(string message, string token = "") =>
+        (string)Call(tasks, "RouteCompanionMessage", 0, message, actor, emptySelection14P, token)!;
+    string OfferToken14P()
+    {
+        var pending = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
+        return (string)Property(Property(pending, "goal")!, "id")!;
+    }
+    var address14P = asm.GetType("TerrariaPlayerAgent.Common.CompanionInput")!.GetMethod("TryAddress", all)!;
+    bool Address14P(string input, bool enabled, out string text)
+    {
+        object?[] args = [input, enabled, "Agent Demo", null];
+        bool accepted = (bool)address14P.Invoke(null, args)!;
+        text = (string)args[3]!;
+        return accepted;
+    }
+    Check(!Address14P("跟我来", false, out _) && !Address14P("@同伴 跟我来", true, out _) &&
+        !Address14P("/tpamp stop", true, out _) &&
+        Address14P("@队友：跟我来", false, out var addressed) && addressed == "跟我来" &&
+        Address14P("@Agent Demo 等候", false, out addressed) && addressed == "等候",
+        "private routing accepts only mode or exact companion mentions, with commands and other addresses untouched");
+    Check(Speak14P("跟我来。").Length > 0 && Activity().Contains("跟随") &&
+        Speak14P("你还剩多少血？").Contains("生命") && !Accepted(Pipe("host-poll")) &&
+        Speak14P("你能把木材给我吗？").Contains("未连接模型") && Activity().Contains("跟随"),
+        "automatic offline entry executes follow, reads health and sends questions to read-only chat");
+    Item previousTool14P = actor.inventory[4];
+    actor.inventory[4] = new Item(ItemID.CopperAxe);
+    Check(Speak14P("帮我砍二十个木材。").Contains("开始收集 20") && Property(tasks, "CurrentGoalId") != null,
+        "a bounded spoken wood order starts the native collection without a model or confirmation");
+    Speak14P("算了，先别挖了。");
+    actor.inventory[4] = previousTool14P;
+    Item previousDrop14P = Terraria.Main.item[173];
+    Terraria.Main.item[173] = new Item(ItemID.Wood) { active = true, stack = 4, position = actor.Center - new Vector2(56, 16) };
+    Check(Speak14P("帮我捡一下左边那堆木头。").Contains("开始拾取"),
+        "an unambiguous spoken pickup reaches the existing drop executor without confirmation");
+    Order("停止");
+    Terraria.Main.item[173] = previousDrop14P;
+    Vector2 beforeChestChoice14P = actor.position;
+    actor.position.X = 46 * 16;
+    Check(Speak14P("帮我拿一个木材").Contains("宝箱") &&
+        Speak14P("左边那个箱子。").Contains("前往") && replacement.item[0].stack == 11,
+        "a local chest answer binds the choice and accepts once without a confirmation code");
+    actor.position = beforeChestChoice14P;
+    Step();
+    Check(replacement.item[0].stack == 10, "spoken chest clarification uses the normal native transfer");
+    replacement.item[0].stack++;
+    Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
+    Terraria.Main.chest[1] = null!;
+    Check(Speak14P("帮我整理一下仓库。").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
+        "automatic warehouse work makes a local offer before touching stock");
+    string oldOffer14P = OfferToken14P();
+    Speak14P("算了，先别整理了。");
+    Speak14P("帮我整理一下仓库。");
+    string newOffer14P = OfferToken14P();
+    Check(oldOffer14P != newOffer14P && Speak14P("确认", oldOffer14P).Contains("失效") &&
+        Speak14P("确认？", newOffer14P).Contains("未连接模型") && Property(tasks, "CurrentGoalId") == null &&
+        Speak14P("好的", newOffer14P).Contains("未连接模型") && Property(tasks, "CurrentGoalId") == null &&
+        Speak14P("确认", newOffer14P).Contains("已接收") && Speak14P("确认", newOffer14P).Contains("失效"),
+        "cancelled, replaced and replayed confirmation tokens do not execute");
+    Order("停止");
+    Speak14P("整理一下仓库");
+    string expiredOffer14P = OfferToken14P();
+    var localPending14P = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
+    object localScope14P = Property(localPending14P, "goal")!;
+    localScope14P.GetType().GetProperty("Deadline", all)!.SetValue(localScope14P, Environment.TickCount64 - 1);
+    Check(Speak14P("确认", expiredOffer14P).Contains("失效") && Property(tasks, "CurrentGoalId") == null,
+        "an expired offline proposal cannot be authorized by a late confirmation");
+    Order("停止");
+    Terraria.Main.chest[1] = locked;
+    void SendCompanionPacket14P(long sequence, string message)
+    {
+        using var packet = new MemoryStream();
+        using var writer = new BinaryWriter(packet);
+        writer.Write((byte)9);
+        writer.Write(sequence);
+        writer.Write(message);
+        writer.Write("");
+        writer.Write(false);
+        writer.Write(false);
+        packet.Position = 0;
+        using var reader = new BinaryReader(packet);
+        Call(probe, "Receive", reader, 0);
+    }
+    SendCompanionPacket14P(91, "跟我来");
+    SendCompanionPacket14P(91, "取消任务");
+    Check(Activity().Contains("跟随"), "the shared panel and native chat packet consumes one sequence only");
+    Order("停止");
+    Pipe("host-heartbeat");
 
     locked.name = "上锁的箱子";
     Call(tasks, "ClearChestState");

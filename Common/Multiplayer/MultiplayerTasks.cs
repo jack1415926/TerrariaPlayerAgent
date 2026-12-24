@@ -74,7 +74,9 @@ public sealed partial class MultiplayerTasks : ModSystem
             bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
             if (pending.goal.Plan == null) ClearPending();
             else EndPendingPlan(pending, "cancelled", "authorization_lost", "规划委托的授权已失效。");
-            if (stillOwnsRequest) Probe.NotifyController("[TPA] 模型宿主离线、租约失效或等待超时，未执行新目标。");
+            if (stillOwnsRequest) Probe.NotifyController(pending.goal.hostSession.Length == 0
+                ? "[TPA] 这次澄清或确认已超时，请重新下令。"
+                : "[TPA] 模型宿主离线、租约失效或等待超时，未执行新目标。");
         }
         if (activeGoal is { } goal)
         {
@@ -231,7 +233,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal bool QueueGoal(int sender, string text, out string message) =>
         QueueGoalWithSelection(sender, text, default, out message);
 
-    internal bool QueueGoalWithSelection(int sender, string text, IntentSelection selection, out string message)
+    internal bool QueueGoalWithSelection(int sender, string text, IntentSelection selection, out string message, bool automatic = false)
     {
         message = "Goal entry requires play.ps1 -MultiplayerAgent.";
         if (!ActionsEnabled || Main.netMode != NetmodeID.Server) return false;
@@ -252,8 +254,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
             return false;
         }
-        var movement = System.Text.RegularExpressions.Regex.Match(normalized,
-            $@"^(?<model>让模型\s*)?(?:改为)?向(?<side>[左右])(?:走|移动)\s*(?<seconds>{WoodCollectionPolicy.QuantityPattern})\s*秒(?:[，,]\s*然后停止)?$");
+        var movement = TimedMovement.Match(normalized);
         if (movement.Success)
         {
             int seconds = WoodCollectionPolicy.ParseQuantity(movement.Groups["seconds"].Value);
@@ -269,10 +270,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             return true;
         }
         bool accepted = QueueLocalGoal(sender, text, normalized, actor, out message, out bool unresolved);
-        return unresolved ? QueueIntent(sender, text, actor, selection, message, out message) : accepted;
+        return unresolved ? QueueIntent(sender, text, actor, selection, message, out message, automatic) : accepted;
     }
 
     internal const int TimedMoveMaxSeconds = 10;
+    private static readonly System.Text.RegularExpressions.Regex TimedMovement = new(
+        $@"^(?<model>让模型\s*)?(?:改为)?向(?<side>[左右])(?:走|移动)\s*(?<seconds>{WoodCollectionPolicy.QuantityPattern})\s*秒(?:[，,]\s*然后停止)?$");
 
     internal string StartTimedMove(bool left, int seconds)
     {
@@ -770,6 +773,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (pendingModel is { goal.Plan: not null } replaced)
             EndPendingPlan(replaced, "cancelled", "replaced", "玩家替换了待规划目标。");
+        else if (pendingModel?.goal.Intent != null) ClearPending();
         pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         unreadGoal = goal;
         if (target != null)
@@ -845,11 +849,13 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private bool MatchesPending(PendingModel pending) =>
         pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal) &&
-        HostValid(pending.goal) && (pending.goal.Intent == null || !Main.player[Probe.ControllerSlot].dead);
+        HostValid(pending.goal) && (pending.goal.Intent == null ||
+            Environment.TickCount64 < pending.goal.Deadline && !Main.player[Probe.ControllerSlot].dead);
 
     private void ClearPending()
     {
         if (pendingModel != null && unreadGoal?.id == pendingModel.goal.id) unreadGoal = null;
+        if (pendingModel?.goal.Intent?.Offer != null) Probe.SendConfirmation("");
         pendingModel = null;
     }
 

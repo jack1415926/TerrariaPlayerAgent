@@ -1,7 +1,9 @@
 using System;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Content;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -10,7 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed class ConstructionWand : ModItem
 {
-    public override string Texture => $"Terraria/Images/Item_{ItemID.WandofSparking}";
+    public override string Texture => $"{Mod.Name}/Common/Construction/ConstructionWand";
 
     public override void SetDefaults()
     {
@@ -108,6 +110,41 @@ public sealed class ConstructionWandSelection : ModPlayer
 
 public sealed class ConstructionWandOverlay : ModSystem
 {
+    private Asset<Texture2D> held = null!, marker = null!, corner = null!;
+
+    public override void Load()
+    {
+        if (Main.dedServ) return;
+        string root = $"{Mod.Name}/Common/Construction/";
+        held = ModContent.Request<Texture2D>(root + "ConstructionWand_Held");
+        marker = ModContent.Request<Texture2D>(root + "ConstructionCoordinateMarker");
+        corner = ModContent.Request<Texture2D>(root + "ConstructionRegionCorner");
+        On_PlayerDrawLayers.DrawPlayer_27_HeldItem += DrawHeldWand;
+    }
+
+    public override void Unload()
+    {
+        if (!Main.dedServ) On_PlayerDrawLayers.DrawPlayer_27_HeldItem -= DrawHeldWand;
+    }
+
+    private void DrawHeldWand(On_PlayerDrawLayers.orig_DrawPlayer_27_HeldItem orig, ref PlayerDrawSet info)
+    {
+        if (info.heldItem.ModItem is not ConstructionWand || !held.IsLoaded)
+        {
+            orig(ref info);
+            return;
+        }
+        // Keep vanilla hand placement, lighting, flipping and animation for the existing Swing style.
+        int type = info.heldItem.type;
+        Asset<Texture2D> inventory = TextureAssets.Item[type];
+        try
+        {
+            TextureAssets.Item[type] = held;
+            orig(ref info);
+        }
+        finally { TextureAssets.Item[type] = inventory; }
+    }
+
     public override void PostDrawTiles()
     {
         if (Main.gameMenu || Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>()
@@ -127,11 +164,25 @@ public sealed class ConstructionWandOverlay : ModSystem
         Color color = canLock ? new Color(83, 230, 199, 220) : new Color(255, 162, 79, 230);
         sprite.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
             DepthStencilState.None, RasterizerState.CullNone, null, view);
-        sprite.Draw(pixel, new Rectangle(start.X, start.Y, width, height), color * 0.12f);
-        sprite.Draw(pixel, new Rectangle(start.X, start.Y, width, 2), color);
-        sprite.Draw(pixel, new Rectangle(start.X, start.Y + height - 2, width, 2), color);
-        sprite.Draw(pixel, new Rectangle(start.X, start.Y, 2, height), color);
-        sprite.Draw(pixel, new Rectangle(start.X + width - 2, start.Y, 2, height), color);
+        if (label == null)
+        {
+            Texture2D cross = marker.Value;
+            sprite.Draw(cross, new Vector2(start.X + 8, start.Y + 8), null, Color.White,
+                0f, cross.Size() * 0.5f, 1f, SpriteEffects.None, 0f);
+        }
+        else
+        {
+            sprite.Draw(pixel, new Rectangle(start.X, start.Y, width, height), color * 0.09f);
+            int size = Math.Min(corner.Value.Width, Math.Min(width, height) / 2);
+            Color tint = canLock ? Color.White : new Color(255, 180, 145);
+            DrawCorner(start.X, start.Y, SpriteEffects.None);
+            DrawCorner(start.X + width - size, start.Y, SpriteEffects.FlipHorizontally);
+            DrawCorner(start.X, start.Y + height - size, SpriteEffects.FlipVertically);
+            DrawCorner(start.X + width - size, start.Y + height - size,
+                SpriteEffects.FlipHorizontally | SpriteEffects.FlipVertically);
+            void DrawCorner(int x, int y, SpriteEffects flip) => sprite.Draw(corner.Value,
+                new Rectangle(x, y, size, size), null, tint, 0f, Vector2.Zero, flip, 0f);
+        }
         sprite.End();
 
         if (label == null) return;

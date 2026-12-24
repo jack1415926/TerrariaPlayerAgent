@@ -9,7 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class MultiplayerPickup(string id, Player actor, int slot) : WorldWorkOrder(actor, 480)
 {
-    private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:(?:拾取|捡起来|捡起|捡)\s*(?<name>.+?)\s*(?:捡起来|捡起|起来)?|把\s*(?<name>.+?)\s*(?:捡起来|捡起|捡了|拾取))\s*吧?$");
+    private static readonly Regex Request = new(@"^(?:请\s*)?(?:帮我\s*)?(?:(?:拾取|捡起来|捡起|捡)\s*(?:一下\s*)?(?<name>.+?)\s*(?:捡起来|捡起|起来)?|把\s*(?<name>.+?)\s*(?:捡起来|捡起|捡了|拾取))\s*吧?$");
     private const int SearchWidth = 12 * 16, SearchHeight = 8 * 16, ApproachMargin = 2 * 16;
     private readonly Item target = Main.item[slot];
     private readonly int targetType = Main.item[slot].type;
@@ -137,6 +137,8 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         return x.Length + y.Length == 0 ? "身边" : x + y;
     }
 
+    internal static bool IsOrder(string text) => Request.IsMatch(text);
+
     internal static int Resolve(Player actor, string text, out int[] choices, out bool targetUnderstood)
     {
         choices = [];
@@ -154,7 +156,12 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
             return int.TryParse(name.AsSpan(1), out int slot) && slot >= 0 && slot < Main.maxItems &&
                 side == 0 && IsNearby(actor, Main.item[slot]) ? slot : -1;
         }
-        int[] namedTypes = name.Length == 0 ? [] : CraftingRequest.ResolveItem(name);
+        int[] namedTypes = name switch
+        {
+            "" => [],
+            "木头" => [Terraria.ID.ItemID.Wood],
+            _ => CraftingRequest.ResolveItem(name)
+        };
         targetUnderstood = namedTypes.Length > 0 || name is "" or "掉落物" or "东西" or "剑";
         var options = NearbySlots(actor).Where(index =>
         {

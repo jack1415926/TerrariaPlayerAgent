@@ -67,7 +67,9 @@ public sealed class MultiplayerAgentBridge : ModSystem
         totalUpdateTicks = peakUpdateTicks = 0;
     }
 
-    internal string QueueChat(int sender, string text)
+    internal string QueueChat(int sender, string text) => QueueConversation(sender, text, recordPlayer: true);
+
+    internal string QueueConversation(int sender, string text, bool recordPlayer)
     {
         if (!MultiplayerTasks.ActionsEnabled || !Probe.ControllerValid || Probe.ControllerSlot != sender ||
             Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
@@ -75,18 +77,18 @@ public sealed class MultiplayerAgentBridge : ModSystem
         text = text.Trim();
         if (text.Length is < 1 or > 300) return "[TPA] 对话长度为 1–300 字。";
         string question = MultiplayerLocalGoals.Normalize(text);
-        Probe.SendSpeech(SpeechChannel.Player, text, mirrorToChat: false, showBubble: false);
+        if (recordPlayer) Probe.SendSpeech(SpeechChannel.Player, text, mirrorToChat: false, showBubble: false);
         if ((question is "你背包里有什么" or "背包" or "查看背包" ||
             question.StartsWith("你有多少", StringComparison.Ordinal) || question.StartsWith("有多少", StringComparison.Ordinal)) &&
             MultiplayerInventory.TryHandle(question, actor, Main.player[sender], Demo, Tasks.StopGoal, out string inventory))
         {
-            Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(inventory), mirrorToChat: false, showBubble: true);
+            if (recordPlayer) Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(inventory), mirrorToChat: false, showBubble: true);
             return inventory;
         }
         if (question is "你现在在做什么" or "你现在怎么样" or "状态")
         {
             string statusReply = $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。{Tasks.DescribeActivity()}。";
-            Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(statusReply), mirrorToChat: false, showBubble: true);
+            if (recordPlayer) Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(statusReply), mirrorToChat: false, showBubble: true);
             return statusReply;
         }
         if (!Tasks.TryHost(out string hostSession))

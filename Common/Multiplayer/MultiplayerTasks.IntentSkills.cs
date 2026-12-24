@@ -45,6 +45,14 @@ public sealed partial class MultiplayerTasks
         new("put_magic_storage", "Deposit the exact item and quantity into the unique usable nearby Magic Storage network.", [IntentItem, IntentCount])
     ];
 
+    private IntentOffer? PrepareCheckedIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
+        JsonElement args, out string failure)
+    {
+        failure = "目标参数不完整，请明确操作、对象和数量。";
+        return Array.Find(IntentSkills, entry => entry.Id == skill) is { } definition &&
+            ValidateParameters(definition.Parameters, args) ? PrepareIntent(skill, goal, intent, actor, sender, args, out failure) : null;
+    }
+
     private IntentOffer? PrepareIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
         JsonElement args, out string failure)
     {
@@ -130,10 +138,10 @@ public sealed partial class MultiplayerTasks
                 if (pieces.Length != 3) { failure = "无法唯一确定该系列的三件装备，请指定护甲系列。"; return null; }
                 int chestIndex = Number("source_chest");
                 if (chestIndex == 0 && (goal.text.Contains("仓库") || goal.text.Contains("材料箱")))
-                { failure = IntentQuestion("chest", intent, actor); return null; }
+                { failure = IntentQuestion("chest", intent); return null; }
                 WorldChest? source = ChestAt(chestIndex);
                 if (chestIndex > 0 && (source == null || !CurrentChest(source)))
-                { failure = IntentQuestion("chest", intent, actor); return null; }
+                { failure = IntentQuestion("chest", intent); return null; }
                 var targets = pieces.Select(type => new CraftPlan.Target(type, 1)).ToArray();
                 return new($"制作各一件 {string.Join("、", pieces.Select(WeaponName))}，取料范围为 AI 背包" +
                     (source == null ? "" : $"及 {Label(source)}，余料归还"), () =>
@@ -190,7 +198,7 @@ public sealed partial class MultiplayerTasks
                     ConstructionArea.SelectionCommand(region, $"铺满 {typed}"), true);
             case "query_chest" or "take_chest" or "put_chest":
                 if (ChestAt(Number("chest")) is not { } box || !CurrentChest(box))
-                { failure = IntentQuestion("chest", intent, actor); return null; }
+                { failure = IntentQuestion("chest", intent); return null; }
                 string action = skill == "query_chest" ? "view" : skill == "take_chest" ? "take" : "put";
                 string summary = action == "view" ? $"查看 {Label(box)} {name}" :
                     $"{(action == "take" ? "取出" : "存入")} {name} ×{quantity}，目标 {Label(box)}";
@@ -205,7 +213,7 @@ public sealed partial class MultiplayerTasks
                         ? (false, $"[TPA] {reason}。") : Accepted(StartMagicOrder(goal.text, actor, network, operation, type, quantity)));
         }
 
-        failure = IntentQuestion("selection", intent, actor);
+        failure = IntentQuestion("selection", intent);
         return null;
     }
 }

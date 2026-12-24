@@ -7,6 +7,7 @@ using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.Chat;
+using Terraria.Chat.Commands;
 using Terraria.Localization;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
@@ -18,6 +19,9 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class MultiplayerProbe : ModSystem
 {
     private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7, SpeechKind = 8;
+    private const byte CompanionMessageKind = 9, ConfirmationKind = 10;
+    internal bool CompanionChatMode { get; private set; }
+    internal string ConfirmationToken { get; private set; } = "";
     private int controller = -1, mirrorSlot = -1;
     private Player? controllerPlayer;
     private object? controllerSocket;
@@ -71,12 +75,14 @@ public sealed class MultiplayerProbe : ModSystem
     {
         IL_Netplay.UpdateConnectedClients += PreserveVirtualSlot;
         On_ChatHelper.SendChatMessageToClient += SendChat;
+        if (!Main.dedServ) On_ChatHelper.SendChatMessageFromClient += SendPlayerChat;
     }
 
     public override void Unload()
     {
         IL_Netplay.UpdateConnectedClients -= PreserveVirtualSlot;
         On_ChatHelper.SendChatMessageToClient -= SendChat;
+        if (!Main.dedServ) On_ChatHelper.SendChatMessageFromClient -= SendPlayerChat;
     }
 
     private void PreserveVirtualSlot(ILContext il)
@@ -121,12 +127,36 @@ public sealed class MultiplayerProbe : ModSystem
         packet.Send();
     }
 
-    internal void RequestGoal(string text)
+    internal void ToggleCompanionChat()
+    {
+        if (Main.netMode != NetmodeID.MultiplayerClient || !CanControlActor) return;
+        CompanionChatMode = !CompanionChatMode;
+        Main.NewText(CompanionChatMode ? "聊天栏：队友私聊。再次按快捷键返回公共聊天。" :
+            "聊天栏：公共聊天。可用 @队友 加消息私聊。", Color.LightCyan);
+    }
+
+    private void SendPlayerChat(On_ChatHelper.orig_SendChatMessageFromClient orig, ChatMessage message)
+    {
+        if (Main.netMode == NetmodeID.MultiplayerClient && CanControlActor &&
+            message.CommandId.Equals(ChatCommandId.FromType<SayChatCommand>()) &&
+            CompanionInput.TryAddress(message.Text, CompanionChatMode, mirror?.name ?? "", out string text))
+        {
+            RequestCompanionMessage(text);
+            return;
+        }
+        orig(message);
+    }
+
+    internal void RequestCompanionMessage(string text) => SendGoalText(text, automatic: true);
+    internal void RequestGoal(string text) => SendGoalText(text, automatic: false);
+
+    private void SendGoalText(string text, bool automatic)
     {
         var packet = Mod.GetPacket();
-        packet.Write(GoalKind);
+        packet.Write(automatic ? CompanionMessageKind : GoalKind);
         packet.Write(++sentGoalSequence);
         packet.Write(text);
+        if (automatic) packet.Write(CompanionInput.IsConfirmation(text) ? ConfirmationToken : "");
         var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
         bool hasWand = Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>());
         packet.Write(hasWand && selection.Mark.HasValue);
@@ -147,6 +177,15 @@ public sealed class MultiplayerProbe : ModSystem
     internal void NotifyController(string text)
     {
         if (ControllerValid) SendReply(controller, text);
+    }
+
+    internal void SendConfirmation(string token)
+    {
+        if (Main.netMode != NetmodeID.Server || !ControllerValid) return;
+        var packet = Mod.GetPacket();
+        packet.Write(ConfirmationKind);
+        packet.Write(token);
+        packet.Send(controller);
     }
 
     internal void SendSpeech(SpeechChannel channel, string text, bool mirrorToChat, bool showBubble)
@@ -178,11 +217,13 @@ public sealed class MultiplayerProbe : ModSystem
                 SendReply(sender, ModContent.GetInstance<MultiplayerAgentBridge>().QueueChat(sender, text));
             return;
         }
-        if (Main.netMode == NetmodeID.Server && kind == GoalKind)
+        if (Main.netMode == NetmodeID.Server && kind is GoalKind or CompanionMessageKind)
         {
             long sequence = reader.ReadInt64();
             string text = reader.ReadString();
             if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            bool automatic = kind == CompanionMessageKind;
+            if (automatic && (!ControllerValid || controller != sender)) return;
             if (ControllerValid && controller == sender)
             {
                 if (!ReferenceEquals(goalSequenceSocket, controllerSocket))
@@ -193,11 +234,18 @@ public sealed class MultiplayerProbe : ModSystem
                 if (sequence <= receivedGoalSequence) return;
                 receivedGoalSequence = sequence;
             }
+            string token = automatic ? reader.ReadString() : "";
             Point? mark = reader.ReadBoolean() ? new Point(reader.ReadInt32(), reader.ReadInt32()) : null;
             Rectangle? area = reader.ReadBoolean() ?
                 new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()) : null;
-            bool accepted = ModContent.GetInstance<MultiplayerTasks>().QueueGoalWithSelection(sender, text,
-                new IntentSelection(mark, area), out string message);
+            var tasks = ModContent.GetInstance<MultiplayerTasks>();
+            var selection = new IntentSelection(mark, area);
+            if (automatic)
+            {
+                tasks.QueueCompanionMessage(sender, text, selection, token);
+                return;
+            }
+            bool accepted = tasks.QueueGoalWithSelection(sender, text, selection, out string message);
             Mod.Logger.Info($"[TPA-MP] goal sender={sender}, accepted={accepted}, reply={message}");
             SendReply(sender, message);
             return;
@@ -399,7 +447,7 @@ public sealed class MultiplayerProbe : ModSystem
                 // Never replace an existing real player on this client.
                 if (Main.player[slot].active) return;
                 previous = Main.player[slot];
-                mirror = new Player { whoAmI = slot, name = "Agent MP Probe", active = true };
+                mirror = new Player { whoAmI = slot, name = "Agent Demo", active = true };
                 mirrorSlot = slot;
                 Main.player[slot] = mirror;
             }
@@ -417,6 +465,11 @@ public sealed class MultiplayerProbe : ModSystem
             mirrorLife = life;
             mirrorMana = mana;
             mirrorMaxMana = maxMana;
+            if (mirrorController != controllerSlot && mirrorController == Main.myPlayer)
+            {
+                CompanionChatMode = false;
+                ConfirmationToken = "";
+            }
             mirrorController = controllerSlot;
             mirrorMaxLife = maxLife;
             mirrorRespawnTicks = respawnTicks;
@@ -480,8 +533,14 @@ public sealed class MultiplayerProbe : ModSystem
             string text = reader.ReadString();
             ModContent.GetInstance<CompanionSpeech>().Receive(channel, text, (flags & 1) != 0, (flags & 2) != 0);
         }
+        else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ConfirmationKind)
+            ConfirmationToken = reader.ReadString();
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
-            Main.NewText(reader.ReadString(), Color.LightBlue);
+        {
+            string reply = reader.ReadString();
+            Main.NewText(reply, Color.LightBlue);
+            if (CanControlActor) ModContent.GetInstance<CompanionSpeech>().ReceiveReply(reply);
+        }
     }
 
     public override void PreUpdatePlayers()
@@ -794,6 +853,8 @@ public sealed class MultiplayerProbe : ModSystem
         mirrorItemSlot = -1;
         hasMirrorHeld = false;
         mirrorController = -1;
+        CompanionChatMode = false;
+        ConfirmationToken = "";
         mirrorLife = mirrorMaxLife = mirrorMana = mirrorMaxMana = mirrorRespawnTicks = 0;
         mirrorTestControls = false;
         PanelActivity = "";

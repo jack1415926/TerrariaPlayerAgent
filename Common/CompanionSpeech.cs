@@ -87,6 +87,14 @@ public sealed class CompanionSpeech : ModSystem
         }
     }
 
+    internal void ReceiveReply(string reply)
+    {
+        string text = reply.StartsWith("[TPA] ", StringComparison.Ordinal) ? reply[6..] : reply;
+        if (history.Count > 0 && history[^1] is { Channel: SpeechChannel.Companion } last &&
+            last.Text == text && Environment.TickCount64 - last.ReceivedAtMs < 250) return;
+        Receive(SpeechChannel.Companion, text, false, false);
+    }
+
     public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
     {
         if (Main.dedServ) return;
