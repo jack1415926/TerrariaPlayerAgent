@@ -1,10 +1,10 @@
 # 安装、构建与 Agent 运行
 
-更新于 2026-12-18。本文提供 Windows 新机准备、构建与启动。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
+本文适用于 14.1P，提供 Windows 新机准备、构建与启动说明。验收结果见 [集中清单](acceptance-checklist.md)，命令及通信见 [多人协议](multiplayer-probe.md)。
 
 ## Windows 新机准备与构建
 
-- 安装 Git、PowerShell 7 和 .NET 8 SDK。`global.json` 选择兼容的 8.0 SDK。运行模型宿主、外部探针或 Python 自检时安装 Python 3.12。
+- 安装 Git、PowerShell 7 和 .NET 8 SDK。`global.json` 选择兼容的 8.0 SDK。使用外部模型宿主、探针或 Python 自检时再安装 Python 3.12。
 - 实机需要 Steam、Terraria 和 tModLoader。正常开荒模式只加载项目模组，开发模式还启用 Cheat Sheet 与 HERO's Mod。候选构建和较早实机基线使用 tModLoader 2026.10.3.1（内置 Terraria 1.4.4.9）。模组包版本见 `build.txt`。
 - 角色和世界在 `.local/tModLoader/Players` 与 `Worlds`。接续旧测试世界时，在游戏关闭后复制测试角色及配对的 `.wld`／`.twld`，AI 档案保存在世界中。
 
@@ -37,7 +37,15 @@ GitHub 网络异常时使用本机实际代理；此项目的构建与启动脚�
 
 ## DeepSeek 配置
 
-使用模型对话或委托模型执行目标时，复制模板并填写自己的 `TPA_API_KEY`。只使用本地目标时可跳过此节。
+### 内置模型与口语目标
+
+进入「开服并游玩」后输入 `/tpamp llm`，查看服务器本机的 `TPA/llm.json` 路径。编辑其中的 `baseUrl`、`model` 和 `apiKey`，使用兼容 OpenAI 聊天接口的服务。修改后可等待自动热加载，或输入 `/tpamp llm reload`。配置和凭据留在服务器本机。只用本地目标时可跳过模型配置。
+
+生成队友后按 **P** 切换为队友私聊，也可在公共聊天栏用「@队友 跟我来」。按 **O** 打开「记录」页，可发消息、看澄清并确认或取消提议。口语模型理解需要内置宿主持有当前租约。
+
+### 可选 Python 宿主
+
+调试旧宿主协议时，复制模板并填写自己的 `TPA_API_KEY`。设定 `TPA_BUILTIN_AGENT=0` 可关闭内置宿主，让外部宿主接管兼容的聊天和显式模型目标。
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -73,7 +81,7 @@ notepad .env
 .\scripts\play.ps1 -TmlPath $tml
 ```
 
-默认启用多人队友、Cheat Sheet 和 HEROs Mod，并使用项目独立配置。续测原档时，直接在「开服并游玩」中选择之前的测试角色与世界。需要模型对话或委托模型执行目标时，用下面的命令启动宿主。
+默认启用多人队友、Cheat Sheet 和 HEROs Mod，并使用项目独立配置。续测原档时，直接在「开服并游玩」中选择之前的测试角色与世界。固定傀儡任务可以离线执行。需要专项调试外部宿主时，用下面的命令启动。
 
 ```powershell
 .\scripts\run-agent.ps1 -HostMode -Background -MaxTurns 6
@@ -83,7 +91,7 @@ notepad .env
 
 联机局内点左上方的 **AI 面板** 或按 **O**，可生成 AI、停止、跟随、等候、叫回、查看状态和设置队伍。生成者默认可调整 AI 血量，点击 **测试死亡** 施加一次原生致死伤害，再点 **立即重生** 跳过倒计时。受击、死亡和重生仍由游戏处理，软核 AI 重生后保留背包。需要关闭这些按钮时，启动脚本传入 `-MultiplayerTestControls:$false`。
 
-点「物品」在原面板内切换到背包与装备，点「返回」回控制页。施工魔杖由真人在工作台合成。带预设采木上限的复合制作也可以在宿主离线时直接发 `/tpamp goal 最多砍十个木材，然后做一把木剑`。 [面板和制作复验](testing.md#首轮修复定向复验) · [施工魔杖](testing.md#施工魔杖首轮验收)
+「总览」显示队友活动和快捷操作，「物品」显示背包与装备，「记录」用于查看历史、发送消息和确认提议。施工魔杖由真人在工作台合成。带预设采木上限的复合制作也可以在宿主离线时直接发 `/tpamp goal 最多砍十个木材，然后做一把木剑`。 [聊天、面板与魔杖复验](testing.md#141p-聊天面板与施工魔杖定向复验)
 
 面板的 **诊断** 开启 20 秒服务器和客户端采样。服务器记录反击判定、附近敌怪目标和 AI 状态，客户端记录收到的动画值和实际镜像姿势。客户端与服务器须加载同一构建。
 
