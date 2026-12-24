@@ -1,0 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+using TerrariaPlayerAgent.Common.BuiltInAgent;
+
+namespace TerrariaPlayerAgent.Common;
+
+internal readonly record struct IntentSelection(Point? Mark, Rectangle? Area);
+
+public sealed partial class MultiplayerTasks
+{
+    internal sealed class IntentRun(IntentSelection selection)
+    {
+        internal IntentSelection Selection { get; } = selection;
+        internal List<string> Answers { get; } = [];
+        internal bool Claimed { get; set; }
+        internal bool WaitingForAnswer { get; set; }
+        internal WorldChest[] Chests { get; set; } = [];
+        internal (ObservedDrop Drop, int Count)[] Drops { get; set; } = [];
+        internal CombatTarget[] Enemies { get; set; } = [];
+        internal IntentOffer? Offer { get; set; }
+        internal int Round => Answers.Count;
+    }
+
+    internal sealed record IntentOffer(string Description, Func<(bool Accepted, string Reply)> Execute,
+        bool NeedsSelection = false);
+    private const int IntentMaxAnswers = 2;
+
+    private bool QueueIntent(int sender, string text, Player actor, IntentSelection selection, string fallback, out string reply)
+    {
+        reply = fallback + " 口语理解需要已连接的内置模型。";
+        if (!CanOrderChest(sender, actor) || !TryHost(out string host) ||
+            ModContent.GetInstance<BuiltInAgentSystem>()?.OwnsSession(host) != true) return false;
+
+        if (!Main.player[sender].HasItem(ModContent.ItemType<ConstructionWand>())) selection = default;
+        Point? mark = selection.Mark is { } position && WorldGen.InWorld(position.X, position.Y, 4) ? position : null;
+        Rectangle? area = selection.Area is { Width: >= 1 and <= 24, Height: >= 1 and <= 12 } region &&
+            WorldGen.InWorld(region.X, region.Y, 4) && WorldGen.InWorld(region.Right - 1, region.Bottom - 1, 4) ? region : null;
+        var intent = new IntentRun(new(mark, area));
+        return SubmitModelGoal(CreateGoal(text, host) with { Intent = intent }, null, out reply);
+    }
+
+    private bool? HandleIntentAnswer(int sender, string text, string normalized, Player actor, IntentSelection selection,
+        out string reply)
+    {
+        reply = "[TPA] 本次澄清或确认已失效，请重新下令。";
+        bool confirm = normalized == "确认" || normalized.StartsWith("确认 ", StringComparison.Ordinal);
+        bool supplement = normalized == "补充" || normalized.StartsWith("补充 ", StringComparison.Ordinal);
+        // A bare relative answer is accepted only while the server is asking about candidates.
+        bool relative = pendingModel?.goal.Intent is { WaitingForAnswer: true } &&
+            System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:左边|右边|上面|下面)(?:的)?(?:那个|那堆|那只)(?:[，,\s]|$)");
+        if (!confirm && !supplement && !relative) return null;
+        if (pendingModel is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
+            !CanOrderChest(sender, actor)) return false;
+
+        if (confirm)
+        {
+            if (intent.Offer is not { } offer || text != "确认 " + pending.goal.id[..8])
+            {
+                reply = "[TPA] 请按当前提议中的确认编号回复。";
+                return false;
+            }
+            ClearPending();
+            if (offer.NeedsSelection && (selection != intent.Selection ||
+                !Main.player[sender].HasItem(ModContent.ItemType<ConstructionWand>())))
+            {
+                reply = "[TPA] 施工标记或选区已变化，请重新下令。";
+                return false;
+            }
+            if (SafetyOwnsInputs)
+            {
+                reply = "[TPA] AI 正在避险或使用物品，请在安全时重新下令。";
+                return false;
+            }
+            (bool accepted, reply) = offer.Execute();
+            return accepted;
+        }
+        string answer = relative ? text : text[2..].Trim();
+        if (!intent.WaitingForAnswer || intent.Round >= IntentMaxAnswers || answer.Length == 0 ||
+            MultiplayerLocalGoals.BlocksWrite(answer, MultiplayerLocalGoals.Normalize(answer))) return false;
+        intent.Answers.Add(answer);
+        intent.Claimed = false;
+        intent.WaitingForAnswer = false;
+        reply = "[TPA] 已收到补充，正在核对目标。";
+        return true;
+    }
+
+    internal bool IntentReady(string host) => pendingModel is { goal.Intent: { } intent } pending &&
+        pending.goal.hostSession == host && MatchesPending(pending) &&
+        !intent.Claimed && !intent.WaitingForAnswer && intent.Offer == null;
+
+    internal object DispatchIntent(Request request, string command, JsonElement root)
+    {
+        if (pendingModel is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
+            request.hostSession != pending.goal.hostSession || Demo.Actor is not { } actor)
+            return SkillDenied(request, "authorization_lost", "口语目标已失效。");
+        Goal goal = pending.goal;
+        if (command == "intent-poll")
+        {
+            if (intent.Claimed || intent.WaitingForAnswer || intent.Offer != null)
+                return SkillDenied(request, "no_intent", "当前没有可领取的口语目标。");
+            intent.Claimed = true;
+            if (intent.Round == 0)
+            {
+                intent.Chests = WorldChest.Nearby(actor).Take(17).ToArray();
+                intent.Drops = MultiplayerPickup.NearbySlots(actor).Take(12).Select(slot =>
+                {
+                    Item item = Main.item[slot];
+                    return (new ObservedDrop(slot, item, item.type, Main.GameUpdateCount + DropReferenceTicks), item.stack);
+                }).ToArray();
+                intent.Enemies = Main.npc.Where(n => n is { active: true, life: > 0 } &&
+                    (LocalCombat.IsHostile(n) || n.type == NPCID.TargetDummy) && actor.WithinRange(n.Center, 480))
+                    .OrderBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).Take(12)
+                    .Select(n => new CombatTarget(n.whoAmI, n, n.type, n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity,
+                        n.ai[0], n.ai[1])).ToArray();
+            }
+            return new
+            {
+                request.id, ok = true, accepted = true,
+                intent = new
+                {
+                    goal.id, goal.text, round = intent.Round, answers = intent.Answers.ToArray(),
+                    skills = IntentSkills.Select(s => new { id = s.Id, description = s.Description,
+                        parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
+                    facts = new
+                    {
+                        drops = intent.Drops.Select((d, i) => new { choice = i + 1, item = d.Drop.Type,
+                            description = MultiplayerPickup.DescribeDrop(actor, d.Drop.Instance) }).ToArray(),
+                        chests = IntentChestChoices(intent, actor),
+                        enemies = intent.Enemies.Select((e, i) => new { choice = i + 1, name = e.Npc.FullName,
+                            dx = (e.Npc.Center.X - actor.Center.X) / 16, dy = (e.Npc.Center.Y - actor.Center.Y) / 16 }).ToArray(),
+                        inventory = actor.inventory.Take(WorldChest.InventorySlots).Where(WorldChest.Available)
+                            .GroupBy(item => item.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }),
+                        recentGear = Demo.RecentCraftedGear(actor, goal.controllerToken)?.AffixName(),
+                        mark = intent.Selection.Mark is { } mark ? new { mark.X, mark.Y } : null,
+                        area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null
+                    }
+                }
+            };
+        }
+
+        if (!intent.Claimed || intent.WaitingForAnswer || intent.Offer != null || request.goalId != goal.id ||
+            !root.TryGetProperty("round", out var round) || round.ValueKind != JsonValueKind.Number ||
+            !round.TryGetInt32(out int index) || index != intent.Round)
+            return SkillDenied(request, "stale_intent", "口语请求已变化。");
+        string state = IntentText(root, "outcome");
+        string reply;
+        if (state == "propose" &&
+            Array.Find(IntentSkills, s => s.Id == IntentText(root, "skill")) is { } skill &&
+            root.TryGetProperty("arguments", out var args) && ValidateParameters(skill.Parameters, args))
+        {
+            intent.Offer = PrepareIntent(skill.Id, goal, intent, actor, Probe.ControllerSlot, args, out reply);
+            if (intent.Offer is { } offer)
+                reply = $"建议：{offer.Description}。确认后才执行，请回复「确认 {goal.id[..8]}」。";
+            else
+                reply = ClarifyIntent(intent, reply);
+        }
+        else if (state == "clarify")
+            reply = ClarifyIntent(intent, IntentQuestion(IntentText(root, "reason"), intent, actor));
+        else
+        {
+            ClearPending();
+            reply = state == "no_action" ? "这句话没有明确可执行的目标。聊天可用 /tpamp chat。" :
+                "暂时无法理解这条目标，请明确指定操作、对象和数量。";
+        }
+        Probe.NotifyController($"[TPA] {reply}");
+        return new { request.id, ok = true, accepted = true };
+    }
+
+    private string ClarifyIntent(IntentRun intent, string question)
+    {
+        if (intent.Round >= IntentMaxAnswers)
+        {
+            ClearPending();
+            return "本次澄清已到上限，未执行。请重新下达完整目标。";
+        }
+        intent.WaitingForAnswer = true;
+        return $"{question} 请用目标入口回复「补充 …」，或用「取消任务」结束。";
+    }
+
+    private static string IntentQuestion(string reason, IntentRun intent, Player actor) => reason switch
+    {
+        "chest" => "你指哪个普通宝箱？" + string.Join("；", IntentChestChoices(intent, actor)
+            .Select(c => c.Description)),
+        "quantity" => "请告诉我准确数量。",
+        "source" => "请指定材料来源及可用范围，例如一个材料箱或 AI 背包。",
+        "selection" => "请先用施工魔杖完成标记或选区，然后重新下达施工目标。",
+        "target" => "请描述要操作的对象、名称和相对位置。",
+        _ => "请明确要执行的操作、对象和数量。"
+    };
+
+    private sealed record IntentChestChoice(int Choice, string Description, int X, int Y, int Dx, int Dy);
+    private static IntentChestChoice[] IntentChestChoices(IntentRun intent, Player actor)
+    {
+        Point feet = actor.Center.ToTileCoordinates();
+        return intent.Chests.Select((c, i) => new IntentChestChoice(i + 1, $"第{i + 1}个「{c.Name}」({c.Tile.X}, {c.Tile.Y})",
+            c.Tile.X, c.Tile.Y, c.Tile.X - feet.X, c.Tile.Y - feet.Y)).ToArray();
+    }
+
+    private static string IntentText(JsonElement obj, string key) =>
+        obj.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+}

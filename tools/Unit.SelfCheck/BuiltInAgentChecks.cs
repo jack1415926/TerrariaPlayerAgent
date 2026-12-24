@@ -23,6 +23,7 @@ internal static class BuiltInAgentChecks
         CheckMultiTurnChatAndWorldReset(r);
         CheckChatFaultInjection(r);
         CheckStaleGoalNeverCallsModel(r);
+        CheckIntentUsesProposalProtocol(r);
         CheckReadBatchAndMultiWriteRejection(r);
         CheckPlanSubmitAndReplanning(r);
         CheckUncertainWriteReconcilesWithoutReplay(r);
@@ -295,6 +296,36 @@ internal static class BuiltInAgentChecks
 
         core.RunGoalTickAsync(CancellationToken.None).GetAwaiter().GetResult();
         r.Check("stopRevision mismatch acks stale without calling LLM", ackStatus == "stale");
+    }
+
+    private static void CheckIntentUsesProposalProtocol(CheckRunner r)
+    {
+        foreach (string text in new[] { "劳驾跟紧点", "你和我一块儿走吧" })
+        {
+            var commands = new List<string>();
+            JsonElement result = default;
+            var core = new BuiltInAgentCore((request, _) =>
+            {
+                string command = request.GetProperty("command").GetString()!;
+                commands.Add(command);
+                if (command == "intent-result") result = request;
+                return Task.FromResult(command switch
+                {
+                    "host-poll" => ToJson(new { accepted = true, intentReady = true }),
+                    "intent-poll" => ToJson(new { accepted = true, intent = new { id = "intent1", text, round = 1 } }),
+                    _ => ToJson(new { accepted = false })
+                });
+            }, (request, _) =>
+            {
+                r.Check("interpretation receives the player text with no action tools",
+                    request.Tools == null && request.Messages.Last().Content!.Contains(text));
+                return Task.FromResult(new LlmReply("""{"outcome":"propose","skill":"follow","arguments":{}}""", [], null));
+            }, () => ReadySettings(), _ => null);
+            core.RunGoalTickAsync(CancellationToken.None).GetAwaiter().GetResult();
+            r.Check("different phrases can propose the same server skill without issuing actions",
+                commands.SequenceEqual(new[] { "host-poll", "intent-poll", "intent-result" }) &&
+                result.GetProperty("round").GetInt32() == 1 && result.GetProperty("skill").GetString() == "follow");
+        }
     }
 
     private static void CheckReadBatchAndMultiWriteRejection(CheckRunner r)

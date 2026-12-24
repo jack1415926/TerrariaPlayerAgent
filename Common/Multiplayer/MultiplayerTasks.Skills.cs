@@ -13,16 +13,20 @@ public sealed partial class MultiplayerTasks
     private sealed record SkillReceipt<T>(Goal Goal, T Evidence, long Until);
     private SkillReceipt<WoodCollection.Result>? woodReceipt;
     private SkillReceipt<RegisteredRecipes.CraftResult>? craftReceipt;
-    private sealed record Parameter(string Name, int Min = 0, int Max = 0, bool Optional = false, bool Reference = false)
+    private sealed record Parameter(string Name, int Min = 0, int Max = 0, bool Optional = false, bool Reference = false, int TextLimit = 0)
     {
         private int Maximum => Name == "item_id" ? ItemLoader.ItemCount - 1 : Max;
         internal object Describe() => new
         {
-            name = Name, type = Reference ? "string" : "integer", required = !Optional,
-            min = Reference ? null : (int?)Min, max = Reference ? null : (int?)Maximum
+            name = Name, type = Reference || TextLimit > 0 ? "string" : "integer", required = !Optional,
+            min = Reference || TextLimit > 0 ? null : (int?)Min,
+            max = Reference || TextLimit > 0 ? null : (int?)Maximum,
+            maxLength = TextLimit > 0 ? (int?)TextLimit : null
         };
         internal bool Valid(JsonElement value) => Reference
             ? value.ValueKind == JsonValueKind.String && Guid.TryParseExact(value.GetString(), "N", out _)
+            : TextLimit > 0 ? value.ValueKind == JsonValueKind.String &&
+                value.GetString() is { Length: > 0 } typed && typed.Length <= TextLimit && !typed.Any(char.IsControl)
             : value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) && number >= Min && number <= Maximum;
     }
 
@@ -30,20 +34,22 @@ public sealed partial class MultiplayerTasks
         Func<Goal, bool> Permitted, Func<MultiplayerTasks, SkillCall, object> Execute)
     {
         internal bool Write => Mode != "read";
-        internal bool Validate(JsonElement arguments)
+        internal bool Validate(JsonElement arguments) => ValidateParameters(Parameters, arguments);
+    }
+
+    private static bool ValidateParameters(Parameter[] parameters, JsonElement arguments)
+    {
+        if (arguments.ValueKind != JsonValueKind.Object) return false;
+        int seen = 0;
+        foreach (var argument in arguments.EnumerateObject())
         {
-            if (arguments.ValueKind != JsonValueKind.Object) return false;
-            int seen = 0;
-            foreach (var argument in arguments.EnumerateObject())
-            {
-                int index = Array.FindIndex(Parameters, p => p.Name == argument.Name);
-                if (index < 0 || (seen & (1 << index)) != 0 || !Parameters[index].Valid(argument.Value)) return false;
-                seen |= 1 << index;
-            }
-            for (int i = 0; i < Parameters.Length; i++)
-                if (!Parameters[i].Optional && (seen & (1 << i)) == 0) return false;
-            return true;
+            int index = Array.FindIndex(parameters, p => p.Name == argument.Name);
+            if (index < 0 || (seen & (1 << index)) != 0 || !parameters[index].Valid(argument.Value)) return false;
+            seen |= 1 << index;
         }
+        for (int i = 0; i < parameters.Length; i++)
+            if (!parameters[i].Optional && (seen & (1 << i)) == 0) return false;
+        return true;
     }
 
     private readonly record struct SkillCall(Request Request, Goal Goal, PendingModel? Pending, Player Actor, JsonElement Arguments)

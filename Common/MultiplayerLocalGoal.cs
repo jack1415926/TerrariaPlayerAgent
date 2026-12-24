@@ -31,6 +31,22 @@ internal static class MultiplayerLocalGoals
         _ => null
     };
 
+    internal static bool StartsCombatOrder(string text) => Regex.IsMatch(text,
+        @"^(?:请(?:你)?|帮我|你)?\s*(?:再|继续|先)?\s*(?:站远一点[，,]|靠近|走近|接近|过去|使用|用|拿|换上|攻击|打|击中|命中|射|消灭|击败|刺|杀)");
+
+    internal static bool HasCeaseFireClause(string text) =>
+        IsCeaseFire(text.Split(['，', ',', '；', ';'], 2)[0].Trim());
+
+    internal static bool BlocksWrite(string text, string normalized)
+    {
+        if (Regex.IsMatch(text, @"[?？]") ||
+            Regex.IsMatch(normalized, @"(?:吗|么|如何|为什么|能不能|要不要|会不会|是否|可不可以|能否|可否|怎么办|会怎样|会怎么样|是什么)$") ||
+            Regex.IsMatch(normalized, @"^(?:怎么|如何|为什么|如果|假如|要是|假设|例如|比如|我说|他说|她说|你说|我(?:觉得|想问|不想|不需要)|你(?:能不能|可不可以|会不会|能否|可否|是否|能|可以))"))
+            return true;
+        return Parse(normalized) == null && !HasCeaseFireClause(normalized) &&
+            Regex.IsMatch(normalized, @"^\s*(?:请(?:你)?\s*)?(?:先|暂时)?\s*(?:别|不要|不用|不必|不准|禁止|无需|不许|千万别)");
+    }
+
     // Questions, reported speech and conditions never grant a combat goal.
     internal static bool IsCombatDiscussion(string text) =>
         Regex.IsMatch(text, "攻击|打|射|命中|击中|消灭|击败|刺|杀|停手") &&

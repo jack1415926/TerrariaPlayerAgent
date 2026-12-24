@@ -31,11 +31,20 @@ internal sealed partial record WorldChest(int Index, Chest Storage, Point Tile, 
     internal bool Locked => Chest.IsLocked(Tile.X, Tile.Y);
     internal bool Busy => Chest.UsingChest(Index) >= 0;
 
-    internal static IEnumerable<WorldChest> Nearby(Player actor)
+    internal static Rectangle DiscoveryArea(Player actor)
     {
         Point origin = actor.Center.ToTileCoordinates();
-        for (int x = origin.X - 24; x <= origin.X + 24; x++)
-        for (int y = origin.Y - 12; y <= origin.Y + 12; y++)
+        return new(origin.X - 24, origin.Y - 12, 49, 25);
+    }
+
+    internal bool IsNearby(Player actor) => DiscoveryArea(actor).Contains(Tile) &&
+        Read(Tile) == this && VisibleFrom(actor.position, actor);
+
+    internal static IEnumerable<WorldChest> Nearby(Player actor)
+    {
+        Rectangle area = DiscoveryArea(actor);
+        for (int x = area.Left; x < area.Right; x++)
+        for (int y = area.Top; y < area.Bottom; y++)
         {
             var tile = new Point(x, y);
             if (Read(tile) is { } chest && chest.VisibleFrom(actor.position, actor))

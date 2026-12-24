@@ -137,9 +137,10 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         return x.Length + y.Length == 0 ? "身边" : x + y;
     }
 
-    internal static int Resolve(Player actor, string text, out int[] choices)
+    internal static int Resolve(Player actor, string text, out int[] choices, out bool targetUnderstood)
     {
         choices = [];
+        targetUnderstood = false;
         Match match = Request.Match(text);
         if (!match.Success) return -3;
         string name = Regex.Replace(match.Groups["name"].Value.Trim(), @"^(?:附近|地上)的?\s*", "");
@@ -148,9 +149,13 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
         if (side != 0) name = name[2..].TrimStart().TrimStart('的').TrimStart();
         name = Regex.Replace(name, @"^[这那][堆把个件]\s*", "");
         if (name.StartsWith('#'))
+        {
+            targetUnderstood = true;
             return int.TryParse(name.AsSpan(1), out int slot) && slot >= 0 && slot < Main.maxItems &&
                 side == 0 && IsNearby(actor, Main.item[slot]) ? slot : -1;
+        }
         int[] namedTypes = name.Length == 0 ? [] : CraftingRequest.ResolveItem(name);
+        targetUnderstood = namedTypes.Length > 0 || name is "" or "掉落物" or "东西" or "剑";
         var options = NearbySlots(actor).Where(index =>
         {
             Item item = Main.item[index];

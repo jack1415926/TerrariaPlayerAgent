@@ -391,11 +391,25 @@ public sealed class DemoPlayerSystem : ModSystem
     // Track the actual new instance, even when an older copy of its type is equipped.
     private readonly Dictionary<int, (Item Item, int Prefix)> craftedWeapons = new();
 
-    internal void TrackCraft(Item item)
+    private (Item Item, int Type, int Prefix, int Generation, string? Controller, ulong Until)? recentCraftedGear;
+
+    internal void TrackCraft(Item item) => TrackCraft(item, freshlyMade: false);
+
+    internal void TrackCraft(Item item, bool freshlyMade)
     {
+        if (freshlyMade && item is { maxStack: 1, stack: 1 } && SurvivalEquipment.Equippable(item))
+            recentCraftedGear = (item, item.type, item.prefix, ActorGeneration,
+                ModContent.GetInstance<MultiplayerProbe>().ControllerToken, Main.GameUpdateCount + 3600);
         if (NativeCombat.IsSupportedServerWeapon(item))
             craftedWeapons[item.type] = (item, item.prefix);
     }
+
+    internal Item? RecentCraftedGear(Player actor, string controller) =>
+        ReferenceEquals(Actor, actor) && recentCraftedGear is { } craft && craft.Generation == ActorGeneration &&
+        craft.Controller == controller && Main.GameUpdateCount < craft.Until &&
+        craft.Item.type == craft.Type && craft.Item.prefix == craft.Prefix && craft.Item.stack == 1 &&
+        WorldChest.Available(craft.Item) && Array.IndexOf(actor.inventory, craft.Item, 0, WorldChest.InventorySlots) >= 0
+            ? craft.Item : null;
 
     internal int CraftedSlot(Player actor, int type)
     {
@@ -540,6 +554,7 @@ public sealed class DemoPlayerSystem : ModSystem
         RequestStop();
         ClearEnemies();
         craftedWeapons.Clear();
+        recentCraftedGear = null;
         if (Actor == null)
             return;
         int slot = Actor.whoAmI;

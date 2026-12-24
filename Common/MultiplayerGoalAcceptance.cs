@@ -28,7 +28,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
     {
         if (testId != null) throw new InvalidOperationException("A goal acceptance test is already running.");
         if (Tasks.LatestGoalId != null || !Tasks.QueueGoal(Probe.ControllerSlot,
-                "向右走三秒，然后停止。", out string message))
+                "让模型向右走三秒，然后停止。", out string message))
             throw new InvalidOperationException("Cannot start acceptance: prepare a living AI, controller and multiplayer host.");
         testId = Guid.NewGuid().ToString("N");
         first = Tasks.LatestGoalId;
@@ -80,7 +80,7 @@ public sealed class MultiplayerGoalAcceptance : ModSystem
             if (second == null && Tasks.CurrentGoalId == first && actor.controlRight && actor.position.X > startX + 2)
             {
                 Mark("first_moving_right");
-                if (!Tasks.QueueGoal(Probe.ControllerSlot, "改为向左走三秒，然后停止。", out string message))
+                if (!Tasks.QueueGoal(Probe.ControllerSlot, "让模型改为向左走三秒，然后停止。", out string message))
                 { Finish(false, message); return; }
                 second = Tasks.LatestGoalId;
                 Mark("replacement_submitted");

@@ -25,8 +25,9 @@ public sealed partial class MultiplayerTasks
     private static readonly Regex ChestOrdinal = new(@"^第\s*(?<index>[0-9]+|[一二两三四五六七八九十]{1,3})\s*(?:个|号)(?:宝箱|箱子)?$");
 
     // null leaves unrelated goals to their normal handlers.
-    private bool? QueueNaturalChest(string text, string normalized, int sender, Player actor, out string message)
+    private bool? QueueNaturalChest(string text, string normalized, int sender, Player actor, out string message, out bool ambiguous)
     {
+        ambiguous = false;
         message = "[TPA] 需要存活的控制者和 AI。";
         if (normalized == "查看背包") return null;
         if (normalized is "附近有哪些宝箱" or "附近有什么宝箱" or "附近有宝箱吗" or "附近宝箱" or
@@ -85,6 +86,7 @@ public sealed partial class MultiplayerTasks
         {
             if (named.Length > 1)
             {
+                ambiguous = true;
                 message = $"[TPA] 有多个叫「{name}」的宝箱。请按扫描列表说「第几个宝箱」。";
                 return false;
             }
@@ -93,6 +95,7 @@ public sealed partial class MultiplayerTasks
             {
                 var nearby = WorldChest.Nearby(actor).Take(2).ToArray();
                 if (nearby.Length == 1) target = nearby[0];
+                ambiguous = nearby.Length > 1;
             }
         }
         if (target == null || WorldChest.Read(target.Tile) != target)

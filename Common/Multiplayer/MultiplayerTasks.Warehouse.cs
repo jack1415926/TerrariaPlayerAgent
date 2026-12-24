@@ -32,8 +32,7 @@ public sealed partial class MultiplayerTasks
         int item = 0;
         StockGroup? only = null;
         string? exclude = null;
-        Point origin = actor.Center.ToTileCoordinates();
-        Rectangle area = new(origin.X - 24, origin.Y - 12, 49, 25);
+        Rectangle area = WorldChest.DiscoveryArea(actor);
         if (single && args.Length != 2) return false;
         if (query)
         {
@@ -82,6 +81,14 @@ public sealed partial class MultiplayerTasks
             message = $"[TPA] {blocked.Name} 已锁定或被占用，请排除或关闭后再试。";
             return false;
         }
+        message = StartWarehouseOrder(text, actor, boxes, area, only, expand, supply, keep, query, item, deposit);
+        return true;
+    }
+
+    private string StartWarehouseOrder(string text, Player actor, System.Collections.Generic.List<WorldChest> boxes,
+        Rectangle area, StockGroup? only, bool expand = false, bool supply = false, bool keep = false,
+        bool query = false, int item = 0, bool deposit = false)
+    {
         var goal = CreateGoal(text, "");
         var order = new WarehouseOrder(goal.id, actor, boxes, area, only, expand, supply, keep, query, item, deposit,
             () => constructionReadyAt, tick => constructionReadyAt = tick);
@@ -91,9 +98,8 @@ public sealed partial class MultiplayerTasks
             Remember(result.Description);
             Probe.NotifyController($"[TPA] {result.Description}。");
         });
-        message = $"[TPA] 已接收{(query ? "查询" : "整理")}，共 {boxes.Count} 箱，" +
+        return $"[TPA] 已接收{(query ? "查询" : "整理")}，共 {boxes.Count} 箱，" +
             (expand ? supply ? "允许扩容及仓库取料" : "仅用 AI 自有物资扩容" : "不扩容");
-        return true;
     }
 
     private static StockGroup? Category(string name) => name == "矿石" ? StockGroup.矿石与金属锭 :

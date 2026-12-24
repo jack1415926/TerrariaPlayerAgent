@@ -293,7 +293,7 @@ internal static partial class RegisteredRecipes
         if (inventoryAfter == null) return (stationCandidate ?? failure)!;
         Array.Copy(inventoryAfter, actor.inventory, MainInventorySlots);
         if (prepared!.output!.placements.Length == 1)
-            demo.TrackCraft(actor.inventory[prepared.output.inventorySlot]);
+            demo.TrackCraft(actor.inventory[prepared.output.inventorySlot], freshlyMade: true);
         demo.Mod.Logger.Info($"[TPA-MP] Crafted actor={actor.whoAmI}, item={itemType}, quantity={prepared!.output!.quantity}, executions={prepared.executions}");
         return prepared;
     }

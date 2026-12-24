@@ -41,7 +41,7 @@ public sealed partial class MultiplayerTasks
     private bool modelActionInterrupted;
 
     private static bool IsShortModelGoal(Goal? goal) =>
-        goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null, Plan: null };
+        goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null, Plan: null, Intent: null };
 
     private bool ModelInputActive => modelInputIssued && (Demo.MovementInputActive || Demo.AttackInputActive ||
         goalAttackSequence != 0 && goalAttackSequence == Demo.AttackSequence &&

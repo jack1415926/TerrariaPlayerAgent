@@ -118,6 +118,7 @@ internal sealed partial class MagicNetwork
     }
 
     internal bool InReach => WorldChest.VisibleAt(Tile, actor.position, actor, true);
+    internal bool IsNearby => WorldChest.DiscoveryArea(actor).Contains(Tile) && WorldChest.VisibleAt(Tile, actor.position, actor);
     internal void Reset()
     {
         route.Clear();

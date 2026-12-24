@@ -56,6 +56,8 @@ public sealed class BuiltInAgentSystem : ModSystem
         _ = Task.Run(() => core.RunLoopsAsync(token), token);
     }
 
+    internal bool OwnsSession(string session) => core?.HostSession == session;
+
     internal void Dispatch(Func<JsonElement, object> handler)
     {
         int processed = 0;

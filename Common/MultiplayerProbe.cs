@@ -127,6 +127,15 @@ public sealed class MultiplayerProbe : ModSystem
         packet.Write(GoalKind);
         packet.Write(++sentGoalSequence);
         packet.Write(text);
+        var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
+        bool hasWand = Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>());
+        packet.Write(hasWand && selection.Mark.HasValue);
+        if (hasWand && selection.Mark is { } mark) { packet.Write(mark.X); packet.Write(mark.Y); }
+        packet.Write(hasWand && selection.Area.HasValue);
+        if (hasWand && selection.Area is { } area)
+        {
+            packet.Write(area.X); packet.Write(area.Y); packet.Write(area.Width); packet.Write(area.Height);
+        }
         packet.Send();
     }
 
@@ -184,7 +193,11 @@ public sealed class MultiplayerProbe : ModSystem
                 if (sequence <= receivedGoalSequence) return;
                 receivedGoalSequence = sequence;
             }
-            bool accepted = ModContent.GetInstance<MultiplayerTasks>().QueueGoal(sender, text, out string message);
+            Point? mark = reader.ReadBoolean() ? new Point(reader.ReadInt32(), reader.ReadInt32()) : null;
+            Rectangle? area = reader.ReadBoolean() ?
+                new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()) : null;
+            bool accepted = ModContent.GetInstance<MultiplayerTasks>().QueueGoalWithSelection(sender, text,
+                new IntentSelection(mark, area), out string message);
             Mod.Logger.Info($"[TPA-MP] goal sender={sender}, accepted={accepted}, reply={message}");
             SendReply(sender, message);
             return;
@@ -346,12 +359,9 @@ public sealed class MultiplayerProbe : ModSystem
             {
                 Demo.Actor.team = value; reply = $"Probe team={value}.";
             }
-            else if ((action is "left" or "right") && value is >= 1 and <= 10)
+            else if ((action is "left" or "right") && value is >= 1 and <= MultiplayerTasks.TimedMoveMaxSeconds)
             {
-                ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
-                Demo.RequestStop();
-                Demo.Move(action == "left" ? -1 : 1, value * 60);
-                reply = $"Probe moving {action} for {value}s.";
+                reply = ModContent.GetInstance<MultiplayerTasks>().StartTimedMove(action == "left", value);
             }
             else reply = "Invalid probe command.";
             SendState();

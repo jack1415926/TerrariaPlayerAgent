@@ -128,9 +128,18 @@ public sealed partial class MultiplayerTasks
                 return false;
             }
         }
-        var goal = CreateGoal(text, "");
-        var order = new CraftBatchOrder(goal.id, actor, targets.ToArray(), sources.ToArray(), to,
+        message = StartCraftBatch(text, actor, targets.ToArray(), sources.ToArray(), to,
             give ? Main.player[sender] : null, equip, returnStock, prepared, magic ? bound : null, put ? bound : null);
+        return true;
+    }
+
+    private string StartCraftBatch(string text, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
+        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, MagicNetwork? sourceNetwork,
+        MagicNetwork? destinationNetwork)
+    {
+        var goal = CreateGoal(text, "");
+        var order = new CraftBatchOrder(goal.id, actor, targets, sources, destination,
+            recipient, equip, returnStock, prepared, sourceNetwork, destinationNetwork);
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
@@ -142,7 +151,8 @@ public sealed partial class MultiplayerTasks
             else if (result.ReasonCode == "list_complete")
                 Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()?.TriggerMilestone(AmbientEvent.CraftingDone);
         });
-        message = $"[TPA] 已接 {targets.Count} 项制作，使用 AI 可用背包物资及 {sources.Count} 个授权箱，不主动采集。" + (bound == null ? "" : $" 绑定魔法存储核心 {bound.Core}");
-        return true;
+        MagicNetwork? bound = sourceNetwork ?? destinationNetwork;
+        return $"[TPA] 已接 {targets.Length} 项制作，使用 AI 可用背包物资及 {sources.Length} 个授权箱，不主动采集。" +
+            (bound == null ? "" : $" 绑定魔法存储核心 {bound.Core}");
     }
 }

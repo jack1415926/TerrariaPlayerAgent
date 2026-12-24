@@ -165,6 +165,8 @@ public sealed class MultiplayerAgentBridge : ModSystem
         if (command == "status")
             return Tasks.StatusSnapshot(request);
         if (!MultiplayerTasks.ActionsEnabled) throw new InvalidOperationException("Read-only mode; only status is allowed.");
+        if (command is "intent-poll" or "intent-result")
+            return Tasks.DispatchIntent(request, command, root);
         if (command is "plan-status" or "plan-submit") return Tasks.DispatchPlan(request, command, root);
         if (command is "skill-list" or "skill-call" or "skill-status" or "skill-cancel")
             return Tasks.DispatchSkill(request, command, root);
@@ -206,7 +208,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
             if (!Tasks.TryHost(out string current) || request.hostSession != current)
                 return new { id, ok = true, accepted = false, reply = "Agent host session is not active." };
             if (command == "host-poll")
-                return new { id, ok = true, accepted = true, goal = Tasks.PollGoal(current) };
+                return new { id, ok = true, accepted = true, goal = Tasks.PollGoal(current), intentReady = Tasks.IntentReady(current) };
             if (!Guid.TryParse(request.goalId, out _)) throw new InvalidDataException("Invalid goal id.");
             bool ack = command == "goal-ack";
             bool accepted = Tasks.ReportGoal(request.goalId!, Text(root, "status"), Text(root, ack ? "reason" : "summary"), ack);

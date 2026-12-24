@@ -228,7 +228,10 @@ public sealed partial class MultiplayerTasks : ModSystem
         Demo.RequestStop();
     }
 
-    internal bool QueueGoal(int sender, string text, out string message)
+    internal bool QueueGoal(int sender, string text, out string message) =>
+        QueueGoalWithSelection(sender, text, default, out message);
+
+    internal bool QueueGoalWithSelection(int sender, string text, IntentSelection selection, out string message)
     {
         message = "Goal entry requires play.ps1 -MultiplayerAgent.";
         if (!ActionsEnabled || Main.netMode != NetmodeID.Server) return false;
@@ -239,6 +242,51 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (HandleIntentAnswer(sender, text, normalized, actor, selection, out message) is bool answer)
+            return answer;
+        if (pendingModel?.goal.Intent != null) ClearPending();
+        if (MultiplayerLocalGoals.BlocksWrite(text, normalized) &&
+            !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
+            !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
+        {
+            message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
+            return false;
+        }
+        var movement = System.Text.RegularExpressions.Regex.Match(normalized,
+            $@"^(?<model>让模型\s*)?(?:改为)?向(?<side>[左右])(?:走|移动)\s*(?<seconds>{WoodCollectionPolicy.QuantityPattern})\s*秒(?:[，,]\s*然后停止)?$");
+        if (movement.Success)
+        {
+            int seconds = WoodCollectionPolicy.ParseQuantity(movement.Groups["seconds"].Value);
+            if (!CanOrderChest(sender, actor) || seconds is < 1 or > TimedMoveMaxSeconds)
+            {
+                message = $"[TPA] 需要存活的控制者和 AI，限时移动为 1–{TimedMoveMaxSeconds} 秒。";
+                return false;
+            }
+            if (movement.Groups["model"].Success)
+                return TryModelHost(out string host, out message) &&
+                    SubmitModelGoal(CreateGoal(text, host), null, out message);
+            message = StartTimedMove(movement.Groups["side"].Value == "左", seconds);
+            return true;
+        }
+        bool accepted = QueueLocalGoal(sender, text, normalized, actor, out message, out bool unresolved);
+        return unresolved ? QueueIntent(sender, text, actor, selection, message, out message) : accepted;
+    }
+
+    internal const int TimedMoveMaxSeconds = 10;
+
+    internal string StartTimedMove(bool left, int seconds)
+    {
+        CancelGoal();
+        Demo.RequestStop();
+        Demo.Move(left ? -1 : 1, seconds * 60);
+        return $"[TPA] 正在向{(left ? "左" : "右")}移动，最多 {seconds} 秒。";
+    }
+
+    private bool QueueLocalGoal(int sender, string text, string normalized, Player actor, out string message,
+        out bool unresolved, CombatTarget? requestedTarget = null)
+    {
+        unresolved = false;
+        message = "[TPA] 当前无法执行目标。";
         if (QueuePickupAnswer(text, normalized, actor, out string pickupAnswer) is bool pickedOption)
         {
             message = pickupAnswer;
@@ -311,13 +359,16 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (text == "chest" || text.StartsWith("chest ", StringComparison.Ordinal))
             return QueueChest(text, sender, actor, out message);
-        if (QueueNaturalChest(text, normalized, sender, actor, out string chestReply) is bool acceptedChest)
+        if (QueueNaturalChest(text, normalized, sender, actor, out string chestReply, out bool ambiguousChest) is bool acceptedChest)
         {
+            unresolved = ambiguousChest;
             message = chestReply;
             return acceptedChest;
         }
         if (MultiplayerLocalGoals.IsCombatDiscussion(text))
         {
+            unresolved = MultiplayerLocalGoals.HasCeaseFireClause(normalized) &&
+                normalized.IndexOfAny(['，', ',', '；', ';']) >= 0;
             message = "[TPA] 未执行动作。可明确下令「攻击蓝史莱姆一次」，或说「停手」禁止攻击。";
             return false;
         }
@@ -342,6 +393,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (localGoal == null && MultiplayerLocalGoals.AmbiguousCombat(normalized))
         {
+            unresolved = MultiplayerLocalGoals.HasCeaseFireClause(normalized);
             message = "[TPA] 未执行。请将禁攻、换装和攻击要求分开说明。";
             return false;
         }
@@ -388,6 +440,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (recipeRequest == null)
             {
                 message = recipeError;
+                unresolved = !delegateToModel;
                 return false;
             }
             if (recipeRequest.Action == CraftingRequest.Craft && (text.Contains('?') || text.Contains('？')))
@@ -530,6 +583,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             if (mining.ItemType == 0)
             {
+                unresolved = mining.Name != "附近资源";
                 message = mining.Name == "附近资源" ? "[TPA] 附近没有找到符合条件的可挖资源。" :
                     $"[TPA] 无法识别采集资源「{mining.Name}」。";
                 return false;
@@ -541,7 +595,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
         }
-        int pickupSlot = MultiplayerPickup.Resolve(actor, normalized, out int[] pickupOptions);
+        int pickupSlot = MultiplayerPickup.Resolve(actor, normalized, out int[] pickupOptions, out bool pickupTargetUnderstood);
         bool pickupRequested = pickupSlot != -3;
         if (pickupRequested && (text.Contains('?') || text.Contains('？')))
         {
@@ -550,6 +604,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (pickupRequested && pickupSlot < 0)
         {
+            unresolved = pickupSlot == -1 && !pickupTargetUnderstood;
             message = pickupSlot == -2 ? AskPickupChoice(text, actor, pickupOptions) :
                 "[TPA] AI 附近没有找到你指定的地面掉落物。";
             return false;
@@ -566,6 +621,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (!pickupRequested && mining == null && woodAmount == null && MultiplayerLocalGoals.Unsupported(text) is { } unsupported)
         {
+            unresolved = true;
             message = $"[TPA] {unsupported}";
             return false;
         }
@@ -575,9 +631,9 @@ public sealed partial class MultiplayerTasks : ModSystem
         bool wantsDummy = text.Contains("傀儡") || text.Contains("假人");
         bool wantsSlime = text.Contains("史莱姆");
         bool repeat = normalized is "再次攻击" or "再攻击一次" or "再打一次" or "再射一次" or "继续攻击" or "继续打" or "攻击";
-        bool attack = text.Contains("攻击") || text.Contains("打中") || text.Contains("击中") || text.Contains("命中") ||
+        bool attack = MultiplayerLocalGoals.StartsCombatOrder(normalized) && (text.Contains("攻击") || text.Contains("打中") || text.Contains("击中") || text.Contains("命中") ||
             text.Contains("射") || text.Contains("消灭") || text.Contains("打死") || text.Contains("击败") ||
-            (wantsDummy || wantsSlime) && (text.Contains("打") || text.Contains("刺") || text.Contains("杀"));
+            (wantsDummy || wantsSlime) && (text.Contains("打") || text.Contains("刺") || text.Contains("杀")));
         int? requestedHits = null;
         if (!pickupRequested && !woodAmount.HasValue && mining == null && (attack || repeat))
         {
@@ -626,6 +682,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 npc = previous is { } bound && Main.npc[bound.Slot] is { active: true, life: > 0 } old &&
                     actor.WithinRange(old.Center, bound.Type == NPCID.TargetDummy ? 480 : 240) && MatchesTarget(bound, old) ? old : null;
             }
+            else if (requestedTarget is { } exact)
+                npc = MatchesTarget(exact, exact.Npc) && exact.Npc.active && exact.Npc.life > 0 &&
+                    (exact.Type == NPCID.TargetDummy || LocalCombat.IsHostile(exact.Npc)) && actor.WithinRange(exact.Npc.Center, range) ? exact.Npc : null;
             else
                 npc = Main.npc.Where(n => n.active && n.life > 0 && actor.WithinRange(n.Center, range) &&
                     (wantsDummy ? n.type == NPCID.TargetDummy : LocalCombat.IsHostile(n) &&
@@ -656,10 +715,13 @@ public sealed partial class MultiplayerTasks : ModSystem
             weapon = actor.inventory[slot].type;
             target = new CombatTarget(npc.whoAmI, npc, npc.type, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, npc.ai[0], npc.ai[1]);
         }
-        bool local = pickupRequested || woodAmount.HasValue || mining != null || target != null;
-        string hostSession = "";
-        if (!local && !TryModelHost(out hostSession, out message)) return false;
-        Goal goal = CreateGoal(text, hostSession, target, weapon);
+        if (!pickupRequested && !woodAmount.HasValue && mining == null && target == null)
+        {
+            unresolved = true;
+            message = "[TPA] 未识别目标。可明确指定操作、对象和数量。";
+            return false;
+        }
+        Goal goal = CreateGoal(text, "", target, weapon);
         if (pickupSlot >= 0)
         {
             message = StartPickup(goal, actor, pickupSlot);
@@ -682,7 +744,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
             return true;
         }
-        return SubmitModelGoal(goal, target, out message);
+        return false;
     }
 
     private Goal CreateGoal(string text, string host, CombatTarget? target = null, int? weapon = null,
@@ -783,7 +845,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private bool MatchesPending(PendingModel pending) =>
         pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal) &&
-        HostValid(pending.goal);
+        HostValid(pending.goal) && (pending.goal.Intent == null || !Main.player[Probe.ControllerSlot].dead);
 
     private void ClearPending()
     {
@@ -1005,7 +1067,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 ModContent.GetInstance<MultiplayerGoalAcceptance>().Observe(id, false, status);
             return false;
         }
-        if (goal.hostSession.Length == 0 || !HostValid(goal) ||
+        if (goal.Intent != null || goal.hostSession.Length == 0 || !HostValid(goal) ||
             !(pending != null ? MatchesPending(pending) : Matches(goal))) return false;
         if (ack)
         {
@@ -1096,7 +1158,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     }
 
     internal Goal? PollGoal(string host) =>
-        unreadGoal is { } unread && unread.hostSession == host &&
+        unreadGoal is { Intent: null } unread && unread.hostSession == host &&
         (pendingModel is { } pending && unread.id == pending.goal.id ? MatchesPending(pending) : Matches(unread) && HostValid(unread))
             ? unread : null;
 
@@ -1171,7 +1233,8 @@ public sealed partial class MultiplayerTasks : ModSystem
     }
 
     private bool MatchesPendingRequest(PendingModel pending, Request request) =>
-        ActionsEnabled && request.agentMode == ServerAgentMode && RequestBindsGoal(request, pending.goal) && MatchesPending(pending);
+        pending.goal.Intent == null && ActionsEnabled && request.agentMode == ServerAgentMode &&
+        RequestBindsGoal(request, pending.goal) && MatchesPending(pending);
 
     private object ExecuteWoodSkill(Request request, string command, PendingModel? pending)
     {
@@ -1478,6 +1541,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         internal long Lease { get; init; }
         public int? pickupItemType { get; init; }
         internal PlanRun? Plan { get; init; }
+        internal IntentRun? Intent { get; init; }
         public PlanGrant? planAuthorization => Plan?.Grant;
         internal System.Collections.Generic.Dictionary<string, ObservedDrop>? DropReferences { get; set; }
         internal bool Acknowledged { get; set; }
@@ -1487,5 +1551,5 @@ public sealed partial class MultiplayerTasks : ModSystem
         public string? recipeAction => RecipeRequest?.Command;
     }
     private sealed record PendingModel(Goal goal, CombatTarget? target, long baseRevision, WoodCollection.Result? woodRejection = null);
-    private sealed record CombatTarget(int Slot, NPC Npc, int Type, object? SpawnIdentity, float TileX, float TileY);
+    internal sealed record CombatTarget(int Slot, NPC Npc, int Type, object? SpawnIdentity, float TileX, float TileY);
 }

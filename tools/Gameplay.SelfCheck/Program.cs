@@ -376,7 +376,7 @@ static void Run()
     Order("停止");
     actor.selectedItem = 0;
 
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var waitingOnModel = Poll();
     Check(Accepted(Pipe("goal-ack", waitingOnModel, "accepted")), "idle model request is acknowledged");
     threat.active = true;
@@ -388,18 +388,18 @@ static void Run()
     Order("停止");
 
     Order("跟随我");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var pending = Poll();
     Check(!Accepted(Pipe("/tpa approach", pending)) && Activity().Contains("跟随"),
         "invalid first action does not claim local inputs");
     Order("停止");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var stale = Poll();
     Field(lease, "lastHeartbeat", Environment.TickCount64 - 15000);
     Check(Accepted(Pipe("host-heartbeat")) && !Accepted(Pipe("/tpa right 1", stale)),
         "same host cannot recover expired control before the update");
     Step();
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var movement = Poll();
     Check(!Accepted(Pipe("goal-ack", movement, "duplicate")) && Poll().ValueKind == JsonValueKind.Object,
         "premature duplicate does not consume unread goal");
@@ -407,7 +407,7 @@ static void Run()
         "ack retry is idempotent");
     Check(Property(tasks, "CurrentGoalId") == null && Accepted(Pipe("/tpa right 1", movement)),
         "model acknowledgment does not claim inputs before its first action");
-    Order("向左走三秒");
+    Order("让模型向左走三秒");
     var modelReplacement = Poll();
     Check(!Accepted(Pipe("/tpa right 1", movement)) && Property(tasks, "CurrentGoalId") == null &&
         Accepted(Pipe("/tpa left 1", modelReplacement)), "replacement retires old model input before the next takeover");
@@ -419,7 +419,7 @@ static void Run()
     Check(Property(tasks, "CurrentGoalId") == null, "lost final report cannot retain control forever");
     Check(Accepted(Pipe("goal-ack", newerCraft, "rejected")), "an older model timeout preserves the newer pending request");
 
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var modelWithDefense = Poll();
     var firstModelInput = Pipe("/tpa right 0.01", modelWithDefense);
     Check(Accepted(firstModelInput) && firstModelInput.GetProperty("state").GetProperty("inputOwner").GetString() == "model",
@@ -710,7 +710,7 @@ static void Run()
     Check(TaskState().GetProperty("worldWork").GetProperty("status").GetString() == "accepted" &&
         supplies.item[0].stack > 0, "accepted chest work does not claim a completed transfer");
     Pipe("host-heartbeat");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var chestPending = Poll();
     Check(Equals(Property(tasks, "CurrentGoalId"), chestGoalId) && Accepted(Pipe("/tpa stop", chestPending)) &&
         Accepted(Pipe("goal-ack", chestPending, "rejected")), "failed model startup leaves the active chest order intact");
@@ -783,6 +783,92 @@ static void Run()
         "natural chest discovery numbers targets and same-name transfer is refused");
     Check(Goal("从第一个宝箱取八个木材？", out _) is false && replacement.item[0].stack == 11,
         "a natural transfer question does not authorize moving items");
+    var builtIn = New("BuiltInAgent.BuiltInAgentSystem");
+    var fixtureCore = RuntimeHelpers.GetUninitializedObject(asm.GetType("TerrariaPlayerAgent.Common.BuiltInAgent.BuiltInAgentCore")!);
+    Field(fixtureCore, "<HostSession>k__BackingField", host);
+    Field(builtIn, "core", fixtureCore);
+    register.Invoke(null, [builtIn]);
+
+    JsonElement ClaimIntent() => Pipe("intent-poll").GetProperty("intent");
+    JsonElement IntentResult(JsonElement intent, string outcome, string skill = "", object? parameters = null, string reason = "") =>
+        Pipe("intent-result", extra: new()
+        {
+            ["goalId"] = intent.GetProperty("id"), ["round"] = intent.GetProperty("round"),
+            ["outcome"] = outcome, ["skill"] = skill, ["arguments"] = parameters, ["reason"] = reason
+        });
+    string ConfirmIntent(JsonElement intent) => "确认 " + intent.GetProperty("id").GetString()![..8];
+
+    Check(Goal("跟我走", out _) is true && !Accepted(Pipe("intent-poll")) &&
+        Goal("可以把木材给我吗？", out _) is false && !Accepted(Pipe("intent-poll")) &&
+        Goal("别把木材给我", out _) is false && !Accepted(Pipe("intent-poll")) &&
+        Goal("拾取 #999999", out _) is false && !Accepted(Pipe("intent-poll")),
+        "fixed commands, questions and negations stay off the interpreter");
+    Order("帮我拿一下箱子里的木材");
+    var firstIntent = ClaimIntent();
+    Check(Poll().ValueKind == JsonValueKind.Null && !Accepted(Pipe("/tpa right 1")) &&
+        Accepted(IntentResult(firstIntent, "clarify", reason: "chest")) && replacement.item[0].stack == 11,
+        "interpreter does not grant the model a writable goal or a transfer");
+    Order("左边那个，拿一个");
+    var clarifiedIntent = ClaimIntent();
+    int chestChoice = clarifiedIntent.GetProperty("facts").GetProperty("chests").EnumerateArray()
+        .Single(entry => entry.GetProperty("X").GetInt32() == 44).GetProperty("Choice").GetInt32();
+    var proposedTake = new { chest = chestChoice, item = $"#{ItemID.Wood}", quantity = 1 };
+    Check(clarifiedIntent.GetProperty("round").GetInt32() == 1 &&
+        !Accepted(IntentResult(firstIntent, "propose", "take_chest", proposedTake)) &&
+        Accepted(IntentResult(clarifiedIntent, "propose", "take_chest", proposedTake)) &&
+        replacement.item[0].stack == 11 && Goal("确认", out _) is false,
+        "clarification preserves goal identity and an exact confirmation token is required");
+    Order(ConfirmIntent(clarifiedIntent));
+    Check(replacement.item[0].stack == 11 && Goal(ConfirmIntent(clarifiedIntent), out _) is false,
+        "confirmation accepts once and awaits actual execution");
+    var inventoryBeforeIntent = actor.inventory.Select(item => item.Clone()).ToArray();
+    int priorWood = actor.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack);
+    Step();
+    Check(replacement.item[0].stack == 10 &&
+        actor.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == priorWood + 1,
+        "confirmed proposal commits through the chest executor");
+    replacement.item[0].stack++;
+    Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
+
+    Order("劳驾把刚框好的地方铺成木板");
+    var unmarked = ClaimIntent();
+    Check(Accepted(IntentResult(unmarked, "propose", "fill_selection", new { item = $"#{ItemID.Wood}" })) &&
+        Goal(ConfirmIntent(unmarked), out _) is false && Property(tasks, "CurrentGoalId") == null,
+        "the model cannot authorize construction without a player's selection");
+    Order("劳驾做点装备");
+    var invalidCraft = ClaimIntent();
+    Check(Accepted(IntentResult(invalidCraft, "propose", "craft_item",
+        new { item = $"#{ItemID.WoodenSword}", quantity = -1 })) &&
+        Goal(ConfirmIntent(invalidCraft), out _) is false && actor.inventory[0].stack == inventoryBeforeIntent[0].stack,
+        "an invalid craft parameter cannot produce a confirmable order or spend materials");
+
+    foreach (string replacementCommand in new[] { "原地等候", "停止" })
+    {
+        Order("劳驾把木头拿来");
+        var staleIntent = ClaimIntent();
+        Order(replacementCommand);
+        Check(!Accepted(IntentResult(staleIntent, "propose", "take_chest", proposedTake)),
+            "replacement or stop invalidates a delayed interpretation");
+    }
+    Order("劳驾把木头拿来");
+    var deadIntent = ClaimIntent();
+    actor.dead = true;
+    Check(!Accepted(IntentResult(deadIntent, "propose", "take_chest", proposedTake)), "death invalidates interpretation before dispatch");
+    Step();
+    actor.dead = false;
+    Order("劳驾把木头拿来");
+    var timedIntent = ClaimIntent();
+    var pendingIntent = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
+    var intentScope = Property(pendingIntent, "goal")!;
+    intentScope.GetType().GetProperty("Deadline", all)!.SetValue(intentScope, Environment.TickCount64 - 1);
+    Check(!Accepted(IntentResult(timedIntent, "propose", "take_chest", proposedTake)), "expired interpretation cannot publish a proposal");
+    Order("停止");
+    Field(builtIn, "core", null);
+    Check(Goal("劳驾把木头拿来", out _) is false && Goal("等候", out _) is true &&
+        Goal("向右走三秒", out _) is true && Poll().ValueKind == JsonValueKind.Null,
+        "model offline keeps fixed local commands usable");
+    Order("停止");
+
     locked.name = "上锁的箱子";
     Call(tasks, "ClearChestState");
     Order("看看补给箱里有什么");
@@ -871,7 +957,7 @@ static void Run()
     Order($"build place 39 104 {ItemID.Wood}");
     object? buildGoalId = Property(tasks, "CurrentGoalId");
     Pipe("host-heartbeat");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var buildPending = Poll();
     Check(Equals(Property(tasks, "CurrentGoalId"), buildGoalId) &&
         !Accepted(Pipe("/tpa approach", buildPending)) &&
@@ -1300,7 +1386,7 @@ static void Run()
     Order("自主制作一把木剑并装备");
     object? autoGoalId = Property(tasks, "CurrentGoalId");
     Pipe("host-heartbeat");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var autoPending = Poll();
     Check(Equals(Property(tasks, "CurrentGoalId"), autoGoalId) && Accepted(Pipe("goal-ack", autoPending, "accepted")),
         "autonomous crafting retains the goal through model acknowledgment");
@@ -1958,7 +2044,7 @@ static void Run()
     int potionSlot = actor.selectedItem;
     int potionCount = actor.HeldItem.stack;
     Pipe("host-heartbeat");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var duringPotion = Poll();
     Check(potionSlot != handBeforePotion && actor.controlUseItem && actor.HeldItem.type == ItemID.LesserManaPotion &&
         !Accepted(Pipe("/tpa right 1", duringPotion)),
@@ -1975,7 +2061,7 @@ static void Run()
     actor.potionDelay = 0;
     Field(tasks, "nextSurvivalCheck", Terraria.Main.GameUpdateCount);
     Pipe("host-heartbeat");
-    Order("向右走三秒");
+    Order("让模型向右走三秒");
     var interruptedMove = Poll();
     Check(Accepted(Pipe("/tpa right 1", interruptedMove)), "model movement starts before the healing safety check");
     Step();
@@ -3004,7 +3090,7 @@ static void Run()
     int raisedDropIndex = 174;
     Terraria.Main.item[raisedDropIndex] = new Item(ItemID.Wood) { active = true, stack = 4,
         position = actor.Center + new Vector2(170, -20) };
-    int pickup = (int)pickups.GetMethod("Resolve", all)!.Invoke(null, [actor, "捡起地上的木材", null])!;
+    int pickup = (int)pickups.GetMethod("Resolve", all)!.Invoke(null, [actor, "捡起地上的木材", null, null])!;
     Check(ResolveItem("次级治疗药水") is [ItemID.LesserHealingPotion] &&
         ResolveItem("生命水晶") is [ItemID.LifeCrystal] &&
         iron != null && (int)Property(iron, "ItemType")! == ItemID.IronOre && pickup == raisedDropIndex,

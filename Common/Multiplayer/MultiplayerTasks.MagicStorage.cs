@@ -62,16 +62,22 @@ public sealed partial class MultiplayerTasks
         else if (name.Length != 0) return false;
         if (action is not ("查询" or "材料" or "状态") && (text.Contains('?') || text.Contains('？'))) return false;
         if (!MagicNetwork.Select(actor, Main.player[sender], core, false, out var network, out message)) return false;
+        message = StartMagicOrder(text, actor, network!, action, item, count, group);
+        return true;
+    }
+
+    private string StartMagicOrder(string text, Player actor, MagicNetwork network, string action, int item, int count,
+        StockGroup? group = null)
+    {
         var goal = CreateGoal(text, "");
-        var order = new MagicStorageOrder(actor, network!, action, item, count, group);
+        var order = new MagicStorageOrder(actor, network, action, item, count, group);
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
             Remember(result.Description);
             Probe.NotifyController($"[TPA] {result.Description}");
         });
-        message = "[TPA] " + order.Activity;
-        return true;
+        return "[TPA] " + order.Activity;
     }
 }
 
