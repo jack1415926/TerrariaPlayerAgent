@@ -158,7 +158,7 @@ public sealed partial class MultiplayerTasks
                     return (new ObservedDrop(slot, item, item.type, Main.GameUpdateCount + DropReferenceTicks), item.stack);
                 }).ToArray();
                 intent.Enemies = Main.npc.Where(n => n is { active: true, life: > 0 } &&
-                    (LocalCombat.IsHostile(n) || n.type == NPCID.TargetDummy) && actor.WithinRange(n.Center, 480))
+                    (LocalCombat.IsHostile(n) || n.type == NPCID.TargetDummy) && actor.WithinRange(n.Center, LocalCombat.ObservationRange))
                     .OrderBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).Take(12)
                     .Select(n => new CombatTarget(n.whoAmI, n, n.type, n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity,
                         n.ai[0], n.ai[1])).ToArray();

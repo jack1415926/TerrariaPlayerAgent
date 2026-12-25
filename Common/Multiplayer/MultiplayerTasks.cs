@@ -698,9 +698,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                     return false;
                 }
             }
-            int hostileRange = specified == ItemID.WoodenBow ? LocalCombat.WoodenArrowAimRange : 240;
+            const int range = LocalCombat.ObservationRange;
             if (normalized.Contains("这只怪") && Main.npc.Count(n => LocalCombat.IsHostile(n) &&
-                actor.WithinRange(n.Center, hostileRange)) > 1)
+                actor.WithinRange(n.Center, range)) > 1)
             {
                 message = "[TPA] 附近有多只敌怪，无法确定你指的是哪一只。请指定种类。";
                 return false;
@@ -711,14 +711,14 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
-            int range = wantsDummy ? 480 : hostileRange;
             NPC? npc;
             if (repeat)
             {
                 var previous = goalTarget ?? (lastCombatTarget is { } saved && saved.Generation == Demo.ActorGeneration &&
                     saved.Controller == Probe.ControllerToken ? saved.Target : null);
                 npc = previous is { } bound && Main.npc[bound.Slot] is { active: true, life: > 0 } old &&
-                    actor.WithinRange(old.Center, bound.Type == NPCID.TargetDummy ? 480 : 240) && MatchesTarget(bound, old) ? old : null;
+                    actor.WithinRange(old.Center, range) && MatchesTarget(bound, old) &&
+                    (bound.Type == NPCID.TargetDummy || LocalCombat.IsHostile(old)) ? old : null;
             }
             else if (requestedTarget is { } exact)
                 npc = MatchesTarget(exact, exact.Npc) && exact.Npc.active && exact.Npc.life > 0 &&
@@ -729,7 +729,10 @@ public sealed partial class MultiplayerTasks : ModSystem
                      (blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
                       normalized.Contains("附近的怪") || normalized.Contains("这只怪") || normalized.Contains("敌怪") ||
                       n.FullName.Length > 0 && text.Contains(n.FullName, StringComparison.OrdinalIgnoreCase))))
-                    .OrderBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).ThenBy(n => n.whoAmI).FirstOrDefault();
+                    .OrderByDescending(n => HoldFire && protectedNpc == n.netID ? float.NegativeInfinity :
+                        wantsDummy ? -Vector2.DistanceSquared(n.Center, actor.Center) :
+                        LocalCombat.TargetScore(actor, Main.player[Probe.ControllerSlot], n, specified))
+                    .ThenBy(n => n.whoAmI).FirstOrDefault();
             if (npc == null)
             {
                 message = repeat ? "[TPA] 上一次攻击目标已失效或超出范围，请重新指定。" : wantsDummy ?

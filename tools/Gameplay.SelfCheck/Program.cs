@@ -3584,7 +3584,7 @@ static void Run()
     actor.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 20 };
     Order("用木弓攻击蓝史莱姆");
     bool bowFiredWhileRetreating = false;
-    void StepBowSpacing(float targetSpeed)
+    void StepCombatMotion(float targetSpeed)
     {
         farDummy.velocity = new Vector2(targetSpeed, 0);
         farDummy.position += Collision.TileCollision(farDummy.position, farDummy.velocity, farDummy.width, farDummy.height);
@@ -3603,14 +3603,14 @@ static void Run()
     }
     float beforeBowRetreat = actor.Center.X;
     float beforeBowGap = farDummy.Center.X - actor.Center.X;
-    for (int tick = 0; tick < 32; tick++) StepBowSpacing(-0.75f);
+    for (int tick = 0; tick < 32; tick++) StepCombatMotion(-0.75f);
     float bowRetreat = beforeBowRetreat - actor.Center.X;
     float afterBowGap = farDummy.Center.X - actor.Center.X;
     bool firedOnRetreat = bowFiredWhileRetreating;
     farDummy.position = actor.position + new Vector2(300, 0);
     float beforeBowApproach = actor.Center.X;
     int arrowsBeforeApproach = actor.inventory[54].stack;
-    for (int tick = 0; tick < 105; tick++) StepBowSpacing(0.5f);
+    for (int tick = 0; tick < 105; tick++) StepCombatMotion(0.5f);
     float bowApproach = actor.Center.X - beforeBowApproach;
     float finalBowGap = farDummy.Center.X - actor.Center.X;
     Check(bowRetreat >= 24 && afterBowGap > beforeBowGap && firedOnRetreat,
@@ -3625,8 +3625,110 @@ static void Run()
     Check(Goal("用木弓攻击蓝史莱姆", out _) is true, "a named wooden bow target can be acquired inside the dry aiming distance");
     Order("停止");
     farDummy.position = actor.position + new Vector2(400, 0);
-    Check(Goal("用木弓攻击蓝史莱姆", out _) is false, "named wooden bow acquisition remains bounded beyond its local aim envelope");
+    Check(Goal("用木弓攻击蓝史莱姆", out _) is true, "local observation can acquire a target beyond the current shot envelope");
+    Step();
+    Check(!actor.controlUseItem && actor.controlRight, "a distant target requires approach before release");
+    Order("停止");
+    farDummy.position = actor.position + new Vector2(500, 0);
+    Check(Goal("用木弓攻击蓝史莱姆", out _) is false, "named target acquisition stays within local observation");
 
+    SetupOrdinaryShot(ItemID.Handgun, 300);
+    actor.inventory[54] = new Item(ItemID.MusketBall) { stack = 3 };
+    farDummy.position.Y -= 128;
+    farDummy.velocity = Vector2.Zero;
+    Order($"用 #{ItemID.Handgun} 攻击蓝史莱姆");
+    Step();
+    Check(actor.controlRight && actor.controlUseItem && Property(demo, "AttackAim") is Vector2 highAim &&
+        highAim.Y < actor.Center.Y - 100, "a high target permits a ground-level firing station and simultaneous gun approach");
+
+    SetupOrdinaryShot(ItemID.CopperShortsword, 120);
+    float chaseStart = actor.Center.X;
+    dummyHitGlobals[NPCID.BlueSlime] = [dummyCombat];
+    hitGlobals.SetValue(hitHook, new[] { dummyCombat });
+    hitGlobalsByType.SetValue(hitHook, dummyHitGlobals);
+    int beforePursuit = CombatSequence();
+    Order("用铜短剑攻击蓝史莱姆一次");
+    for (int tick = 0; tick < 150 && CopperHitsAfter(beforePursuit) == 0; tick++) StepCombatMotion(0.5f);
+    Check(actor.Center.X > chaseStart + 60 && farDummy.life < 1000 && CopperHitsAfter(beforePursuit) == 1,
+        $"a moving slime is pursued and hit by the native short sword (travel={actor.Center.X - chaseStart:F1}, life={farDummy.life}, hits={CopperHitsAfter(beforePursuit)})");
+    hitGlobals.SetValue(hitHook, originalHitGlobals);
+    hitGlobalsByType.SetValue(hitHook, originalHitGlobalsByType);
+    Order("停止");
+
+    // Keep the same public order while native use depletes the last round.
+    SetupOrdinaryShot(ItemID.Handgun, 148);
+    var storedLoadout = actor.inventory.Take(58).ToArray();
+    for (int i = 0; i < storedLoadout.Length; i++) actor.inventory[i] = new Item();
+    actor.inventory[0] = new Item(ItemID.CopperShortsword);
+    actor.inventory[1] = new Item(ItemID.AmethystStaff);
+    actor.inventory[5] = new Item(ItemID.Handgun);
+    actor.inventory[54] = new Item(ItemID.MusketBall);
+    actor.statMana = 0;
+    farDummy.velocity = Vector2.Zero;
+    Order("攻击蓝史莱姆");
+    var resourceGoal = Property(tasks, "CurrentGoalId");
+    StepCombatMotion(0);
+    Check(actor.inventory[54].IsAir && actor.HeldItem.type == ItemID.Handgun,
+        "flexible combat spends the last native bullet while the staff lacks mana");
+    for (int i = 0; i < 40 && actor.selectedItem == 5; i++) StepCombatMotion(0);
+    Check(actor.selectedItem == 0 && actor.controlRight && !actor.controlUseItem &&
+        Equals(resourceGoal, Property(tasks, "CurrentGoalId")), "empty gun and depleted mana cause a melee approach under the same order");
+    actor.statMana = 40;
+    StepCombatMotion(0);
+    Check(actor.selectedItem == 1 && actor.statMana < 40 && Equals(resourceGoal, Property(tasks, "CurrentGoalId")),
+        "restored mana enables a native staff shot without replacing the order");
+    Order("停止");
+    Array.Copy(storedLoadout, actor.inventory, storedLoadout.Length);
+
+    SetupOrdinaryShot(ItemID.Handgun, 100);
+    actor.inventory[54] = new Item(ItemID.MusketBall) { stack = 20 };
+    farDummy.target = actor.whoAmI;
+    farDummy.velocity = new Vector2(-2, 0);
+    threat.active = true;
+    threat.target = 255;
+    threat.position = actor.position - new Vector2(86, 0);
+    threat.velocity = Vector2.Zero;
+    threat.damage = 7;
+    threat.life = 50;
+    NPC? DefenseTarget() => (NPC?)Property(tasks.GetType().GetField("localRisk", all)!.GetValue(tasks)!, "Target");
+    Step();
+    Check(DefenseTarget() == farDummy, "defense favors an incoming focused enemy over a closer idle one");
+    farDummy.target = 255;
+    farDummy.velocity = Vector2.Zero;
+    bool stableDefense = true;
+    for (int i = 0; i < 28; i++)
+    {
+        threat.position.X += i % 2 == 0 ? 2 : -2;
+        Step();
+        stableDefense &= DefenseTarget() == farDummy;
+    }
+    Check(stableDefense, "small distance changes do not flip defense across multiple review intervals");
+    threat.position.X = actor.position.X - 22;
+    Step();
+    Check(DefenseTarget() == threat, "imminent contact interrupts the defense hold");
+    threat.active = false;
+    Step();
+    Check(DefenseTarget() == farDummy, "lost focus is discarded immediately");
+    var priorOwnerPosition = owner.position;
+    owner.position = actor.position + new Vector2(156, 0);
+    farDummy.target = owner.whoAmI;
+    farDummy.velocity = new Vector2(2, 0);
+    Step();
+    Check(DefenseTarget() == farDummy, "a hostile leaving the agent toward its targeted nearby teammate remains eligible");
+    owner.position = priorOwnerPosition;
+    farDummy.velocity = Vector2.Zero;
+    Order($"用 #{ItemID.Handgun} 攻击蓝史莱姆");
+    threat.active = true;
+    Step();
+    Check(Property(demo, "AttackAim") is Vector2 pinned && pinned.X > actor.Center.X,
+        "a closer identical enemy cannot replace the bound spawn");
+    farDummy.friendly = true;
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null && !actor.controlUseItem && !actor.controlRight && !actor.controlLeft,
+        "a newly friendly target retires the order and clears its inputs");
+    farDummy.friendly = false;
+    threat.active = false;
+    Order("停止");
     farDummy.type = farDummy.netID = NPCID.TargetDummy;
     farDummy.active = false;
     actor.position = new Vector2(20 * 16, 116 * 16 - 42);

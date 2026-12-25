@@ -1,3 +1,4 @@
+using System;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.ID;
@@ -11,7 +12,7 @@ internal static class CombatWeapon
 {
     internal static AttackForm Form(Item item)
     {
-        if (item.IsAir || item.ModItem != null || item.damage <= 0 || item.useTime <= 0 ||
+        if (item.IsAir || item.damage <= 0 || item.useTime <= 0 ||
             item.useAnimation <= 0 || item.consumable && item.favorited || item.tileWand > 0 ||
             item.pick != 0 || item.axe != 0 || item.hammer != 0 ||
             item.createTile >= TileID.Dirt || item.createWall > 0 || item.ammo != AmmoID.None ||
@@ -41,8 +42,9 @@ internal static class CombatWeapon
 
     internal static Projectile? Defaults(int type)
     {
-        if (type <= ProjectileID.None || type >= ProjectileID.Count) return null;
+        if (type <= ProjectileID.None || type >= ProjectileLoader.ProjectileCount) return null;
         if (ContentSamples.ProjectilesByType.TryGetValue(type, out Projectile? sample)) return sample;
+        if (type >= ProjectileID.Count) return null; // Require registered mod samples.
         // Native defaults remain available before the content sample cache is populated.
         var projectile = new Projectile();
         projectile.SetDefaults(type);
@@ -51,7 +53,7 @@ internal static class CombatWeapon
 
     internal static bool CombatProjectile(int type)
     {
-        if (type <= ProjectileID.None || type >= ProjectileID.Count || ProjectileID.Sets.Explosive[type] ||
+        if (type <= ProjectileID.None || type >= ProjectileLoader.ProjectileCount || ProjectileID.Sets.Explosive[type] ||
             ProjectileID.Sets.IsAnNPCAttachedExplosive[type]) return false;
         return Defaults(type) is { friendly: true, hostile: false, minion: false, sentry: false } projectile &&
             // Bomb behavior, grapples, falling/placing tiles, pets and unsupported held projectiles.
@@ -68,9 +70,41 @@ internal static class CombatWeapon
         if (item.useAmmo == AmmoID.None) return true;
 
         ammo = actor.ChooseAmmo(item);
-        return ammo is { stack: > 0, favorited: false, ModItem: null } &&
+        return ammo is { stack: > 0, favorited: false } &&
             actor.PickAmmo(item, out projectile, out speed, out _, out _, out _, dontConsume: true) &&
             CombatProjectile(projectile);
+    }
+
+    // Native hooks still own the actual use. These estimates only rank weapons and plan movement.
+    internal static int Cycle(Player actor, Item item) => Math.Max(
+        CombinedHooks.TotalUseTime(item.useTime, actor, item),
+        CombinedHooks.TotalAnimationTime(item.useAnimation, actor, item)) + Math.Max(0, item.reuseDelay);
+
+    internal enum Path { Unmodeled, Direct, WoodenArrow }
+    internal readonly record struct Flight(Path Model, float Speed, float Distance, int Updates, bool Collides);
+
+    internal static Flight Estimate(int type, float speed, bool extended, bool dry)
+    {
+        var sample = Defaults(type);
+        if (sample == null || !float.IsFinite(speed) || speed <= 0) return default;
+        int updates = sample.MaxUpdates;
+        // aiStyle alone does not identify a trajectory. Custom AI may turn, accelerate or split.
+        Path model = type switch
+        {
+            ProjectileID.WoodenArrowFriendly when dry => Path.WoodenArrow,
+            ProjectileID.Bullet or ProjectileID.SilverBullet => Path.Direct,
+            _ when sample.aiStyle == ProjAIStyleID.GemStaffBolt && sample.ModProjectile == null => Path.Direct,
+            _ => Path.Unmodeled
+        };
+        float horizon = model switch
+        {
+            Path.WoodenArrow => extended ? 43 : 28,
+            Path.Direct when dry && extended && sample.aiStyle == ProjAIStyleID.GemStaffBolt => 72,
+            Path.Direct => 40,
+            _ => 36
+        };
+        float distance = speed * Math.Min(sample.timeLeft, horizon * updates);
+        return new(model, speed * updates, distance, updates, sample.tileCollide);
     }
 
     // One bounded hold. Native yoyo lifetime, early return and cooldown still apply.

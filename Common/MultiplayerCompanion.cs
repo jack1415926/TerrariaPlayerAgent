@@ -24,6 +24,7 @@ internal sealed class MultiplayerCompanion
     private Vector2? guardPoint;
     private bool stationary;
     private bool allowFallDamage;
+    private (NPC Target, object? Spawn, ulong Review)? focus;
     private int? defenseInputSequence;
     private long defenseInputEpoch;
     private (NPC Target, object? Spawn, int Sequence, int Weapon, int Generation, long Revision, string? Controller)? defenseAttack;
@@ -40,7 +41,7 @@ internal sealed class MultiplayerCompanion
 
     internal bool OwnsDefenseInput(DemoPlayerSystem demo) => demo.Actor is { dead: false } actor &&
         (defenseRoute.OwnsInput(demo) || defenseInputEpoch == demo.InputSequence && defenseInputSequence == demo.AttackSequence &&
-         (demo.AttackInputActive || actor.controlUseItem || actor.itemAnimation > 0 || actor.itemTime > 0));
+         (demo.AttackInputActive || actor.controlUseItem || actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0));
 
     internal bool OwnsRetreatInput(DemoPlayerSystem demo) => retreatRoute.OwnsInput(demo);
 
@@ -75,6 +76,7 @@ internal sealed class MultiplayerCompanion
         retreatRoute.Clear();
         retreatGoal = null;
         retreated = false;
+        focus = null;
         defenseInputSequence = null;
         guardPoint = null;
         stationary = allowFallDamage = false;
@@ -85,6 +87,7 @@ internal sealed class MultiplayerCompanion
     internal void ClearDefense()
     {
         defenseAttack = null;
+        focus = null;
         defenseInputSequence = null;
         defenseRoute.Clear();
         retreatRoute.Clear();
@@ -98,6 +101,7 @@ internal sealed class MultiplayerCompanion
     internal void ClearCombatOnly(DemoPlayerSystem demo)
     {
         defenseAttack = null;
+        focus = null;
         defenseInputSequence = null;
         if (defenseRoute.OwnsInput(demo)) demo.StopMovement();
         defenseRoute.Clear();
@@ -109,26 +113,33 @@ internal sealed class MultiplayerCompanion
     internal readonly record struct DefenseOption(BehaviorCandidate Candidate, NPC? Target = null, int Slot = -1,
         Vector2? Approach = null);
 
-    internal Perception Observe(Player actor)
+    internal Perception Observe(Player actor, Player owner, bool rank)
     {
-        NPC? target = null;
-        bool bestUrgent = false, hostile = false;
-        float bestDistance = float.MaxValue;
+        NPC? held = rank && focus is { } previous && previous.Target.netID != ProtectedNpc &&
+            ReferenceEquals(Main.npc[previous.Target.whoAmI], previous.Target) && Eligible(actor, previous.Target, owner) &&
+            ReferenceEquals(previous.Target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, previous.Spawn)
+            ? previous.Target : null;
+        bool locked = held != null && Main.GameUpdateCount < focus!.Value.Review;
+        NPC? target = locked ? held : null;
+        bool bestUrgent = target != null && Urgent(actor, target), hostile = false;
+        float best = float.NegativeInfinity;
         foreach (NPC npc in Main.npc)
         {
-            if (!LocalCombat.IsHostile(npc)) continue;
-            float distance = Vector2.DistanceSquared(npc.Center, actor.Center);
-            if (distance > 160 * 160) continue;
+            if (!Eligible(actor, npc, owner)) continue;
             bool urgent = Urgent(actor, npc);
-            bool preferred = npc.netID != ProtectedNpc &&
-                (target == null || urgent && !bestUrgent || urgent == bestUrgent && distance < bestDistance);
-            if ((!preferred && (!urgent || hostile)) || !Eligible(actor, npc)) continue;
             hostile |= urgent;
-            if (!preferred) continue;
+            if (npc.netID == ProtectedNpc || bestUrgent && !urgent ||
+                locked && (bestUrgent || !urgent)) continue;
+            float score = rank ? LocalCombat.TargetScore(actor, owner, npc) + (npc == held ? 40 : 0) :
+                -Vector2.DistanceSquared(npc.Center, actor.Center);
+            if (target != null && urgent == bestUrgent && score <= best) continue;
             target = npc;
             bestUrgent = urgent;
-            bestDistance = distance;
+            best = score;
         }
+        if (!rank || target == null) focus = null;
+        else if (!locked || held != target)
+            focus = (target, target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, Main.GameUpdateCount + 12);
         return new(target, bestUrgent, hostile, NativeSurvival.EnvironmentalDanger(actor));
     }
 
@@ -140,14 +151,13 @@ internal sealed class MultiplayerCompanion
         if (!enabled) return Rejected("blocked_by_owner_or_task");
         if ((!Active && demo.MovementInputActive && !defenseRoute.OwnsInput(demo) && !retreatRoute.OwnsInput(demo) &&
             !terrainRoute.OwnsInput(demo)) ||
-            terrainRoute.Dropping || demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
+            terrainRoute.Dropping || demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0)
             return Rejected("native_or_manual_input_busy");
 
         NPC? threat = sense.Target;
         if (threat == null || urgentOnly && !sense.TargetUrgent) return Rejected("no_eligible_threat");
         if (DefenseSlot(actor, threat) is not int slot)
             return Rejected("no_weapon");
-        int weapon = actor.inventory[slot].type;
         int direction = threat.Center.X < actor.Center.X ? -1 : 1;
         bool urgent = sense.TargetUrgent;
         if (LocalCombat.InStrikeRange(actor, threat, actor.inventory[slot], direction))
@@ -159,9 +169,7 @@ internal sealed class MultiplayerCompanion
         if (!Following || owner.dead || gap > 96 || !threat.WithinRange(owner.Center, 128) ||
             LocalTerrain.UnsupportedGroundMovement(actor) != null)
             return Rejected("holding_position");
-        Vector2 feet = LocalTerrain.GroundNear(threat.Bottom -
-            new Vector2(direction * LocalCombat.StandOff(actor, actor.inventory[slot]), 0));
-        if (Vector2.DistanceSquared(feet, owner.Bottom) > 96 * 96 || !TerrainRoute.Standable(actor, feet))
+        if (LocalCombat.AttackStation(actor, threat, actor.inventory[slot], leash: owner) is not Vector2 feet)
             return Rejected("unsafe_approach");
         return new(new(LocalBehavior.Pursue, urgent ? 72 : 18, urgent ? "close_defensive_gap" : "low_threat_leash",
             Urgent: urgent), threat, slot, feet);
@@ -177,7 +185,7 @@ internal sealed class MultiplayerCompanion
     {
         if (!demo.Role.AllowCombat || option.Target is not { } threat || !option.Candidate.Allowed || !probe.ControllerValid ||
             !NativeCombat.IsAuthoritativeActor(actor) || actor.dead || threat.netID == ProtectedNpc ||
-            actor.itemAnimation > 0 || actor.itemTime > 0 || !Eligible(actor, threat)) return false;
+            actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || !Eligible(actor, threat, Main.player[probe.ControllerSlot])) return false;
         EndRetreat(demo);
         if (option.Approach is Vector2 feet)
         {
@@ -208,7 +216,7 @@ internal sealed class MultiplayerCompanion
                 !NativeCombat.IsAuthoritativeActor(actor) || !ReferenceEquals(actor.HeldItem, item) ||
                 !ReferenceEquals(Main.npc[threat.whoAmI], threat) ||
                 !ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
-                threat.netID == ProtectedNpc || !Eligible(actor, threat) ||
+                threat.netID == ProtectedNpc || !Eligible(actor, threat, Main.player[probe.ControllerSlot]) ||
                 !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed)) return false;
             if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(refreshed);
             return true;
@@ -418,10 +426,12 @@ internal sealed class MultiplayerCompanion
         SurvivalEquipment.WeaponSlot(actor, threat, conserveArrows: !Urgent(actor, threat) &&
             Vector2.Dot(threat.velocity, threat.Center - actor.Center) >= 0) is int slot and >= 0 ? slot : null;
 
-    private static bool Eligible(Player actor, NPC npc) =>
-        LocalCombat.IsHostile(npc) && actor.WithinRange(npc.Center, 160) &&
+    private static bool Eligible(Player actor, NPC npc, Player? owner = null) =>
+        npc.active && actor.WithinRange(npc.Center, 160) && LocalCombat.IsHostile(npc) &&
         (npc.Hitbox.Intersects(actor.Hitbox) ||
-         Vector2.Dot(npc.Center - actor.Center, npc.velocity) <= 0) &&
+         Vector2.Dot(npc.Center - actor.Center, npc.velocity) <= 0 ||
+         owner is { active: true, dead: false } && npc.target == owner.whoAmI &&
+         owner.WithinRange(npc.Center, 128) && Vector2.Dot(npc.Center - owner.Center, npc.velocity) < 0) &&
         Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
 
     private static bool Urgent(Player actor, NPC npc)

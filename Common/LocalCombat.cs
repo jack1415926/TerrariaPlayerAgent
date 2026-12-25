@@ -12,7 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 internal sealed class LocalCombat(Player actor, NPC target, int weapon, string instruction, bool repeat, bool flexible, int? requestedHits)
 {
     internal const int MaxRequestedHits = 20;
-    internal const int WoodenArrowAimRange = 24 * 16;
+    internal const int ObservationRange = 30 * 16;
     private const int MaxHorizontalTravel = 480;
     private static readonly Regex HitCountPattern = new(@"(?<count>[+\-−－]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万亿]+))\s*次",
         RegexOptions.CultureInvariant);
@@ -31,7 +31,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private int lastDamage, attacks;
     private readonly Dictionary<int, int> pendingHits = new();
     private ulong confirmUntil, blockedSince, repositionAfter, manaWaitUntil;
-    private Vector2? repositionGoal;
+    private Vector2? repositionGoal, failedStation;
+    private ulong retryStationAfter;
     private int attackDirection;
     private bool positioned, equipped;
     private Vector2? retreatFrom;
@@ -48,8 +49,31 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return true;
     }
 
-    internal static bool IsHostile(NPC npc) => npc.active && npc.life > 0 && npc.damage > 0 &&
-        !npc.friendly && !npc.dontTakeDamage && npc.type != NPCID.TargetDummy;
+    internal static bool IsHostile(NPC npc) => npc.active && npc.life > 0 && npc.type != NPCID.TargetDummy &&
+        npc.CanBeChasedBy() && (npc.damage > 0 || npc.defDamage > 0);
+
+    // Only compare already authorized, nearby candidates. NPC.target indicates attention, not a proven hit.
+    internal static float TargetScore(Player actor, Player owner, NPC npc, int weapon = 0)
+    {
+        Vector2 delta = npc.Center - actor.Center;
+        float distance = delta.Length();
+        float closing = Vector2.Dot(actor.velocity - npc.velocity, delta) / Math.Max(1, distance);
+        bool focused = npc.target == actor.whoAmI ||
+            (!owner.dead && npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 160));
+        bool visible = Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
+        // Stop at the first feasible weapon. Full loadout ranking runs only for the winner.
+        bool ready = false;
+        for (int i = 0; visible && i < 50; i++)
+        {
+            Item item = actor.inventory[i];
+            if (item.IsAir || weapon != 0 && item.type != weapon || !NativeCombat.IsSupportedServerWeapon(item)) continue;
+            if (!InStrikeRange(actor, npc, item, delta.X < 0 ? -1 : 1)) continue;
+            ready = true;
+            break;
+        }
+        return (ready ? 110 : visible ? 0 : -160) + (focused ? 48 : 0) +
+            Math.Clamp(closing * 9, -36, 54) + Math.Min(60, npc.damage) - distance - Math.Abs(delta.Y) * 0.35f;
+    }
 
     private static bool IsRetreatOrder(string text) => text.Contains("退避") || text.Contains("然后后退");
 
@@ -89,16 +113,21 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 _ => null
             };
         }
-        if (current == null)
+        if (current == null || current.life <= 0 || current.type != NPCID.TargetDummy && !IsHostile(current))
         {
             if (target.life > 0 || HitCount == 0) return Fail("目标已失效，无法继续攻击。");
             return hitLimit is int count ? Fail($"目标已击败，未达到指定的 {count} 次命中。") : HitSummary() + "目标已击败。";
         }
         if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
-        bool repositioning = !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-            (Reposition(demo, current, now) || KeepBowDistance(demo, current));
-        if (actor.itemAnimation > 0 || actor.itemTime > 0 || demo.AttackInputActive) return null;
+        bool Space() => !retreatBeforeShot && current.type != NPCID.TargetDummy &&
+            (Reposition(demo, current, now) || KeepDistance(demo, current));
+        if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
+        {
+            // TerrainRoute defers new movement during an animation. Only check an owned walk for reversal.
+            if (actor.HeldItem.type == selectedWeapon && (actor.itemAnimation == 0 || route.OwnsInput(demo))) Space();
+            return null;
+        }
         if (hitLimit.HasValue && pendingHits.Count > 0)
         {
             if (now < confirmUntil) return null;
@@ -122,7 +151,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                     if (manaWaitUntil == 0) manaWaitUntil = now + 240;
                     if (now < manaWaitUntil)
                     {
-                        if (!repositioning && actor.selectedItem != magic) demo.SelectItem(magic);
+                        if (actor.selectedItem != magic) demo.SelectItem(magic);
                         return null;
                     }
                 }
@@ -132,7 +161,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         manaWaitUntil = 0;
         if (actor.selectedItem != slot)
         {
-            if (repositioning) return null;
+            repositionGoal = null;
             if (!demo.SelectItem(slot)) return Fail("背包里没有可用的指定武器。");
             equipped = true;
             route.Clear();
@@ -141,6 +170,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         Item item = actor.HeldItem;
         AttackForm form = CombatWeapon.Form(item);
         bool ranged = form == AttackForm.Shot;
+        bool repositioning = Space();
         if (hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
             return Fail($"出招后未确认达到指定的 {requested} 次命中。");
 
@@ -174,7 +204,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
             bool ReadyAtUse()
             {
-                if (!ReferenceEquals(Main.npc[current.whoAmI], current) ||
+                if (current.type != NPCID.TargetDummy && !IsHostile(current) ||
+                    !ReferenceEquals(Main.npc[current.whoAmI], current) ||
                     !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) ||
                     !ReferenceEquals(item, actor.HeldItem) ||
                     (minimumShotDistance > 0 && Math.Abs(current.Center.X - actor.Center.X) < minimumShotDistance) ||
@@ -197,13 +228,19 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         float standOff = retreatBeforeShot ? retreatStandOff : StandOff(actor, item);
         int side = minimumShotDistance > 0 && !positioned ? initialDirection : direction;
         Vector2 goal = retreatBeforeShot ? LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0)) :
-            AttackStation(current, item, form, side, standOff);
+            AttackStation(actor, current, item, now < retryStationAfter ? failedStation : null) ??
+                LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0));
         if (retreatBeforeShot && !positioned && (goal.X - origin.X) * -initialDirection < minimumRetreat + retreatTolerance)
             goal.X = origin.X - initialDirection * (minimumRetreat + retreatTolerance);
         RouteProgress progress = route.Advance(demo, actor, goal, retreatBeforeShot ? retreatTolerance : 8, 16);
         if (progress == RouteProgress.Moving) blockedSince = 0;
         else
         {
+            if (!retreatBeforeShot && !route.Planning)
+            {
+                failedStation = goal;
+                retryStationAfter = now + 45;
+            }
             if (blockedSince == 0) blockedSince = now;
             if (now - blockedSince >= 150) return Fail(minimumShotDistance > 0 && !positioned ?
                 "无法拉开到要求的站位，未射击。" : "找不到能接近目标并出招的路线。");
@@ -211,24 +248,33 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return null;
     }
 
-    private Vector2 AttackStation(NPC npc, Item item, AttackForm form, int side, float standOff)
+    // Sample cheap geometry first. Only the winning destination goes to TerrainRoute.
+    internal static Vector2? AttackStation(Player actor, NPC npc, Item item, Vector2? avoid = null, Player? leash = null)
     {
-        Vector2 preferred = LocalTerrain.GroundNear(npc.Bottom - new Vector2(side * standOff, 0));
-        float range = Reach(actor, item, form);
-        Vector2 size = actor.Size;
-        Vector2 fromFeet = new(size.X / 2f, size.Y);
-        // The route checks reachability. Sample geometry and line of sight before choosing a destination.
-        ReadOnlySpan<float> offsets = [standOff, standOff * 0.65f, standOff * 1.25f, -standOff];
+        int side = npc.Center.X < actor.Center.X ? -1 : 1;
+        float standOff = StandOff(actor, item);
+        float lead = Math.Clamp(npc.velocity.X * 6, -standOff / 2, standOff / 2);
+        float best = float.PositiveInfinity;
+        Vector2? station = null;
+        ReadOnlySpan<float> offsets = [standOff, standOff * 0.6f, standOff * 1.3f, -standOff, -standOff * 0.6f];
+        // A flying target need not have a platform underneath it. Also sample our current elevation.
+        int levels = Math.Abs(npc.Bottom.Y - actor.Bottom.Y) > 16 ? 2 : 1;
+        for (int level = 0; level < levels; level++)
         foreach (float offset in offsets)
         {
-            Vector2 feet = LocalTerrain.GroundNear(npc.Bottom - new Vector2(side * offset, 0));
-            Vector2 center = feet - new Vector2(0, size.Y / 2f);
-            if (Vector2.DistanceSquared(center, npc.Center) <= range * range &&
-                TerrainRoute.Standable(actor, feet) &&
-                Collision.CanHitLine(feet - fromFeet, actor.width, actor.height, npc.position, npc.width, npc.height))
-                return feet;
+            float y = level == 0 ? npc.Bottom.Y : actor.Bottom.Y;
+            Vector2 feet = LocalTerrain.GroundNear(new Vector2(npc.Center.X + lead - side * offset, y));
+            if (avoid.HasValue && Vector2.DistanceSquared(feet, avoid.Value) < 16 * 16 ||
+                leash != null && Vector2.DistanceSquared(feet, leash.Bottom) > 96 * 96 ||
+                !TerrainRoute.Standable(actor, feet)) continue;
+            float cost = Vector2.Distance(feet, actor.Bottom) * 0.25f + Math.Abs(offset - standOff);
+            if (cost >= best) continue;
+            Vector2 center = feet - new Vector2(0, actor.height / 2f);
+            if (!TryAim(actor, npc, item, npc.Center.X < center.X ? -1 : 1, true, out _, from: center)) continue;
+            best = cost;
+            station = feet;
         }
-        return preferred;
+        return station;
     }
 
     private bool Reposition(DemoPlayerSystem demo, NPC target, ulong now)
@@ -271,27 +317,37 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return true;
     }
 
-    private bool KeepBowDistance(DemoPlayerSystem demo, NPC target)
+    private bool KeepDistance(DemoPlayerSystem demo, NPC target)
     {
-        Item bow = actor.HeldItem;
-        if (bow.type != ItemID.WoodenBow || !NativeCombat.CanAttack(actor, bow) ||
-            Math.Abs(target.Bottom.Y - actor.Bottom.Y) > 48 ||
-            !Collision.CanHitLine(actor.position, actor.width, actor.height, target.position, target.width, target.height))
-            return false;
+        Item item = actor.HeldItem;
+        if (CombatWeapon.Form(item) != AttackForm.Shot) return false;
+        float dx = target.Center.X - actor.Center.X;
+        int side = dx < 0 ? -1 : 1;
+        float gap = Math.Abs(dx);
+        float preferred = StandOff(actor, item);
+        bool retreating = gap < preferred * 0.70f && Math.Abs(target.Center.Y - actor.Center.Y) < preferred;
+        if (!retreating && gap <= preferred * 1.35f ||
+            !InStrikeRange(actor, target, item, side)) return false;
 
-        float offset = target.Center.X - actor.Center.X;
-        float gap = Math.Abs(offset);
-        float preferred = StandOff(actor, bow);
-        // Leave room for target motion without asking for a new route for small distance changes.
-        bool retreating = gap < preferred * 0.70f;
-        if (!retreating && gap <= preferred * 1.35f) return false;
-
-        int side = offset < 0 ? -1 : 1;
-        Vector2 station = AttackStation(target, bow, AttackForm.Shot, side, preferred);
-        int moveDirection = retreating ? -side : side;
-        if ((station.X - actor.Center.X) * moveDirection < 16 || Math.Abs(station.X - origin.X) > MaxHorizontalTravel)
-            return false;
-        return route.Advance(demo, actor, station, 12, 16) == RouteProgress.Moving;
+        if (actor.itemAnimation > 0)
+        {
+            if (route.WalkingAway(demo, actor.Bottom, actor.Center.X + (retreating ? -side : side)))
+            {
+                demo.StopMovement();
+                route.Clear();
+            }
+            return route.OwnsInput(demo);
+        }
+        if (AttackStation(actor, target, item, Main.GameUpdateCount < retryStationAfter ? failedStation : null)
+            is not Vector2 station || (station.X - actor.Center.X) * (retreating ? -side : side) < 16 ||
+            Math.Abs(station.X - origin.X) > MaxHorizontalTravel) return false;
+        var progress = route.Advance(demo, actor, station, 12, 16);
+        if (progress == RouteProgress.Blocked)
+        {
+            failedStation = station;
+            retryStationAfter = Main.GameUpdateCount + 45;
+        }
+        return progress == RouteProgress.Moving;
     }
 
     private static bool Incoming(Player actor, Vector2 center, Vector2 velocity, Vector2 size, float horizon)
@@ -322,7 +378,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         AttackForm.Yoyo => ProjectileID.Sets.YoyosMaximumRange[item.shoot] * (player.yoyoString ? 1.25f : 1f) * 0.85f,
         AttackForm.Whip => Math.Clamp(item.shootSpeed * item.useAnimation * player.whipRangeMultiplier *
             (CombatWeapon.Defaults(item.shoot)?.WhipSettings.RangeMultiplier ?? 1f) * 0.65f, 48, 240),
-        AttackForm.Shot => item.useAmmo == AmmoID.Arrow ? 256 : Math.Clamp(item.shootSpeed * 36, 240, 416),
+        AttackForm.Shot when CombatWeapon.TryResources(player, item, out _, out int type, out float speed) =>
+            CombatWeapon.Estimate(type, speed, false, !player.wet).Distance,
         _ => 0
     };
 
@@ -333,12 +390,14 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     }
 
     internal static bool TryAim(Player player, NPC npc, Item item, int direction, bool extended, out Vector2 aim,
-        bool checkResources = true)
+        bool checkResources = true, Vector2? from = null)
     {
         aim = npc.Center;
+        Vector2 center = from ?? player.Center;
+        Vector2 start = center + (player.MountedCenter - player.Center);
         if (!npc.active || npc.life <= 0 || player.dead ||
-            (npc.Center.X - player.Center.X) * direction < -2 ||
-            !Collision.CanHitLine(player.position, player.width, player.height, npc.position, npc.width, npc.height))
+            (npc.Center.X - center.X) * direction < -2 ||
+            !Collision.CanHitLine(center - player.Size / 2, player.width, player.height, npc.position, npc.width, npc.height))
             return false;
 
         AttackForm form = CombatWeapon.Form(item);
@@ -346,47 +405,41 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         int projectile = item.shoot;
         float speed = item.shootSpeed;
         if (checkResources && !CombatWeapon.TryResources(player, item, out _, out projectile, out speed)) return false;
-        Vector2 offset = npc.Center - player.MountedCenter;
-        float range = Reach(player, item, form);
-        float ordinaryRange = range;
+        Vector2 offset = npc.Center - start;
+        float range = form == AttackForm.Shot ? 0 : Reach(player, item, form);
         if (form == AttackForm.Swing)
-            return Math.Abs(offset.X) <= range && Math.Abs(npc.Bottom.Y - player.Bottom.Y) <=
+            return Math.Abs(offset.X) <= range && Math.Abs(npc.Bottom.Y - (center.Y + player.height / 2f)) <=
                 Math.Clamp(item.height * player.GetAdjustedItemScale(item), 28, 70);
         if (form != AttackForm.Shot)
             return offset.LengthSquared() <= range * range;
-        if (!float.IsFinite(speed) || speed <= 0) return false;
-
-        bool woodenArrow = projectile == ProjectileID.WoodenArrowFriendly;
-        bool dry = !player.wet && !npc.wet;
-        if (extended && dry && woodenArrow) range = WoodenArrowAimRange;
-        else if (extended && dry && item.mana > 0) range = Math.Max(range, 416);
-        if (offset.LengthSquared() > range * range) return false;
-
-        var sample = CombatWeapon.Defaults(projectile);
-        float flightSpeed = speed * (sample?.MaxUpdates ?? 1);
+        if (!checkResources && item.useAmmo != AmmoID.None &&
+            CombatWeapon.TryResources(player, item, out _, out int loaded, out float loadedSpeed))
+            (projectile, speed) = (loaded, loadedSpeed);
+        var path = CombatWeapon.Estimate(projectile, speed, extended, !player.wet && !npc.wet);
+        if (path.Speed <= 0 || offset.LengthSquared() > path.Distance * path.Distance) return false;
         Vector2 velocity = npc.type == NPCID.TargetDummy ? Vector2.Zero : npc.velocity;
-        float flight = InterceptTime(offset, velocity, flightSpeed);
-        // Unknown trajectories use a limited lead. Native homing/acceleration still runs normally.
-        aim += velocity * Math.Min(flight, 36);
-        if (!woodenArrow || !dry) return true;
-        if (flight > 70) return false;
-        aim.Y -= WoodenArrowDrop(flight);
-        // Check the lifted trajectory so a low ceiling does not invite a long shot.
-        Vector2 start = player.MountedCenter;
-        Vector2 previous = start;
-        Vector2 inset = new(2, 2);
-        for (int step = 1; step <= 4; step++)
+        float flight = InterceptTime(offset, velocity, path.Speed);
+        if (path.Model == CombatWeapon.Path.Unmodeled)
         {
-            float fraction = step / 4f;
-            Vector2 point = Vector2.Lerp(start, aim, fraction) + new Vector2(0, WoodenArrowDrop(flight * fraction));
-            if (!Collision.CanHitLine(previous - inset, 4, 4, point - inset, 4, 4))
-            {
-                // A moving target can hit terrain before the predicted intercept. Keep the direct
-                // shot at ordinary distance when there is a clear line to the observed hitbox.
-                aim = npc.Center;
-                return offset.LengthSquared() <= ordinaryRange * ordinaryRange;
-            }
-            previous = point;
+            // Aim near the observed hitbox. Do not project an unknown AI over the full flight.
+            Vector2 nearby = aim + velocity * Math.Min(flight, 4);
+            if (Collision.CanHitLine(start, 1, 1, nearby, 1, 1)) aim = nearby;
+            return true;
+        }
+        bool arrow = path.Model == CombatWeapon.Path.WoodenArrow;
+        if (!float.IsFinite(flight) || flight * path.Speed > path.Distance) return false;
+        aim += velocity * Math.Min(flight, 36);
+        if (arrow) aim.Y -= WoodenArrowDrop(flight * path.Updates);
+        if (!path.Collides) return true;
+        // Sample the predicted path itself. Short CanHitLine segments near the floor
+        // can reject a clear shot because an adjacent tile is solid.
+        int steps = Math.Clamp((int)MathF.Ceiling(Vector2.Distance(start, aim) / 6), 1, 128);
+        for (int step = 1; step <= steps; step++)
+        {
+            float fraction = (float)step / steps;
+            Vector2 point = Vector2.Lerp(start, aim, fraction);
+            if (arrow) point.Y += WoodenArrowDrop(flight * fraction * path.Updates);
+            if (Collision.SolidCollision(point - new Vector2(2), 4, 4)) return false;
         }
         return true;
     }
@@ -402,7 +455,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             float denominator = MathF.Sqrt(discriminant) - b;
             if (denominator > 0.001f) return c / denominator;
         }
-        return MathF.Sqrt(c) / speed;
+        return c == 0 ? 0 : float.PositiveInfinity;
     }
 
     private static float WoodenArrowDrop(float flightTicks)

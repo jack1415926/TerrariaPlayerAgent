@@ -53,6 +53,9 @@ internal sealed partial class TerrainRoute
     internal bool InProgress => running != null || remaining.Count > 0 || Planning || partialEnd.HasValue || landingReplans > 0;
     internal bool Dropping => running is { Motion: Motion.Drop };
     internal bool OwnsInput(DemoPlayerSystem demo) => running != null && inputSequence == demo.InputSequence;
+    internal bool WalkingAway(DemoPlayerSystem demo, Vector2 feet, float destinationX) =>
+        OwnsInput(demo) && running is { Motion: Motion.Walk } walk &&
+        (walk.Feet.X - feet.X) * (destinationX - feet.X) < 0;
     internal string? LastFailure { get; private set; }
 
     internal void Clear()

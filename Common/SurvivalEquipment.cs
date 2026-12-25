@@ -183,12 +183,16 @@ internal static class SurvivalEquipment
             {
                 Item item = actor.inventory[i];
                 float distance = actor.Distance(target.Center);
-                float damagePerSecond = 60f * actor.GetWeaponDamage(item) * actor.GetTotalAttackSpeed(item.DamageType) /
-                    Math.Max(1, Math.Max(item.useAnimation, item.useTime));
+                int cycle = Math.Max(1, CombatWeapon.Cycle(actor, item));
+                float damagePerSecond = 60f * actor.GetWeaponDamage(item) / cycle;
                 float switchCost = actor.selectedItem == i ? 1.15f : 1f;
-                float rangeFit = CombatWeapon.Form(item) == AttackForm.Shot && distance < 36 ? 0.8f : 1f;
+                bool shot = CombatWeapon.Form(item) == AttackForm.Shot;
+                float rangeFit = shot && distance < LocalCombat.StandOff(actor, item) * 0.45f ? 0.6f : 1f;
+                if (!shot && item.mana == 0 && !item.consumable) rangeFit *= 1.25f;
                 return damagePerSecond * switchCost * rangeFit / (1f + actor.GetManaCost(item) * 0.04f);
-            }).DefaultIfEmpty(-1).First();
+            })
+            .ThenByDescending(i => actor.CanAutoReuseItem(actor.inventory[i]))
+            .DefaultIfEmpty(-1).First();
     }
 }
 

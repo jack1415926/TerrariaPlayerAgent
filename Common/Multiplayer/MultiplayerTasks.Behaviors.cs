@@ -58,7 +58,10 @@ public sealed partial class MultiplayerTasks
         localRiskTick = Main.GameUpdateCount;
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
         localRisk = ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
-            NativeCombat.IsAuthoritativeActor(actor) ? companion.Observe(actor) : default;
+            NativeCombat.IsAuthoritativeActor(actor)
+            ? companion.Observe(actor, Main.player[Probe.ControllerSlot],
+                Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && localCombat == null)
+            : default;
         companion.TrackDanger(localRisk.Hostile, localRiskTick);
     }
 
