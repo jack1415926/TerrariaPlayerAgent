@@ -14,13 +14,15 @@ internal sealed class MultiplayerCompanion
     private long stopRevision;
     private int generation;
     private float? waypoint;
+    private long waypointSequence;
     private readonly FollowMovement movement = new();
     private readonly TerrainRoute terrainRoute = new();
     private readonly TerrainRoute defenseRoute = new();
     private readonly TerrainRoute retreatRoute = new();
-    private Vector2? retreatGoal;
-    private ulong retreatUntil, lastDanger;
-    private bool retreated;
+    internal CombatRisk Risk { get; } = new();
+    private CombatRisk.Escape? retreatGoal;
+    private ulong retreatUntil, nextRetreat, lastDanger;
+    private int retreats;
     private Vector2? guardPoint;
     private bool stationary;
     private bool allowFallDamage;
@@ -75,7 +77,8 @@ internal sealed class MultiplayerCompanion
         defenseRoute.Clear();
         retreatRoute.Clear();
         retreatGoal = null;
-        retreated = false;
+        retreats = 0;
+        nextRetreat = 0;
         focus = null;
         defenseInputSequence = null;
         guardPoint = null;
@@ -92,7 +95,8 @@ internal sealed class MultiplayerCompanion
         defenseRoute.Clear();
         retreatRoute.Clear();
         retreatGoal = null;
-        retreated = false;
+        retreats = 0;
+        nextRetreat = 0;
         guardPoint = null;
         stationary = allowFallDamage = false;
         DefenseDecision = "inactive";
@@ -115,19 +119,19 @@ internal sealed class MultiplayerCompanion
 
     internal Perception Observe(Player actor, Player owner, bool rank)
     {
+        Risk.Observe(actor);
         NPC? held = rank && focus is { } previous && previous.Target.netID != ProtectedNpc &&
             ReferenceEquals(Main.npc[previous.Target.whoAmI], previous.Target) && Eligible(actor, previous.Target, owner) &&
             ReferenceEquals(previous.Target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, previous.Spawn)
             ? previous.Target : null;
         bool locked = held != null && Main.GameUpdateCount < focus!.Value.Review;
         NPC? target = locked ? held : null;
-        bool bestUrgent = target != null && Urgent(actor, target), hostile = false;
+        bool bestUrgent = target != null && CombatRisk.Urgent(actor, target);
         float best = float.NegativeInfinity;
         foreach (NPC npc in Main.npc)
         {
+            bool urgent = Risk.ObserveBody(actor, npc);
             if (!Eligible(actor, npc, owner)) continue;
-            bool urgent = Urgent(actor, npc);
-            hostile |= urgent;
             if (npc.netID == ProtectedNpc || bestUrgent && !urgent ||
                 locked && (bestUrgent || !urgent)) continue;
             float score = rank ? LocalCombat.TargetScore(actor, owner, npc) + (npc == held ? 40 : 0) :
@@ -140,7 +144,7 @@ internal sealed class MultiplayerCompanion
         if (!rank || target == null) focus = null;
         else if (!locked || held != target)
             focus = (target, target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, Main.GameUpdateCount + 12);
-        return new(target, bestUrgent, hostile, NativeSurvival.EnvironmentalDanger(actor));
+        return new(target, bestUrgent, Risk.Imminent, NativeSurvival.EnvironmentalDanger(actor));
     }
 
     internal DefenseOption ConsiderDefense(DemoPlayerSystem demo, Player actor, Player owner,
@@ -178,7 +182,7 @@ internal sealed class MultiplayerCompanion
     internal void TrackDanger(bool hostile, ulong tick)
     {
         if (hostile) lastDanger = tick;
-        else if (tick - lastDanger >= 90) retreated = false;
+        else if (tick - lastDanger >= 90) retreats = 0;
     }
 
     internal bool ExecuteDefense(DemoPlayerSystem demo, MultiplayerProbe probe, Player actor, DefenseOption option)
@@ -232,41 +236,49 @@ internal sealed class MultiplayerCompanion
     }
 
     internal BehaviorCandidate ConsiderRetreat(DemoPlayerSystem demo, Player actor, Player owner, Perception sense,
-        bool workPaused, bool defenseAvailable, out Vector2 destination)
+        bool workPaused, bool defenseAvailable, out CombatRisk.Escape destination)
     {
         destination = default;
         ulong now = Main.GameUpdateCount;
         BehaviorCandidate Reject(string why) => new(LocalBehavior.Retreat, 0, why, false);
-        if (!sense.Hostile) return Reject("no_imminent_threat");
-        if (defenseAvailable || sense.Environment || sense.Target is not { } threat || !(Following || workPaused))
-            return Reject("retreat_not_applicable");
-        if (retreatGoal is Vector2 previous && OwnsRetreatInput(demo) && now < retreatUntil)
+        if (!sense.Hostile || !(Following || Returning || workPaused)) return Reject("retreat_not_applicable");
+        bool urgent = Risk.IncomingShot || Risk.Contacts > 1 || Risk.Critical(actor);
+        if (defenseAvailable && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
+        if (retreatGoal is { } previous && now < retreatUntil &&
+            (OwnsRetreatInput(demo) || retreatRoute.Planning))
         {
             destination = previous;
-            return new(LocalBehavior.Retreat, 66, "continue_retreat", Urgent: true);
+            return new(LocalBehavior.Retreat, 96, "continue_retreat", Urgent: true);
         }
-        if (retreated || LocalTerrain.UnsupportedGroundMovement(actor) != null || !LocalTerrain.Grounded(actor))
-            return Reject("no_valid_retreat_capability");
-        float oldGap = Vector2.DistanceSquared(owner.Bottom, actor.Bottom);
-        float direction = actor.Center.X < threat.Center.X ? -1 : 1;
-        destination = actor.Bottom + new Vector2(direction * 48, 0);
-        float newGap = Vector2.DistanceSquared(owner.Bottom, destination);
-        return (Following && newGap > Math.Max(oldGap, 128 * 128)) ||
-            !TerrainRoute.CanWalkStraight(actor, actor.Bottom, direction * 48)
-            ? Reject("no_supported_retreat_route")
-            : new(LocalBehavior.Retreat, 66, "bounded_ground_retreat", Urgent: true);
+        if (now < nextRetreat || retreats >= 3) return Reject("retreat_budget");
+        if (Risk.Choose(demo, actor, Following || Returning ? owner : null) is not { } escape)
+            return Reject("no_safer_station");
+        destination = escape;
+        return new(LocalBehavior.Retreat, urgent ? 96 : 66, Risk.IncomingShot ? "evade_shot" : "avoid_contact", Urgent: true);
     }
 
-    internal bool ExecuteRetreat(DemoPlayerSystem demo, Player actor, Vector2 destination)
+    internal bool ExecuteRetreat(DemoPlayerSystem demo, Player actor, CombatRisk.Escape destination)
     {
         EndPursuit(demo);
-        if (retreatGoal == null || !OwnsRetreatInput(demo))
+        if (destination.Brake)
         {
-            retreatGoal = destination;
-            retreatUntil = Main.GameUpdateCount + 60;
-            retreated = true;
+            EndRetreat(demo);
+            if (terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence)
+                demo.StopMovement();
+            waypoint = null;
+            terrainRoute.Clear();
+            DefenseDecision = "braking";
+            return true;
         }
-        if (retreatRoute.Advance(demo, actor, destination) == RouteProgress.Moving)
+        if (retreatGoal != destination)
+        {
+            EndRetreat(demo);
+            retreatGoal = destination;
+            retreatUntil = Main.GameUpdateCount + 36;
+            nextRetreat = retreatUntil + 6;
+            retreats++;
+        }
+        if (retreatRoute.Evade(demo, actor, destination) == RouteProgress.Moving)
         {
             waypoint = null;
             terrainRoute.Clear();
@@ -418,12 +430,16 @@ internal sealed class MultiplayerCompanion
             Finish(demo, probe, $"{reason}，AI 已停下等候。");
             return;
         }
-        if (demo.MoveTo(targetX, 90, out _, targetVelocity: targetVelocity)) waypoint = targetX;
+        if (demo.MoveTo(targetX, 90, out _, targetVelocity: targetVelocity))
+        {
+            waypoint = targetX;
+            waypointSequence = demo.InputSequence;
+        }
         else Finish(demo, probe, "找不到可走的位置，AI 已停下等候。");
     }
 
     private static int? DefenseSlot(Player actor, NPC threat) =>
-        SurvivalEquipment.WeaponSlot(actor, threat, conserveArrows: !Urgent(actor, threat) &&
+        SurvivalEquipment.WeaponSlot(actor, threat, conserveArrows: !CombatRisk.Urgent(actor, threat) &&
             Vector2.Dot(threat.velocity, threat.Center - actor.Center) >= 0) is int slot and >= 0 ? slot : null;
 
     private static bool Eligible(Player actor, NPC npc, Player? owner = null) =>
@@ -434,17 +450,7 @@ internal sealed class MultiplayerCompanion
          owner.WithinRange(npc.Center, 128) && Vector2.Dot(npc.Center - owner.Center, npc.velocity) < 0) &&
         Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
 
-    private static bool Urgent(Player actor, NPC npc)
-    {
-        Vector2 delta = npc.Center - actor.Center;
-        if (npc.Hitbox.Intersects(actor.Hitbox)) return true;
-        float gap = Math.Abs(delta.X) - (npc.width + actor.width) / 2f;
-        float closing = (actor.velocity.X - npc.velocity.X) * Math.Sign(delta.X);
-        return Math.Abs(delta.Y) <= (npc.height + actor.height) / 2f + 8 &&
-            gap <= Math.Max(16, closing * 16);
-    }
-
-    internal static bool InDanger(Player actor) => Main.npc.Any(n => Urgent(actor, n) && Eligible(actor, n));
+    internal static bool InDanger(Player actor) => Main.npc.Any(n => Eligible(actor, n) && CombatRisk.Urgent(actor, n));
 
     private void EndPursuit(DemoPlayerSystem demo)
     {

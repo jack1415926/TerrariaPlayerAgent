@@ -527,23 +527,33 @@ public sealed partial class MultiplayerTasks
         nextSurvivalCheck = Main.GameUpdateCount + 12;
         bool threatened = localRisk.Hostile || localRisk.Environment;
         int lifeMissing = actor.statLifeMax2 - actor.statLife;
-        bool heal = lifeMissing >= 20 && (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
-            actor.statLife <= 35 && threatened);
-        bool mana = !heal && Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
+        // Reserve enough life for the current exposure. The estimate never changes native Hurt or potion timers.
+        int reserve = threatened ? Math.Min(actor.statLifeMax2 / 2, companion.Risk.ExpectedLoss) : 0;
+        bool emergency = threatened && companion.Risk.Critical(actor);
+        bool heal = lifeMissing > 0 && (emergency || lifeMissing >= 20 &&
+            (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
+             threatened && (actor.statLife <= 35 || actor.statLife - reserve <= actor.statLifeMax2 * 2 / 5)));
+        bool mana = Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
             !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) &&
             NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0;
         bool food = !heal && !mana && !threatened && actor.HasBuff(BuffID.Starving);
         if (!heal && !mana && !food) return false;
-        int missing = heal ? lifeMissing : actor.statManaMax2 - actor.statMana;
-        int slot = Enumerable.Range(0, 50).Select(i => (Slot: i, Item: actor.inventory[i]))
-            .Where(e => warehouse?.CargoSlot != e.Slot && craftBatch?.Protects(e.Slot) != true && e.Item.ModItem == null && (food ? NativeSurvival.Food(e.Item.buffType) :
-                    (heal ? e.Item.healLife : e.Item.healMana) > 0) &&
-                NativeSurvival.CannotUse(actor, e.Item, false) == null)
-            .Select(e => (e.Slot, Restore: food ? e.Item.buffTime :
-                heal ? actor.GetHealLife(e.Item, true) : actor.GetHealMana(e.Item, true)))
-            .Where(e => e.Restore > 0)
-            .OrderBy(e => food ? 0 : Math.Max(0, missing - e.Restore) / (threatened ? 5 : 2) + Math.Max(0, e.Restore - missing))
-            .ThenBy(e => e.Restore).Select(e => e.Slot).DefaultIfEmpty(-1).First();
+        int SelectRestore(bool life)
+        {
+            int missing = life ? lifeMissing : actor.statManaMax2 - actor.statMana;
+            return Enumerable.Range(0, 50).Select(i => (Slot: i, Item: actor.inventory[i]))
+                .Where(e => warehouse?.CargoSlot != e.Slot && craftBatch?.Protects(e.Slot) != true && e.Item.ModItem == null && (food ? NativeSurvival.Food(e.Item.buffType) :
+                        (life ? e.Item.healLife : e.Item.healMana) > 0) &&
+                    NativeSurvival.CannotUse(actor, e.Item, false) == null)
+                .Select(e => (e.Slot, Restore: food ? e.Item.buffTime :
+                    life ? actor.GetHealLife(e.Item, true) : actor.GetHealMana(e.Item, true)))
+                .Where(e => e.Restore > 0)
+                .OrderByDescending(e => life && emergency && actor.statLife + e.Restore > reserve)
+                .ThenBy(e => food ? 0 : Math.Max(0, missing - e.Restore) / (threatened ? 5 : 2) + Math.Max(0, e.Restore - missing))
+                .ThenBy(e => e.Restore).Select(e => e.Slot).DefaultIfEmpty(-1).First();
+        }
+        int slot = SelectRestore(heal);
+        if (slot < 0 && heal && mana && !emergency) slot = SelectRestore(false);
         if (slot < 0) return false;
         StartSurvival(actor, slot, false);
         return true;

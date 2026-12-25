@@ -386,7 +386,30 @@ internal sealed partial class TerrainRoute
             else return RecordBlocked(demo, feet, goal, status);
         }
         waitingForGround = null;
-        Step result = next.Value;
+        return StartStep(demo, actor, goal, next.Value, horizontal, vertical);
+    }
+
+    // Jumping over a shot can land back on the same floor. A normal position goal would already be arrived.
+    internal RouteProgress Evade(DemoPlayerSystem demo, Player actor, CombatRisk.Escape escape)
+    {
+        if (escape.Press == 0) return Advance(demo, actor, escape.Feet);
+        if (OwnsInput(demo) && running is { Motion: Motion.Jump })
+            return demo.MovementInputActive ? RouteProgress.Moving : RouteProgress.Arrived;
+        if (actor.Bottom != escape.Feet || !actor.releaseJump || !LocalTerrain.Grounded(actor) ||
+            demo.CurrentMotion(actor) is not { CanPredictJump: true } || Math.Abs(actor.velocity.X) > 0.15f)
+            return RouteProgress.Blocked;
+        Clear();
+        routeActor = actor;
+        generation = demo.ActorGeneration;
+        stopRevision = demo.StopRevision;
+        return StartStep(demo, actor, escape.Feet, new(escape.Feet, Motion.Jump, escape.Press), 8, 16);
+    }
+
+    private RouteProgress StartStep(DemoPlayerSystem demo, Player actor, Vector2 goal, Step result,
+        float horizontal, float vertical)
+    {
+        var feet = actor.Bottom;
+        ulong now = Main.GameUpdateCount;
         skipFirstWalk = false;
         if (IsSpecial(result.Motion))
             return StartMode(demo, actor, goal, result, horizontal, vertical);

@@ -31,8 +31,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private int lastDamage, attacks;
     private readonly Dictionary<int, int> pendingHits = new();
     private ulong confirmUntil, blockedSince, repositionAfter, manaWaitUntil;
-    private Vector2? repositionGoal, failedStation;
+    private CombatRisk.Escape? repositionGoal;
+    private Vector2? failedStation;
+    internal bool Evading => repositionGoal.HasValue;
     private ulong retryStationAfter;
+    private ulong? criticalSince;
     private int attackDirection;
     private bool positioned, equipped;
     private Vector2? retreatFrom;
@@ -85,7 +88,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         lastDamage = damage;
     }
 
-    internal string? Advance(DemoPlayerSystem demo, NPC? current)
+    internal string? Advance(DemoPlayerSystem demo, NPC? current, CombatRisk risk)
     {
         ulong now = Main.GameUpdateCount;
         string HitSummary() => $"已命中 {HitCount} 次（上次 {lastDamage} 点伤害）。";
@@ -120,8 +123,14 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
+        if (risk.Critical(actor))
+        {
+            criticalSince ??= now;
+            if (now - criticalSince.Value >= 180) return Fail("危险持续，生命不足，我得先停止追击，请帮我脱险。");
+        }
+        else criticalSince = null;
         bool Space() => !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-            (Reposition(demo, current, now) || KeepDistance(demo, current));
+            (Reposition(demo, risk, now) || !risk.Critical(actor) && KeepDistance(demo, current));
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
         {
             // TerrainRoute defers new movement during an animation. Only check an owned walk for reversal.
@@ -225,6 +234,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
 
         if (repositioning) return null;
+        if (risk.Critical(actor))
+        {
+            if (route.OwnsInput(demo)) demo.StopMovement();
+            route.Clear();
+            return null;
+        }
         float standOff = retreatBeforeShot ? retreatStandOff : StandOff(actor, item);
         int side = minimumShotDistance > 0 && !positioned ? initialDirection : direction;
         Vector2 goal = retreatBeforeShot ? LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0)) :
@@ -277,43 +292,32 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return station;
     }
 
-    private bool Reposition(DemoPlayerSystem demo, NPC target, ulong now)
+    private bool Reposition(DemoPlayerSystem demo, CombatRisk risk, ulong now)
     {
-        if (repositionGoal is Vector2 destination)
+        if (repositionGoal is { } previous)
         {
-            long inputSequence = demo.InputSequence;
-            bool owned = route.OwnsInput(demo);
-            if (now < repositionAfter && route.Advance(demo, actor, destination) == RouteProgress.Moving)
-                return true;
-            if (owned && demo.InputSequence == inputSequence) demo.StopMovement();
+            if (risk.Imminent && now < repositionAfter && (route.OwnsInput(demo) || route.Planning) &&
+                route.Evade(demo, actor, previous) == RouteProgress.Moving) return true;
+            if (route.OwnsInput(demo)) demo.StopMovement();
             route.Clear();
             repositionGoal = null;
         }
-        if (now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0 || !LocalTerrain.Grounded(actor))
-            return false;
-
-        AttackForm form = CombatWeapon.Form(actor.HeldItem);
-        if (form == AttackForm.None) return false;
-        bool ranged = form == AttackForm.Shot;
-        bool contact = ranged && Incoming(actor, target.Center, target.velocity, target.Size, 10);
-        Projectile? incoming = Main.projectile.FirstOrDefault(p => p is { active: true, hostile: true, damage: > 0 } &&
-            Incoming(actor, p.Center, p.velocity * p.MaxUpdates, p.Size, 9));
-        if (!contact && incoming == null) return false;
-
-        float threatX = incoming?.Center.X ?? target.Center.X;
-        int side = threatX < actor.Center.X ? 1 : -1;
-        Vector2 offset = new(side * 56, 0);
-        Vector2 feet = LocalTerrain.GroundNear(actor.Bottom + offset);
-        if (incoming != null)
+        if (!risk.Imminent || now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0 ||
+            !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
+                CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot) return false;
+        if (risk.Choose(demo, actor, null) is not { } escape ||
+            Math.Abs(escape.Feet.X - origin.X) > MaxHorizontalTravel) return false;
+        if (escape.Brake)
         {
-            Vector2 raised = LocalTerrain.GroundNear(actor.Bottom + offset - new Vector2(0, 80));
-            if (feet.Y - raised.Y >= actor.height && TerrainRoute.Standable(actor, raised)) feet = raised;
+            if (route.OwnsInput(demo)) demo.StopMovement();
+            route.Clear();
+            return true;
         }
-        repositionAfter = now + 42;
-        if ((feet.X - actor.Bottom.X) * side < 32 || !TerrainRoute.Standable(actor, feet)) return false;
+        repositionAfter = now + 30;
+        if (route.OwnsInput(demo)) demo.StopMovement();
         route.Clear();
-        if (route.Advance(demo, actor, feet) != RouteProgress.Moving) return false;
-        repositionGoal = feet;
+        if (route.Evade(demo, actor, escape) != RouteProgress.Moving) return false;
+        repositionGoal = escape;
         return true;
     }
 
@@ -348,18 +352,6 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             retryStationAfter = Main.GameUpdateCount + 45;
         }
         return progress == RouteProgress.Moving;
-    }
-
-    private static bool Incoming(Player actor, Vector2 center, Vector2 velocity, Vector2 size, float horizon)
-    {
-        Vector2 offset = center - actor.Center;
-        Vector2 relative = velocity - actor.velocity;
-        if (offset.LengthSquared() > 192 * 192 || !Collision.CanHitLine(actor.position, actor.width, actor.height,
-            center - size / 2, Math.Max(1, (int)size.X), Math.Max(1, (int)size.Y))) return false;
-        float closest = Math.Clamp(-Vector2.Dot(offset, relative) / Math.Max(1f, relative.LengthSquared()), 0, horizon);
-        Vector2 gap = offset + relative * closest;
-        Vector2 overlap = (actor.Size + size) / 2 + new Vector2(6, 3);
-        return Math.Abs(gap.X) <= overlap.X && Math.Abs(gap.Y) <= overlap.Y;
     }
 
     internal static bool InStrikeRange(Player player, NPC npc, Item item, int direction) =>

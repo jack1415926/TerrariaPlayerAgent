@@ -539,6 +539,16 @@ static void Run()
     Check(Swords() == oldSwords + 1 && actor.inventory[1].stack == 1 &&
         ReferenceEquals(actor.HeldItem, oldSword) && (long)Property(demo, "StopRevision")! == equipmentRevision,
         "the authorized recipe commits once under the parent revision before equipment");
+    var postCraftGoal = Property(tasks, "CurrentGoalId");
+    threat.active = true;
+    threat.velocity = Vector2.Zero;
+    threat.position = actor.Center - threat.Size / 2;
+    Step();
+    Check(Activity().Contains("暂停") && Equals(postCraftGoal, Property(tasks, "CurrentGoalId")) &&
+        actor.inventory[1].stack == 1 && Swords() == oldSwords + 1, "16E danger after recipe commit holds the existing equipment step");
+    threat.active = false;
+    Step(89);
+    Check(Activity().Contains("暂停"), "16E equipment waits for the whole safety interval");
     (actor.inventory[producedSlot], actor.inventory[49]) = (actor.inventory[49], produced);
     Step();
     Step();
@@ -3546,7 +3556,7 @@ static void Run()
     Order($"用 #{ItemID.Handgun} 攻击蓝史莱姆");
     Step();
     Check(actor.controlLeft && actor.controlUseItem,
-        "a close advancing enemy produces an owned retreat route and attack input on the same update");
+        $"a close advancing enemy produces an owned retreat route and attack input on the same update (L={actor.controlLeft}, R={actor.controlRight}, use={actor.controlUseItem}, {Activity()})");
     Call(actor, "ItemCheck_Inner");
     Check(actor.inventory[54].stack == 4 && Terraria.Main.projectile.Any(p => p.active && p.velocity.X > 0),
         "the native gun fires toward the enemy while movement input points away");
@@ -4173,6 +4183,54 @@ static void Run()
         threat.velocity = Vector2.Zero;
     }
     JsonElement Decision() => TaskState().GetProperty("decision").GetProperty("selection");
+    PreparePlanFixture(0);
+    owner.position = actor.position - new Vector2(64, 0);
+    var arrowRisk = new Projectile { whoAmI = 12 };
+    arrowRisk.SetDefaults(ProjectileID.WoodenArrowHostile);
+    arrowRisk.active = true;
+    arrowRisk.damage = 45;
+    arrowRisk.Center = actor.Center + new Vector2(108, 0);
+    arrowRisk.velocity = new Vector2(9, 0);
+    Terraria.Main.projectile[12] = arrowRisk;
+    Order("跟随我");
+    Step();
+    Check(!TaskState().GetProperty("decision").GetProperty("incomingShot").GetBoolean(),
+        "16D a departing arrow does not interrupt follow");
+    Order("停止");
+    actor.velocity = Vector2.Zero;
+    actor.gravity = 0.4f;
+    actor.releaseJump = true;
+    actor.controlJump = false;
+    Player.jumpHeight = 15;
+    Player.jumpSpeed = 5.01f;
+    Call(actor, "JumpMovement");
+    arrowRisk.velocity.X = -9;
+    arrowRisk.ai[0] = 19;
+    Vector2 arrowBefore = arrowRisk.position;
+    Order("跟随我");
+    Step();
+    Check(Decision().GetProperty("behavior").GetString() == "Retreat" && actor.controlJump &&
+        arrowRisk.position == arrowBefore && arrowRisk.velocity.Y == 0 && arrowRisk.ai[0] == 19,
+        "16D predicted crossing selects a native jump without advancing the hostile arrow");
+    Rectangle stationaryHitbox = actor.Hitbox;
+    bool standingHit = false, dodgingHit = false;
+    for (int frame = 0; frame < 15; frame++)
+    {
+        if (frame > 0) Step();
+        Call(actor, "JumpMovement");
+        actor.velocity.Y += actor.gravity;
+        actor.velocity = Collision.TileCollision(actor.position, actor.velocity, actor.width, actor.height);
+        actor.position += actor.velocity;
+        arrowRisk.Update(arrowRisk.whoAmI);
+        standingHit |= arrowRisk.Hitbox.Intersects(stationaryHitbox);
+        dodgingHit |= arrowRisk.Hitbox.Intersects(actor.Hitbox);
+    }
+    Check(standingHit && !dodgingHit && arrowRisk.velocity.Y > 0 && actor.Bottom.Y < stationaryHitbox.Bottom,
+        $"16D native arrow crosses the original body but misses the jumping player (rise={stationaryHitbox.Bottom - actor.Bottom.Y:F1}, shotY={arrowRisk.velocity.Y:F2})");
+    arrowRisk.active = false;
+    Order("停止");
+    actor.jump = 0;
+    actor.releaseJump = true;
     PreparePlanFixture(0);
     owner.position = actor.position - new Vector2(120, 0);
     actor.inventory[1] = new Item(ItemID.WoodenBow);
@@ -7176,6 +7234,26 @@ static void Run()
         // Non-combat gathering, crafting, warehousing, and construction continue working normally in Logistics mode
         for (int y = 105; y < 110; y++) ConstructionTile(95, y, TileID.Trees);
         Check((bool)Goal("收集5个木材", out _)!, "15.2P Logistics AI accepts wood gathering normally");
+        object? logisticsWork = Property(tasks, "CurrentGoalId");
+        int logisticsSequence = CombatSequence();
+        logSlime.active = true;
+        logSlime.damage = 90;
+        actor.statLife = 140;
+        actor.potionDelay = 0;
+        Field(tasks, "nextSurvivalCheck", 0UL);
+        Step();
+        Check(Activity().Contains("暂停") && CombatSequence() == logisticsSequence,
+            "16E logistics holds gathering without issuing an attack");
+        Check(actor.controlUseItem && actor.HeldItem.type == ItemID.LesserHealingPotion && Activity().Contains("治疗"),
+            "16D high exposure triggers healing above the ordinary threatened threshold");
+        Call(actor, "ItemCheck_Inner");
+        Check(actor.statLife == 190 && actor.inventory[3].stack == 4 && actor.potionDelay > 0 &&
+            CombatSequence() == logisticsSequence, "16DE logistics heals once through native use without an attack");
+        logSlime.active = false;
+        FinishItemUse();
+        Step(91);
+        Check(Equals(logisticsWork, Property(tasks, "CurrentGoalId")) && !Activity().Contains("暂停") &&
+            CombatSequence() == logisticsSequence, $"16E logistics resumes the original gathering job after danger ({Activity()})");
         Order("停止");
         ConstructionTile(92, 109, TileID.WorkBenches);
         actor.adjTile[TileID.WorkBenches] = true;

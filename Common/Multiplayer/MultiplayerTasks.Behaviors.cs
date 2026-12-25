@@ -36,9 +36,24 @@ public sealed partial class MultiplayerTasks
     private MultiplayerCompanion.Perception localRisk;
     private ulong localRiskTick = ulong.MaxValue;
     private ulong? environmentSince;
-    private int safetyResumes;
     private bool modelInputIssued;
     private bool modelActionInterrupted;
+    private int safetyResumes;
+    private ulong resumedUntil, nextSafetyNotice, nextHelp;
+
+    private void RecordSafetyResume()
+    {
+        safetyResumes++;
+        resumedUntil = Main.GameUpdateCount + 90;
+        SafetyNotice("安全了，我继续刚才的工作。");
+    }
+
+    private void SafetyNotice(string message)
+    {
+        if (Main.GameUpdateCount < nextSafetyNotice || !Probe.ControllerValid) return;
+        nextSafetyNotice = Main.GameUpdateCount + 90;
+        Probe.NotifyController("[TPA] " + message);
+    }
 
     private static bool IsShortModelGoal(Goal? goal) =>
         goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null, Plan: null, Intent: null };
@@ -57,11 +72,15 @@ public sealed partial class MultiplayerTasks
     {
         localRiskTick = Main.GameUpdateCount;
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
-        localRisk = ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
-            NativeCombat.IsAuthoritativeActor(actor)
-            ? companion.Observe(actor, Main.player[Probe.ControllerSlot],
-                Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && localCombat == null)
-            : default;
+        if (ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
+            NativeCombat.IsAuthoritativeActor(actor))
+            localRisk = companion.Observe(actor, Main.player[Probe.ControllerSlot],
+                Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && localCombat == null);
+        else
+        {
+            companion.Risk.Clear();
+            localRisk = default;
+        }
         companion.TrackDanger(localRisk.Hostile, localRiskTick);
     }
 
@@ -72,9 +91,9 @@ public sealed partial class MultiplayerTasks
     private void UpdateWorkSafety(bool usingSurvival)
     {
         Player? worker = worldWork?.Order is { PauseForSafety: true } order ? order.Actor :
-            woodCollection == null ? autonomous?.Actor : null;
+            woodCollection == null ? autonomous?.Actor ?? craftAndEquip?.Actor : null;
         if (worker == null) return;
-        string? danger = usingSurvival ? "survival" : localRisk.Hostile ? "hostile" :
+        string? danger = usingSurvival ? "survival" : companion.Risk.IncomingShot ? "projectile" : localRisk.Hostile ? "hostile" :
             localRisk.Environment ? "environment" : null;
         ulong now = Main.GameUpdateCount;
         if (danger != null)
@@ -82,13 +101,15 @@ public sealed partial class MultiplayerTasks
             if (!workPause.Hold(danger, now)) return;
             worldWork?.Order.ResetRoute();
             autonomous?.Pause();
+            craftAndEquip?.Pause();
+            SafetyNotice(usingSurvival ? "我先用一下补给。" : "有危险，我先避一下。");
             if (!usingSurvival) Demo.Stop();
             return;
         }
         if (workPause.Resume(now, Demo.AttackInputActive || Demo.MovementInputActive ||
-            worker.itemAnimation > 0 || worker.itemTime > 0) is ulong elapsed)
+            worker.itemAnimation > 0 || worker.itemTime > 0 || worker.reuseDelay > 0) is ulong elapsed)
         {
-            safetyResumes++;
+            RecordSafetyResume();
             autonomous?.Resume(elapsed);
         }
     }
@@ -117,6 +138,12 @@ public sealed partial class MultiplayerTasks
     private void ArbitrateCompanion(bool usingSurvival)
     {
         ulong tick = Main.GameUpdateCount;
+        if (!usingSurvival && tick >= nextHelp && tick >= nextSafetyNotice &&
+            Demo.Actor is { dead: false } hurt && localRisk.Hostile && companion.Risk.Critical(hurt))
+        {
+            SafetyNotice("我快撑不住了，帮我挡一下！");
+            nextHelp = tick + 600;
+        }
         if (usingSurvival)
         {
             // Survival cleared the old control intent. It must not reappear after the animation.
@@ -131,6 +158,12 @@ public sealed partial class MultiplayerTasks
             companion.ClearDefense();
             localDecision.Forced(LocalBehavior.Wait, "actor_or_controller_unavailable", tick);
             return;
+        }
+        if (ModelInputActive && IsShortModelGoal(activeGoal) && actor.itemAnimation == 0 && actor.itemTime == 0 &&
+            (companion.Risk.IncomingShot || companion.Risk.Contacts > 1 && companion.Risk.Critical(actor)))
+        {
+            modelActionInterrupted = true;
+            StopModelInput();
         }
         if (!ModelInputActive) modelInputIssued = false;
         bool modelWaiting = IsShortModelGoal(activeGoal) && !modelInputIssued || ActivePlan is { IsWaiting: true };
@@ -157,9 +190,9 @@ public sealed partial class MultiplayerTasks
             Demo.Role.AllowCombat && !workRunning && warehouse?.CarriesAmmunition != true &&
                 craftBatch?.CarriesAmmunition != true && (!HoldFire || protectedNpc.HasValue),
             interruptedWork || modelWaiting, gap);
-        Vector2 retreatGoal = default;
+        CombatRisk.Escape retreatGoal = default;
         var retreat = workRunning ? new BehaviorCandidate(LocalBehavior.Retreat, 0, "active_input_owner", false) :
-            companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork, defense.Candidate.Allowed, out retreatGoal);
+            companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork || modelWaiting, defense.Candidate.Allowed, out retreatGoal);
         LocalBehavior choice = localDecision.Choose(primary, defense.Candidate, retreat, tick);
         if (choice is LocalBehavior.Defend or LocalBehavior.Pursue && companion.ExecuteDefense(Demo, Probe, actor, defense))
             return;
@@ -174,6 +207,8 @@ public sealed partial class MultiplayerTasks
     private object DecisionSnapshot() => new
     {
         selection = localDecision.Snapshot(), hostile = localRisk.Hostile, environment = localRisk.Environment,
+        contacts = companion.Risk.Contacts, overlapping = companion.Risk.Overlapping,
+        incomingShot = companion.Risk.IncomingShot, expectedLoss = companion.Risk.ExpectedLoss,
         goalId = activeGoal?.id, planId = ActivePlan?.Id, planVersion = ActivePlan?.Version, taskId = ActivePlan?.TaskId,
         pauseReason = workPause.Reason ?? (woodCollection is { Paused: true } ? "harvest_safety_window" : null),
         safeAfter = workPause.Active ? (ulong?)workPause.SafeAfter : null, environmentSince, safetyResumes

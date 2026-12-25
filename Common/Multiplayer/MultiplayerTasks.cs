@@ -132,7 +132,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 if (collection.ReadyToResume(Demo, danger))
                 {
                     if (collection.Resume() is { } failure) EndWoodCollection("failed", $"危险解除后无法继续：{failure}");
-                    else safetyResumes++;
+                    else RecordSafetyResume();
                 }
             }
             else if (danger)
@@ -143,8 +143,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (worldWork is { Order: MultiplayerPickup { Received: 0 } } pickupWork && localRisk.Hostile)
             FinishWorldWork(pickupWork, new("failed", "hostile", "近敌逼近，已中断拾取，请在安全后重新下令"));
-        if (craftAndEquip is { MayInterruptForDanger: true } equipment && localRisk.Hostile)
-            EndCraftAndEquip("failed", equipment.Crafted ? "近敌逼近，换装已中断" : "近敌逼近，请在安全后重新下令");
         UpdateWorkSafety(usingSurvival);
         EndUnsupportedEnvironment();
         ArbitrateCompanion(usingSurvival);
@@ -156,7 +154,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         AdvanceWorldWork();
         if (survivalUse != null) return;
         AdvanceAutonomous();
-        if (woodCollection != null && craftAndEquip is { Expired: true })
+        if (craftAndEquip is { Expired: true })
             EndCraftAndEquip("failed", "达到组合任务总时限");
         if (woodCollection is { } collection)
         {
@@ -165,13 +163,13 @@ public sealed partial class MultiplayerTasks : ModSystem
             else if (collection.Advance(Demo, ModContent.GetInstance<NativeMining>()) is { } failure)
                 EndWoodCollection("failed", failure);
         }
-        else if (craftAndEquip is { } equipment && activeGoal is { } equipmentGoal &&
+        else if (!workPause.Active && craftAndEquip is { } equipment && activeGoal is { } equipmentGoal &&
             equipment.Advance(Demo, () => Matches(equipmentGoal) && CanControlWorker(equipment.Actor),
                 requested => BeginCollection(equipmentGoal, equipment.Actor, requested,
                     parentDeadline: equipment.Deadline, deliver: equipment.RecordHarvest)) is { } result)
             EndCraftAndEquip(result.Status, result.Reason);
         if (localCombat is { } combat && activeGoal is { } fight &&
-            combat.Advance(Demo, ResolveTarget()) is { } combatResult)
+            combat.Advance(Demo, ResolveTarget(), companion.Risk) is { } combatResult)
         {
             Demo.Stop();
             ClearGoal();
@@ -210,10 +208,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             };
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
             if (workPause.Active) activity += " · 暂停避险";
-            if (survivalUse != null) activity += " · 使用消耗品";
+            else if (activeGoal != null && Main.GameUpdateCount < resumedUntil && woodCollection is not { Paused: true })
+                activity += " · 已恢复工作";
+            if (survivalUse != null) activity += survivalUse.Healing ? " · 正在治疗" : " · 使用消耗品";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
-            if (companion.DefenseDecision == "retreating") activity += " · 避险撤步";
+            if (companion.DefenseDecision is "retreating" or "braking" || localCombat is { Evading: true }) activity += " · 闪避危险";
             if (pendingModel != null) activity += " · 新委托待接管";
             return HoldFire ? FireRestriction + " · " + activity : activity;
         }
@@ -1042,7 +1042,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         if (craftAndEquip is not { } equipment) return;
         if (status == "failed" && equipment.Crafted) status = "partial";
-        bool defending = woodCollection is { Paused: true };
+        bool defending = woodCollection is { Paused: true } || workPause.Active || survivalUse != null;
         EndWoodCollection("cancelled", reason);
         if (!defending && ReferenceEquals(Demo.Actor, equipment.Actor) && NativeCombat.IsAuthoritativeActor(equipment.Actor))
             Demo.Stop();
@@ -1096,6 +1096,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
         activeGoal = null;
         workPause = default;
+        resumedUntil = 0;
         environmentSince = null;
         modelInputIssued = false;
         modelActionInterrupted = false;

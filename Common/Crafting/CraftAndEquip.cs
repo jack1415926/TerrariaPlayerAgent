@@ -36,7 +36,15 @@ internal sealed class CraftAndEquip(string id, Player actor, int itemType, int m
     internal bool Crafted => craft?.completed == true;
     internal bool Expired => Main.GameUpdateCount >= deadline;
     internal ulong Deadline => deadline;
-    internal bool MayInterruptForDanger => step is Step.Station or Step.Equip or Step.Verify;
+    internal void Pause()
+    {
+        route.Clear();
+        approaches = null;
+        approach = 0;
+        approachDeadline = 0;
+        // Self-defense can select another item. Only reselect the exact already-crafted instance.
+        if (step == Step.Verify) step = Step.Equip;
+    }
     internal string Activity => step switch
     {
         Step.Materials => $"正在核对{name}的配方和材料",

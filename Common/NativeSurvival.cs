@@ -289,6 +289,7 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     private string name = "";
     internal bool Pressed { get; private set; }
     internal bool Ordered => ordered;
+    internal bool Healing => item.healLife > 0;
     internal Player Actor => actor;
     internal bool Authorized => owns();
     internal object? Result { get; private set; }
