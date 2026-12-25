@@ -131,6 +131,13 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
     internal static string Identity(int type) => ItemLoader.GetItem(type)?.FullName ??
         ContentSamples.ItemPersistentIdsByNetIds.GetValueOrDefault(type, ItemID.Search.GetName(type) ?? $"#{type}");
 
+    internal static string ChineseName(int type)
+    {
+        string? key = ItemID.Search.GetName(type);
+        return key != null && ChineseItemNames.Value.TryGetValue(key, out string? chinese)
+            ? chinese : Lang.GetItemNameValue(type);
+    }
+
     private static bool MatchesName(int itemType, string name)
     {
         string? key = ItemID.Search.GetName(itemType);

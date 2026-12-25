@@ -18,12 +18,14 @@ public sealed partial class MultiplayerTasks
     {
         internal IntentSelection Selection { get; } = selection;
         internal bool Automatic { get; } = automatic;
+        internal PendingModel? PreviousPending { get; init; }
         internal (int Type, int Quantity)? LocalTake { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
         internal bool Claimed { get; set; }
         internal bool WaitingForAnswer { get; set; }
         internal WorldChest[] Chests { get; set; } = [];
+        internal WorldNpcShop.ObservedNpc[] Npcs { get; set; } = [];
         internal (ObservedDrop Drop, int Count)[] Drops { get; set; } = [];
         internal CombatTarget[] Enemies { get; set; } = [];
         internal IntentOffer? Offer { get; set; }
@@ -35,14 +37,24 @@ public sealed partial class MultiplayerTasks
     private const int IntentMaxAnswers = 2;
 
     private bool QueueIntent(int sender, string text, Player actor, IntentSelection selection, string fallback, out string reply,
-        bool automatic = false)
+        bool automatic = false, PendingModel? preservePending = null)
     {
         reply = fallback + " 口语理解需要已连接的内置模型。";
         if (!CanOrderChest(sender, actor) || !TryHost(out string host) ||
             ModContent.GetInstance<BuiltInAgentSystem>()?.OwnsSession(host) != true) return false;
 
-        var intent = new IntentRun(ValidateIntentSelection(sender, selection), automatic);
+        var intent = new IntentRun(ValidateIntentSelection(sender, selection), automatic) { PreviousPending = preservePending };
         return SubmitModelGoal(CreateGoal(text, host) with { Intent = intent }, null, out reply);
+    }
+
+    private void RestoreOrClearPending(IntentRun intent)
+    {
+        PendingModel? previous = intent.PreviousPending;
+        ClearPending(clearConfirmation: false);
+        if (previous != null && MatchesPending(previous))
+            pendingModel = previous;
+        else if (previous?.goal.Intent?.Offer != null || intent.Offer != null)
+            Probe.SendConfirmation("");
     }
 
     private static IntentSelection ValidateIntentSelection(int sender, IntentSelection selection)
@@ -138,6 +150,7 @@ public sealed partial class MultiplayerTasks
             if (intent.Round == 0)
             {
                 intent.Chests = WorldChest.Nearby(actor).Take(17).ToArray();
+                intent.Npcs = WorldNpcShop.Nearby(actor).Take(12).ToArray();
                 intent.ChoiceOrigin = actor.Center.ToTileCoordinates();
                 intent.Drops = MultiplayerPickup.NearbySlots(actor).Take(12).Select(slot =>
                 {
@@ -163,10 +176,20 @@ public sealed partial class MultiplayerTasks
                         drops = intent.Drops.Select((d, i) => new { choice = i + 1, item = d.Drop.Type,
                             description = MultiplayerPickup.DescribeDrop(actor, d.Drop.Instance) }).ToArray(),
                         chests = IntentChestChoices(intent),
+                        npcs = intent.Npcs.Select((n, i) => new { choice = i + 1, name = n.DisplayName, typeName = n.TypeName,
+                            hasShop = n.HasShop, dx = n.Tile.X - intent.ChoiceOrigin.X, dy = n.Tile.Y - intent.ChoiceOrigin.Y }).ToArray(),
                         enemies = intent.Enemies.Select((e, i) => new { choice = i + 1, name = e.Npc.FullName,
                             dx = (e.Npc.Center.X - actor.Center.X) / 16, dy = (e.Npc.Center.Y - actor.Center.Y) / 16 }).ToArray(),
                         inventory = actor.inventory.Take(WorldChest.InventorySlots).Where(WorldChest.Available)
                             .GroupBy(item => item.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }),
+                        coins = WorldNpcShop.FormatCoins(WorldNpcShop.CountCoins(actor)),
+                        containers = actor.inventory.Take(WorldChest.InventorySlots)
+                            .Where(i => WorldChest.Available(i) && NativeContainer.IsStandardContainer(i))
+                            .GroupBy(i => i.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }).ToArray(),
+                        teleports = actor.inventory.Take(WorldChest.InventorySlots)
+                            .Where(i => WorldChest.Available(i) && (NativeSurvival.IsTeleportItem(i.type) ||
+                                NativeSurvival.IsShellphone(i.type) || i.type == ItemID.WormholePotion))
+                            .GroupBy(i => i.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }).ToArray(),
                         recentGear = Demo.RecentCraftedGear(actor, goal.controllerToken)?.AffixName(),
                         mark = intent.Selection.Mark is { } mark ? new { mark.X, mark.Y } : null,
                         area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null
@@ -188,27 +211,33 @@ public sealed partial class MultiplayerTasks
             intent.Offer = PrepareIntent(skill.Id, goal, intent, actor, Probe.ControllerSlot, args, out reply);
             if (intent.Offer is { } offer)
             {
-                if (intent.Automatic && skill.Id == "query_inventory")
+                if (intent.Automatic && skill.Id is "query_inventory" or "query_npc_shop")
                 {
-                    ClearPending();
+                    RestoreOrClearPending(intent);
                     (_, reply) = offer.Execute();
                 }
-                else reply = DescribeOffer(goal, offer);
+                else
+                {
+                    reply = DescribeOffer(goal, offer);
+                }
             }
             else
                 reply = ClarifyIntent(intent, reply);
         }
         else if (state == "clarify")
+        {
+            if (intent.PreviousPending?.goal.Intent?.Offer != null) Probe.SendConfirmation("");
             reply = ClarifyIntent(intent, IntentQuestion(IntentText(root, "reason"), intent));
+        }
         else if (state == "chat" && intent.Automatic)
         {
-            ClearPending();
+            RestoreOrClearPending(intent);
             reply = ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(
                 Probe.ControllerSlot, goal.text, recordPlayer: false);
         }
         else
         {
-            ClearPending();
+            RestoreOrClearPending(intent);
             reply = state == "no_action" ? "这句话没有明确可执行的目标。聊天可用 /tpamp chat。" :
                 "暂时无法理解这条目标，请明确指定操作、对象和数量。";
         }
@@ -232,6 +261,10 @@ public sealed partial class MultiplayerTasks
     {
         "chest" => "你指哪个普通宝箱？" + string.Join("；", IntentChestChoices(intent)
             .Select(c => c.Description)),
+        "npc" => intent.Npcs.Length == 0
+            ? "附近没有可见的友好 NPC，请靠近目标 NPC 后再试。"
+            : "你指哪位 NPC？" + string.Join("；", intent.Npcs.Select((n, i) =>
+                $"第{i + 1}位「{n.DisplayName}」（{(n.HasShop ? "有商店" : "无商店")}）")),
         "quantity" => "请告诉我准确数量。",
         "source" => "请指定材料来源及可用范围，例如一个材料箱或 AI 背包。",
         "selection" => "请先用施工魔杖完成标记或选区，然后重新下达施工目标。",

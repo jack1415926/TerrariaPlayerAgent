@@ -72,9 +72,14 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (pendingModel is { } pending && !MatchesPending(pending))
         {
             bool stillOwnsRequest = pending.baseRevision == Demo.StopRevision && MatchesIdentity(pending.goal);
-            if (pending.goal.Plan == null) ClearPending();
+            PendingModel? suspended = pending.goal.Intent?.PreviousPending;
+            if (pending.goal.Plan == null) ClearPending(clearConfirmation: suspended == null);
             else EndPendingPlan(pending, "cancelled", "authorization_lost", "规划委托的授权已失效。");
-            if (stillOwnsRequest) Probe.NotifyController(pending.goal.hostSession.Length == 0
+            if (suspended != null && MatchesPending(suspended))
+                pendingModel = suspended;
+            else if (suspended?.goal.Intent?.Offer != null)
+                Probe.SendConfirmation("");
+            if (stillOwnsRequest && pendingModel == null) Probe.NotifyController(pending.goal.hostSession.Length == 0
                 ? "[TPA] 这次澄清或确认已超时，请重新下令。"
                 : "[TPA] 模型宿主离线、租约失效或等待超时，未执行新目标。");
         }
@@ -249,6 +254,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (pendingModel?.goal.Intent != null) ClearPending();
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) &&
             !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
+            !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -303,6 +309,18 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (QueueMagic(text, normalized, sender, actor, out message) is bool acceptedMagic) return acceptedMagic;
         if (QueueCraftBatch(text, normalized, sender, actor, out message) is bool acceptedBatch) return acceptedBatch;
         if (QueueWarehouse(text, normalized, sender, actor, out message) is bool acceptedWarehouse) return acceptedWarehouse;
+        if (QueueNpcShop(text, normalized, sender, actor, out string npcReply, out bool ambiguousNpc) is bool acceptedNpc)
+        {
+            unresolved = ambiguousNpc;
+            message = npcReply;
+            return acceptedNpc;
+        }
+        if (QueueContainer(text, normalized, sender, actor, out string containerReply, out bool ambiguousContainer) is bool acceptedContainer)
+        {
+            unresolved = ambiguousContainer;
+            message = containerReply;
+            return acceptedContainer;
+        }
         if (QueueSurvival(text, normalized, sender, actor, out string survivalReply) is bool acceptedSurvival)
         {
             message = survivalReply;
@@ -773,7 +791,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (pendingModel is { goal.Plan: not null } replaced)
             EndPendingPlan(replaced, "cancelled", "replaced", "玩家替换了待规划目标。");
-        else if (pendingModel?.goal.Intent != null) ClearPending();
+        else if (pendingModel?.goal.Intent != null && goal.Intent?.PreviousPending == null) ClearPending();
+        else if (goal.Intent?.PreviousPending != null && unreadGoal?.id == pendingModel?.goal.id) unreadGoal = null;
         pendingModel = new PendingModel(goal, target, Demo.StopRevision);
         unreadGoal = goal;
         if (target != null)
@@ -852,10 +871,12 @@ public sealed partial class MultiplayerTasks : ModSystem
         HostValid(pending.goal) && (pending.goal.Intent == null ||
             Environment.TickCount64 < pending.goal.Deadline && !Main.player[Probe.ControllerSlot].dead);
 
-    private void ClearPending()
+    private void ClearPending(bool clearConfirmation = true)
     {
         if (pendingModel != null && unreadGoal?.id == pendingModel.goal.id) unreadGoal = null;
-        if (pendingModel?.goal.Intent?.Offer != null) Probe.SendConfirmation("");
+        if (clearConfirmation && (pendingModel?.goal.Intent?.Offer != null ||
+            pendingModel?.goal.Intent?.PreviousPending?.goal.Intent?.Offer != null))
+            Probe.SendConfirmation("");
         pendingModel = null;
     }
 
@@ -1556,6 +1577,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         internal long Deadline { get; set; } = Environment.TickCount64 + 90_000;
         public string? recipeAction => RecipeRequest?.Command;
     }
-    private sealed record PendingModel(Goal goal, CombatTarget? target, long baseRevision, WoodCollection.Result? woodRejection = null);
+    internal sealed record PendingModel(Goal goal, CombatTarget? target, long baseRevision, WoodCollection.Result? woodRejection = null);
     internal sealed record CombatTarget(int Slot, NPC Npc, int Type, object? SpawnIdentity, float TileX, float TileY);
 }

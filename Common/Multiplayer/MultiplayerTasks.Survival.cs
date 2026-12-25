@@ -14,13 +14,25 @@ public sealed partial class MultiplayerTasks
 
     internal bool UsingSurvivalItem(Player player) => survivalUse?.Active(player) == true;
     internal bool SurvivalPressPending(Player player) => survivalUse?.Pending(player) == true;
+    internal bool ShouldTriggerServerTeleport(Player player, int heldType, int heldUseTime, int itemTimeBefore) =>
+        survivalUse?.TryClaimServerTeleport(player, heldType, heldUseTime, itemTimeBefore) == true;
     internal void ObserveReturn(Player player, bool moved)
     {
         if (survivalUse is { } use && use.Pending(player))
         {
             use.Returned = moved;
             Demo.StopMovement();
+            companion.ClearDefense();
+            if (moved) RefreshAfterTeleport(player);
         }
+    }
+
+    private void RefreshAfterTeleport(Player actor)
+    {
+        actor.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+        actor.fallStart = (int)(actor.position.Y / 16f);
+        try { actor.UpdateBiomes(); } catch { }
+        ObserveLocalRisk();
     }
     internal void ObserveSurvivalUse(Player player)
     {
@@ -50,6 +62,14 @@ public sealed partial class MultiplayerTasks
         if (text is "喝一瓶回忆药水" or "使用回忆药水") text = $"use {ItemID.RecallPotion}";
         if (text == "使用冰镜") text = $"use {ItemID.IceMirror}";
         if (text == "使用手机") text = $"use {ItemID.CellPhone}";
+        if (text is "使用魔法海螺" or "用魔法海螺" or "使用魔法海螺去海边" or "用魔法海螺去海洋") text = $"use {ItemID.MagicConch}";
+        if (text is "使用恶魔海螺" or "用恶魔海螺" or "使用恶魔海螺去地狱" or "用恶魔海螺去地狱") text = $"use {ItemID.DemonConch}";
+        if (text is "喝一瓶传送药水" or "使用传送药水" or "用传送药水" or "随机传送") text = $"use {ItemID.TeleportationPotion}";
+        if (TryHandleTeleportCommands(original, text, sender, actor, out string teleportReply) is bool teleportHandled)
+        {
+            message = teleportReply;
+            return teleportHandled;
+        }
         if (text.StartsWith("装备", StringComparison.Ordinal) && text.Length > 2)
             text = "穿戴" + text[2..];
         if (text is "使用坐骑" or "召唤坐骑" or "解除坐骑" or "召唤宠物" or "召唤照明宠物" or
@@ -192,12 +212,16 @@ public sealed partial class MultiplayerTasks
         Item selected = actor.inventory[source];
         if (use)
         {
+            if (selected.type == ItemID.WormholePotion)
+                return TryWormholeTeleport(sender, actor, null, out message);
+            if (selected.type == ItemID.ShellphoneDummy)
+                selected.ChangeItemType(ItemID.Shellphone);
             if (NativeSurvival.CannotUse(actor, selected, true) is { } reason)
             {
                 message = $"[TPA] {reason}。";
                 return false;
             }
-            if (NativeSurvival.ReturnsHome(selected.type) || SurvivalEquipment.Rideable(selected)) StopGoal();
+            if (NativeSurvival.IsTeleportItem(selected.type) || SurvivalEquipment.Rideable(selected)) StopGoal();
             else StopKeepingFollow();
             StartSurvival(actor, source, true);
             message = $"[TPA] 正在使用 {selected.AffixName()}。";
@@ -222,6 +246,205 @@ public sealed partial class MultiplayerTasks
         int[] choices = Enumerable.Range(0, 50).Where(i => WorldChest.Available(actor.inventory[i]) &&
             SurvivalEquipment.MiscSlot(actor.inventory[i]) == slot).Take(2).ToArray();
         return choices.Length == 1 ? choices[0] : -2;
+    }
+
+    private bool? TryHandleTeleportCommands(string original, string text, int sender, Player actor, out string message)
+    {
+        message = "";
+        if (text.Contains("虫洞药水") && (text.StartsWith("使用") || text.StartsWith("喝") || text.StartsWith("用") || text.StartsWith("虫洞")))
+        {
+            if (!CanOrderChest(sender, actor) || original.Contains('?') || original.Contains('？')) return false;
+            string? targetPlayer = ExtractWormholeTarget(text);
+            return TryWormholeTeleport(sender, actor, targetPlayer, out message);
+        }
+        if (text.Contains("贝壳电话"))
+        {
+            if (!CanOrderChest(sender, actor) || original.Contains('?') || original.Contains('？')) return false;
+            if (actor.itemTime > 0 || actor.itemAnimation > 0 || Demo.AttackInputActive)
+            {
+                message = "[TPA] 请在当前物品动作结束后再下令。";
+                return false;
+            }
+            bool switchOnly = text.StartsWith("切换", StringComparison.Ordinal) || text.Contains("切换到");
+            int? targetMode = ParseShellphoneMode(text);
+            int slot = Array.FindIndex(actor.inventory, 0, WorldChest.InventorySlots,
+                item => WorldChest.Available(item) && NativeSurvival.IsShellphone(item.type));
+            if (slot < 0)
+            {
+                message = "[TPA] 普通背包里没有可用的未收藏贝壳电话。";
+                return false;
+            }
+            Item phone = actor.inventory[slot];
+            if (targetMode is int desired && phone.type != desired)
+                phone.ChangeItemType(desired);
+            else if (phone.type == ItemID.ShellphoneDummy)
+                phone.ChangeItemType(ItemID.Shellphone);
+            if (switchOnly)
+            {
+                if (targetMode == null)
+                {
+                    message = "[TPA] 请指明贝壳电话模式：回家、出生点、海洋或地狱。";
+                    return false;
+                }
+                message = $"[TPA] 已将贝壳电话切换为 {phone.Name}（{NativeSurvival.DescribeTeleportKind(phone.type)}）。";
+                return true;
+            }
+            if (NativeSurvival.CannotUse(actor, phone, true) is { } reason)
+            {
+                message = $"[TPA] {reason}。";
+                return false;
+            }
+            StopGoal();
+            StartSurvival(actor, slot, true);
+            message = $"[TPA] 正在使用 {phone.AffixName()}（{NativeSurvival.DescribeTeleportKind(phone.type)}）。";
+            return true;
+        }
+        return null;
+    }
+
+    internal static int? ParseShellphoneMode(string text)
+    {
+        if (text.Contains("海洋") || text.Contains("海边") || text.Contains("大海")) return ItemID.ShellphoneOcean;
+        if (text.Contains("地狱") || text.Contains("冥界") || text.Contains("下界")) return ItemID.ShellphoneHell;
+        if (text.Contains("出生点") || text.Contains("世界出生点")) return ItemID.ShellphoneSpawn;
+        if (text.Contains("回家") || text.Contains("家里") || text.Contains("家") || text.Contains("床")) return ItemID.Shellphone;
+        return null;
+    }
+
+    private static string? ExtractWormholeTarget(string text)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(text,
+            @"(?:传送到|传到|去)(?<target>[^，,；;。！？!?]+?)(?:身边|旁边|那里|那儿|处)?$");
+        if (!m.Success) return null;
+        string raw = m.Groups["target"].Value.Trim();
+        return raw is "" or "我" or "我这" or "我这里" or "控制者" ? null : raw;
+    }
+
+    internal bool TryWormholeTeleport(int sender, Player actor, string? targetPlayerName, out string message)
+    {
+        if (!CanOrderChest(sender, actor))
+        {
+            message = "[TPA] 请在你和队友都存活时使用虫洞药水。";
+            return false;
+        }
+        if (actor.itemTime > 0 || actor.itemAnimation > 0 || Demo.AttackInputActive)
+        {
+            message = "[TPA] 请在当前物品动作结束后再使用虫洞药水。";
+            return false;
+        }
+
+        Player? target;
+        if (string.IsNullOrWhiteSpace(targetPlayerName))
+        {
+            target = Main.player[sender];
+        }
+        else
+        {
+            Player[] matches = Enumerable.Range(0, Main.maxPlayers)
+                .Select(i => Main.player[i])
+                .Where(p => p is { active: true, dead: false } && !ReferenceEquals(p, actor) &&
+                    string.Equals(p.name, targetPlayerName, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (matches.Length != 1)
+            {
+                message = $"[TPA] 未找到唯一的存活目标玩家「{targetPlayerName}」。";
+                return false;
+            }
+            target = matches[0];
+        }
+
+        if (target is not { active: true, dead: false } || ReferenceEquals(target, actor))
+        {
+            message = "[TPA] 目标玩家当前不可传送。";
+            return false;
+        }
+        if (actor.team == 0 || actor.team != target.team)
+        {
+            message = "[TPA] 虫洞药水要求双方加入同一队伍（非无队伍状态）。";
+            return false;
+        }
+        bool hasUnfavoritedInBag = Enumerable.Range(0, 58).Any(i =>
+            actor.inventory[i] is { IsAir: false, type: ItemID.WormholePotion, stack: > 0, favorited: false });
+        bool hasInVoidBag = actor.useVoidBag() && actor.bank4.item.Any(i =>
+            i is { IsAir: false, type: ItemID.WormholePotion, stack: > 0, favorited: false });
+        if (!actor.HasUnityPotion() || !hasUnfavoritedInBag && !hasInVoidBag)
+        {
+            bool onlyFav = Enumerable.Range(0, 58).Any(i =>
+                actor.inventory[i] is { IsAir: false, type: ItemID.WormholePotion, stack: > 0, favorited: true });
+            message = onlyFav
+                ? "[TPA] 背包里的虫洞药水已收藏保护，未消耗。"
+                : "[TPA] AI 背包里没有可用的虫洞药水。";
+            return false;
+        }
+
+        int beforePotions = CountWormholePotions(actor);
+        var beforePos = actor.position;
+        StopGoal();
+        TakeUnfavoritedUnityPotion(actor);
+        actor.Teleport(target.position, TeleportationStyleID.TeleportationPotion, 0);
+        if (Main.netMode == NetmodeID.Server)
+        {
+            NetMessage.SendData(MessageID.TeleportEntity, -1, -1, null, 0,
+                actor.whoAmI, target.position.X, target.position.Y, TeleportationStyleID.TeleportationPotion);
+        }
+        RefreshAfterTeleport(actor);
+        int afterPotions = CountWormholePotions(actor);
+        int used = Math.Max(0, beforePotions - afterPotions);
+        bool moved = actor.position != beforePos ||
+            Microsoft.Xna.Framework.Vector2.DistanceSquared(actor.position, target.position) < 4f;
+        string status = used == 1 && moved ? "succeeded" : moved || used > 0 ? "partial" : "failed";
+        lastSurvivalUse = new
+        {
+            status, type = ItemID.WormholePotion, target = target.name, team = actor.team, used, moved,
+            x = actor.Center.X, y = actor.Center.Y
+        };
+        string reply = status == "succeeded"
+            ? $"已通过虫洞药水传送到 {target.name} 身边，消耗 {used}"
+            : $"虫洞药水传送未完整确认，消耗 {used}";
+        Remember(reply);
+        message = $"[TPA] {reply}。";
+        return status == "succeeded";
+    }
+
+    private static void TakeUnfavoritedUnityPotion(Player actor)
+    {
+        // Temporarily shield favorited Wormhole Potions so native TakeUnityPotion only consumes an unfavorited stack.
+        var shielded = new System.Collections.Generic.List<(Item[] Array, int Index, Item Saved)>();
+        for (int i = 0; i < 58; i++)
+        {
+            if (actor.inventory[i] is { IsAir: false, type: ItemID.WormholePotion, favorited: true } fav)
+            {
+                shielded.Add((actor.inventory, i, fav));
+                actor.inventory[i] = new Item();
+            }
+        }
+        if (actor.useVoidBag())
+        {
+            for (int i = 0; i < actor.bank4.item.Length; i++)
+            {
+                if (actor.bank4.item[i] is { IsAir: false, type: ItemID.WormholePotion, favorited: true } fav)
+                {
+                    shielded.Add((actor.bank4.item, i, fav));
+                    actor.bank4.item[i] = new Item();
+                }
+            }
+        }
+        try { actor.TakeUnityPotion(); }
+        finally
+        {
+            foreach (var (array, index, saved) in shielded) array[index] = saved;
+        }
+    }
+
+    private static int CountWormholePotions(Player actor)
+    {
+        int total = 0;
+        for (int i = 0; i < 58; i++)
+            if (actor.inventory[i] is { IsAir: false, type: ItemID.WormholePotion }) total += actor.inventory[i].stack;
+        if (actor.useVoidBag())
+            for (int i = 0; i < actor.bank4.item.Length; i++)
+                if (actor.bank4.item[i] is { IsAir: false, type: ItemID.WormholePotion }) total += actor.bank4.item[i].stack;
+        return total;
     }
 
     private bool ChangeMisc(Player actor, int slot, int source, out string message)

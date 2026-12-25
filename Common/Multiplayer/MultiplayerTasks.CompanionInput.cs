@@ -44,9 +44,9 @@ public sealed partial class MultiplayerTasks
             return StopMessage;
         }
         if (CompanionInput.IsConfirmation(text) && (token.Length > 0 || normalized.StartsWith("确认", StringComparison.Ordinal) ||
-            pendingModel?.goal.Intent?.Offer != null))
+            ActivePendingOffer() != null))
         {
-            if (pendingModel is not { goal.Intent.Offer: not null } proposal || token != proposal.goal.id)
+            if (ActivePendingOffer() is not { } proposal || token != proposal.goal.id)
                 return "[TPA] 这项提议已失效。请查看当前任务。";
             CompleteIntent(proposal, sender, actor, selection, out string confirmation);
             return confirmation;
@@ -63,13 +63,17 @@ public sealed partial class MultiplayerTasks
         {
             if (QueueNaturalChest(text, normalized, sender, actor, out string read, out _) is not null) return read;
         }
+        if (IsReadOnlyNpcQuery(normalized))
+        {
+            if (QueueNpcShop(text, normalized, sender, actor, out string npcRead, out _) is not null) return npcRead;
+        }
         if (CompanionInput.IsSocial(normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
             return answer;
 
         // Questions and quoted/negative expressions can use the existing read-only chat path.
-        if (MultiplayerLocalGoals.BlocksWrite(text, normalized))
+        if (MultiplayerLocalGoals.BlocksWrite(text, normalized) && !IsOpenContainerOrder(text, normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
 
         string command = normalized switch
@@ -129,24 +133,129 @@ public sealed partial class MultiplayerTasks
             !delegated && recipe?.Action == CraftingRequest.Craft && recipe.Quantity is int quantity)
             return PrepareLocalOffer(sender, actor, text, selection, "craft_item", new { item = $"#{recipe.ItemType}", quantity });
 
+        // 15A/15B/15C natural companion messages sharing the same domain executors.
+        if (TryRouteCompanionNpcContainerTeleport(sender, actor, text, normalized, selection, out string extendedReply))
+            return extendedReply;
+
         string fallback = "[TPA] 我没听懂这句话。可以试试「跟我来」「看看背包」或明确说操作、对象和数量。";
-        if (pendingModel?.goal.Intent != null) ClearPending();
-        if (!QueueIntent(sender, text, actor, selection, fallback, out string proposalReply, automatic: true))
-            return proposalReply;
+        PendingModel? preserved = pendingModel is { goal.Intent: { } activeIntent } current &&
+            (activeIntent.Offer != null || activeIntent.WaitingForAnswer) && MatchesPending(current)
+            ? current : pendingModel?.goal.Intent?.PreviousPending is { } prev && MatchesPending(prev) ? prev : null;
+        if (!QueueIntent(sender, text, actor, selection, fallback, out string proposalReply, automatic: true,
+            preservePending: preserved))
+            return preserved != null ? fallback + " 原有待确认或待澄清任务仍保留。" : proposalReply;
         return "[TPA] 我来核对你的意思。";
     }
 
-    private Goal LocalIntentGoal(string text, IntentSelection selection, Player actor, WorldChest[]? chests) =>
+    private PendingModel? ActivePendingOffer() =>
+        pendingModel is { goal.Intent.Offer: not null } direct ? direct :
+        pendingModel?.goal.Intent?.PreviousPending is { goal.Intent.Offer: not null } suspended ? suspended : null;
+
+    private bool TryRouteCompanionNpcContainerTeleport(int sender, Player actor, string text, string normalized,
+        IntentSelection selection, out string reply)
+    {
+        reply = "";
+
+        // 15A: talk & explicit buy execute directly when unambiguous; sell requests confirm before selling items.
+        if (NpcTalkPattern.IsMatch(normalized))
+        {
+            if (QueueNpcShop(text, normalized, sender, actor, out reply, out _) is not null) return true;
+        }
+        if (NpcBuyPattern.IsMatch(normalized))
+        {
+            if (QueueNpcShop(text, normalized, sender, actor, out reply, out bool unresolvedBuy) is bool ok && (ok || !unresolvedBuy))
+                return true;
+        }
+        Match sell = NpcSellFromBagPattern.Match(normalized);
+        if (!sell.Success) sell = NpcSellToPattern.Match(normalized);
+        if (!sell.Success) sell = NpcSellAnyPattern.Match(normalized);
+        if (sell.Success)
+        {
+            string rawNpc = sell.Groups["npc"].Success ? sell.Groups["npc"].Value : "";
+            string rawItem = sell.Groups["item"].Value.Trim().TrimStart('的', '个', '件', '把', '块', '瓶', '支').Trim();
+            int qty = string.IsNullOrWhiteSpace(sell.Groups["count"].Value) ? 1 : WoodCollectionPolicy.ParseQuantity(sell.Groups["count"].Value);
+            if (qty is >= 1 and <= WorldNpcShop.MaxTradeQuantity &&
+                CraftingRequest.ResolveItem(rawItem) is [int sellItem] &&
+                ResolveNpcQuery(actor, rawNpc, requireShop: true, out WorldNpcShop.ObservedNpc? npc, out _, out _) && npc != null)
+            {
+                var npcs = WorldNpcShop.Nearby(actor).Take(12).ToArray();
+                int idx = Array.FindIndex(npcs, n => n.Slot == npc.Slot);
+                if (idx >= 0)
+                {
+                    reply = PrepareLocalOffer(sender, actor, text, selection, "sell_to_npc",
+                        new { npc = idx + 1, item = $"#{sellItem}", quantity = qty }, npcs: npcs);
+                    return true;
+                }
+            }
+        }
+
+        // 15B: open standard containers; Boss Bags require confirmation, ordinary crates/presents with explicit count run directly.
+        Match open = BaOpenContainerPattern.Match(normalized);
+        if (!open.Success) open = OpenContainerPattern.Match(normalized);
+        if (open.Success && !normalized.Contains("箱子") && !normalized.Contains("宝箱") && !normalized.Contains("门"))
+        {
+            string rawItem = open.Groups["item"].Value.Trim();
+            int qty = string.IsNullOrWhiteSpace(open.Groups["count"].Value) ? 1 : WoodCollectionPolicy.ParseQuantity(open.Groups["count"].Value);
+            if (qty is >= 1 and <= NativeContainer.MaxOpenQuantity &&
+                ResolveContainerItemType(actor, rawItem, out _, out _) is int containerType && containerType > ItemID.None)
+            {
+                if (ItemID.Sets.BossBag[containerType])
+                {
+                    reply = PrepareLocalOffer(sender, actor, text, selection, "open_container",
+                        new { item = $"#{containerType}", quantity = qty });
+                    return true;
+                }
+                if (QueueContainer(text, normalized, sender, actor, out reply, out _) is not null)
+                    return true;
+            }
+        }
+
+        // 15C: hazardous/random teleports (Demon Conch, Shellphone Hell, Teleportation Potion) confirm once;
+        // standard recall, Magic Conch, Shellphone switch/home/spawn/ocean, and Wormhole to controller run directly.
+        if (normalized is "使用恶魔海螺" or "用恶魔海螺" or "使用恶魔海螺去地狱" or "用恶魔海螺去地狱")
+        {
+            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport", new { item = $"#{ItemID.DemonConch}" });
+            return true;
+        }
+        if (normalized is "使用传送药水" or "喝一瓶传送药水" or "用传送药水" or "随机传送")
+        {
+            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport", new { item = $"#{ItemID.TeleportationPotion}" });
+            return true;
+        }
+        if (normalized.Contains("贝壳电话") && !normalized.StartsWith("切换") && !normalized.Contains("切换到") &&
+            ParseShellphoneMode(normalized) == ItemID.ShellphoneHell)
+        {
+            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport",
+                new { item = $"#{ItemID.ShellphoneHell}", mode = "hell" });
+            return true;
+        }
+        if (normalized is "使用魔镜回家" or "使用魔镜" or "喝一瓶回忆药水" or "使用回忆药水" or "使用冰镜" or "使用手机" or
+            "使用魔法海螺" or "用魔法海螺" or "使用魔法海螺去海边" or "用魔法海螺去海洋" ||
+            normalized.Contains("贝壳电话") ||
+            normalized.Contains("虫洞药水") && (normalized.StartsWith("使用") || normalized.StartsWith("喝") ||
+                normalized.StartsWith("用") || normalized.StartsWith("虫洞")))
+        {
+            if (QueueSurvival(text, normalized, sender, actor, out reply) is not null) return true;
+        }
+        return false;
+    }
+
+    private Goal LocalIntentGoal(string text, IntentSelection selection, Player actor, WorldChest[]? chests,
+        WorldNpcShop.ObservedNpc[]? npcs = null) =>
         CreateGoal(text, "") with
         {
-            Intent = new IntentRun(selection, automatic: true) { Chests = chests ?? WorldChest.Nearby(actor).Take(17).ToArray() }
+            Intent = new IntentRun(selection, automatic: true)
+            {
+                Chests = chests ?? WorldChest.Nearby(actor).Take(17).ToArray(),
+                Npcs = npcs ?? WorldNpcShop.Nearby(actor).Take(12).ToArray()
+            }
         };
 
     private string PrepareLocalOffer(int sender, Player actor, string text, IntentSelection selection, string skill,
-        object arguments, WorldChest[]? chests = null)
+        object arguments, WorldChest[]? chests = null, WorldNpcShop.ObservedNpc[]? npcs = null)
     {
         if (pendingModel?.goal.Intent != null) ClearPending();
-        Goal goal = LocalIntentGoal(text, ValidateIntentSelection(sender, selection), actor, chests);
+        Goal goal = LocalIntentGoal(text, ValidateIntentSelection(sender, selection), actor, chests, npcs);
         var intent = goal.Intent!;
         intent.Offer = PrepareCheckedIntent(skill, goal, intent, actor, sender, JsonSerializer.SerializeToElement(arguments),
             out string failure);

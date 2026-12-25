@@ -16,6 +16,8 @@ public sealed class NativeSurvival : ModSystem
         IL_Player.UpdatePetLight += PetOwner;
         On_Player.QuickMount_GetItemToUse += EquippedMount;
         On_Player.Spawn += TrackSpawn;
+        On_Player.Teleport += TrackTeleport;
+        On_RemoteClient.CheckSection += SkipVirtualCheckSection;
         IL_Player.ItemCheck_Inner += ItemEffects;
         On_Player.ItemCheck_Inner += ObserveUse;
         On_Player.ItemCheck_EmitDrinkParticles += DrinkParticles;
@@ -30,6 +32,8 @@ public sealed class NativeSurvival : ModSystem
         IL_Player.UpdatePetLight -= PetOwner;
         On_Player.QuickMount_GetItemToUse -= EquippedMount;
         On_Player.Spawn -= TrackSpawn;
+        On_Player.Teleport -= TrackTeleport;
+        On_RemoteClient.CheckSection -= SkipVirtualCheckSection;
         IL_Player.ItemCheck_Inner -= ItemEffects;
         On_Player.ItemCheck_Inner -= ObserveUse;
         On_Player.ItemCheck_EmitDrinkParticles -= DrinkParticles;
@@ -45,6 +49,24 @@ public sealed class NativeSurvival : ModSystem
 
     internal static bool ReturnsHome(int type) => type is ItemID.MagicMirror or ItemID.IceMirror or
         ItemID.CellPhone or ItemID.Shellphone or ItemID.RecallPotion;
+
+    internal static bool ServerTriggeredTeleport(int type) => type is ItemID.MagicConch or ItemID.DemonConch or
+        ItemID.ShellphoneOcean or ItemID.ShellphoneHell or ItemID.ShellphoneSpawn or ItemID.TeleportationPotion;
+
+    internal static bool IsShellphone(int type) => type is ItemID.Shellphone or ItemID.ShellphoneSpawn or
+        ItemID.ShellphoneOcean or ItemID.ShellphoneHell or ItemID.ShellphoneDummy;
+
+    internal static bool IsTeleportItem(int type) => ReturnsHome(type) || ServerTriggeredTeleport(type);
+
+    internal static string DescribeTeleportKind(int type) => type switch
+    {
+        ItemID.MagicConch or ItemID.ShellphoneOcean => "海洋传送",
+        ItemID.DemonConch or ItemID.ShellphoneHell => "地狱传送",
+        ItemID.ShellphoneSpawn => "世界出生点传送",
+        ItemID.TeleportationPotion => "随机传送",
+        ItemID.WormholePotion => "虫洞传送",
+        _ => "回城位移"
+    };
 
     private static Item EquippedMount(On_Player.orig_QuickMount_GetItemToUse orig, Player player)
     {
@@ -62,6 +84,26 @@ public sealed class NativeSurvival : ModSystem
         var before = player.position;
         orig(player, context);
         if (returning) Tasks.ObserveReturn(player, before != player.position);
+    }
+
+    private static void TrackTeleport(On_Player.orig_Teleport orig, Player player, Microsoft.Xna.Framework.Vector2 newPos,
+        int Style, int extraInfo)
+    {
+        bool tracking = ServerActor(player) && Tasks.SurvivalPressPending(player);
+        var before = player.position;
+        orig(player, newPos, Style, extraInfo);
+        if (tracking) Tasks.ObserveReturn(player, before != player.position);
+    }
+
+    private static void SkipVirtualCheckSection(On_RemoteClient.orig_CheckSection orig, int playerIndex,
+        Microsoft.Xna.Framework.Vector2 position, int fluff)
+    {
+        if (Main.netMode == NetmodeID.Server &&
+            ModContent.GetInstance<DemoPlayerSystem>().Actor is { } actor &&
+            actor.whoAmI == playerIndex && playerIndex >= 0 && playerIndex < Netplay.Clients.Length &&
+            Netplay.Clients[playerIndex].State == 0)
+            return;
+        orig(playerIndex, position, fluff);
     }
 
     private static void PetOwner(ILContext il) => PetOwner(new ILCursor(il));
@@ -86,8 +128,32 @@ public sealed class NativeSurvival : ModSystem
     private static void ObserveUse(On_Player.orig_ItemCheck_Inner orig, Player player)
     {
         bool observe = ServerActor(player) && Tasks.SurvivalPressPending(player);
-        if (observe && !Tasks.UsingSurvivalItem(player)) player.controlUseItem = false;
+        bool active = observe && Tasks.UsingSurvivalItem(player);
+        int heldType = active ? player.HeldItem.type : 0;
+        int heldUseTime = active ? player.HeldItem.useTime : 0;
+        if (observe && !active) player.controlUseItem = false;
         orig(player);
+        if (active && player.itemAnimation > 0 && !player.dead && ServerTriggeredTeleport(heldType) &&
+            Tasks.ShouldTriggerServerTeleport(player, heldType, heldUseTime, player.itemTime))
+        {
+            switch (heldType)
+            {
+                case ItemID.MagicConch or ItemID.ShellphoneOcean:
+                    player.MagicConch();
+                    break;
+                case ItemID.DemonConch or ItemID.ShellphoneHell:
+                    player.DemonConch();
+                    break;
+                case ItemID.ShellphoneSpawn:
+                    player.Shellphone_Spawn();
+                    break;
+                case ItemID.TeleportationPotion:
+                    player.TeleportationPotion();
+                    if (player.HeldItem.type == ItemID.TeleportationPotion && player.HeldItem.stack <= 0)
+                        player.HeldItem.TurnToAir();
+                    break;
+            }
+        }
         if (observe) Tasks.ObserveSurvivalUse(player);
     }
 
@@ -126,8 +192,8 @@ public sealed class NativeSurvival : ModSystem
         EmitOwner(cursor, (owner, player) => ServerActor(player) && Tasks.UsingSurvivalItem(player) &&
             SurvivalEquipment.Rideable(player.HeldItem) ? player.whoAmI : owner);
 
-        // Both delayed returns can run on remote players even after button release.
-        foreach (int id in new[] { ItemID.Shellphone, ItemID.RecallPotion })
+        // Delayed returns and teleportation potion can run on remote players even after button release.
+        foreach (int id in new[] { ItemID.Shellphone, ItemID.RecallPotion, ItemID.TeleportationPotion })
         {
             cursor.GotoNext(i => i.MatchLdcI4(id));
             cursor.GotoNext(MoveType.After, i => i.MatchLdfld<Player>(nameof(Player.itemAnimation)));
@@ -140,7 +206,8 @@ public sealed class NativeSurvival : ModSystem
             !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
             throw new InvalidOperationException("TPA consumable debit gate changed.");
         EmitOwner(cursor, (owner, player) =>
-            ServerActor(player) && Tasks.UsingSurvivalItem(player) || NativeCombat.UsingThrownWeapon(player)
+            ServerActor(player) && Tasks.UsingSurvivalItem(player) &&
+            player.HeldItem.type != ItemID.TeleportationPotion || NativeCombat.UsingThrownWeapon(player)
                 ? player.whoAmI : owner);
         if (!cursor.TryGotoNext(MoveType.Before, i => i.MatchStsfld<Main>(nameof(Main.blockMouse))))
             throw new InvalidOperationException("TPA last held consumable mouse gate changed.");
@@ -172,7 +239,7 @@ public sealed class NativeSurvival : ModSystem
     {
         if (actor.dead || !WorldChest.Available(item)) return "角色或未收藏物品不可用";
         if (item.channel || item.useAnimation <= 0 || item.useStyle <= ItemUseStyleID.None || item.useTime <= 0) return "不支持该输入方式";
-        if (ReturnsHome(item.type) || SurvivalEquipment.Rideable(item))
+        if (IsTeleportItem(item.type) || SurvivalEquipment.Rideable(item))
         {
             if (!explicitOrder) return "需要玩家明确授权";
             if (item.mountType >= MountID.Rudolph && actor.mount.Active && actor.mount.Type == item.mountType)
@@ -217,6 +284,7 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     private readonly ulong deadline = Main.GameUpdateCount + 180;
     private int type, stack, life, mana, lifeMax, manaMax, growth, buff, buffTime;
     private int mount;
+    private bool serverTeleportTriggered;
     internal bool? Returned { get; set; }
     private string name = "";
     internal bool Pressed { get; private set; }
@@ -229,6 +297,17 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     internal bool Active(Player player) => Pending(player) && actor.selectedItem == slot &&
         ReferenceEquals(actor.HeldItem, item) && item.type == type && !item.favorited;
     internal bool Finished => Result != null || !owns() || Main.GameUpdateCount >= deadline;
+
+    internal bool TryClaimServerTeleport(Player player, int heldType, int heldUseTime, int itemTimeBefore)
+    {
+        if (serverTeleportTriggered || !Pending(player) || heldType != type) return false;
+        bool triggerTick = heldType == ItemID.TeleportationPotion
+            ? itemTimeBefore == 2
+            : heldUseTime > 0 && itemTimeBefore == heldUseTime / 2;
+        if (!triggerTick) return false;
+        serverTeleportTriggered = true;
+        return true;
+    }
 
     internal bool Prepare(Player player)
     {
@@ -276,16 +355,19 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     {
         Item balance = actor.inventory[slot];
         int used = stack - (balance.type == type ? balance.stack : 0);
-        if (NativeSurvival.ReturnsHome(type) || mount >= 0)
+        if (NativeSurvival.IsTeleportItem(type) || mount >= 0)
         {
             bool confirmed = mount >= 0 ? actor.mount.Active && actor.mount.Type == mount : Returned == true;
-            if (!confirmed && Returned == null && Active(actor) && actor.itemAnimation > 0 && !Finished) return;
-            int expected = type == ItemID.RecallPotion ? 1 : 0;
+            if (!confirmed && Returned == null && (Active(actor) || type == ItemID.TeleportationPotion && !serverTeleportTriggered) &&
+                actor.itemAnimation > 0 && !Finished) return;
+            int expected = type is ItemID.RecallPotion or ItemID.TeleportationPotion ? 1 : 0;
+            string kind = mount >= 0 ? "骑乘" : NativeSurvival.DescribeTeleportKind(type);
             string outcome = confirmed && used == expected ? "succeeded" :
                 confirmed || used != 0 || Returned.HasValue ? "partial" : "failed";
-            Result = new { status = outcome, type, slot, used, mount, moved = Returned };
-            Reply = outcome == "succeeded" ? $"已确认 {name} 的{(mount >= 0 ? "骑乘" : "回城位移")}，消耗 {used}" :
-                $"{name} 未完整确认，消耗 {used}，原生回城位移 {Returned}";
+            Result = new { status = outcome, type, slot, used, mount, moved = Returned,
+                x = actor.Center.X, y = actor.Center.Y };
+            Reply = outcome == "succeeded" ? $"已确认 {name} 的{kind}，消耗 {used}" :
+                $"{name} 未完整确认，消耗 {used}，原生{kind} {Returned}";
             return;
         }
         int lifeGain = actor.statLife - life, manaGain = actor.statMana - mana;
@@ -304,11 +386,12 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
     {
         if (Pressed && owns() && actor.selectedItem == slot && previousSlot is >= 0 and < 50)
         {
-            if (NativeSurvival.ReturnsHome(type) || mount >= 0)
+            if (NativeSurvival.IsTeleportItem(type) || mount >= 0)
             {
                 // Do not transfer the remaining use animation to the previous tool on cancellation.
                 actor.controlUseItem = false;
                 actor.itemAnimation = 0;
+                actor.itemTime = 0;
             }
             actor.selectedItem = previousSlot;
         }

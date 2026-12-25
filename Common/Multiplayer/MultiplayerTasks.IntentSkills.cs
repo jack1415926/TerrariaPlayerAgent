@@ -42,7 +42,12 @@ public sealed partial class MultiplayerTasks
         new("place_at_mark", "Place one named building item at the player's wand mark.", [IntentItem]),
         new("query_magic_storage", "Read a named item's count from the unique usable nearby Magic Storage network.", [IntentItem]),
         new("take_magic_storage", "Withdraw the exact item and quantity from the unique usable nearby Magic Storage network.", [IntentItem, IntentCount]),
-        new("put_magic_storage", "Deposit the exact item and quantity into the unique usable nearby Magic Storage network.", [IntentItem, IntentCount])
+        new("put_magic_storage", "Deposit the exact item and quantity into the unique usable nearby Magic Storage network.", [IntentItem, IntentCount]),
+        new("query_npc_shop", "Talk to one observed friendly NPC (mode='talk') or browse their active shop stock (mode='browse').", [new("npc", 1, 12), new("mode", TextLimit: 8), IntentItem with { Optional = true }]),
+        new("buy_from_npc", "Buy an exact quantity of a named item from one observed shop NPC using AI coins.", [new("npc", 1, 12), IntentItem, IntentCount]),
+        new("sell_to_npc", "Sell an exact quantity of a named unfavorited item from AI backpack to one observed shop NPC.", [new("npc", 1, 12), IntentItem, IntentCount]),
+        new("open_container", "Open an exact quantity of a standard right-click container item (Boss Bag, crate, present, etc.) in AI backpack.", [IntentItem, new("quantity", 1, NativeContainer.MaxOpenQuantity)]),
+        new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)])
     ];
 
     private IntentOffer? PrepareCheckedIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
@@ -158,6 +163,110 @@ public sealed partial class MultiplayerTasks
                         actor.itemAnimation > 0 || !actor.WithinRange(Main.player[sender].Center, 96)) return RejectChanged();
                     return Accepted(MultiplayerInventory.Drop(actor, Main.player[sender], [slot], 1, StopKeepingFollow, Demo));
                 });
+            case "query_npc_shop":
+            {
+                int npcIndex = Number("npc") - 1;
+                if (npcIndex < 0 || npcIndex >= intent.Npcs.Length) { failure = IntentQuestion("npc", intent); return null; }
+                WorldNpcShop.ObservedNpc npc = intent.Npcs[npcIndex];
+                if (!npc.IsCurrent()) { failure = "目标 NPC 已离开或不可交互。"; return null; }
+                string mode = IntentText(args, "mode");
+                if (mode is not ("talk" or "browse")) { failure = "请说明是要对话还是查看商店。"; return null; }
+                string shopName = "";
+                if (mode == "browse")
+                {
+                    shopName = WorldNpcShop.SelectShopName(npc, null, out string? shopErr);
+                    if (shopErr != null) { failure = shopErr; return null; }
+                }
+                int filterType = 0;
+                if (ItemText().Length > 0 && CraftingRequest.ResolveItem(ItemText()) is [int resolvedFilter])
+                    filterType = resolvedFilter;
+                string desc = mode == "talk" ? $"与 {npc.DisplayName} 对话" : $"查看 {npc.DisplayName} 的商店";
+                return new(desc, () =>
+                {
+                    if (!npc.IsCurrent()) return RejectChanged();
+                    if (WorldNpcShop.InReach(actor, npc.Instance) && actor.itemAnimation == 0 && actor.itemTime == 0)
+                        return Accepted("[TPA] " + (mode == "talk"
+                            ? WorldNpcShop.ReadChat(actor, npc)
+                            : WorldNpcShop.BrowseShop(actor, npc, shopName, filterType)));
+                    return Accepted(StartNpcShopOrder(goal.text, actor, npc, mode, shopName, filterType, 0));
+                });
+            }
+            case "buy_from_npc" or "sell_to_npc":
+            {
+                int npcIndex = Number("npc") - 1;
+                if (npcIndex < 0 || npcIndex >= intent.Npcs.Length) { failure = IntentQuestion("npc", intent); return null; }
+                WorldNpcShop.ObservedNpc npc = intent.Npcs[npcIndex];
+                if (!npc.IsCurrent()) { failure = "目标 NPC 已离开或不可交互。"; return null; }
+                string shopName = WorldNpcShop.SelectShopName(npc, null, out string? shopErr);
+                if (shopErr != null) { failure = shopErr; return null; }
+                if (CraftingRequest.ResolveItem(ItemText()) is not [int tradeType])
+                { failure = "请指定可唯一识别的完整物品名。"; return null; }
+                int tradeCount = Number("quantity");
+                bool buying = skill == "buy_from_npc";
+                string desc = buying
+                    ? $"从 {npc.DisplayName} 购买 {WeaponName(tradeType)} ×{tradeCount}（使用 AI 货币）"
+                    : $"将 AI 背包中未收藏的 {WeaponName(tradeType)} ×{tradeCount} 卖给 {npc.DisplayName}";
+                return new(desc, () => npc.IsCurrent()
+                    ? Accepted(StartNpcShopOrder(goal.text, actor, npc, buying ? "buy" : "sell", shopName, tradeType, tradeCount))
+                    : RejectChanged());
+            }
+            case "open_container":
+            {
+                int containerType = ResolveContainerItemType(actor, ItemText(), out string? containerErr, out _);
+                if (containerType <= ItemID.None) { failure = containerErr ?? "请指定可开启的容器物品名称。"; return null; }
+                int openQty = Number("quantity");
+                int slot = NativeContainer.FindSlot(actor, containerType);
+                if (slot < 0) { failure = $"AI 普通背包里没有未收藏的 {WeaponName(containerType)}。"; return null; }
+                if (NativeContainer.CannotOpen(actor, actor.inventory[slot]) is { } blockReason)
+                { failure = blockReason; return null; }
+                Item bound = actor.inventory[slot];
+                return new($"按原生机制开启背包中的 {WeaponName(containerType)} ×{openQty}", () =>
+                {
+                    int currentSlot = NativeContainer.FindSlot(actor, containerType, bound);
+                    return currentSlot >= 0 && NativeContainer.CannotOpen(actor, actor.inventory[currentSlot]) == null
+                        ? Accepted(StartContainerOrder(goal.text, actor, containerType, openQty, actor.inventory[currentSlot]))
+                        : RejectChanged();
+                });
+            }
+            case "teleport":
+            {
+                string rawTeleport = ItemText();
+                string mode = IntentText(args, "mode");
+                string targetPlayer = IntentText(args, "target_player");
+                if (rawTeleport.Contains("虫洞") || CraftingRequest.ResolveItem(rawTeleport) is [ItemID.WormholePotion])
+                {
+                    string targetLabel = targetPlayer.Length == 0 ? "你" : targetPlayer;
+                    return new($"消耗一瓶虫洞药水传送到同队玩家 {targetLabel} 身边", () =>
+                    {
+                        bool ok = TryWormholeTeleport(sender, actor, targetPlayer.Length == 0 ? null : targetPlayer, out string reply);
+                        return (ok, reply);
+                    });
+                }
+                if (rawTeleport.Contains("贝壳电话") || CraftingRequest.ResolveItem(rawTeleport) is [int sp] && NativeSurvival.IsShellphone(sp))
+                {
+                    int desiredMode = mode switch
+                    {
+                        "ocean" => ItemID.ShellphoneOcean,
+                        "hell" => ItemID.ShellphoneHell,
+                        "spawn" => ItemID.ShellphoneSpawn,
+                        "home" => ItemID.Shellphone,
+                        _ => ParseShellphoneMode(rawTeleport) ?? (CraftingRequest.ResolveItem(rawTeleport) is [int resolvedSp] &&
+                            NativeSurvival.IsShellphone(resolvedSp) && resolvedSp != ItemID.ShellphoneDummy ? resolvedSp : ItemID.Shellphone)
+                    };
+                    string modeText = desiredMode switch
+                    {
+                        ItemID.ShellphoneOcean => "海洋",
+                        ItemID.ShellphoneHell => "地狱",
+                        ItemID.ShellphoneSpawn => "世界出生点",
+                        _ => "回家"
+                    };
+                    return Local($"使用贝壳电话（{modeText}模式）进行原生传送", $"使用贝壳电话去{modeText}");
+                }
+                if (CraftingRequest.ResolveItem(rawTeleport) is [int tpType] && NativeSurvival.IsTeleportItem(tpType))
+                    return Local($"使用 {WeaponName(tpType)}（{NativeSurvival.DescribeTeleportKind(tpType)}）", $"use {tpType}");
+                failure = "请指定 AI 背包中受支持的传送物品（如魔镜、魔法海螺、恶魔海螺、贝壳电话、传送药水或虫洞药水）。";
+                return null;
+            }
         }
         int type = 0;
         if (ItemText().Length != 0 && CraftingRequest.ResolveItem(ItemText()) is [int resolved]) type = resolved;
