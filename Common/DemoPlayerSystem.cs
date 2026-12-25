@@ -114,7 +114,7 @@ public sealed class DemoPlayerSystem : ModSystem
         if (measureRouteSearch) peakRouteSearch = Math.Max(peakRouteSearch, Stopwatch.GetTimestamp() - started);
     }
 
-    internal string Spawn(Player owner, bool createProfile = false)
+    internal string Spawn(Player owner, bool createProfile = false, CompanionAppearance? customAppearance = null)
     {
         if (Actor != null)
             return "Demo already exists. Use /tpa status or /tpa remove.";
@@ -138,19 +138,15 @@ public sealed class DemoPlayerSystem : ModSystem
         var actor = new Player
         {
             whoAmI = slot,
-            name = "Agent Demo",
             position = spawn.Value,
             active = true,
             statLife = 100,
             statLifeMax = 100,
             statMana = 20,
             direction = owner.direction,
-            releaseJump = true,
-            shirtColor = new Color(60, 150, 230),
-            underShirtColor = new Color(220, 230, 240),
-            pantsColor = new Color(45, 55, 85),
-            shoeColor = new Color(70, 65, 55)
+            releaseJump = true
         };
+        CompanionAppearanceNative.ApplyTo(actor, customAppearance ?? CompanionAppearance.Default);
         actor.fallStart = actor.fallStart2 = (int)(actor.position.Y / 16);
         if (Main.netMode == NetmodeID.Server)
         {
@@ -169,8 +165,16 @@ public sealed class DemoPlayerSystem : ModSystem
         autoJumpCount = 0;
         combatEvents.Clear();
         hitCount = hurtCount = deathCount = respawnCount = 0;
-        Mod.Logger.Info($"[TPA] Spawn slot={slot}, human={owner.whoAmI}, position={actor.position}");
-        return $"Spawned Agent Demo in player slot {slot}. Use /tpa status.";
+        Mod.Logger.Info($"[TPA] Spawn slot={slot}, name={actor.name}, human={owner.whoAmI}, position={actor.position}");
+        return $"Spawned {actor.name} in player slot {slot}. Use /tpa status.";
+    }
+
+    internal bool ApplyAppearance(CompanionAppearance appearance)
+    {
+        if (Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor)) return false;
+        CompanionAppearanceNative.ApplyTo(actor, appearance);
+        Mod.Logger.Info($"[TPA] Appearance updated slot={actor.whoAmI}, name={actor.name}, skinVariant={actor.skinVariant}, hair={actor.hair}");
+        return true;
     }
 
     private static Vector2? FindSpawn(Player owner)
@@ -774,6 +778,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal object? Snapshot() => Actor == null ? null : new
     {
         slot = Actor.whoAmI,
+        name = Actor.name,
         active = Actor.active,
         generation = ActorGeneration,
         x = Actor.position.X, y = Actor.position.Y,
@@ -844,7 +849,7 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         if (Actor == null)
             return "No demo. Use /tpa spawn.";
-        return $"AI slot={Actor.whoAmI}, human={owner.whoAmI}, sameObject={ReferenceEquals(Actor, owner)}; " +
+        return $"AI name={Actor.name}, slot={Actor.whoAmI}, human={owner.whoAmI}, sameObject={ReferenceEquals(Actor, owner)}; " +
             $"pos=({Actor.position.X:F1},{Actor.position.Y:F1}), velocity=({Actor.velocity.X:F2},{Actor.velocity.Y:F2}); " +
             $"life={Actor.statLife}/{Actor.statLifeMax2}, dead={Actor.dead}, respawnTicks={Actor.respawnTimer}; " +
             $"moveTicks={moveTicks}, jumpTicks={jumpTicks}, autoJumps={autoJumpCount}, attackTicks={attackTicks}, item={Actor.HeldItem.type}; " +

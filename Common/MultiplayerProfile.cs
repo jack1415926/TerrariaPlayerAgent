@@ -14,6 +14,7 @@ public sealed class MultiplayerProfile : ModSystem
     private Guid actorId;
     private string? problem;
     internal string? ActorId => actorId == Guid.Empty ? null : actorId.ToString("N");
+    internal bool HasSavedProfile => checkpoint != null && actorId != Guid.Empty && problem == null;
 
     internal string? Prepare(Player owner, Player actor, bool create)
     {
@@ -68,6 +69,7 @@ public sealed class MultiplayerProfile : ModSystem
             {
                 ["format"] = Format, ["actor"] = actorId.ToString("N"),
                 ["world"] = Main.ActiveWorldFileData.UniqueId.ToString("N"),
+                ["appearance"] = CompanionAppearanceNative.SaveTag(CompanionAppearanceNative.CaptureFrom(actor)),
                 ["inventory"] = actor.inventory.Select(ItemIO.Save).ToList(),
                 ["craftedSlots"] = Enumerable.Range(0, 50).Where(slot => !actor.inventory[slot].IsAir &&
                     demo.CraftedSlot(actor, actor.inventory[slot].type) == slot).ToList(),
@@ -144,6 +146,11 @@ public sealed class MultiplayerProfile : ModSystem
         var craftedSlots = data.GetList<int>("craftedSlots");
         if (craftedSlots.Any(slot => slot is < 0 or >= 50 || !NativeCombat.IsSupportedServerWeapon(actor.inventory[slot])))
             throw new InvalidOperationException("Invalid crafted equipment slot.");
+        // Legacy v1 checkpoints did not store an appearance compound; keep the original default look.
+        CompanionAppearance appearance = data.ContainsKey("appearance")
+            ? CompanionAppearanceNative.LoadTag(data.GetCompound("appearance"))
+            : CompanionAppearance.Default;
+        CompanionAppearanceNative.ApplyTo(actor, appearance);
     }
 
     private static bool SaveBuff(int id) => id > 0 && id < BuffID.Count &&

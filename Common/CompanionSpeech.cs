@@ -77,11 +77,13 @@ public sealed class CompanionSpeech : ModSystem
 
         if (mirrorToChat)
         {
+            string speaker = ModContent.GetInstance<MultiplayerProbe>()?.ActorName is { Length: > 0 } actorName
+                ? actorName : "队友";
             (string prefix, Color color) = channel switch
             {
-                SpeechChannel.Alert => ("[队友预警] ", new Color(246, 178, 92)),
-                SpeechChannel.Companion => ("[队友] ", new Color(164, 219, 255)),
-                _ => ("[队友] ", new Color(214, 224, 238))
+                SpeechChannel.Alert => ($"[{speaker}预警] ", new Color(246, 178, 92)),
+                SpeechChannel.Companion => ($"[{speaker}] ", new Color(164, 219, 255)),
+                _ => ($"[{speaker}] ", new Color(214, 224, 238))
             };
             Main.NewText(prefix + text, color);
         }

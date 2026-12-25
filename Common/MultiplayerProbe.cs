@@ -20,9 +20,16 @@ public sealed class MultiplayerProbe : ModSystem
 {
     private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7, SpeechKind = 8;
     private const byte CompanionMessageKind = 9, ConfirmationKind = 10;
+    private const byte AppearanceSyncKind = 11, CreateCustomKind = 12, EditAppearanceKind = 13;
+    internal const byte AppearanceProtocolVersion = 1;
     internal bool CompanionChatMode { get; private set; }
     internal string ConfirmationToken { get; private set; } = "";
     private int controller = -1, mirrorSlot = -1;
+    private int appearanceRevision;
+    private int mirrorAppearanceRevision;
+    private CompanionAppearance mirrorAppearance = CompanionAppearance.Default;
+    private (int Slot, int Revision, CompanionAppearance Appearance)? pendingAppearance;
+    private ulong lastAppearanceRequestTick;
     private Player? controllerPlayer;
     private object? controllerSocket;
     private object? goalSequenceSocket;
@@ -55,6 +62,10 @@ public sealed class MultiplayerProbe : ModSystem
     private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
         Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
     internal bool HasActor => mirror != null;
+    internal string ActorName => mirror is { name.Length: > 0 } ? mirror.name : "";
+    internal string ActorDisplayName => ActorName.Length > 0 ? ActorName : "AI 队友";
+    internal CompanionAppearance MirrorAppearance => mirrorAppearance;
+    internal int MirrorAppearanceRevision => mirrorAppearanceRevision;
     internal Vector2? MirrorTopWorld => mirror is { active: true, dead: false }
         ? new Vector2(mirror.Center.X, mirror.Top.Y + mirror.gfxOffY)
         : null;
@@ -131,8 +142,29 @@ public sealed class MultiplayerProbe : ModSystem
     {
         if (Main.netMode != NetmodeID.MultiplayerClient || !CanControlActor) return;
         CompanionChatMode = !CompanionChatMode;
-        Main.NewText(CompanionChatMode ? "聊天栏：队友私聊。再次按快捷键返回公共聊天。" :
-            "聊天栏：公共聊天。可用 @队友 加消息私聊。", Color.LightCyan);
+        string nameHint = ActorName.Length > 0 && ActorName != "队友" ? $"@{ActorName} 或 @队友" : "@队友";
+        Main.NewText(CompanionChatMode ? $"聊天栏：{ActorDisplayName} 私聊。再次按快捷键返回公共聊天。" :
+            $"聊天栏：公共聊天。可用 {nameHint} 加消息私聊。", Color.LightCyan);
+    }
+
+    internal void RequestCreateCustom(CompanionAppearance appearance)
+    {
+        if (Main.netMode != NetmodeID.MultiplayerClient) return;
+        var packet = Mod.GetPacket();
+        packet.Write(CreateCustomKind);
+        packet.Write(AppearanceProtocolVersion);
+        appearance.Write(packet);
+        packet.Send();
+    }
+
+    internal void RequestEditAppearance(CompanionAppearance appearance)
+    {
+        if (Main.netMode != NetmodeID.MultiplayerClient || !CanControlActor) return;
+        var packet = Mod.GetPacket();
+        packet.Write(EditAppearanceKind);
+        packet.Write(AppearanceProtocolVersion);
+        appearance.Write(packet);
+        packet.Send();
     }
 
     private void SendPlayerChat(On_ChatHelper.orig_SendChatMessageFromClient orig, ChatMessage message)
@@ -250,11 +282,96 @@ public sealed class MultiplayerProbe : ModSystem
             SendReply(sender, message);
             return;
         }
+        if (Main.netMode == NetmodeID.Server && kind == CreateCustomKind)
+        {
+            if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            byte version = reader.ReadByte();
+            if (version != AppearanceProtocolVersion)
+            {
+                SendReply(sender, $"[TPA] 不支持的创建协议版本（v{version}）。");
+                return;
+            }
+            if (!CompanionAppearance.TryRead(reader, out CompanionAppearance raw, out string? readError))
+            {
+                SendReply(sender, $"[TPA] {readError}");
+                return;
+            }
+            if (controller >= 0 && (!ControllerValid || controller != sender))
+            {
+                SendReply(sender, "Only the player who spawned this probe can control it.");
+                return;
+            }
+            if (!raw.TryValidate(CompanionAppearanceNative.MaxHairCount, out CompanionAppearance validated, out string? validationError))
+            {
+                SendReply(sender, $"[TPA] {validationError}");
+                return;
+            }
+            bool hadActor = Demo.Actor != null;
+            string reply = Demo.Spawn(Main.player[sender], createProfile: true, validated);
+            if (!hadActor && Demo.Actor != null && controller < 0)
+            {
+                controller = sender; controllerPlayer = Main.player[sender];
+                controllerSocket = Netplay.Clients[sender].Socket;
+                controllerToken = Guid.NewGuid().ToString("N");
+                appearanceRevision++;
+                SendAppearance();
+            }
+            SendState();
+            Mod.Logger.Info($"[TPA-MP] create_custom sender={sender}, name={validated.Name}, result={reply}");
+            SendReply(sender, reply);
+            return;
+        }
+        if (Main.netMode == NetmodeID.Server && kind == EditAppearanceKind)
+        {
+            if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            byte version = reader.ReadByte();
+            if (version != AppearanceProtocolVersion)
+            {
+                SendReply(sender, $"[TPA] 不支持的外观协议版本（v{version}）。");
+                return;
+            }
+            if (!CompanionAppearance.TryRead(reader, out CompanionAppearance raw, out string? readError))
+            {
+                SendReply(sender, $"[TPA] {readError}");
+                return;
+            }
+            if (!ControllerValid || controller != sender || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
+            {
+                SendReply(sender, "[TPA] 仅当前 AI 控制者可编辑外观。");
+                return;
+            }
+            if (!raw.TryValidate(CompanionAppearanceNative.MaxHairCount, out CompanionAppearance validated, out string? validationError))
+            {
+                SendReply(sender, $"[TPA] {validationError}");
+                return;
+            }
+            bool renamed = !string.Equals(actor.name, validated.Name, StringComparison.Ordinal);
+            Demo.ApplyAppearance(validated);
+            ModContent.GetInstance<MultiplayerProfile>().Capture(actor);
+            appearanceRevision++;
+            SendAppearance();
+            SendState();
+            string reply = renamed
+                ? $"[TPA] 已更新外观，队友已更名为「{validated.Name}」。"
+                : $"[TPA] 已更新「{validated.Name}」的外观。";
+            Mod.Logger.Info($"[TPA-MP] edit_appearance sender={sender}, name={validated.Name}, rev={appearanceRevision}");
+            SendReply(sender, reply);
+            return;
+        }
         if (Main.netMode == NetmodeID.Server && kind == RequestKind)
         {
             string action = reader.ReadString();
             int value = reader.ReadInt32();
             if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
+            if (action == "appearance_sync")
+            {
+                if (Demo.Actor is { } worker && NativeCombat.IsAuthoritativeActor(worker))
+                {
+                    if (appearanceRevision <= 0) appearanceRevision = 1;
+                    SendAppearance(sender);
+                }
+                return;
+            }
             if (action == "inventory_view")
             {
                 if (ControllerValid && controller == sender && Demo.Actor is { } worker && NativeCombat.IsAuthoritativeActor(worker))
@@ -291,19 +408,22 @@ public sealed class MultiplayerProbe : ModSystem
                 reply = "Only the player who spawned this probe can control it.";
             else if (action is "spawn" or "spawn_new")
             {
+                bool hadActor = Demo.Actor != null;
                 reply = Demo.Spawn(Main.player[sender], action == "spawn_new");
-                if (Demo.Actor != null && controller < 0)
+                if (!hadActor && Demo.Actor != null && controller < 0)
                 {
                     controller = sender; controllerPlayer = Main.player[sender];
                     controllerSocket = Netplay.Clients[sender].Socket;
                     controllerToken = Guid.NewGuid().ToString("N");
+                    appearanceRevision++;
+                    SendAppearance();
                 }
             }
             else if (action == "remove")
             {
                 ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                 ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
-                Demo.Remove(); controller = -1; reply = "Probe removed.";
+                Demo.Remove(); controller = -1; appearanceRevision = 0; reply = "Probe removed.";
             }
             else if (Demo.Actor == null) reply = "Use /tpamp spawn first.";
             else if (action is "test_health" or "test_death" or "test_respawn")
@@ -440,18 +560,22 @@ public sealed class MultiplayerProbe : ModSystem
             for (int i = 0; i < misc.Length; i++) misc[i] = HeldItemWire.Read(reader);
             int mount = reader.ReadInt32();
             byte pets = reader.ReadByte();
+            int serverAppearanceRevision = reader.BaseStream.Position + 4 <= reader.BaseStream.Length
+                ? reader.ReadInt32() : 0;
             if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer) return;
-            if (mirrorSlot != slot) ClearMirror();
+            if (mirrorSlot != slot) ClearMirrorCore(preservePendingSlot: slot);
             if (mirror == null)
             {
                 // Never replace an existing real player on this client.
                 if (Main.player[slot].active) return;
                 previous = Main.player[slot];
-                mirror = new Player { whoAmI = slot, name = "Agent Demo", active = true };
+                mirror = new Player { whoAmI = slot, active = true };
+                CompanionAppearanceNative.ApplyTo(mirror, CompanionAppearance.Default);
                 mirrorSlot = slot;
                 Main.player[slot] = mirror;
             }
             if (!ReferenceEquals(Main.player[slot], mirror)) { ClearMirror(); return; }
+            ApplyPendingOrRequestAppearance(slot, serverAppearanceRevision);
             // Keep the authoritative sample; position is applied per tick in PostUpdatePlayers.
             var result = display.Add(new SyncSnapshot
             {
@@ -519,6 +643,22 @@ public sealed class MultiplayerProbe : ModSystem
             mirror.lastVisualizedSelectedItem = mirror.HeldItem;
             ApplyMirrorAnimation();
         }
+        else if (Main.netMode == NetmodeID.MultiplayerClient && kind == AppearanceSyncKind)
+        {
+            byte version = reader.ReadByte();
+            if (version != AppearanceProtocolVersion) return;
+            int slot = reader.ReadInt16();
+            int rev = reader.ReadInt32();
+            if (!CompanionAppearance.TryRead(reader, out CompanionAppearance incoming, out _)) return;
+            if (slot < 0 || slot >= Main.maxPlayers || slot == Main.myPlayer || rev <= 0) return;
+            pendingAppearance = (slot, rev, incoming);
+            if (mirror != null && mirrorSlot == slot && rev >= mirrorAppearanceRevision)
+            {
+                CompanionAppearanceNative.ApplyTo(mirror, incoming);
+                mirrorAppearance = CompanionAppearanceNative.CaptureFrom(mirror);
+                mirrorAppearanceRevision = rev;
+            }
+        }
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == PanelInventoryKind)
         {
             int slot = reader.ReadInt16();
@@ -552,7 +692,7 @@ public sealed class MultiplayerProbe : ModSystem
         {
             ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
             ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
-            Demo.Remove(); controller = -1; SendState();
+            Demo.Remove(); controller = -1; appearanceRevision = 0; SendState();
         }
     }
 
@@ -757,6 +897,41 @@ public sealed class MultiplayerProbe : ModSystem
 
     internal void StartDisplayDiagnostics() => displayDiagnosticTicks = 1200;
 
+    private void SendAppearance(int toClient = -1)
+    {
+        if (Main.netMode != NetmodeID.Server || Demo.Actor is not { } actor || Mod == null) return;
+        var packet = Mod.GetPacket();
+        WriteAppearance(packet, actor);
+        packet.Send(toClient);
+    }
+
+    private void WriteAppearance(BinaryWriter packet, Player actor)
+    {
+        packet.Write(AppearanceSyncKind);
+        packet.Write(AppearanceProtocolVersion);
+        packet.Write((short)actor.whoAmI);
+        packet.Write(appearanceRevision);
+        CompanionAppearanceNative.CaptureFrom(actor).Write(packet);
+    }
+
+    private void ApplyPendingOrRequestAppearance(int slot, int serverRev)
+    {
+        if (mirror == null || mirrorSlot != slot) return;
+        if (pendingAppearance is { } pending && pending.Slot == slot && pending.Revision >= mirrorAppearanceRevision)
+        {
+            CompanionAppearanceNative.ApplyTo(mirror, pending.Appearance);
+            mirrorAppearance = CompanionAppearanceNative.CaptureFrom(mirror);
+            mirrorAppearanceRevision = pending.Revision;
+        }
+        if (serverRev > 0 && serverRev != mirrorAppearanceRevision &&
+            Mod != null && Netplay.Connection?.Socket != null &&
+            (lastAppearanceRequestTick == 0 || Main.GameUpdateCount - lastAppearanceRequestTick >= 30))
+        {
+            lastAppearanceRequestTick = Main.GameUpdateCount;
+            Request("appearance_sync");
+        }
+    }
+
     private void SendState()
     {
         var packet = Mod.GetPacket();
@@ -811,6 +986,7 @@ public sealed class MultiplayerProbe : ModSystem
             for (int i = 0; i < SurvivalEquipment.PetBuffs.Length; i++)
                 if (actor.HasBuff(SurvivalEquipment.PetBuffs[i])) pets |= (byte)(1 << i);
             packet.Write(pets);
+            packet.Write(appearanceRevision);
         }
         else hasSentPosition = false;
     }
@@ -841,7 +1017,9 @@ public sealed class MultiplayerProbe : ModSystem
         hasMirrorHeld = true;
     }
 
-    private void ClearMirror()
+    private void ClearMirror() => ClearMirrorCore(preservePendingSlot: -1);
+
+    private void ClearMirrorCore(int preservePendingSlot)
     {
         display.Reset();
         if (mirror != null && mirrorSlot >= 0 && ReferenceEquals(Main.player[mirrorSlot], mirror))
@@ -850,6 +1028,11 @@ public sealed class MultiplayerProbe : ModSystem
             if (previous != null) Main.player[mirrorSlot] = previous;
         }
         mirror = previous = null; mirrorSlot = -1;
+        mirrorAppearanceRevision = 0;
+        mirrorAppearance = CompanionAppearance.Default;
+        if (preservePendingSlot < 0 || pendingAppearance?.Slot != preservePendingSlot)
+            pendingAppearance = null;
+        lastAppearanceRequestTick = 0;
         mirrorItemSlot = -1;
         hasMirrorHeld = false;
         mirrorController = -1;
@@ -868,6 +1051,7 @@ public sealed class MultiplayerProbe : ModSystem
     public override void OnWorldUnload()
     {
         ClearMirror(); controller = -1; controllerPlayer = null; controllerSocket = null; controllerToken = null;
+        appearanceRevision = 0;
         hasSentPosition = false; combatDiagnosticTicks = 0;
     }
 }

@@ -84,6 +84,7 @@ public sealed class AmbientReactions : ModSystem
         AmbientSnapshot snap = Capture(actor, includeHighlights: true);
         return new
         {
+            companionName = actor.name,
             summary = engine.BuildContextSummary(snap),
             dayTime = snap.DayTime,
             biome = AmbientDialogue.BiomeName(snap.Biome),

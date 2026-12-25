@@ -19,7 +19,9 @@ public sealed class MultiplayerControlPanel : ModSystem
     internal static ModKeybind? ToggleKey;
     internal static ModKeybind? CompanionChatKey;
     private UserInterface? ui;
+    private UserInterface? appearanceUi;
     private ControlState? panel;
+    private CompanionAppearanceModal? appearanceModal;
     private GameTime time = new();
 
     public override void Load()
@@ -28,6 +30,7 @@ public sealed class MultiplayerControlPanel : ModSystem
         ToggleKey = KeybindLoader.RegisterKeybind(Mod, "AI控制面板", "O");
         CompanionChatKey = KeybindLoader.RegisterKeybind(Mod, "切换队友聊天", "P");
         ui = new UserInterface();
+        appearanceUi = new UserInterface();
         On_Main.DoUpdate_HandleChat += HandleNativeChat;
     }
 
@@ -40,7 +43,7 @@ public sealed class MultiplayerControlPanel : ModSystem
     private void HandleNativeChat(On_Main.orig_DoUpdate_HandleChat orig)
     {
         if (Main.netMode == NetmodeID.MultiplayerClient && !Main.drawingPlayerChat &&
-            panel?.OwnsTextInput == true)
+            (panel?.OwnsTextInput == true || appearanceModal?.OwnsTextInput == true))
         {
             PlayerInput.WritingText = true;
             return;
@@ -50,12 +53,35 @@ public sealed class MultiplayerControlPanel : ModSystem
     public override void OnWorldUnload()
     {
         panel?.ResetInput();
+        appearanceModal?.Close();
         ui?.SetState(null);
+        appearanceUi?.SetState(null);
     }
+
+    internal void OpenCreateModal()
+    {
+        if (appearanceUi == null || Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
+        appearanceModal ??= new CompanionAppearanceModal();
+        appearanceModal.OpenCreate();
+        appearanceUi.SetState(appearanceModal);
+    }
+
+    internal void OpenEditModal()
+    {
+        if (appearanceUi == null || Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
+        var probe = ModContent.GetInstance<MultiplayerProbe>();
+        if (!probe.CanControlActor) return;
+        appearanceModal ??= new CompanionAppearanceModal();
+        appearanceModal.OpenEdit(probe.MirrorAppearance);
+        appearanceUi.SetState(appearanceModal);
+    }
+
+    internal bool IsAppearanceModalOpen => appearanceModal?.IsOpen == true;
 
     internal void Toggle()
     {
         if (ui == null || Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
+        if (appearanceModal?.IsOpen == true) return;
         panel?.Toggle();
     }
 
@@ -63,6 +89,12 @@ public sealed class MultiplayerControlPanel : ModSystem
     {
         time = gameTime;
         if (ui == null || Main.netMode != NetmodeID.MultiplayerClient || Main.gameMenu) return;
+        if (appearanceModal?.IsOpen == true)
+        {
+            appearanceUi?.Update(gameTime);
+            return;
+        }
+        if (appearanceUi?.CurrentState != null) appearanceUi.SetState(null);
         if (ui.CurrentState == null) ui.SetState(panel ??= new ControlState());
         ui.Update(gameTime);
     }
@@ -76,10 +108,15 @@ public sealed class MultiplayerControlPanel : ModSystem
             if (Main.netMode == NetmodeID.MultiplayerClient)
             {
                 ui?.Draw(Main.spriteBatch, time);
+                if (appearanceModal?.IsOpen == true)
+                    appearanceUi?.Draw(Main.spriteBatch, time);
                 var probe = ModContent.GetInstance<MultiplayerProbe>();
                 if (Main.drawingPlayerChat && probe.CanControlActor && probe.CompanionChatMode)
-                    Utils.DrawBorderString(Main.spriteBatch, "队友私聊", new Vector2(12, Main.screenHeight / Main.UIScale - 56),
+                {
+                    string chatTag = probe.ActorName.Length > 0 ? $"队友私聊 · {probe.ActorName}" : "队友私聊";
+                    Utils.DrawBorderString(Main.spriteBatch, chatTag, new Vector2(12, Main.screenHeight / Main.UIScale - 56),
                         Color.LightCyan, 0.8f);
+                }
             }
             return true;
         }, InterfaceScaleType.UI));
@@ -119,6 +156,7 @@ public sealed class MultiplayerControlPanel : ModSystem
 
         private readonly List<StyledButton> styledButtons = new();
         private SlatePanel box = null!;
+        private UIText panelTitle = null!;
         private LauncherPill launcher = null!;
         private UIElement headerDrag = null!;
         private readonly UIElement overviewPage = new(), inventoryPage = new(), historyPage = new();
@@ -184,10 +222,10 @@ public sealed class MultiplayerControlPanel : ModSystem
             headerDrag.OnLeftMouseUp += (_, _) => dragging = false;
             box.Append(headerDrag);
 
-            var title = new UIText("AI 队友", 0.92f) { TextColor = new Color(242, 236, 222), IgnoresMouseInteraction = true };
-            title.Left.Set(16, 0);
-            title.Top.Set(11, 0);
-            box.Append(title);
+            panelTitle = new UIText("AI 队友", 0.92f) { TextColor = new Color(242, 236, 222), IgnoresMouseInteraction = true };
+            panelTitle.Left.Set(16, 0);
+            panelTitle.Top.Set(11, 0);
+            box.Append(panelTitle);
 
             tabOverview = AddHeaderTab("总览", 168, 56, () => SwitchPage(PanelPage.Overview), () => true);
             tabInventory = AddHeaderTab("物品", 228, 56, () => SwitchPage(PanelPage.Inventory), () => activePage == PanelPage.Inventory || Owner());
@@ -224,11 +262,12 @@ public sealed class MultiplayerControlPanel : ModSystem
             AddButton(overviewPage, "回来", 196, 94, 86, 30, () => Probe.RequestGoal("回来"), Alive);
             AddButton(overviewPage, "停止", 288, 94, 92, 30, () => Probe.Request("stop"), Owner, danger: true);
 
-            // Lifecycle & diagnostics
-            AddButton(overviewPage, "新建", 12, 132, 86, 28, () => Probe.Request("spawn_new"), () => !Probe.HasActor);
-            AddButton(overviewPage, "恢复", 104, 132, 86, 28, () => Probe.Request("spawn"), () => !Probe.HasActor);
-            AddButton(overviewPage, "状态", 196, 132, 86, 28, () => Probe.Request("status"), () => true);
-            AddButton(overviewPage, "诊断", 288, 132, 92, 28, () =>
+            // Lifecycle, appearance & diagnostics
+            AddButton(overviewPage, "新建", 12, 132, 70, 28, () => ModContent.GetInstance<MultiplayerControlPanel>().OpenCreateModal(), () => !Probe.HasActor);
+            AddButton(overviewPage, "恢复", 86, 132, 70, 28, () => Probe.Request("spawn"), () => !Probe.HasActor);
+            AddButton(overviewPage, "编辑外观", 160, 132, 84, 28, () => ModContent.GetInstance<MultiplayerControlPanel>().OpenEditModal(), Owner);
+            AddButton(overviewPage, "状态", 248, 132, 64, 28, () => Probe.Request("status"), () => true);
+            AddButton(overviewPage, "诊断", 316, 132, 64, 28, () =>
             {
                 Probe.StartDisplayDiagnostics();
                 Probe.Request("combat");
@@ -661,6 +700,10 @@ public sealed class MultiplayerControlPanel : ModSystem
             if (box.IsMouseHovering || dragging) Main.LocalPlayer.mouseInterface = true;
             if (activePage == PanelPage.Inventory && !Owner()) SwitchPage(PanelPage.Overview);
 
+            string titleText = Probe.HasActor ? Probe.ActorDisplayName : "AI 队友";
+            if (titleText.Length > 10) titleText = titleText[..9] + "…";
+            panelTitle.SetText(titleText);
+
             tabOverview.Active = activePage == PanelPage.Overview;
             tabInventory.Active = activePage == PanelPage.Inventory;
             tabHistory.Active = activePage == PanelPage.History;
@@ -1012,10 +1055,12 @@ public sealed class MultiplayerControlPanel : ModSystem
                 for (int i = scrollIndex; i < entries.Count; i++)
                 {
                     SpeechHistoryEntry e = entries[i];
+                    string companionTag = Probe.HasActor && Probe.ActorName.Length > 0
+                        ? (Probe.ActorName.Length > 8 ? Probe.ActorName[..7] + "…" : Probe.ActorName) : "队友";
                     (string tag, Color tagColor, Color bodyColor) = e.Channel switch
                     {
                         SpeechChannel.Player => ("你", new Color(96, 206, 134), new Color(224, 246, 232)),
-                        SpeechChannel.Companion => ("队友", new Color(138, 208, 255), new Color(238, 244, 252)),
+                        SpeechChannel.Companion => (companionTag, new Color(138, 208, 255), new Color(238, 244, 252)),
                         SpeechChannel.Alert => ("预警", new Color(246, 174, 86), new Color(255, 232, 202)),
                         _ => ("环境", new Color(158, 180, 212), new Color(210, 222, 238))
                     };
@@ -1057,8 +1102,10 @@ public sealed class MultiplayerPanelInput : ModPlayer
 {
     public override void ProcessTriggers(TriggersSet triggersSet)
     {
+        var panel = ModContent.GetInstance<MultiplayerControlPanel>();
+        if (panel.IsAppearanceModalOpen) return;
         if (MultiplayerControlPanel.ToggleKey?.JustPressed == true && !PlayerInput.WritingText)
-            ModContent.GetInstance<MultiplayerControlPanel>().Toggle();
+            panel.Toggle();
         if (MultiplayerControlPanel.CompanionChatKey?.JustPressed == true && !PlayerInput.WritingText)
             ModContent.GetInstance<MultiplayerProbe>().ToggleCompanionChat();
     }

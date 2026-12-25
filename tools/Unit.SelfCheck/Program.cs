@@ -22,7 +22,7 @@ internal static class Program
         if (args is ["--suite", var suite]) filter = suite.Trim().ToLowerInvariant();
         else if (args.Length > 0)
         {
-            Console.Error.WriteLine("Usage: Unit.SelfCheck [--suite ambient|display|inventory|policy|agent] [--pipe-smoke <dir>]");
+            Console.Error.WriteLine("Usage: Unit.SelfCheck [--suite ambient|display|inventory|policy|agent|appearance] [--pipe-smoke <dir>]");
             return 2;
         }
 
@@ -32,7 +32,8 @@ internal static class Program
             ("display", DisplayChecks.Run),
             ("inventory", InventoryChecks.Run),
             ("policy", PolicyChecks.Run),
-            ("agent", BuiltInAgentChecks.Run)
+            ("agent", BuiltInAgentChecks.Run),
+            ("appearance", AppearanceChecks.Run)
         };
 
         var runner = new CheckRunner();

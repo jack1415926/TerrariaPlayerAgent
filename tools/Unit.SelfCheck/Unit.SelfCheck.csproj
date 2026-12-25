@@ -14,6 +14,8 @@
     <Compile Include="..\..\Common\DisplaySync.cs" Link="Shared\DisplaySync.cs" />
     <Compile Include="..\..\Common\HeldItemWire.cs" Link="Shared\HeldItemWire.cs" />
     <Compile Include="..\..\Common\AvatarPoseWire.cs" Link="Shared\AvatarPoseWire.cs" />
+    <Compile Include="..\..\Common\CompanionAppearance.cs" Link="Shared\CompanionAppearance.cs" />
+    <Compile Include="..\..\Common\Multiplayer\CompanionInput.cs" Link="Shared\CompanionInput.cs" />
     <Compile Include="..\..\Common\StartingKit.cs" Link="Shared\StartingKit.cs" />
     <Compile Include="..\..\Common\StartingInventory.cs" Link="Shared\StartingInventory.cs" />
     <Compile Include="..\..\Common\MultiplayerAttackPolicy.cs" Link="Shared\MultiplayerAttackPolicy.cs" />
