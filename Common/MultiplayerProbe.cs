@@ -42,6 +42,67 @@ public sealed class MultiplayerProbe : ModSystem
         Netplay.Clients[controller].State != 0 && ReferenceEquals(Netplay.Clients[controller].Socket, controllerSocket);
     internal int ControllerSlot => ControllerValid ? controller : -1;
     internal string? ControllerToken => ControllerValid ? controllerToken : null;
+    internal string ControllerName => ControllerValid && controllerPlayer is { name.Length: > 0 } ? controllerPlayer.name : "";
+
+    // Explicit multiplayer permission model:
+    // - ServerAdmin: host / server-local admin (IsLocalHost on Host & Play or localhost-attached Dedicated Server).
+    // - Controller: current bound AI controller (slot + Player ref + ISocket + controllerToken).
+    // - DelegatedOperator: reserved extension seam for future explicit operator delegation/transfer (false by default).
+    // - Observer: any other connected human player (read-only status/appearance sync only).
+    internal static bool IsLocalHostClient(int slot)
+    {
+        if (Main.netMode != NetmodeID.Server || slot < 0 || slot >= Netplay.Clients.Length) return false;
+        try { return Netplay.Clients[slot]?.Socket?.GetRemoteAddress()?.IsLocalHost() == true; }
+        catch { return false; }
+    }
+
+    internal static bool IsHostAndPlayServer
+    {
+        get
+        {
+            if (Main.netMode != NetmodeID.Server) return false;
+            if (Program.LaunchParameters.ContainsKey("-localsteamid") ||
+                Program.LaunchParameters.ContainsKey("-localwegameid"))
+                return true;
+            for (int i = 0; i < Main.maxPlayers; i++)
+                if (Netplay.Clients[i].State != 0 && IsLocalHostClient(i))
+                    return true;
+            return false;
+        }
+    }
+
+    internal bool IsServerAdmin(int slot) => IsLocalHostClient(slot);
+    internal bool IsController(int slot) => ControllerValid && controller == slot;
+    internal bool IsDelegatedOperator(int slot) => false;
+    internal bool CanControl(int slot) => IsController(slot) || IsDelegatedOperator(slot);
+
+    internal bool CanSpawnOrCreate(int sender, out string denial)
+    {
+        denial = "";
+        if (Demo.Actor != null || ControllerValid)
+        {
+            denial = IsController(sender)
+                ? "AI 队友已存在。"
+                : $"Only the player who spawned this probe can control it.{(ControllerName.Length > 0 ? $"（当前控制者：{ControllerName}）" : "")}";
+            return false;
+        }
+        if (IsHostAndPlayServer && !IsServerAdmin(sender))
+        {
+            denial = "[TPA] 仅房主或服务端本机管理员可创建或恢复 AI 队友。";
+            return false;
+        }
+        return true;
+    }
+
+    private void ResetController()
+    {
+        controller = -1;
+        controllerPlayer = null;
+        controllerSocket = null;
+        controllerToken = null;
+        goalSequenceSocket = null;
+        receivedGoalSequence = 0;
+    }
     private Player? mirror, previous;
     private int mirrorItemSlot = -1;
     private HeldItemWire mirrorHeld;
@@ -89,6 +150,7 @@ public sealed class MultiplayerProbe : ModSystem
     public override void Load()
     {
         IL_Netplay.UpdateConnectedClients += PreserveVirtualSlot;
+        On_NetMessage.SyncOnePlayer += ProtectVirtualSlotSync;
         On_ChatHelper.SendChatMessageToClient += SendChat;
         if (!Main.dedServ) On_ChatHelper.SendChatMessageFromClient += SendPlayerChat;
     }
@@ -96,8 +158,30 @@ public sealed class MultiplayerProbe : ModSystem
     public override void Unload()
     {
         IL_Netplay.UpdateConnectedClients -= PreserveVirtualSlot;
+        On_NetMessage.SyncOnePlayer -= ProtectVirtualSlotSync;
         On_ChatHelper.SendChatMessageToClient -= SendChat;
         if (!Main.dedServ) On_ChatHelper.SendChatMessageFromClient -= SendPlayerChat;
+    }
+
+    private void ProtectVirtualSlotSync(On_NetMessage.orig_SyncOnePlayer orig, int plr, int toWho, int fromWho)
+    {
+        // When another real player joins (SyncConnectedPlayer), vanilla loops active Main.player[] and calls
+        // SyncOnePlayer(aiSlot, newClient, -1). Because Netplay.Clients[aiSlot].State != 10, vanilla would enter
+        // its disconnect branch, broadcast PlayerActive(aiSlot, false) to EVERY client (hiding the AI mirror!),
+        // and fire PlayerDisconnect(aiSlot). Intercept only the authoritative AI slot and push full mirror state
+        // directly to the late-joining client instead.
+        if (Main.netMode == NetmodeID.Server && Demo.Actor is { } actor &&
+            actor.whoAmI == plr && NativeCombat.IsAuthoritativeActor(actor))
+        {
+            if (toWho >= 0 && toWho < Main.maxPlayers && toWho != plr && Netplay.Clients[toWho].State >= 3)
+            {
+                if (appearanceRevision <= 0) appearanceRevision = 1;
+                SendAppearance(toWho);
+                SendState(toWho);
+            }
+            return;
+        }
+        orig(plr, toWho, fromWho);
     }
 
     private void PreserveVirtualSlot(ILContext il)
@@ -122,14 +206,14 @@ public sealed class MultiplayerProbe : ModSystem
         cursor.Emit(OpCodes.Ldloc, il.Body.Variables[1]);
         cursor.EmitDelegate<Func<int, bool>>(slot => Main.netMode == NetmodeID.Server &&
             Demo.Actor is { } actor && actor.whoAmI == slot &&
-            ReferenceEquals(Main.player[slot], actor) && Netplay.Clients[slot].State == 0);
+            ReferenceEquals(Main.player[slot], actor) && !NativeCombat.IsVirtualSlotClaimed(slot));
         cursor.Emit(OpCodes.Brtrue, end);
     }
 
     private void SendChat(On_ChatHelper.orig_SendChatMessageToClient orig, NetworkText text, Color color, int playerId)
     {
         if (Main.netMode == NetmodeID.Server && Demo.Actor?.whoAmI == playerId &&
-            Netplay.Clients[playerId].State == 0) return;
+            !NativeCombat.IsVirtualSlotClaimed(playerId)) return;
         orig(text, color, playerId);
     }
 
@@ -261,8 +345,8 @@ public sealed class MultiplayerProbe : ModSystem
             string text = reader.ReadString();
             if (sender < 0 || sender >= Main.maxPlayers || !Main.player[sender].active) return;
             bool automatic = kind == CompanionMessageKind;
-            if (automatic && (!ControllerValid || controller != sender)) return;
-            if (ControllerValid && controller == sender)
+            if (automatic && !CanControl(sender)) return;
+            if (CanControl(sender))
             {
                 if (!ReferenceEquals(goalSequenceSocket, controllerSocket))
                 {
@@ -309,9 +393,9 @@ public sealed class MultiplayerProbe : ModSystem
                 SendReply(sender, $"[TPA] {roleReadError}");
                 return;
             }
-            if (controller >= 0 && (!ControllerValid || controller != sender))
+            if (!CanSpawnOrCreate(sender, out string spawnDenial))
             {
-                SendReply(sender, "Only the player who spawned this probe can control it.");
+                SendReply(sender, spawnDenial);
                 return;
             }
             if (!raw.TryValidate(CompanionAppearanceNative.MaxHairCount, out CompanionAppearance validated, out string? validationError))
@@ -368,7 +452,7 @@ public sealed class MultiplayerProbe : ModSystem
                 }
                 requestedRole = validatedRole;
             }
-            if (!ControllerValid || controller != sender || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
+            if (!CanControl(sender) || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
             {
                 SendReply(sender, "[TPA] 仅当前 AI 控制者可编辑角色设置。");
                 return;
@@ -433,7 +517,7 @@ public sealed class MultiplayerProbe : ModSystem
             }
             if (action == "inventory_view")
             {
-                if (ControllerValid && controller == sender && Demo.Actor is { } worker && NativeCombat.IsAuthoritativeActor(worker))
+                if (CanControl(sender) && Demo.Actor is { } worker && NativeCombat.IsAuthoritativeActor(worker))
                 {
                     var inventory = Mod.GetPacket();
                     inventory.Write(PanelInventoryKind);
@@ -453,36 +537,47 @@ public sealed class MultiplayerProbe : ModSystem
             {
                 reply = Demo.Status(Main.player[sender]);
                 var tasks = ModContent.GetInstance<MultiplayerTasks>();
-                if (Demo.Actor != null) reply += $" {tasks.DescribeActivity()}。";
+                if (Demo.Actor != null)
+                {
+                    string ownerLabel = ControllerName.Length > 0 ? $" 控制者={ControllerName}。" : "";
+                    reply += $"{ownerLabel} {tasks.DescribeActivity()}。";
+                }
             }
             else if (action is "llm_status" or "llm_reload")
             {
-                if (controller >= 0 && (!ControllerValid || controller != sender))
-                    reply = "[TPA] 仅当前 AI 控制者可查看或重载本机模型配置。";
+                if (!IsServerAdmin(sender))
+                    reply = "[TPA] 仅房主或服务端本机管理员可查看或重载模型配置。";
                 else
                     reply = ModContent.GetInstance<BuiltInAgentSystem>()?.DescribeStatus(action == "llm_reload")
                         ?? "[TPA] 内置模型系统未加载。";
             }
-            else if (controller >= 0 && (!ControllerValid || controller != sender))
-                reply = "Only the player who spawned this probe can control it.";
             else if (action is "spawn" or "spawn_new")
             {
-                bool hadActor = Demo.Actor != null;
-                reply = Demo.Spawn(Main.player[sender], action == "spawn_new");
-                if (!hadActor && Demo.Actor != null && controller < 0)
+                if (!CanSpawnOrCreate(sender, out string spawnDenial))
+                    reply = spawnDenial;
+                else
                 {
-                    controller = sender; controllerPlayer = Main.player[sender];
-                    controllerSocket = Netplay.Clients[sender].Socket;
-                    controllerToken = Guid.NewGuid().ToString("N");
-                    appearanceRevision++;
-                    SendAppearance();
+                    bool hadActor = Demo.Actor != null;
+                    reply = Demo.Spawn(Main.player[sender], action == "spawn_new");
+                    if (!hadActor && Demo.Actor != null && controller < 0)
+                    {
+                        controller = sender; controllerPlayer = Main.player[sender];
+                        controllerSocket = Netplay.Clients[sender].Socket;
+                        controllerToken = Guid.NewGuid().ToString("N");
+                        appearanceRevision++;
+                        SendAppearance();
+                    }
                 }
             }
+            else if (!CanControl(sender))
+                reply = controller >= 0
+                    ? "Only the player who spawned this probe can control it."
+                    : "Use /tpamp spawn first.";
             else if (action == "remove")
             {
                 ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                 ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
-                Demo.Remove(); controller = -1; appearanceRevision = 0; reply = "Probe removed.";
+                Demo.Remove(); ResetController(); reply = "Probe removed.";
             }
             else if (Demo.Actor == null) reply = "Use /tpamp spawn first.";
             else if (action is "test_health" or "test_death" or "test_respawn")
@@ -638,6 +733,7 @@ public sealed class MultiplayerProbe : ModSystem
                 Main.player[slot] = mirror;
             }
             if (!ReferenceEquals(Main.player[slot], mirror)) { ClearMirror(); return; }
+            mirror.active = true;
             if (hasRoleFlags)
                 mirrorRole = CompanionRoleConfig.UnpackStateFlags(roleFlags, out mirrorModeSwitchBlocked);
             ApplyPendingOrRequestAppearance(slot, serverAppearanceRevision);
@@ -759,11 +855,11 @@ public sealed class MultiplayerProbe : ModSystem
         if (Main.netMode != NetmodeID.Server || controller < 0) return;
         // Yield if a real connection claims the unreserved slot. Never kick a client.
         if (!ControllerValid || Demo.Actor == null ||
-            Netplay.Clients[Demo.Actor.whoAmI].State != 0)
+            NativeCombat.IsVirtualSlotClaimed(Demo.Actor.whoAmI))
         {
             ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
             ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
-            Demo.Remove(); controller = -1; appearanceRevision = 0; SendState();
+            Demo.Remove(); ResetController(); SendState();
         }
     }
 
@@ -808,6 +904,7 @@ public sealed class MultiplayerProbe : ModSystem
     {
         if (mirror == null || mirrorSlot < 0) return;
         if (!ReferenceEquals(Main.player[mirrorSlot], mirror)) { ClearMirror(); return; }
+        mirror.active = true;
         ApplyMirrorLife();
         if (!display.TrySample(now, out DisplaySample sample))
         {
@@ -1005,14 +1102,17 @@ public sealed class MultiplayerProbe : ModSystem
         }
     }
 
-    private void SendState()
+    private void SendState(int toClient = -1)
     {
+        if (Main.netMode != NetmodeID.Server || Mod == null) return;
         var packet = Mod.GetPacket();
-        WriteState(packet);
-        packet.Send();
+        WriteStateCore(packet, updateBroadcastOrigin: toClient < 0);
+        packet.Send(toClient);
     }
 
-    private void WriteState(BinaryWriter packet)
+    private void WriteState(BinaryWriter packet) => WriteStateCore(packet, updateBroadcastOrigin: true);
+
+    private void WriteStateCore(BinaryWriter packet, bool updateBroadcastOrigin)
     {
         packet.Write(StateKind);
         var actor = Demo.Actor;
@@ -1020,10 +1120,13 @@ public sealed class MultiplayerProbe : ModSystem
         if (actor != null)
         {
             // The server marks a jump on its fixed 6-tick cadence; normal movement cannot reach 96 px.
-            bool teleported = hasSentPosition &&
+            bool teleported = updateBroadcastOrigin && hasSentPosition &&
                 Vector2.Distance(lastSentPosition, actor.position) > DisplaySync.DefaultTeleportDistance;
-            lastSentPosition = actor.position;
-            hasSentPosition = true;
+            if (updateBroadcastOrigin)
+            {
+                lastSentPosition = actor.position;
+                hasSentPosition = true;
+            }
             packet.Write(actor.position.X); packet.Write(actor.position.Y);
             packet.Write(actor.velocity.X); packet.Write(actor.velocity.Y);
             packet.Write((sbyte)actor.direction); packet.Write((byte)actor.team); packet.Write(actor.statLife);
@@ -1126,7 +1229,7 @@ public sealed class MultiplayerProbe : ModSystem
 
     public override void OnWorldUnload()
     {
-        ClearMirror(); controller = -1; controllerPlayer = null; controllerSocket = null; controllerToken = null;
+        ClearMirror(); ResetController();
         appearanceRevision = 0;
         hasSentPosition = false; combatDiagnosticTicks = 0;
     }

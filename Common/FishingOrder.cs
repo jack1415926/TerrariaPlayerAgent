@@ -40,6 +40,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     private readonly Rectangle? boundedArea;
     private readonly WorldChest? depositChest;
     private readonly int controllerSlot;
+    private readonly Player? controllerPlayer;
     private readonly FishingProgress progress = new();
     private readonly TerrainRoute route = new();
     private readonly HashSet<Point> failedSpots = new();
@@ -57,6 +58,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     private bool castPending;
     private bool reelPending;
     private int dryRestTicks;
+    private int dryBiteWaitTicks;
     private int consecutiveCastFailures;
     private int consecutiveNoBiteCasts;
     private bool sawNotEnoughWater;
@@ -89,6 +91,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     {
         this.orderId = orderId;
         this.controllerSlot = controllerSlot;
+        this.controllerPlayer = controllerSlot is >= 0 and < Main.maxPlayers ? Main.player[controllerSlot] : null;
         this.request = request;
         this.targetItemType = targetItemType;
         this.targetItemName = targetItemName;
@@ -302,14 +305,15 @@ internal sealed class FishingOrder : WorldWorkOrder
         for (int i = activeBobbers.Count - 1; i >= 0; i--)
         {
             var (proj, tracked) = activeBobbers[i];
-            if (!proj.active)
+            if (!IsOwnedTrackedBobber(proj, tracked))
             {
+                tracked.Cancelled = true;
                 activeBobbers.RemoveAt(i);
                 continue;
             }
             if (proj.ai[0] < 1f || proj.ai[1] <= 0f)
             {
-                NativeFishing.CancelBobber(proj);
+                NativeFishing.CancelBobber(proj, tracked);
                 activeBobbers.RemoveAt(i);
             }
         }
@@ -318,12 +322,25 @@ internal sealed class FishingOrder : WorldWorkOrder
             EnterPhase(Phase.MovingToSpot);
     }
 
+    private bool IsOwnedTrackedBobber(Projectile proj, NativeFishing.TrackedBobber tracked) =>
+        proj != null &&
+        proj.whoAmI >= 0 && proj.whoAmI < Main.maxProjectiles &&
+        ReferenceEquals(Main.projectile[proj.whoAmI], proj) &&
+        proj.active && proj.bobber &&
+        proj.identity == tracked.Identity &&
+        proj.owner == Actor.whoAmI &&
+        ReferenceEquals(tracked.Owner, Actor) &&
+        !tracked.Cancelled && !tracked.Settled;
+
     private void CancelAllTrackedBobbers()
     {
         for (int i = activeBobbers.Count - 1; i >= 0; i--)
         {
-            var (proj, _) = activeBobbers[i];
-            NativeFishing.CancelBobber(proj);
+            var (proj, tracked) = activeBobbers[i];
+            if (IsOwnedTrackedBobber(proj, tracked))
+                NativeFishing.CancelBobber(proj, tracked);
+            else
+                tracked.Cancelled = true;
         }
         activeBobbers.Clear();
         castPending = false;
@@ -335,6 +352,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     {
         phase = next;
         phaseStartedTick = Main.GameUpdateCount;
+        dryBiteWaitTicks = 0;
     }
 
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
@@ -364,7 +382,7 @@ internal sealed class FishingOrder : WorldWorkOrder
         for (int i = activeBobbers.Count - 1; i >= 0; i--)
         {
             var (proj, tracked) = activeBobbers[i];
-            if (!proj.active || proj.identity != tracked.Identity || proj.owner != Actor.whoAmI || !proj.bobber)
+            if (!IsOwnedTrackedBobber(proj, tracked))
                 activeBobbers.RemoveAt(i);
         }
     }
@@ -567,16 +585,39 @@ internal sealed class FishingOrder : WorldWorkOrder
         }
 
         // Check native bite signal on any tracked bobber: ai[0] == 0 && ai[1] < 0 && localAI[1] != 0.
+        bool anyWet = false;
         foreach (var (proj, tracked) in activeBobbers)
         {
+            if (proj.wet) anyWet = true;
             if (proj.ai[0] == 0f && proj.ai[1] < 0f && proj.localAI[1] != 0f)
             {
                 tracked.BitingObserved = true;
                 consecutiveNoBiteCasts = 0;
+                dryBiteWaitTicks = 0;
                 EnterPhase(Phase.Reeling);
                 return null;
             }
         }
+
+        // If another player drained or filled in the pond while waiting for a bite, detect loss of water promptly.
+        if (!anyWet)
+        {
+            if (++dryBiteWaitTicks >= MaxDryRestTicks)
+            {
+                CancelAllTrackedBobbers();
+                if (currentSpot != null) failedSpots.Add(currentSpot.SurfaceTile);
+                currentSpot = null;
+                consecutiveCastFailures++;
+                if (consecutiveCastFailures >= MaxConsecutiveSpotFailures)
+                    return BeginFinishOrPostAction(
+                        progress.SuccessfulCatches > 0 ? "partial" : "failed",
+                        "not_enough_water",
+                        "钓鱼水体已变化或水量不足，附近没有其他合法钓点");
+                EnterPhase(Phase.MovingToSpot);
+                return null;
+            }
+        }
+        else dryBiteWaitTicks = 0;
 
         // Watchdog: if waiting > 60s with zero bites on a cast, re-verify pond and recast rather than hanging forever.
         if (Main.GameUpdateCount - phaseStartedTick >= MaxBiteWaitTicks)
@@ -736,14 +777,20 @@ internal sealed class FishingOrder : WorldWorkOrder
         return BuildFinalResult();
     }
 
+    private Player? ResolveLiveController() =>
+        controllerSlot is >= 0 and < Main.maxPlayers &&
+        controllerPlayer != null &&
+        ReferenceEquals(Main.player[controllerSlot], controllerPlayer) &&
+        controllerPlayer.active && !controllerPlayer.dead
+            ? controllerPlayer : null;
+
     private WorldWorkResult? AdvanceReturningToController(DemoPlayerSystem demo)
     {
-        if (controllerSlot is < 0 or >= Main.maxPlayers || !Main.player[controllerSlot].active || Main.player[controllerSlot].dead)
+        if (ResolveLiveController() is not { } controller)
         {
             deliveryNotes.Add("控制者当前不可到达，已原地结束");
             return BuildFinalResult();
         }
-        Player controller = Main.player[controllerSlot];
         if (Actor.WithinRange(controller.Center, 96f))
         {
             demo.StopMovement();
@@ -764,12 +811,11 @@ internal sealed class FishingOrder : WorldWorkOrder
 
     private WorldWorkResult? AdvanceHandingToController(DemoPlayerSystem demo)
     {
-        if (controllerSlot is < 0 or >= Main.maxPlayers || !Main.player[controllerSlot].active || Main.player[controllerSlot].dead)
+        if (ResolveLiveController() is not { } controller)
         {
             deliveryNotes.Add("控制者当前不可交互，渔获保留在 AI 背包");
             return BuildFinalResult();
         }
-        Player controller = Main.player[controllerSlot];
         if (!Actor.WithinRange(controller.Center, 96f))
         {
             if (Main.GameUpdateCount - phaseStartedTick > 900 ||

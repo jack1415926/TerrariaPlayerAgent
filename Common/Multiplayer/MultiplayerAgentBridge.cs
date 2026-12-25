@@ -71,12 +71,25 @@ public sealed class MultiplayerAgentBridge : ModSystem
 
     internal string QueueConversation(int sender, string text, bool recordPlayer)
     {
-        if (!MultiplayerTasks.ActionsEnabled || !Probe.ControllerValid || Probe.ControllerSlot != sender ||
-            Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
-            return "[TPA] 对话仅对当前 AI 控制者开放。";
+        if (!MultiplayerTasks.ActionsEnabled || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor))
+            return "[TPA] 对话仅在 AI 队友存活且运行于服务端时开放。";
         text = text.Trim();
         if (text.Length is < 1 or > 300) return "[TPA] 对话长度为 1–300 字。";
         string question = MultiplayerLocalGoals.Normalize(text);
+        bool isController = Probe.CanControl(sender);
+        if (!isController)
+        {
+            // Allow other human players read-only status & role queries without touching controller state or LLM quota.
+            if (question is "你现在在做什么" or "你现在怎么样" or "状态")
+            {
+                string ownerNote = Probe.ControllerName.Length > 0 ? $"控制者：{Probe.ControllerName}；" : "";
+                return $"[TPA] {actor.name}（{Demo.Role.DisplayName}，{ownerNote}生命 {actor.statLife}/{actor.statLifeMax2}）。{Tasks.DescribeActivity()}。";
+            }
+            if (Tasks.TryAnswerRoleQuery(text, question, actor, out string observerRoleReply))
+                return observerRoleReply;
+            string controllerInfo = Probe.ControllerName.Length > 0 ? $"当前由 {Probe.ControllerName} 控制 {actor.name}；" : "";
+            return $"[TPA] {controllerInfo}对话仅对当前 AI 控制者开放，你可使用 /tpamp status 查看队友状态。";
+        }
         if (recordPlayer) Probe.SendSpeech(SpeechChannel.Player, text, mirrorToChat: false, showBubble: false);
         if ((question is "你背包里有什么" or "背包" or "查看背包" ||
             question.StartsWith("你有多少", StringComparison.Ordinal) || question.StartsWith("有多少", StringComparison.Ordinal)) &&

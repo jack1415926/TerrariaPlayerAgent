@@ -15,11 +15,22 @@ namespace TerrariaPlayerAgent.Common;
 // The owner checks used here were inspected in tML 2026.10.3.1. Never change Main.myPlayer.
 public sealed partial class NativeCombat : ModSystem
 {
-    internal sealed record WeaponShot(Player Owner, int Generation, int AttackSequence, int ItemType, AttackForm Form, string? Controller, int Buff, string? Goal);
+    internal sealed record WeaponShot(Player Owner, int Generation, int AttackSequence, int ItemType, AttackForm Form, string? Controller, int Buff, string? Goal, int Identity = -1);
     private static readonly ConditionalWeakTable<Projectile, WeaponShot> projectileOwners = new();
 
     internal static WeaponShot? FindWeaponShot(Projectile projectile) =>
-        projectileOwners.TryGetValue(projectile, out var shot) ? shot : null;
+        projectile != null && projectileOwners.TryGetValue(projectile, out var shot) &&
+        (shot.Identity < 0 || shot.Identity == projectile.identity) ? shot : null;
+
+    internal static bool IsVirtualSlotClaimed(int slot)
+    {
+        if (Main.netMode != NetmodeID.Server || slot < 0 || slot >= Netplay.Clients.Length) return false;
+        RemoteClient? client = Netplay.Clients[slot];
+        if (client == null) return false;
+        if (client.State != 0 || client.IsActive) return true;
+        try { return client.Socket?.IsConnected() == true; }
+        catch { return false; }
+    }
 
     public override void Load()
     {
@@ -64,7 +75,7 @@ public sealed partial class NativeCombat : ModSystem
         player.active && player.whoAmI >= 0 && player.whoAmI < Main.maxPlayers &&
         ReferenceEquals(player, ModContent.GetInstance<DemoPlayerSystem>().Actor) &&
         ReferenceEquals(Main.player[player.whoAmI], player) &&
-        (Main.netMode == NetmodeID.SinglePlayer || Netplay.Clients[player.whoAmI].State == 0);
+        (Main.netMode == NetmodeID.SinglePlayer || !IsVirtualSlotClaimed(player.whoAmI));
 
     private static void UpdateDead(On_Player.orig_UpdateDead orig, Player player)
     {
@@ -137,7 +148,8 @@ public sealed partial class NativeCombat : ModSystem
                 (projectile.type >= ProjectileID.None && projectile.type < ProjectileID.Sets.IsAGravestone.Length && ProjectileID.Sets.IsAGravestone[projectile.type]))
                 continue;
 
-            bool trackedShot = FindWeaponShot(projectile) is { } shot && ReferenceEquals(shot.Owner, actor);
+            bool trackedShot = FindWeaponShot(projectile) is { } shot &&
+                ReferenceEquals(shot.Owner, actor) && shot.Generation == Demo.ActorGeneration;
             bool combatDamageSource = trackedShot || projectile.minion || projectile.sentry ||
                 (projectile.friendly && !projectile.hostile && projectile.damage > 0 &&
                  projectile.aiStyle is not (10 or 16 or 26 or 75 or 146) &&
@@ -295,6 +307,7 @@ public sealed partial class NativeCombat : ModSystem
              (shot.Form.Summon() && (projectile.minion || projectile.sentry) ||
               shot.Form == AttackForm.Charge && projectile.type == ProjectileID.ChargedBlasterCannon)))
         {
+            shot = shot with { Identity = projectile.identity };
             projectileOwners.AddOrUpdate(projectile, shot);
             if (shot.Form.Summon() && (projectile.minion || projectile.sentry))
                 Demo.RecordSummon(projectile, shot);

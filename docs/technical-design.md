@@ -31,6 +31,28 @@ flowchart LR
 | 停止、失败、超时 | 玩家停止先让消耗品在有效授权下还原选槽，随后清空执行和待接管状态并递增停止版本。待接管单超时或收到失败回执只结束该委托。已执行的模型目标租约失效时终止对应任务，独立治疗和仍有效的新委托可以继续。 |
 | 危险及恢复 | 治疗在 `PreUpdatePlayers` 优先注入输入。专用任务按各自约束暂停或结束，采集和部分工作任务保留进度，等待安全窗口和原生冷却再推进。自卫由 `MultiplayerCompanion` 发起，已取消任务不会因危险解除而复活。玩家也可以显式下新的续采命令。 |
 
+### MP1：多人联机架构、Mod 同步与实体复用安全
+
+- **ModSide 与 tModLoader 原生同步实查（Terraria 1.4.4.9 / tModLoader 2026.10.3.1）**：
+  - 本模组在 `build.txt` 中声明 `side = Both`，因为项目包含内容级注册（`ConstructionWand` 物品/配方/贴图）、自定义网络包（`Mod.HandlePacket` / `MultiplayerProbe`）、客户端 AI 显示镜像、控制面板（`MultiplayerControlPanel`）与角色外观编辑界面（`CompanionAppearanceUI`）。无法在保留上述功能的前提下改为 `ModSide.Server`。
+  - 实查 `tModLoader.dll` 中 `ModNet.SyncMods` / `SyncClientMods` / `DownloadNextMod` / `SendMod`：服务端会在握手阶段将全部 `Side == Both` 模组的 `(Name, Version, TmodFile.Hash)` 及 `ServerConfig` 发给客户端；客户端用 `ModHeader.Matches(TmodFile)` 比对本地已加载或已安装模组。若客户端未安装或版本/哈希不匹配，tModLoader 自动将缺失或指定版本加入 `downloadQueue`（创意工坊/服务端传输）并在本地自动启用与重载，不需要客户端手动提前订阅；但客户端最终必须实际加载与服务端哈希一致的同版本模组才能进入世界。
+  - 若客户端装了本模组但服务端未装，tModLoader 会按服务端 `SyncMods` 列表在客户端重载并禁用该模组以匹配服务端。
+- **单 AI 权威实体与多真人槽位隔离**：
+  - 当前阶段每个世界维护 1 个权威 AI 实体（`DemoPlayerSystem.Actor`）和 1 份世界档案（`MultiplayerProfile`，按世界 GUID 与 `WorldFileMetadata.Revision` 校验，移除旧版单人/仅本机硬限制后支持多真人 Host & Play 与独立专用服务器）。
+  - 真人客户端连接由原生 `Netplay.FindNextOpenClientSlot()` 从 `0` 向上分配（上限 `Main.maxNetPlayers`）；权威 AI 由 `DemoPlayerSystem.Spawn` 从 `Main.maxPlayers - 1`（`254`）向下选取未占用槽位。`NativeCombat.IsVirtualSlotClaimed(slot)` 统一检查 `Netplay.Clients[slot].State != 0 || IsActive || Socket.IsConnected()`，一旦真实连接占用该槽，服务端立即保存档案、取消任务、让出槽位且不踢出真人。
+- **晚加入与多端镜像同步修复**：
+  - 实查 `NetMessage.SyncConnectedPlayer` → `NetMessage.SyncOnePlayer` 发现：当第二名真人加入时，原生循环对 `Main.player[aiSlot].active == true` 调用 `SyncOnePlayer(aiSlot, newClient, -1)`；因虚拟槽 `Netplay.Clients[aiSlot].State != 10`，原版会进入离线分支，向**全部客户端**广播 `PlayerActive(aiSlot, 0)`（把现有客户端镜像 `active` 清零导致 AI 隐身）并触发误报的 `Player.Hooks.PlayerDisconnect(aiSlot)`。
+  - [MultiplayerProbe](../Common/MultiplayerProbe.cs) 挂载 `On_NetMessage.SyncOnePlayer` 仅拦截权威 AI 槽位，阻止错误的 `PlayerActive(0)` 与 `PlayerDisconnect`，改为向刚加入的客户端 `toWho` 直接发送 `AppearanceSyncKind` 与定点 `StateKind`（不干扰广播位移基线），并在客户端保持 `mirror.active = true`。`appearanceRevision` 在同一世界会话内单调递增，避免移除重招后与旧客户端版本号碰撞；`NativeGrapple.ObserveSpawn` 与 `DemoPlayerSystem.Remove` 宠物清理补齐射弹网络同步。
+- **多人权限分层**：
+  - [MultiplayerProbe](../Common/MultiplayerProbe.cs) 显式区分四类角色：`ServerAdmin`（房主/服务端本机连接，通过 `RemoteAddress.IsLocalHost()` 核对，对应 Steam `-localsteamid` 或 `127.0.0.1`）、`Controller`（当前绑定控制者，绑定 `slot + Player 引用 + ISocket + controllerToken`）、`DelegatedOperator`（保留扩展入口，默认关闭不改变单控制者规则）与 `Observer`（普通真人）。
+  - Host & Play 房间内仅房主可创建/恢复 AI；独立专服无本机房主时允许首个连接真人创建/恢复并绑定控制权，之后其他玩家无法抢占或覆盖任务。`/tpamp llm` 与 `/tpamp llm reload` 严格限定 `ServerAdmin`，防止 `llm.json` 本机路径、模型信息或脱敏 Key 泄漏给远端非管理员客户端。
+  - 普通真人可通过 `/tpamp status` 或 `/tpamp chat` 查询只读状态与战斗/后勤模式而不打断任务；普通聊天礼貌提示当前控制者且不消耗宿主模型额度或覆盖控制者对话槽；所有游戏写入入口（目标、私聊、外观/模式编辑、停止、队伍、移动、攻击、移除、背包面板）均在服务端强制校验 `CanControl(sender)`。控制者断线后 `PreUpdatePlayers` 立即取消任务、捕获档案、移除 AI 并调用 `ResetController()` 清理全部控制者引用，重连换槽后可凭新会话恢复原档案。
+- **实体与槽位复用安全**：
+  - [NativeFishing](../Common/NativeFishing.cs) 与 [FishingOrder](../Common/FishingOrder.cs)：挂载 `On_Projectile.SetDefaults` 在射弹槽位复用时立即清除旧 `TrackedBobber`；`CancelBobber` 与 `ClearActorBobbers` 仅清理通过 `TrackedBobber`、所属 `Player` 实例、代次、`identity` 与未占槽位四重校验的 AI 浮漂，杜绝误伤复用同一 `Projectile` 槽或 `Player` 槽的真人浮漂；`RefreshServerBiomes` 改为构造隔离临时 `SceneMetrics` 并在 `finally` 还原 `Main.SceneMetrics`，避免污染其他玩家或第三方模组共享状态；等咬钩阶段若水体被他人排干/填埋导致浮漂持续离水，主动复核并换点/收尾。
+  - [NativeCombat](../Common/NativeCombat.cs) 为 `WeaponShot` 增加 `Identity` 绑定并在 `FindWeaponShot` 校验；[CombatHitProbe](../Common/CombatHitProbe.cs) 在默认构造、`SetDefaults` 与 `OnSpawn` 均轮换非空 `SpawnIdentity`；`DemoPlayerSystem.routeHook` 与 `NativeMining.LiveToolProjectile` 补齐数组引用、代次与权威槽校验。
+- **专用服务器与长期运行**：
+  - [BuiltInAgentSystem](../Common/BuiltInAgent/BuiltInAgentSystem.cs) 在 `EnqueueExchangeAsync` 正确释放 `CancellationTokenRegistration`，修复专服长时轮询下的回调泄漏；[BuiltInAgentCore](../Common/BuiltInAgent/BuiltInAgentCore.cs) 的对话上下文键纳入 `controllerToken`，避免控制者切换后沿用旧对话记忆。 [MP1 回归记录](validation.md#mp1-多人联机架构与兼容性回归)
+
 ### 第十四批口语理解与技能接入
 
 `QueueGoal` 先走固定解析和既有领域入口。口语缺少可执行参数时，`MultiplayerTasks.Intent` 使用同一个待接管槽位保存原句、候选引用、澄清轮次和待确认提议。仅有当前内置宿主租约可领取解释请求，每单最多补充两次，从原单接收起 90 秒到期。每轮有独立轮次校验。世界、控制者、角色代次、存活、停止版本、租约和任务 ID 任一失效，服务端拒绝迟到结果。普通对话继续用独立的只读入口。

@@ -62,8 +62,11 @@ public sealed class NativeMining : ModSystem
         return mining.chopping ? mining.ValidateChop(player) : mining.ValidateSurfacePick(player);
     }
 
-    private bool LiveToolProjectile => toolProjectile is { } shot && shot.Entity.active &&
-        shot.Entity.identity == shot.Identity && shot.Entity.owner == miner?.whoAmI;
+    private bool LiveToolProjectile => toolProjectile is { } shot && miner != null &&
+        NativeCombat.IsAuthoritativeActor(miner) &&
+        shot.Entity.whoAmI >= 0 && shot.Entity.whoAmI < Main.maxProjectiles &&
+        ReferenceEquals(Main.projectile[shot.Entity.whoAmI], shot.Entity) &&
+        shot.Entity.active && shot.Entity.identity == shot.Identity && shot.Entity.owner == miner.whoAmI;
 
     internal static bool IsToolProjectile(Projectile projectile)
     {

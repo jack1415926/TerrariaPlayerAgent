@@ -21,8 +21,8 @@ public sealed partial class MultiplayerTasks
 
     internal void QueueCompanionMessage(int sender, string text, IntentSelection selection, string token)
     {
-        if (!ActionsEnabled || Main.netMode != NetmodeID.Server || !Probe.ControllerValid ||
-            Probe.ControllerSlot != sender || Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor)) return;
+        if (!ActionsEnabled || Main.netMode != NetmodeID.Server || !Probe.CanControl(sender) ||
+            Demo.Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor)) return;
         text = text.Trim();
         if (text.Length is < 1 or > 500)
         {

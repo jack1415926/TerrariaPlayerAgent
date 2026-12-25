@@ -9,6 +9,17 @@
 - `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C 及 14.1P 普通聊天保留修复）、15.1P（原生角色创建复用与 AI 外观自定义）与 15.2P（AI 角色定位与原生多人难度缩放适配）均已完成离线回归。[16ABC 候选包](#16abc-基础战斗回归)通过 **871 项**游戏程序集检查、**4,361 项**纯 C# 自检，打包 0 警告、0 错误。新版联机只复验受影响场景。 [15.2P 证据](#152p-角色定位与原生多人难度缩放回归) · [15.1P 证据](#151p-原生角色创建复用与外观自定义回归) · [第十五批证据](#第十五批原生物品使用与-npc-交互回归) · [14.1P 证据](#141p-统一交互与施工魔杖回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
 - 环境反应气泡因现场触发和检查不便，本轮暂缓验收。历史记录保留，后续从可重复触发的单个事件着手优化。Magic Storage 的 Host & Play 专项继续后移。雨天 AI 跟随在干地离线对照未复现，留待实机再次出现时取证。
 
+## MP1 多人联机架构与兼容性回归
+
+2026-12-25，基于本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 安装程序集与 Debug DLL。见 [MP1 技术设计](technical-design.md#mp1-多人联机架构mod-同步与实体复用安全)。`BuildMod=false` 编译 0 警告、0 错误；`Unit.SelfCheck`（Release，8 套件）**4,395 项**全部通过；`Gameplay.SelfCheck` 实际游戏程序集 **990 项**全部通过（含 MP1 新增 29 项）。
+
+- **安装版 `tModLoader.dll` IL 实查**：核实 `ModSide`（`Both`/`Client`/`Server`/`NoSync`）、`ModNet.SyncMods`/`SyncClientMods`/`DownloadNextMod`/`SendMod`、`Netplay.FindNextOpenClientSlot`、`RemoteAddress.IsLocalHost`（Steam `-localsteamid` / Loopback）、`SceneMetrics.ScanAndExportToMain` 及 `NetMessage.SyncConnectedPlayer` → `SyncOnePlayer`。据此定位并修复了第二名玩家加入时原生 `SyncOnePlayer` 向全部客户端广播 `PlayerActive(aiSlot, 0)` 并触发 `PlayerDisconnect(aiSlot)` 的真实联机缺陷。
+- **程序集模拟多真人验证（非真实多客户端联机）**：
+  - **2 真人 Host & Play 权限与档案**：验证房主在 2 真人同时在线时可正常创建/恢复世界档案；远端访客被服务端拒绝创建 AI 与查看/重载 `llm.json`（不泄漏路径或配置）；访客发送写入目标、停止、改队、移除全部被拒且不改动控制者任务与 `StopRevision`；访客 `/tpamp status` 与只读模式查询正常返回并标明控制者，普通聊天礼貌拒绝对话且不触碰控制者对话槽或模型额度。
+  - **晚加入、多端镜像、断线重连与专用服务器**：验证 `On_NetMessage.SyncOnePlayer` 拦截虚拟槽错误下线广播并向新加入客户端直发 `AppearanceSyncKind` + `StateKind`；控制者客户端镜像 `CanControlActor=true`、观察者客户端镜像 `CanControlActor=false` 且均保持 `active=true`；控制者断线自动取消任务、捕获档案、移除 AI 并清理控制者绑定，换槽重连后恢复同一 `ActorId` 档案且 `appearanceRevision` 单调递增；独立专服（全远端连接）拒绝远端访客查 `llm.json`，允许首个远端玩家恢复并绑定控制权、阻止第二名远端玩家抢占；真实连接占用 AI 槽位时 AI 立即让位且不覆盖真人对象。
+  - **实体/槽位复用与并发资源安全**：验证 `NativeFishing.RefreshServerBiomes` 使用临时 `SceneMetrics` 不污染全局 `Main.SceneMetrics`；`Projectile` 槽被真人浮漂复用或 `Player` 槽易主后，`CancelBobber` / `ClearActorBobbers` 均不误杀真人浮漂；`NativeCombat.WeaponShot.Identity` 失配立即失效；`CombatHitProbe.SpawnIdentity` 非空且在 `SetDefaults` 轮换；2 真人在线/离线切换与战斗/后勤模式切分下 `NPC.GetActivePlayerCount()` 正确跟踪（3 / 2 / 2），真人箭矢命中不计入 AI 命中数；非控制者真人打开共享宝箱时 `WorldChest.Busy` 正确阻断 AI 写入。
+- **验证边界与待实机确认**：以上均为单进程加载真实 `tModLoader.dll` 的程序集模拟测试，未启动多台真实客户端、未执行真实 Steam Host & Play 双人联网、未运行真实独立专用服务器进程或真实模型 API，未生成正式 `.tmod` 发布包。真机多端验证项已登记至 [TODO](../TODO.md#当前候选包后续)。
+
 ## 17AB 召唤及特殊攻击回归
 
 2026-12-25，使用本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 的程序集和 Debug DLL。见[技术设计](technical-design.md#17ab-原生召唤与特殊武器)。BuildMod=false 编译 0 警告、0 错误，[Gameplay.SelfCheck](testing.md#按改动选测试) 931 项通过。

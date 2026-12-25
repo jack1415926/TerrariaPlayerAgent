@@ -36,7 +36,11 @@ internal static class NativeGrapple
     {
         if (projectile.type == ProjectileID.Hook && source is EntitySource_ItemUse { Entity: Player actor } &&
             projectile.owner == actor.whoAmI && Aim(actor).HasValue)
+        {
             ModContent.GetInstance<DemoPlayerSystem>().RecordRouteHook(projectile);
+            if (Main.netMode == NetmodeID.Server)
+                NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
+        }
     }
 
     private static Vector2? Aim(Player actor) => NativeCombat.IsAuthoritativeActor(actor)

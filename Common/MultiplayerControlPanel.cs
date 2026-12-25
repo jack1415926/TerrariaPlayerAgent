@@ -564,7 +564,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             string visible = (draft.Length > 70 ? draft[^70..] : draft) + (composing ? "|" : "");
             var font = FontAssets.MouseText.Value;
             while (visible.Length > 1 && font.MeasureString(visible).X * 0.8f > 270) visible = visible[1..];
-            draftLabel.SetText(visible.Length == 0 ? "点击输入队友消息" : visible);
+            draftLabel.SetText(visible.Length == 0 ? (Owner() ? "点击输入队友消息" : "仅当前控制者可发送指令") : visible);
         }
 
         private void ChangeInventoryTab(bool equipment)

@@ -31,7 +31,7 @@ public sealed partial class MultiplayerTasks
     {
         actor.velocity = Microsoft.Xna.Framework.Vector2.Zero;
         actor.fallStart = (int)(actor.position.Y / 16f);
-        try { actor.UpdateBiomes(); } catch { }
+        NativeFishing.RefreshServerBiomes(actor);
         ObserveLocalRisk();
     }
     internal void ObserveSurvivalUse(Player player)

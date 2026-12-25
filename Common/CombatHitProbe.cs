@@ -10,7 +10,12 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class CombatHitProbe : GlobalNPC
 {
     public override bool InstancePerEntity => true;
-    internal object? SpawnIdentity { get; private set; }
+    internal object SpawnIdentity { get; private set; } = new();
+
+    public override void SetDefaults(NPC entity)
+    {
+        SpawnIdentity = new object();
+    }
 
     public override void OnSpawn(NPC npc, IEntitySource source)
     {

@@ -267,7 +267,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         message = "Goal entry requires play.ps1 -MultiplayerAgent.";
         if (!ActionsEnabled || Main.netMode != NetmodeID.Server) return false;
         message = "Only the current AI controller can submit a goal.";
-        if (!Probe.ControllerValid || Probe.ControllerSlot != sender) return false;
+        if (!Probe.CanControl(sender)) return false;
         message = "Prepare a living AI and a goal of 1-500 characters.";
         text = text.Trim();
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||

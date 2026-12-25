@@ -24,7 +24,7 @@ public sealed class DemoPlayerSystem : ModSystem
     private int jumpTicks;
     private bool groundJumpInput;
     private (int Horizontal, int Vertical, bool Jump, Vector2? Hook, bool GroundPress, ulong Tick)? routedInput;
-    private (Projectile Projectile, int Identity, int Owner)? routeHook;
+    private (Projectile Projectile, int Identity, int Owner, int Generation, Player ActorRef)? routeHook;
     internal bool HasRouteHook => routeHook is { } shot && IsRouteHook(shot.Projectile);
     internal bool IsHookAttachedAt(Point anchor) => routeHook is { } shot && IsRouteHook(shot.Projectile) &&
         shot.Projectile.ai[0] == 2 && shot.Projectile.Center.ToTileCoordinates() == anchor;
@@ -128,7 +128,7 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Main.netMode == NetmodeID.Server)
         {
             for (int i = Main.maxPlayers - 1; i >= 0; i--)
-                if (!Main.player[i].active && Netplay.Clients[i].State == 0)
+                if (!Main.player[i].active && !NativeCombat.IsVirtualSlotClaimed(i))
                 { slot = i; break; }
         }
         else slot = Array.FindIndex(Main.player, 0, Main.maxPlayers,
@@ -311,22 +311,35 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void SetRouteInput(int horizontal = 0, int vertical = 0, bool jump = false, Vector2? hook = null,
         bool groundPress = false) => routedInput = (horizontal, vertical, jump, hook, groundPress, Main.GameUpdateCount);
 
-    internal void RecordRouteHook(Projectile projectile) =>
-        routeHook = (projectile, projectile.identity, projectile.owner);
+    internal void RecordRouteHook(Projectile projectile)
+    {
+        if (Actor is { } actor && projectile.owner == actor.whoAmI)
+            routeHook = (projectile, projectile.identity, projectile.owner, ActorGeneration, actor);
+    }
 
     internal bool IsRouteHook(Projectile projectile) => routeHook is { } shot &&
-        ReferenceEquals(shot.Projectile, projectile) && projectile.active &&
-        shot.Identity == projectile.identity && shot.Owner == projectile.owner;
+        ReferenceEquals(shot.Projectile, projectile) &&
+        projectile.whoAmI >= 0 && projectile.whoAmI < Main.maxProjectiles &&
+        ReferenceEquals(Main.projectile[projectile.whoAmI], projectile) &&
+        projectile.active && shot.Identity == projectile.identity &&
+        shot.Owner == projectile.owner && shot.Generation == ActorGeneration &&
+        ReferenceEquals(Actor, shot.ActorRef);
 
     internal void ReleaseRouteHook()
     {
         if (routeHook is not { } shot) return;
         bool owned = IsRouteHook(shot.Projectile);
         routeHook = null;
-        if (Actor is { } actor && actor.whoAmI == shot.Owner && NativeCombat.IsAuthoritativeActor(actor))
+        if (Actor is { } actor && ReferenceEquals(actor, shot.ActorRef) &&
+            actor.whoAmI == shot.Owner && NativeCombat.IsAuthoritativeActor(actor))
             actor.RemoveAllGrapplingHooks();
-        else if (owned)
+        else if (owned && !NativeCombat.IsVirtualSlotClaimed(shot.Owner))
+        {
+            int identity = shot.Projectile.identity;
             shot.Projectile.Kill();
+            if (Main.netMode == NetmodeID.Server)
+                NetMessage.SendData(MessageID.KillProjectile, number: identity, number2: shot.Owner);
+        }
     }
 
     // Only the verified retract-on-release weapon may be cancelled this way.
@@ -577,7 +590,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void RecordDeath(PlayerDeathReason reason)
     {
         deathCount++;
-        if (Actor != null) NativeFishing.ClearActorBobbers(Actor);
+        if (Actor != null) NativeFishing.ClearActorBobbers(Actor, ActorGeneration);
         Stop();
         RecordCombat(new { kind = "death", tick = Main.GameUpdateCount, victim = Actor!.whoAmI,
             npc = reason.SourceNPCIndex, life = Actor.statLife, dead = Actor.dead,
@@ -621,14 +634,18 @@ public sealed class DemoPlayerSystem : ModSystem
             return;
         int slot = Actor.whoAmI;
         NativeCombat.RetirePersistent(Actor);
-        NativeFishing.ClearActorBobbers(Actor);
+        NativeFishing.ClearActorBobbers(Actor, ActorGeneration);
         if (NativeCombat.IsAuthoritativeActor(Actor) && Main.netMode == NetmodeID.Server)
             foreach (Projectile projectile in Main.ActiveProjectiles)
                 if (projectile.owner == slot && SurvivalEquipment.IsPetProjectile(projectile.type))
+                {
+                    int identity = projectile.identity;
                     projectile.Kill();
+                    NetMessage.SendData(MessageID.KillProjectile, number: identity, number2: slot);
+                }
         ActorGeneration++;
         // A connecting real client takes priority over the experimental virtual slot.
-        bool claimed = Main.netMode == NetmodeID.Server && Netplay.Clients[slot].State != 0;
+        bool claimed = Main.netMode == NetmodeID.Server && NativeCombat.IsVirtualSlotClaimed(slot);
         if (!claimed)
         {
             Actor.active = false;

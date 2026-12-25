@@ -2,7 +2,15 @@
 
 在 Terraria／tModLoader 中加入一个由 AI 操作的独立玩家队友。目标是让一名真人与一个 AI 合作游玩，AI 听懂短目标，并沿用 Terraria 的移动、伤害、装备与资源规则。
 
-单真人 Host & Play、Steam 普通启动和内置模型聊天已有实机基线。本轮集中验收后的修复已完成离线回归，下一轮用同一候选包复验受影响的场景。 [本轮验证记录](docs/validation.md#本轮交付状态) · [定向复验清单](docs/acceptance-checklist.md#当前候选包定向复验)
+单真人 Host & Play、Steam 普通启动和内置模型聊天已有实机基线。MP1 已完成多真人联机架构、权限分层、晚加入同步、专用服务器档案支持与实体槽位复用安全改造及程序集回归。 [本轮验证记录](docs/validation.md#本轮交付状态) · [定向复验清单](docs/acceptance-checklist.md#当前候选包定向复验)
+
+## 多人联机与 Mod 安装要求
+
+本模组声明 `side = Both`（包含施工魔杖物品/贴图、自定义联机协议、客户端 AI 镜像、控制面板与外观自定义界面），因此**服务端与客户端均需加载同一版本**：
+
+- **Steam Host & Play（推荐）**：仅房主需要订阅并启用 TerrariaPlayerAgent；其他好友无需手动提前订阅，加入房间时由 tModLoader 原生同步机制（`ModNet.SyncMods`）自动下载、启用对应版本并重载后进入世界。房主如需使用在线 LLM，只需在自己本机 `Main.SavePath/TPA/llm.json` 填写配置，**密钥与配置文件永不同步给其他玩家**。
+- **独立专用服务器（Dedicated Server）**：服务端加载本模组即可运行全部离线能力；如需开启在线 LLM，在服务器本机 `SavePath/TPA/llm.json` 配置（或通过服务端环境变量 `TPA_API_KEY` / `TPA_API_BASE_URL` / `TPA_MODEL`），无需额外启动 Python 服务。客户端连接时由 tModLoader 自动同步模组；未安装本模组的服务器连接时客户端会自动禁用本模组；版本或包哈希不一致时 tModLoader 自动下载切换为服务端版本后再进服。
+- **当前人数与权限边界**：每个世界支持 **1 名 AI 队友**，可与多名真人共同游玩（受服务器 `maxNetPlayers` 上限约束，AI 优先占用最高空闲槽位 `254` 并按需让位于真实玩家）。Host & Play 中仅房主可创建/恢复 AI 并查看或重载本机模型配置；独立专服无本机房主时由首个创建/恢复 AI 的玩家担任控制者。其他真人可观察 AI、通过 `/tpamp status` 或只读提问查询状态/模式，但默认不能下达写入任务、打断任务或更改外观/模式。控制者断线后 AI 自动保存档案并收起，控制者重连（即使槽位变化）后可点击「恢复」继续。 [技术设计](docs/technical-design.md#mp1-多人联机架构mod-同步与实体复用安全)
 
 ## 基础战斗
 

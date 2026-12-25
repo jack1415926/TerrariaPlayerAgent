@@ -46,6 +46,7 @@ public sealed class NativeFishing : ModSystem
         On_Projectile.FishingCheck += ObserveFishingCheck;
         IL_Projectile.Kill += BobberKillOwner;
         On_Projectile.AI_061_FishingBobber_GiveItemToPlayer += ObserveCatchDelivery;
+        On_Projectile.SetDefaults += ForgetRecycledBobber;
     }
 
     public override void Unload()
@@ -57,11 +58,20 @@ public sealed class NativeFishing : ModSystem
         On_Projectile.FishingCheck -= ObserveFishingCheck;
         IL_Projectile.Kill -= BobberKillOwner;
         On_Projectile.AI_061_FishingBobber_GiveItemToPlayer -= ObserveCatchDelivery;
+        On_Projectile.SetDefaults -= ForgetRecycledBobber;
         trackedBobbers.Clear();
     }
 
+    private static void ForgetRecycledBobber(On_Projectile.orig_SetDefaults orig, Projectile projectile, int type)
+    {
+        // Prevent a recycled Projectile slot (e.g., reused by a human player's bobber) from retaining stale AI metadata.
+        trackedBobbers.Remove(projectile);
+        orig(projectile, type);
+    }
+
     internal static TrackedBobber? FindBobber(Projectile projectile) =>
-        trackedBobbers.TryGetValue(projectile, out var tracked) && tracked.Identity == projectile.identity ? tracked : null;
+        projectile != null && trackedBobbers.TryGetValue(projectile, out var tracked) &&
+        tracked.Identity == projectile.identity ? tracked : null;
 
     internal static bool IsServerActor(Player player) =>
         Main.netMode == NetmodeID.Server && !player.dead && NativeCombat.IsAuthoritativeActor(player);
@@ -98,32 +108,58 @@ public sealed class NativeFishing : ModSystem
         NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
     }
 
-    internal static void CancelBobber(Projectile projectile)
+    internal static bool CancelBobber(Projectile projectile, TrackedBobber? expected = null)
     {
-        if (FindBobber(projectile) is { } tracked)
-            tracked.Cancelled = true;
-        if (projectile.active && projectile.bobber)
-        {
-            // Zero out catch fields before Kill() so a cancelled/paused waiting bobber never grants a stale item.
-            projectile.ai[1] = 0f;
-            projectile.localAI[1] = 0f;
-            projectile.Kill();
-            if (Main.netMode == NetmodeID.Server && projectile.whoAmI >= 0 && projectile.whoAmI < Main.maxProjectiles)
-                NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
-        }
+        if (projectile == null) return false;
+        TrackedBobber? tracked = FindBobber(projectile);
+        if (tracked == null) return false;
+        if (expected != null && !ReferenceEquals(tracked, expected)) return false;
+
+        int slot = tracked.Owner.whoAmI;
+        bool slotValid = slot >= 0 && slot < Main.maxPlayers &&
+            ReferenceEquals(Main.player[slot], tracked.Owner) &&
+            (Main.netMode != NetmodeID.Server || !NativeCombat.IsVirtualSlotClaimed(slot));
+        bool sameProjectileSlot = projectile.whoAmI >= 0 && projectile.whoAmI < Main.maxProjectiles &&
+            ReferenceEquals(Main.projectile[projectile.whoAmI], projectile);
+
+        tracked.Cancelled = true;
+        trackedBobbers.Remove(projectile);
+
+        // Never touch a recycled slot, an entity whose owner slot was claimed by a real player,
+        // or a projectile that no longer matches the tracked AI bobber's exact owner & identity.
+        if (!slotValid || !sameProjectileSlot || !projectile.active || !projectile.bobber ||
+            projectile.owner != slot || projectile.identity != tracked.Identity)
+            return false;
+
+        int identity = projectile.identity;
+        // Zero out catch fields before Kill() so a cancelled/paused waiting bobber never grants a stale item.
+        projectile.ai[1] = 0f;
+        projectile.localAI[1] = 0f;
+        projectile.Kill();
+        if (Main.netMode == NetmodeID.Server)
+            NetMessage.SendData(MessageID.KillProjectile, number: identity, number2: slot);
+        return true;
     }
 
-    // Safely kills every bobber belonging to the authoritative AI actor (e.g. on actor removal/death/stop).
-    internal static void ClearActorBobbers(Player actor)
+    // Safely kills only verified tracked bobbers belonging to the specified AI actor and generation.
+    // Never kills untracked or human-owned bobbers even if a Player or Projectile slot was reused.
+    internal static int ClearActorBobbers(Player actor, int? expectedGeneration = null)
     {
-        if (actor == null) return;
+        if (actor == null) return 0;
         int slot = actor.whoAmI;
+        if (slot < 0 || slot >= Main.maxPlayers || !ReferenceEquals(Main.player[slot], actor)) return 0;
+        if (Main.netMode == NetmodeID.Server && NativeCombat.IsVirtualSlotClaimed(slot)) return 0;
+
+        int cleared = 0;
         for (int i = 0; i < Main.maxProjectiles; i++)
         {
             Projectile p = Main.projectile[i];
             if (!p.active || !p.bobber || p.owner != slot) continue;
-            CancelBobber(p);
+            if (FindBobber(p) is not { } tracked || !ReferenceEquals(tracked.Owner, actor)) continue;
+            if (expectedGeneration.HasValue && tracked.Generation != expectedGeneration.Value) continue;
+            if (CancelBobber(p, tracked)) cleared++;
         }
+        return cleared;
     }
 
     private static bool IsActiveOrderBobber(Projectile projectile, out FishingOrder? order, out TrackedBobber? tracked)
@@ -221,25 +257,33 @@ public sealed class NativeFishing : ModSystem
     }
 
     // On dedicated server, Main.SceneMetrics is not scanned by any client render loop.
-    // Scan around the AI right before UpdateBiomes so native biome fish & crates work accurately.
+    // Scan into an isolated temporary SceneMetrics instance and restore Main.SceneMetrics in finally
+    // so global server state is never left polluted for other players or third-party mods.
     internal static void RefreshServerBiomes(Player actor)
     {
         if (Main.netMode != NetmodeID.Server || actor == null) return;
+        SceneMetrics? previous = Main.SceneMetrics;
         try
         {
-            if (Main.SceneMetrics != null && Main.maxTilesX > 20 && Main.maxTilesY > 20)
+            if (Main.maxTilesX > 20 && Main.maxTilesY > 20)
             {
-                Main.SceneMetrics.ScanAndExportToMain(new SceneMetricsScanSettings
+                var isolated = new SceneMetrics();
+                isolated.ScanAndExportToMain(new SceneMetricsScanSettings
                 {
                     BiomeScanCenterPositionInWorld = actor.Center,
                     ScanOreFinderData = false
                 });
+                Main.SceneMetrics = isolated;
             }
             actor.UpdateBiomes();
         }
         catch
         {
             // Minimal headless fixtures may not populate all tile/biome arrays.
+        }
+        finally
+        {
+            Main.SceneMetrics = previous;
         }
     }
 

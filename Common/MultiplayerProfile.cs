@@ -24,9 +24,9 @@ public sealed class MultiplayerProfile : ModSystem
             return checkpoint != null || create ? "Use a separate test world for equipment fixtures." :
                 Initialize(actor);
         if (problem != null) return problem;
-        if (!Netplay.Clients[owner.whoAmI].Socket.GetRemoteAddress().IsLocalHost() ||
-            Netplay.Clients.Count(client => client.State == 10) != 1)
-            return "AI world profiles require a single local Host & Play controller.";
+        if (Main.netMode != NetmodeID.Server || owner == null || !owner.active ||
+            owner.whoAmI < 0 || owner.whoAmI >= Main.maxPlayers)
+            return "AI world profiles require an active multiplayer server player.";
         if (checkpoint == null && actorId == Guid.Empty)
         {
             if (!create) return "尚无队友档案，请点击「新建」或输入 /tpamp spawn new。";

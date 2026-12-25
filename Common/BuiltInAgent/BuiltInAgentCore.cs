@@ -768,8 +768,9 @@ public sealed class BuiltInAgentCore
             }, ct).ConfigureAwait(false);
             if (!reply.TryGetProperty("state", out var state)) return "";
             string world = Str(state, "worldSession");
+            string controller = Str(state, "controllerToken");
             int gen = state.TryGetProperty("actor", out var actor) ? Int(actor, "generation") : 0;
-            return $"{world}:{gen}";
+            return $"{world}:{controller}:{gen}";
         }
         catch { return ""; }
     }

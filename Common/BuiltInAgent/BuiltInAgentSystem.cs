@@ -110,17 +110,15 @@ public sealed class BuiltInAgentSystem : ModSystem
     public override void OnWorldUnload() => StopRuntime();
     public override void Unload() => StopRuntime();
 
-    private Task<JsonElement> EnqueueExchangeAsync(JsonElement request, CancellationToken ct)
+    private async Task<JsonElement> EnqueueExchangeAsync(JsonElement request, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (ct.IsCancellationRequested)
-        {
-            tcs.TrySetCanceled(ct);
-            return tcs.Task;
-        }
+            throw new OperationCanceledException(ct);
+        using CancellationTokenRegistration registration = ct.Register(
+            static state => ((TaskCompletionSource<JsonElement>)state!).TrySetCanceled(), tcs);
         queue.Enqueue(new PendingExchange(request, tcs, ct));
-        ct.Register(() => tcs.TrySetCanceled(ct));
-        return tcs.Task;
+        return await tcs.Task.ConfigureAwait(false);
     }
 
     private string? LoadPromptText(string name)
