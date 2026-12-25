@@ -49,7 +49,10 @@ public sealed partial class MultiplayerTasks
         new("open_container", "Open an exact quantity of a standard right-click container item (Boss Bag, crate, present, etc.) in AI backpack.", [IntentItem, new("quantity", 1, NativeContainer.MaxOpenQuantity)]),
         new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)]),
         new("fish", "Start a native fishing task using AI's real fishing rod and bait. mode is fish|any|item|continuous; quantity is 1-200 when mode != continuous; item is required only when mode='item'; location is nearby|here; chest is optional nearby chest name to deposit catches; return_when_full=1 stops when backpack full and returns.", [new("mode", TextLimit: 12), new("quantity", 0, FishingRequest.MaxTargetCount, Optional: true), IntentItem with { Optional = true }, new("location", Optional: true, TextLimit: 12), new("chest", Optional: true, TextLimit: 40), new("return_when_full", 0, 1, Optional: true)]),
-        new("summon_boss_or_event", "Use a verified Boss summon or Event trigger item currently in AI backpack through native item execution. wait is none|night|day|ready.", [IntentItem, new("wait", Optional: true, TextLimit: 12)])
+        new("summon_boss_or_event", "Use a verified Boss summon or Event trigger item currently in AI backpack through native item execution. wait is none|night|day|ready.", [IntentItem, new("wait", Optional: true, TextLimit: 12)]),
+        new("wire_operation", "Execute native wiring, actuator, or mechanism interaction using the player's wand selection. action is place|remove|connect|actuator|remove_actuator|toggle_actuator|trigger|connect_device|connect_door; color is red|blue|green|yellow|any; allow_test=1 tests after wiring; allow_hazard=1 authorizes side-effect circuits.", [new("action", TextLimit: 20), new("color", Optional: true, TextLimit: 10), new("device", Optional: true, TextLimit: 20), new("allow_test", 0, 1, Optional: true), new("allow_hazard", 0, 1, Optional: true)]),
+        new("liquid_operation", "Execute native bucket/sponge/pump liquid operation using real containers in AI inventory. action is scoop|pour|fill|drain|transfer|pump|basin|pond; liquid is water|lava|honey|shimmer|any; allow_risk=1 acknowledges lava/overflow risk.", [new("action", TextLimit: 16), new("liquid", Optional: true, TextLimit: 12), new("allow_risk", 0, 1, Optional: true)]),
+        new("engineering_build", "Execute segmented engineering construction using real tools and wand marks/selection. kind is tunnel|passage|shaft|hellevator|track|cleanup; direction is left|right|auto; length/width/height/depth are optional tile dimensions.", [new("kind", TextLimit: 16), new("direction", Optional: true, TextLimit: 8), new("length", 0, 2000, Optional: true), new("width", 0, 5, Optional: true), new("height", 0, 6, Optional: true), new("depth", 0, 2000, Optional: true), new("allow_temp", 0, 1, Optional: true), new("cleanup_temp", 0, 1, Optional: true)])
     ];
 
     private IntentOffer? PrepareCheckedIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
@@ -359,6 +362,132 @@ public sealed partial class MultiplayerTasks
                     bool ok = StartValidatedSummonOrder(goal.text, sender, actor, req, out string reply, out _);
                     return (ok, reply);
                 }, IsCombat: true);
+            }
+            case "wire_operation":
+            {
+                string act = IntentText(args, "action").ToLowerInvariant();
+                WiringAction? wAct = act switch
+                {
+                    "place" => WiringAction.PlaceWire,
+                    "remove" => WiringAction.RemoveWire,
+                    "connect" => WiringAction.ConnectPoints,
+                    "actuator" => WiringAction.PlaceActuator,
+                    "remove_actuator" => WiringAction.RemoveActuator,
+                    "toggle_actuator" => WiringAction.ToggleActuator,
+                    "trigger" => WiringAction.TriggerMechanism,
+                    "connect_device" => WiringAction.ConnectDeviceToSwitch,
+                    "connect_door" => WiringAction.ConnectDoorWithSwitch,
+                    _ => null
+                };
+                if (wAct == null) { failure = "请明确电路操作类型。"; return null; }
+                string colRaw = IntentText(args, "color");
+                WireColor wc = colRaw.Length > 0 ? WiringPolicy.ParseColor(colRaw, out _) : WireColor.Red;
+                if (colRaw.Equals("any", StringComparison.OrdinalIgnoreCase)) wc = WireColor.Any;
+                bool allowTest = Number("allow_test") == 1;
+                bool allowHazard = Number("allow_hazard") == 1;
+                string dev = IntentText(args, "device");
+                var req = new WiringRequest(wAct.Value, wc, DeviceHint: dev, AllowTest: allowTest,
+                    AllowHazardous: allowHazard, PlaceSwitch: wAct == WiringAction.ConnectDoorWithSwitch,
+                    ExplicitColor: colRaw.Length > 0);
+                bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
+                return new($"执行原生电路操作 {act}（{WiringPolicy.ColorName(wc)}）", () =>
+                {
+                    bool ok = QueueWiringAndLiquid(goal.text, goal.text, sender, actor, intent.Selection, out string reply) == true;
+                    if (!ok)
+                    {
+                        var order = WiringAndLiquidOrder.PrepareWiring(CreateGoal(goal.text, "").id, actor, req, intent.Selection,
+                            Demo.Role.AllowCombat && !HoldFire, out string err);
+                        if (order == null) return (false, "[TPA] " + err);
+                        Goal g = CreateGoal(goal.text, "");
+                        StartWorldWork(g, order, (fin, res, ev) =>
+                        {
+                            lastConstruction = ev;
+                            if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
+                            Remember(res.Description);
+                            Probe.NotifyController($"[TPA] {res.Description}");
+                        });
+                        return (true, $"[TPA] 已接电路/机关任务：{order.Activity}。");
+                    }
+                    return (true, reply);
+                }, NeedsSelection: needsSel);
+            }
+            case "liquid_operation":
+            {
+                string act = IntentText(args, "action").ToLowerInvariant();
+                LiquidAction? lAct = act switch
+                {
+                    "scoop" => LiquidAction.Scoop,
+                    "pour" => LiquidAction.Pour,
+                    "fill" => LiquidAction.FillArea,
+                    "drain" => LiquidAction.DrainArea,
+                    "transfer" => LiquidAction.Transfer,
+                    "pump" => LiquidAction.OperatePump,
+                    "basin" => LiquidAction.BuildBasinAndFill,
+                    "pond" => LiquidAction.TopUpFishingPond,
+                    _ => null
+                };
+                if (lAct == null) { failure = "请明确液体操作类型。"; return null; }
+                string liqRaw = IntentText(args, "liquid");
+                LiquidKind lk = liqRaw.Length > 0 ? WiringPolicy.ParseLiquidKind(liqRaw) : LiquidKind.Any;
+                bool allowRisk = Number("allow_risk") == 1;
+                var req = new LiquidRequest(lAct.Value, lk, AllowRisk: allowRisk);
+                bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
+                return new($"执行原生液体操作 {act}（{WiringPolicy.LiquidName(lk)}）", () =>
+                {
+                    Goal g = CreateGoal(goal.text, "");
+                    var order = WiringAndLiquidOrder.PrepareLiquid(g.id, actor, req, intent.Selection,
+                        Demo.Role.AllowCombat && !HoldFire, out string err);
+                    if (order == null) return (false, "[TPA] " + err);
+                    StartWorldWork(g, order, (fin, res, ev) =>
+                    {
+                        lastConstruction = ev;
+                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
+                        Remember(res.Description);
+                        Probe.NotifyController($"[TPA] {res.Description}");
+                    });
+                    return (true, $"[TPA] 已接液体作业：{order.Activity}。");
+                }, NeedsSelection: needsSel);
+            }
+            case "engineering_build":
+            {
+                string kindRaw = IntentText(args, "kind").ToLowerInvariant();
+                EngineeringKind? ek = kindRaw switch
+                {
+                    "tunnel" => EngineeringKind.HorizontalTunnel,
+                    "passage" => EngineeringKind.FlatPassage,
+                    "shaft" => EngineeringKind.VerticalShaft,
+                    "hellevator" => EngineeringKind.Hellevator,
+                    "track" => EngineeringKind.MinecartTrack,
+                    "cleanup" => EngineeringKind.CleanupTempFacilities,
+                    _ => null
+                };
+                if (ek == null) { failure = "请明确工程类型（tunnel/passage/shaft/hellevator/track/cleanup）。"; return null; }
+                string dirRaw = IntentText(args, "direction").ToLowerInvariant();
+                int dir = dirRaw == "left" ? -1 : dirRaw == "right" ? 1 : 0;
+                int len = Number("length");
+                int w = Number("width");
+                int h = Number("height");
+                int d = Number("depth");
+                bool allowTemp = !args.TryGetProperty("allow_temp", out _) || Number("allow_temp") == 1;
+                bool cleanupTemp = Number("cleanup_temp") == 1;
+                var spec = new EngineeringSpec(ek.Value, Direction: dir, Length: len, Width: w > 0 ? w : 3,
+                    Height: h > 0 ? h : 3, Depth: d, AllowTempFacilities: allowTemp, CleanupTempAfter: cleanupTemp);
+                bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
+                return new($"执行工程施工 {kindRaw}", () =>
+                {
+                    Goal g = CreateGoal(goal.text, "");
+                    var order = EngineeringOrder.Prepare(g.id, Probe.ControllerToken ?? "", actor, spec,
+                        intent.Selection, [], null, out string err);
+                    if (order == null) return (false, "[TPA] " + err);
+                    StartWorldWork(g, order, (fin, res, ev) =>
+                    {
+                        lastConstruction = ev;
+                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
+                        Remember(res.Description);
+                        Probe.NotifyController($"[TPA] {res.Description}");
+                    });
+                    return (true, $"[TPA] 已接工程施工任务：{order.Activity}。");
+                }, NeedsSelection: needsSel);
             }
         }
         int type = 0;

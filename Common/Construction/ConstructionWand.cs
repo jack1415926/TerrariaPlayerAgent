@@ -47,33 +47,71 @@ public sealed class ConstructionWand : ModItem
 
 public sealed class ConstructionWandSelection : ModPlayer
 {
-    private bool areaMode;
+    internal const int MaxWaypoints = 8;
+    private enum SelectionMode { SinglePoint, Area, Endpoints }
+    private SelectionMode mode;
     private Point? firstCorner;
+    private readonly System.Collections.Generic.List<Point> waypoints = [];
     internal Point? Mark { get; private set; }
     internal Rectangle? Area { get; private set; }
+    internal Point[] Waypoints => waypoints.ToArray();
+    internal Point? StartPoint => waypoints.Count >= 1 ? waypoints[0] : Mark;
+    internal Point? EndPoint => waypoints.Count >= 2 ? waypoints[^1] : null;
 
     public override void OnEnterWorld()
     {
-        areaMode = false;
+        mode = SelectionMode.SinglePoint;
         firstCorner = Mark = null;
         Area = null;
+        waypoints.Clear();
     }
 
     internal void Click(bool alternate, Point tile)
     {
         if (alternate)
         {
-            areaMode = !areaMode;
+            mode = mode switch
+            {
+                SelectionMode.SinglePoint => SelectionMode.Area,
+                SelectionMode.Area => SelectionMode.Endpoints,
+                _ => SelectionMode.SinglePoint
+            };
             firstCorner = Mark = null;
             Area = null;
-            Main.NewText(areaMode ? "施工魔杖：左键点击选区的两个对角。" : "施工魔杖：左键标记一格。", Color.LightCyan);
+            waypoints.Clear();
+            string tip = mode switch
+            {
+                SelectionMode.Area => "施工魔杖：选区模式，左键点击两个对角锁定选区（最大 24×12）。",
+                SelectionMode.Endpoints => "施工魔杖：起止点/连线模式，依次左键标记起点、终点及路径点（不限距离，最多 8 点）。",
+                _ => "施工魔杖：单点模式，左键标记施工点。"
+            };
+            Main.NewText(tip, Color.LightCyan);
             return;
         }
         if (!WorldGen.InWorld(tile.X, tile.Y, 4)) return;
-        if (!areaMode)
+        if (mode == SelectionMode.SinglePoint)
         {
+            if (Mark is Point prev && prev != tile)
+            {
+                waypoints.Clear();
+                waypoints.Add(prev);
+                waypoints.Add(tile);
+            }
+            else if (waypoints.Count == 0)
+            {
+                waypoints.Add(tile);
+            }
             Mark = tile;
-            Main.NewText("已标记施工点。", Color.LightCyan);
+            Main.NewText($"已标记施工点 ({tile.X}, {tile.Y})。", Color.LightCyan);
+            return;
+        }
+        if (mode == SelectionMode.Endpoints)
+        {
+            if (waypoints.Count >= MaxWaypoints) waypoints.Clear();
+            if (waypoints.Count == 0 || waypoints[^1] != tile) waypoints.Add(tile);
+            Mark = tile;
+            string role = waypoints.Count == 1 ? "起点" : waypoints.Count == 2 ? "终点" : $"第 {waypoints.Count} 个路径点";
+            Main.NewText($"已标记工程{role} ({tile.X}, {tile.Y})，共 {waypoints.Count} 个点。", Color.LightCyan);
             return;
         }
         if (firstCorner is not Point first)
@@ -85,11 +123,14 @@ public sealed class ConstructionWandSelection : ModPlayer
         }
         if (!ConstructionArea.TryFromCorners(first, tile, out Rectangle selected))
         {
-            Main.NewText("选区最大为 24 × 12 格，请重新选择第二角。", Color.Orange);
+            Main.NewText("选区最大为 24 × 12 格，请重新选择第二角；长距离工程可右键切换为起止点模式。", Color.Orange);
             return;
         }
         Area = selected;
         firstCorner = null;
+        waypoints.Clear();
+        waypoints.Add(new Point(selected.Left, selected.Top));
+        waypoints.Add(new Point(selected.Right - 1, selected.Bottom - 1));
         Main.NewText($"已锁定 {SizeLabel(selected)} 格施工选区。", Color.LightCyan);
     }
 
@@ -97,6 +138,11 @@ public sealed class ConstructionWandSelection : ModPlayer
 
     internal (Rectangle Bounds, string? Label, bool CanLock)? GetVisualSelection(Point cursor)
     {
+        if (mode == SelectionMode.Endpoints && waypoints.Count > 0)
+        {
+            Point last = waypoints[^1];
+            return (new Rectangle(last.X, last.Y, 1, 1), null, true);
+        }
         if (Area is Rectangle locked) return (locked, SizeLabel(locked), true);
         if (firstCorner is Point first)
         {
@@ -106,6 +152,8 @@ public sealed class ConstructionWandSelection : ModPlayer
         }
         return Mark is Point point ? (new Rectangle(point.X, point.Y, 1, 1), null, true) : null;
     }
+
+    internal bool IsEndpointsMode => mode == SelectionMode.Endpoints && waypoints.Count > 0;
 }
 
 public sealed class ConstructionWandOverlay : ModSystem
@@ -147,8 +195,26 @@ public sealed class ConstructionWandOverlay : ModSystem
 
     public override void PostDrawTiles()
     {
-        if (Main.gameMenu || Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>()
-            .GetVisualSelection(Main.MouseWorld.ToTileCoordinates()) is not { } selection)
+        if (Main.gameMenu) return;
+        var wand = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
+        if (wand.IsEndpointsMode)
+        {
+            Point[] pts = wand.Waypoints;
+            Matrix wpView = Main.GameViewMatrix.TransformationMatrix;
+            var wpSprite = Main.spriteBatch;
+            Texture2D cross = marker.Value;
+            wpSprite.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.PointClamp,
+                DepthStencilState.None, RasterizerState.CullNone, null, wpView);
+            for (int i = 0; i < pts.Length; i++)
+            {
+                Vector2 pos = new Vector2(pts[i].X * 16 + 8, pts[i].Y * 16 + 8) - Main.screenPosition;
+                Color tint = i == 0 ? Color.LightGreen : i == pts.Length - 1 ? Color.Cyan : Color.White;
+                wpSprite.Draw(cross, pos, null, tint, 0f, cross.Size() * 0.5f, 1f, SpriteEffects.None, 0f);
+            }
+            wpSprite.End();
+            return;
+        }
+        if (wand.GetVisualSelection(Main.MouseWorld.ToTileCoordinates()) is not { } selection)
             return;
         var (area, label, canLock) = selection;
         Point start = (new Vector2(area.X * 16, area.Y * 16) - Main.screenPosition).ToPoint();

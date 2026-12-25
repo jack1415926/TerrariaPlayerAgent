@@ -288,6 +288,10 @@ public sealed class MultiplayerProbe : ModSystem
         {
             packet.Write(area.X); packet.Write(area.Y); packet.Write(area.Width); packet.Write(area.Height);
         }
+        Point[] waypoints = hasWand ? selection.Waypoints : [];
+        byte wpCount = (byte)Math.Min(ConstructionWandSelection.MaxWaypoints, waypoints.Length);
+        packet.Write(wpCount);
+        for (int i = 0; i < wpCount; i++) { packet.Write(waypoints[i].X); packet.Write(waypoints[i].Y); }
         packet.Send();
     }
 
@@ -360,8 +364,19 @@ public sealed class MultiplayerProbe : ModSystem
             Point? mark = reader.ReadBoolean() ? new Point(reader.ReadInt32(), reader.ReadInt32()) : null;
             Rectangle? area = reader.ReadBoolean() ?
                 new Rectangle(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()) : null;
+            Point[]? waypoints = null;
+            if (reader.BaseStream.Position < reader.BaseStream.Length)
+            {
+                int wpCount = Math.Min(ConstructionWandSelection.MaxWaypoints, (int)reader.ReadByte());
+                if (wpCount > 0 && reader.BaseStream.Position + wpCount * 8 <= reader.BaseStream.Length)
+                {
+                    waypoints = new Point[wpCount];
+                    for (int i = 0; i < wpCount; i++)
+                        waypoints[i] = new Point(reader.ReadInt32(), reader.ReadInt32());
+                }
+            }
             var tasks = ModContent.GetInstance<MultiplayerTasks>();
-            var selection = new IntentSelection(mark, area);
+            var selection = new IntentSelection(mark, area, waypoints);
             if (automatic)
             {
                 tasks.QueueCompanionMessage(sender, text, selection, token);

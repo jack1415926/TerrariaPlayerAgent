@@ -298,6 +298,34 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 - **防误触、授权与权限隔离**：[NativeContainer](../Common/NativeContainer.cs) 与 [NativeSurvival](../Common/NativeSurvival.cs) 显式拒绝 Boss/事件召唤物，防止自动生存、容器开启或普通采集意外触发。仅当前 MP1 控制者可通过明确自然语言、结构化 `summon` 指令或 `summon_boss_or_event` 技能授权触发；多目标歧义先澄清；15.2P 后勤助手模式与禁攻状态硬拒绝全部战斗 Boss/事件触发且不自动切换角色模式，并在 `intent-poll` 技能目录中对后勤模式隐藏 `summon_boss_or_event`。完整保留 15.2P 与 MP1 原生多人难度缩放体系，不改写 Boss 血量。
 - **非阻塞等待与真实状态确认（[SummonPolicy](../Common/SummonPolicy.cs)、[SummonOrder](../Common/SummonOrder.cs)、[MultiplayerTasks.Summon](../Common/Multiplayer/MultiplayerTasks.Summon.cs)）**：复用 `WorldWorkOrder`，支持「等到晚上/白天/条件满足再使用」非阻塞等待，随时响应停止、换令、死亡与失权。触发阶段严格限制单次 `controlUseItem` 按下（防止未观察到结果时连耗多个召唤物），通过触发前后的真实世界快照（新增 Boss NPC 实例与生成标识、`invasionType`/`invasionSize`、`pumpkinMoon`/`snowMoon`/`eclipse`/`bloodMoon`/`MoonLordCountdown` 与实际堆叠变化）区分触发成功、消耗状态、条件不满足与触发失败。
 
+## 18C 原生电路、机关与液体交互
+
+依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 的 IL（`Player.CanDoWireStuffHere`、`Player.ItemCheck_UseWiringTools`、`Player.ItemCheck_UseBuckets`、`Player.PutItemInInventoryFromItemUsage`、`Wiring.HitSwitch` / `HitSwitchAndSync` / `TripWire` / `Actuate` / `Teleport` / `XferWater`、`WorldGen.PlaceWire*` / `KillWire*` / `PlaceActuator` / `KillActuator`、`TileLoader.PreHitWire` / `HitWire` / `HitSwitch`）。所有能力复用 `ConstructionWand`、`WorldConstruction`、`TerrainRoute` 与 `WorldWorkOrder`，不建立虚假逻辑电路或独立施工引擎。
+
+- **原生布线与制动器（[WiringPolicy](../Common/Construction/WiringPolicy.cs)、[NativeWiring](../Common/Construction/NativeWiring.cs)）**：
+  - 区分普通方块、背景墙、红/蓝/绿/黄四色电线与制动器状态，自动跳过已有目标色电线或制动器的图格避免无意义重复消耗。
+  - 工具与耗材严格按 AI 真实背包核对：支持四色扳手、`MulticolorWrench`（五彩扳手）、`WireKite`（宏伟蓝图）、`WireCutter`（钢丝钳）、`Actuator`（制动器）与 `ActuationRod`（致动魔杖）。布线前检查原生 `Player.CanDoWireStuffHere`（击杀石巨人前阻止丛林神庙 `WallID.LihzahrdBrickUnsafe` 布线）与 `ItemLoader.ConsumeItem`，调用原生 `WorldGen.PlaceWire`/`PlaceWire2`/`PlaceWire3`/`PlaceWire4` 与 `PlaceActuator` 并扣减真实 `ItemID.Wire` / `ItemID.Actuator`；拆线调用原生 `WorldGen.KillWire*` / `KillActuator`（原生掉落对应物品）并同步 `NetMessage.SendTileSquare`。
+  - 普通 `WorldConstruction.CheckTarget` 对普通拆方块/拆墙/锤击仍默认拒绝带线或制动器的图格，防止普通施工擅自破坏原有电路。
+- **机关交互与副作用授权**：
+  - 扩展 `WorldConstruction.IsMechanismTile` 支持开关、拉杆、压力板、计时器、入/出水泵、传送机、各类灯具与活板门/高门的原生放置，并通过 `NativeWiring.AreConnectedByWire` 核验两点实际电线连通性。
+  - 触发开关/拉杆/压力板通过原生 `Wiring.SetCurrentUser(actor.whoAmI)` + `Wiring.HitSwitchAndSync(x, y)` 驱动真实 `Wiring.TripWire` 与 `TileLoader.HitWire`（不直接篡改灯具或门状态代替电路）。触发前由 `InspectCircuit` 沿真实电线有界追踪（上限 2,048 格）识别相连装置：灯具/门/普通致动块可直接触发；涉及陷阱、炸药、传送装置、水泵或第三方未知 `ModTile` 机关时要求明确授权；15.2P 后勤助手或禁攻模式下硬拒绝触发连接陷阱或炸药的电路。
+- **原生液体容器与安全协调（[NativeLiquid](../Common/Construction/NativeLiquid.cs)、[WiringAndLiquidOrder](../Common/Construction/WiringAndLiquidOrder.cs)）**：
+  - 按签名绑定私有原生 `Player.ItemCheck_UseBuckets`（并在 `Player.tileTargetX/Y` 受限窗口内调用），完整保留原版桶类与海绵规则：`EmptyBucket` 装取水/岩浆/蜂蜜并原生转化为对应满桶（原生禁止装取微光）；`WaterBucket`/`LavaBucket`/`HoneyBucket` 倒出液体并返还空桶；无底水/岩浆/蜂蜜/微光桶仅在 AI 实际持有时生效；微光仅允许由 `BottomlessShimmerBucket` 放置、由 `UltraAbsorbantSponge` 吸收。专服（`netMode == 2`）调用后补发 `NetMessage.sendWater` 与 `SendTileSquare`，流动与混液生成方块（黑曜石/蜂蜜块/松脆蜂蜜块/以太块）全交原版引擎。
+  - 作业前由 `AssessSafety` 检查岩浆风险与 AI 实际防岩浆能力（`lavaImmune`、`ObsidianSkin`、`lavaMax`、`fireWalk`）、未封闭边界外溢风险及火把/容器淹没影响；多步注液/排水/蓄水池修筑注水/钓鱼点补水均分步执行并留出原生 `Liquid.UpdateLiquid` 流动沉降等待窗口，按实测液量推进。
+
+## 18D 隧道、竖井、轨道及复杂工程施工
+
+复用施工魔杖、`WorldConstruction`、`TerrainRoute`、`NativeMinecart`、`CraftBatchOrder`、`WorldWorkOrder` 与 16DE `SafetyPause`，以分段推进替代一次性大选区展开。
+
+- **施工魔杖多点扩展（[ConstructionWand](../Common/Construction/ConstructionWand.cs)、[MultiplayerProbe](../Common/MultiplayerProbe.cs)）**：在原有「单点标记」与「24×12 选区」基础上右键循环增加「起止点/多点连线」模式（不限距离，最多 8 个路径点；单点模式连点两处也自动记录起止点），通过 `IntentSelection.Waypoints` 后向兼容附加到现有目标包末尾，不另造重复工具。
+- **工程模型与分段执行（[EngineeringPolicy](../Common/Construction/EngineeringPolicy.cs)、[EngineeringOrder](../Common/Construction/EngineeringOrder.cs)）**：
+  - 支持水平隧道/平整通道、长竖井、地狱直通车、矿车轨道线路与临时设施回收，沿用「，允许制作」「，取料 箱名」「，魔法存储取料」供料授权。
+  - 严禁整块清空矩形：每一格开挖均核对保护规则（默认保护原有电线/制动器、宝箱、家具、图格实体、原生不可破坏格及其他玩家脚下支撑）、核对实际镐/钻头硬度资格（`HasEnoughPickPowerToHurtTile` 与 `NativeMining.PickDamage`），在合法站位与原生触距内调用 `Player.PickTile` 逐次推进。
+  - **长竖井与地狱直通车无统一深度上限**：`Hellevator` 直接以世界实际 `Main.UnderworldLayer` 为目标，逐层维护前沿坐标与局部搜索，不把局部寻路窗口大小当作工程高度上限；遇到下方岩浆或无防摔能力的深空洞穴时安全暂停或使用背包内真实持有的绳索/平台（绝不凭空生成材料）。
+  - **矿车轨道基础设施**：`EngineeringPolicy.PlanTrackPath` 严格校验原版 1:1（45°）最大坡度并生成连续轨道坐标；清障与放置走真实镐击与 `WorldConstruction.Place`（对 `MinecartTrack`/`Rope` 放行非实心穿行放置）+ 原生 `Minecart.FrameTrack`；完工后调用 `NativeMinecart.IsTrack`、`ClearCartBody` 与 `TraceTrack` 做端到端原生连通与净空复核，不只统计放轨数量。
+- **临时施工设施追踪与安全回收（[TemporaryFacilities](../Common/Construction/TemporaryFacilities.cs)）**：仅记录本次工程在确认空格上由 AI 实际放置的临时平台/绳索/脚手架，绝不将原有玩家建筑纳入追踪；回收前逐格复核图格类型、未涂漆/未致动、未接线、无新增附着家具/火把/受重力方块且无其他玩家占用或踩踏，被修改或占用的设施自动跳过并汇报。
+- **16DE 遇敌暂停恢复与 MP1 权限隔离**：`WiringAndLiquidOrder` 与 `EngineeringOrder` 均启用 `PauseForSafety = true` 接入统一安全暂停窗口，恢复后从前沿坐标重查真实图格与库存，避免重复扣料或重放已完成格；全链路遵守 MP1 `CanControl` 校验，并已接入三入口与模型口语技能 `wire_operation`、`liquid_operation`、`engineering_build`。 [18CD 回归记录](validation.md#18cd-电路液体与复杂工程施工回归) · [18CD 定向复验](testing.md#18cd-电路液体与复杂工程施工定向复验)
+
 ## 17C 原生钓鱼与持续钓鱼任务
 
 依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 stable 的 IL。复用现有 `WorldWorkOrder`、`TerrainRoute`、`ChestOrder`、16DE `SafetyPause`、空间选区与控制者输入架构，不建立第二套物品使用或任务体系。

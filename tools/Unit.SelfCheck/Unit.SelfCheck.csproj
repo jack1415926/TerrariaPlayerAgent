@@ -24,6 +24,8 @@
     <Compile Include="..\..\Common\WoodCollectionPolicy.cs" Link="Shared\WoodCollectionPolicy.cs" />
     <Compile Include="..\..\Common\FishingPolicy.cs" Link="Shared\FishingPolicy.cs" />
     <Compile Include="..\..\Common\SummonPolicy.cs" Link="Shared\SummonPolicy.cs" />
+    <Compile Include="..\..\Common\Construction\WiringPolicy.cs" Link="Shared\WiringPolicy.cs" />
+    <Compile Include="..\..\Common\Construction\EngineeringPolicy.cs" Link="Shared\EngineeringPolicy.cs" />
     <Compile Include="..\..\Common\MultiplayerLocalGoal.cs" Link="Shared\MultiplayerLocalGoal.cs" />
     <Compile Include="..\..\Common\Multiplayer\WindowsAgentPipe.cs" Link="Shared\WindowsAgentPipe.cs" />
     <Compile Include="..\..\Common\Multiplayer\AgentHostLease.cs" Link="Shared\AgentHostLease.cs" />

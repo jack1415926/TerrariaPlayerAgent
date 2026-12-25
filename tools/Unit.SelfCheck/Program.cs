@@ -36,7 +36,8 @@ internal static class Program
             ("appearance", AppearanceChecks.Run),
             ("role", RoleChecks.Run),
             ("fishing", FishingChecks.Run),
-            ("summon", SummonChecks.Run)
+            ("summon", SummonChecks.Run),
+            ("engineering", EngineeringChecks.Run)
         };
 
         var runner = new CheckRunner();

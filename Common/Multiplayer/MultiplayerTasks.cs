@@ -283,6 +283,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
             !FishingPolicy.IsFishingQuery(normalized) &&
             !SummonPolicy.IsSummonQuery(normalized) &&
+            !WiringPolicy.IsWiringQuery(normalized) &&
+            !WiringPolicy.IsLiquidQuery(normalized) &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -341,6 +343,16 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = summonReply;
             return acceptedSummon;
         }
+        if (QueueWiringAndLiquid(text, normalized, sender, actor, selection, out string wireLiqReply) is bool acceptedWireLiq)
+        {
+            message = wireLiqReply;
+            return acceptedWireLiq;
+        }
+        if (QueueEngineering(text, normalized, sender, actor, selection, out string engReply) is bool acceptedEng)
+        {
+            message = engReply;
+            return acceptedEng;
+        }
         if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
         {
             message = ConstructionRequest.Usage;
@@ -385,12 +397,12 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (normalized is "查看施工进度" or "施工进度")
         {
-            message = "[TPA] " + (building?.Activity ?? construction?.Activity ?? "当前无施工任务");
+            message = "[TPA] " + (building?.Activity ?? construction?.Activity ?? wiringOrLiquid?.Activity ?? engineering?.Activity ?? "当前无施工任务");
             return true;
         }
         if (normalized == "停止施工")
         {
-            if (text.Contains('?') || text.Contains('？') || building == null && construction == null)
+            if (text.Contains('?') || text.Contains('？') || building == null && construction == null && wiringOrLiquid == null && engineering == null)
             { message = "[TPA] 未停止施工。"; return false; }
             StopGoal();
             message = "[TPA] 已停止施工，保留已完成部分。";

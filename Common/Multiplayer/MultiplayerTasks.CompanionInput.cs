@@ -76,6 +76,10 @@ public sealed partial class MultiplayerTasks
             SummonRequest? sq = SummonPolicy.TryParse(text, normalized, out _);
             return NativeSummon.DescribeInventoryAndStatus(actor, Demo.Role.AllowCombat, HoldFire, sq?.TargetText);
         }
+        if (WiringPolicy.IsWiringQuery(normalized))
+            return NativeWiring.DescribeStatus(actor);
+        if (WiringPolicy.IsLiquidQuery(normalized))
+            return NativeLiquid.DescribeStatus(actor);
         if (CompanionInput.IsSocial(normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
@@ -160,6 +164,14 @@ public sealed partial class MultiplayerTasks
             QueueSummon(text, normalized, sender, actor, out string summonReply, out bool unresolvedSummon) is bool summonOk &&
             (summonOk || !unresolvedSummon))
             return summonReply;
+
+        // 18C: native wiring, mechanisms, and liquid operations sharing WorldWorkOrder.
+        if (QueueWiringAndLiquid(text, normalized, sender, actor, selection, out string wireLiqReply) is not null)
+            return wireLiqReply;
+
+        // 18D: tunnels, shafts, hellevators, minecart tracks, and temp facility recycling sharing WorldWorkOrder.
+        if (QueueEngineering(text, normalized, sender, actor, selection, out string engReply) is not null)
+            return engReply;
 
         string fallback = "[TPA] 我没听懂这句话。可以试试「跟我来」「看看背包」或明确说操作、对象和数量。";
         PendingModel? preserved = pendingModel is { goal.Intent: { } activeIntent } current &&

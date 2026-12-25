@@ -10,7 +10,14 @@ using TerrariaPlayerAgent.Common.BuiltInAgent;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal readonly record struct IntentSelection(Point? Mark, Rectangle? Area);
+internal readonly record struct IntentSelection(Point? Mark, Rectangle? Area, Point[]? Waypoints = null)
+{
+    internal Point[] Points => Waypoints ?? [];
+    internal Point? Start => Waypoints is { Length: >= 1 } ? Waypoints[0] : Mark;
+    internal Point? End => Waypoints is { Length: >= 2 } ? Waypoints[^1] : null;
+    internal bool SameAs(IntentSelection other) =>
+        Mark == other.Mark && Area == other.Area && Points.SequenceEqual(other.Points);
+}
 
 public sealed partial class MultiplayerTasks
 {
@@ -63,7 +70,10 @@ public sealed partial class MultiplayerTasks
         Point? mark = selection.Mark is { } position && WorldGen.InWorld(position.X, position.Y, 4) ? position : null;
         Rectangle? area = selection.Area is { Width: >= 1 and <= 24, Height: >= 1 and <= 12 } region &&
             WorldGen.InWorld(region.X, region.Y, 4) && WorldGen.InWorld(region.Right - 1, region.Bottom - 1, 4) ? region : null;
-        return new(mark, area);
+        Point[]? waypoints = selection.Waypoints is { Length: > 0 } raw
+            ? raw.Where(p => WorldGen.InWorld(p.X, p.Y, 4)).Take(ConstructionWandSelection.MaxWaypoints).ToArray()
+            : null;
+        return new(mark, area, waypoints is { Length: > 0 } ? waypoints : null);
     }
 
     private bool? HandleIntentAnswer(int sender, string text, string normalized, Player actor, IntentSelection selection,
@@ -111,7 +121,7 @@ public sealed partial class MultiplayerTasks
         if (!MatchesPending(pending) || !CanOrderChest(sender, actor) ||
             pending.goal.Intent is not { Offer: { } offer } intent) return false;
         ClearPending();
-        if (offer.NeedsSelection && (selection != intent.Selection || ValidateIntentSelection(sender, selection) != selection))
+        if (offer.NeedsSelection && (!selection.SameAs(intent.Selection) || !ValidateIntentSelection(sender, selection).SameAs(selection)))
         {
             reply = "[TPA] 施工标记或选区已变化，请重新下令。";
             return false;
@@ -200,9 +210,12 @@ public sealed partial class MultiplayerTasks
                             .GroupBy(i => i.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }).ToArray(),
                         fishing = DescribeFishingFact(actor),
                         summons = DescribeSummonFacts(actor),
+                        wiring = NativeWiring.DescribeStatus(actor),
+                        liquids = NativeLiquid.DescribeStatus(actor),
                         recentGear = Demo.RecentCraftedGear(actor, goal.controllerToken)?.AffixName(),
                         mark = intent.Selection.Mark is { } mark ? new { mark.X, mark.Y } : null,
-                        area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null
+                        area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null,
+                        waypoints = intent.Selection.Points.Select(p => new { p.X, p.Y }).ToArray()
                     }
                 }
             };

@@ -6,8 +6,24 @@
 
 ## 本轮交付状态
 
-- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1 及 **18AB（特殊移动能力与原生 Boss/事件触发）** 均已完成离线编译与程序集回归。当前工作树 `BuildMod=false` 编译 0 警告、0 错误；纯 C# `Unit.SelfCheck`（9 套件）**4,429 项**通过；实际游戏程序集 `Gameplay.SelfCheck` **1,055 项**全部通过（含 18A 30 项、18B 35 项）。 [18AB 证据](#18ab-特殊移动能力与-boss事件触发回归) · [MP1 证据](#mp1-多人联机架构与兼容性回归) · [16ABC 证据](#16abc-基础战斗回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
+- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1、18AB 及 **18CD（原生电路、机关、液体交互与复杂工程施工）** 均已完成离线编译与程序集回归。当前工作树 `BuildMod=false` 编译 0 警告、0 错误；纯 C# `Unit.SelfCheck`（10 套件）**4,468 项**通过；实际游戏程序集 `Gameplay.SelfCheck` **1,115 项**全部通过（含 18CD 新增 60 项）。 [18CD 证据](#18cd-电路液体与复杂工程施工回归) · [18AB 证据](#18ab-特殊移动能力与-boss事件触发回归) · [MP1 证据](#mp1-多人联机架构与兼容性回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
 - 环境反应气泡因现场触发和检查不便，本轮暂缓验收。历史记录保留，后续从可重复触发的单个事件着手优化。Magic Storage 的 Host & Play 专项继续后移。雨天 AI 跟随在干地离线对照未复现，留待实机再次出现时取证。
+
+## 18CD 电路、液体与复杂工程施工回归
+
+2026-12-26，基于本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 安装程序集与 Debug DLL。见 [18C 技术设计](technical-design.md#18c-原生电路机关与液体交互) 与 [18D 技术设计](technical-design.md#18d-隧道竖井轨道及复杂工程施工)。未生成正式 `.tmod` 发布包与哈希（按本批要求）。
+
+- **源码审查与安装程序集 IL 实查**：
+  - 实查 `tModLoader.dll`：`Player.CanDoWireStuffHere` 在击杀石巨人前阻止丛林神庙 `WallID.LihzahrdBrickUnsafe (87)` 布线；`Player.ItemCheck_UseWiringTools` 区分红/蓝/绿/黄扳手、钢丝钳、制动器、致动魔杖与五彩扳手，`WorldGen.KillWire*`/`KillActuator` 原生掉落电线与制动器；`Wiring.HitSwitchAndSync` 驱动真实 `Wiring.TripWire`、`TileLoader.HitWire`、`Wiring.XferWater` 与 `Wiring.Teleport`；`Player.ItemCheck_UseBuckets` 覆盖空桶/水岩浆蜂蜜桶/四种无底桶/四种吸收绵（空桶原生拒收微光，且 `PutItemInInventoryFromItemUsage` 零 `Main.myPlayer` 依赖，在 `netMode == 2` 下需由服务端补发 `NetMessage.sendWater`）；`WorldGen.PlaceTile` 对 `TileID.MinecartTrack (314)` 直接调用 `Minecart.PlaceTrack` 与 `FrameTrack`。
+- **编译与自动化检查**：
+  - `dotnet build TerrariaPlayerAgent.csproj -p:BuildMod=false --nologo`：**0 警告、0 错误**。
+  - 纯 C# `Unit.SelfCheck`（10 套件）：**4,468 项全部通过**（含新增 `engineering` 套件 **39 项**，覆盖电路/机关/液体/工程自然语言与结构化解析、多点布线路径、副作用授权分类、轨道 45° 坡度校验与疑问句防写）。
+  - 实际游戏程序集 `Gameplay.SelfCheck`：**1,115 项全部通过**（全部 1,055 项历史回归 + **18CD 新增 60 项**）：
+    - **18C 电路与机关**：红线连通 4 格实扣 4 根电线、已布线图格自动跳过 0 消耗、宏伟蓝图叠放蓝线、钢丝钳按色只拆红线保留蓝线、普通 `build remove` 仍保护带线图格、制动器原生放拆与耗材、击杀石巨人前神庙墙阻断布线；开关+红线连通火把并经真实 `Wiring.HitSwitchAndSync` 切换火把帧（`frameX=66`）、驱动致动方块原生虚化；连接陷阱的电路在无授权时被拒、后勤模式下即使带授权仍被硬拒。
+    - **18C 原生液体**：真实调用 `Player.ItemCheck_UseBuckets` 完成空桶舀水转水桶、水桶倒水返空桶、无底水桶无限倒水、无无底微光桶拒放微光、无底微光桶放置真实微光、空桶拒收微光、终极吸收绵吸干微光、无防岩浆能力拒倒岩浆、`lavaImmune` 放行真实倒岩浆，以及未封闭区域防外溢拒绝。
+    - **18D 工程施工、轨道与临时设施**：铜镐逐格挖掘 4×3 可通行水平隧道且不误清区外方块、遇带线受保护方块自动止步不拆线、遇 210% 硬度神庙砖以镐力不足干净拒挖；3 格宽竖井连续逐层下挖、下方遇岩浆无防护安全止步；拒绝超过 45° 坡度的轨道、完成含清障的 6 格斜坡+平轨建设并实扣 6 轨道且通过原生 `NativeMinecart.TraceTrack` + `ClearCartBody` 连通净空复核、轨道耗尽保留部分进度；临时设施回收精准拆除未改动 AI 临时平台、跳过被玩家接线的平台、不触碰原有玩家平台；MP1 非控制者拒单、16DE 遇敌暂停后安全恢复且总耗线严格等于 4 无重复扣料、中途停止施工立即保留已完成格且不再写入。
+- **验证边界（未执行项）**：
+  - 未运行完整游戏物理主循环（`Main.DoUpdate`）、未进行真实双端 Host & Play 实机联机、未连接真实第三方内容 Mod 机关/液体容器运行实例、未调用真实 LLM API、未生成正式 `.tmod` 发布包。Host & Play 定向复验步骤已登记于 [18CD 定向复验](testing.md#18cd-电路液体与复杂工程施工定向复验)。
 
 ## 18AB 特殊移动能力与 Boss/事件触发回归
 

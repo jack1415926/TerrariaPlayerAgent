@@ -17,7 +17,13 @@ internal static class WorldConstruction
     internal readonly record struct Edit(string Status, string Reason, bool Changed = false, int Used = 0, int ChestIndex = -1);
 
     internal static bool IsChest(int tile) => tile is TileID.Containers or TileID.Containers2;
-    internal static bool Furniture(int tile) => IsChest(tile) || StandardFurniture(tile) ||
+    internal static bool IsMechanismTile(int tile) => tile is TileID.Switches or TileID.Lever or
+        TileID.PressurePlates or TileID.WeightedPressurePlate or TileID.ProjectilePressurePad or
+        TileID.Timers or TileID.InletPump or TileID.OutletPump or TileID.Teleporter or
+        TileID.Lamps or TileID.HangingLanterns or TileID.Chandeliers or TileID.Candles or
+        TileID.Candelabras or TileID.Traps or TileID.TallGateClosed or TileID.Campfire;
+
+    internal static bool Furniture(int tile) => IsChest(tile) || StandardFurniture(tile) || IsMechanismTile(tile) ||
         tile is TileID.WorkBenches or TileID.Tables or TileID.Chairs or TileID.ClosedDoor or TileID.OpenDoor or
             TileID.Beds or TileID.TrapdoorClosed or TileID.Furnaces or TileID.Anvils or TileID.Platforms or TileID.Torches;
     private static bool StandardFurniture(int tile) => tile >= TileID.Count && tile < TileLoader.TileCount &&
@@ -145,7 +151,7 @@ internal static class WorldConstruction
         return request.Action switch
         {
             ConstructionAction.PlaceTile => item.type == request.ItemType && item.consumable &&
-                (PlainBlock(item.createTile) || item.createTile == TileID.Rope || Furniture(item.createTile) && item.createTile != TileID.OpenDoor),
+                (PlainBlock(item.createTile) || item.createTile is TileID.Rope or TileID.MinecartTrack || Furniture(item.createTile) && item.createTile != TileID.OpenDoor),
             ConstructionAction.PlaceWall => item.type == request.ItemType && item.consumable &&
                 item.createWall > 0 && item.createWall < WallLoader.WallCount,
             ConstructionAction.RemoveTile => NativeMining.SupportedPickaxe(item),
@@ -182,9 +188,11 @@ internal static class WorldConstruction
 
     private static Rectangle Pixels(Rectangle area) => new(area.X * 16, area.Y * 16, area.Width * 16, area.Height * 16);
 
+    private static bool PassThroughTile(int type) => type is TileID.MinecartTrack or TileID.Rope;
+
     internal static bool WorkerOccupiesPlacement(Player actor, ConstructionRequest request, Item item)
     {
-        if (request.Action == ConstructionAction.PlaceWall) return false;
+        if (request.Action == ConstructionAction.PlaceWall || PassThroughTile(item.createTile)) return false;
         Point p = request.Target;
         Rectangle area = new(p.X, p.Y, 1, 1);
         if (Furniture(item.createTile) && !FindObjectPlacement(actor, p, item, out _, out area)) return false;
@@ -237,6 +245,7 @@ internal static class WorldConstruction
 
     internal static string? PlacementSupportFailure(ConstructionRequest request, Item item) => request.Action switch
     {
+        ConstructionAction.PlaceTile when item.createTile == TileID.MinecartTrack => null,
         ConstructionAction.PlaceTile when item.createTile == TileID.Platforms && !PlatformAttached(request.Target) =>
             "平台需要邻近方块、平台或该格的背景墙，请从屋顶边缘等已有支撑处开始",
         ConstructionAction.PlaceTile when !Furniture(item.createTile) && !Support(request.Target, item, false) =>
@@ -262,7 +271,8 @@ internal static class WorldConstruction
         }
         if (request.AllowedArea is Rectangle allowed && !allowed.Contains(area))
             return new("failed", "家具完整占地已超出施工选区");
-        if (!InBounds(area) || !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
+        bool blocksEntities = !wall && !PassThroughTile(type);
+        if (!InBounds(area) || !wall && (Cells(area).Any(p => Read(p).Present) || blocksEntities && Occupied(area)))
             return new("failed", "施工范围超界或被方块、玩家或生物占用");
         if (chest && Chest.FindEmptyChest(area.X, area.Y, type, item.placeStyle) < 0)
             return new("failed", "无法分配原生宝箱槽位");
@@ -276,7 +286,7 @@ internal static class WorldConstruction
         if (!owns() || !ReferenceEquals(actor.inventory[slot], item) || item.stack != before ||
             !CanUse(request, item) || item.placeStyle != style || (wall ? item.createWall : item.createTile) != type ||
             !InReach(actor, request, item) || CheckTarget(request, area) != null ||
-            !wall && (Cells(area).Any(p => Read(p).Present) || Occupied(area)))
+            !wall && (Cells(area).Any(p => Read(p).Present) || blocksEntities && Occupied(area)))
             return new("cancelled", "提交前授权、材料或施工范围已变化");
         if (PlacementSupportFailure(request, item) != null ||
             multi && (!FindObjectPlacement(actor, request.Target, item, out placement, out Rectangle latest) || latest != area))
