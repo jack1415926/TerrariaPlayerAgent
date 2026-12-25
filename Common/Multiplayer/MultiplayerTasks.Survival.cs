@@ -72,6 +72,19 @@ public sealed partial class MultiplayerTasks
         }
         if (text.StartsWith("装备", StringComparison.Ordinal) && text.Length > 2)
             text = "穿戴" + text[2..];
+        if (text is "下矿车" or "解除矿车")
+        {
+            if (!CanOrderChest(sender, actor) || original.Contains('?') || original.Contains('？')) return false;
+            if (!NativeMinecart.IsRidingCart(actor))
+            {
+                message = "[TPA] 当前未乘坐矿车。";
+                return false;
+            }
+            StopGoal();
+            NativeMinecart.DismountCleanly(actor);
+            message = !actor.mount.Active ? "[TPA] 已下矿车。" : "[TPA] 未能解除矿车状态。";
+            return !actor.mount.Active;
+        }
         if (text is "使用坐骑" or "召唤坐骑" or "解除坐骑" or "召唤宠物" or "召唤照明宠物" or
             "解除宠物" or "解除照明宠物" || text.StartsWith("卸下") && Array.IndexOf(SurvivalEquipment.MiscNames, text[2..]) >= 0)
         {
@@ -83,7 +96,7 @@ public sealed partial class MultiplayerTasks
             Item equipped = actor.miscEquips[slot];
             if (slot == 3)
             {
-                message = "[TPA] 请先装备兔子或史莱姆坐骑，并检查当前骑乘状态。";
+                message = "[TPA] 请先装备受支持的坐骑，并检查当前骑乘状态。";
                 if (actor.mount.Active != dismiss) return false;
                 if (!dismiss && equipped.IsAir)
                 {

@@ -18,7 +18,62 @@ internal sealed partial class TerrainRoute
     private bool fallBrakeIssued;
 
     private static bool IsSpecial(Motion motion) =>
-        IsAirMotion(motion) || motion is Motion.Rope or Motion.ExtraJump or Motion.Grapple or Motion.Flight or Motion.Swim;
+        IsAirMotion(motion) || motion is Motion.Rope or Motion.ExtraJump or Motion.Grapple or Motion.Flight or Motion.Swim
+            or Motion.Dash or Motion.MinecartBoard or Motion.MinecartRide or Motion.MinecartDismount or Motion.MountMove;
+
+    private static bool IsMountCompatibleMotion(Motion motion) =>
+        motion is Motion.MinecartBoard or Motion.MinecartRide or Motion.MinecartDismount or Motion.MountMove;
+
+    private static bool CanDash(DemoPlayerSystem demo, Player actor, Capabilities capabilities, Vector2 from, Vector2 to)
+    {
+        if (!capabilities.DashReady || actor.mount.Active || actor.pulley) return false;
+        float dx = to.X - from.X;
+        float dy = to.Y - from.Y;
+        float absX = Math.Abs(dx);
+        if (absX < 40f || absX > Math.Clamp(capabilities.DashReach + 48f, 80f, 240f) || Math.Abs(dy) > 32f)
+            return false;
+        int dir = Math.Sign(dx);
+        var dash = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
+        var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
+        bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
+        if (dash != null && !dash.CanDashSafely(actor, dir, demo.ActorGeneration, combatAllowed))
+            return false;
+        float crossing = Math.Min(from.Y, to.Y) - 4f;
+        return LocalTerrain.AllowsDryFall(actor, from, to) &&
+            ClearSweep(actor, from, new(from.X, crossing)) &&
+            ClearSweep(actor, new(from.X, crossing), new(to.X, crossing)) &&
+            ClearSweep(actor, new(to.X, crossing), to);
+    }
+
+    private static bool CanMountMove(Player actor, Capabilities capabilities, Vector2 from, Vector2 to)
+    {
+        if (!actor.mount.Active || actor.mount.Cart || !SurvivalEquipment.IsNavigableMount(actor.mount.Type))
+            return false;
+        float dx = Math.Abs(to.X - from.X);
+        float rise = from.Y - to.Y;
+        if (capabilities.MountCanHover)
+            return dx <= 256f && Math.Abs(rise) <= 256f && ClearSweep(actor, from, to);
+        if (capabilities.MountCanFly)
+        {
+            if (capabilities.InfiniteFlight)
+                return dx <= 256f && Math.Abs(rise) <= 256f && ClearSweep(actor, from, to);
+            int fuel = capabilities.MountFlightTicks;
+            if (fuel <= 0 && rise > 48f) return false;
+            float maxRise = 64f + fuel * 4.5f;
+            float maxSpan = Math.Max(96f, (fuel + 40) * Math.Max(4f, actor.maxRunSpeed));
+            return rise <= maxRise && dx <= maxSpan && LocalTerrain.AllowsDryFall(actor, from, to) &&
+                ClearSweep(actor, from, new(from.X, Math.Min(from.Y, to.Y) - 8)) &&
+                ClearSweep(actor, new(from.X, Math.Min(from.Y, to.Y) - 8), new(to.X, Math.Min(from.Y, to.Y) - 8)) &&
+                ClearSweep(actor, new(to.X, Math.Min(from.Y, to.Y) - 8), to);
+        }
+        // Ground mount (e.g. Bunny, Slime, Unicorn, Golf Cart, ModMount)
+        if (Math.Abs(to.Y - from.Y) <= 16f && dx <= 128f && CanWalkEdge(actor, from, to))
+            return true;
+        return dx <= 160f && rise <= 144f && LocalTerrain.AllowsDryFall(actor, from, to) &&
+            ClearSweep(actor, from, new(from.X, Math.Min(from.Y, to.Y) - 16)) &&
+            ClearSweep(actor, new(from.X, Math.Min(from.Y, to.Y) - 16), new(to.X, Math.Min(from.Y, to.Y) - 16)) &&
+            ClearSweep(actor, new(to.X, Math.Min(from.Y, to.Y) - 16), to);
+    }
 
     private static bool CanExtraJump(Player actor, Capabilities capabilities, Vector2 from, Vector2 to,
         out bool shortOfRise)
@@ -39,12 +94,20 @@ internal sealed partial class TerrainRoute
         float rise = from.Y - goal.Y;
         float dx = goal.X - from.X;
         int fuel = capabilities.Fuel;
+        bool infinite = capabilities.InfiniteFlight;
         bool glide = capabilities.Glide && rise < 0;
-        if (fuel == 0 && !glide || rise > motion.PeakRise(motion.MaximumPress) + fuel * motion.JumpSpeed)
+        if (!infinite && fuel == 0 && !glide) return false;
+        if (!infinite && rise > motion.PeakRise(motion.MaximumPress) + fuel * Math.Max(motion.JumpSpeed, 4.5f))
             return false;
-        int budget = Math.Min(240, motion.LandingTicks(rise < 0 ? rise : 0, motion.MaximumPress) + fuel);
+        int budget = infinite
+            ? 360
+            : Math.Min(480, motion.LandingTicks(rise < 0 ? rise : 0, motion.MaximumPress) + fuel);
+        float airSpeed = Math.Max(motion.MaxRunSpeed, actor.wingsLogic > 0 ? actor.wingAccRunSpeed : 0f);
         float velocity = from == actor.Bottom ? actor.velocity.X * Math.Sign(dx) : 0;
-        if (motion.ForwardDistance(velocity, budget) + 8 < Math.Abs(dx)) return false;
+        float reach = airSpeed > motion.MaxRunSpeed
+            ? airSpeed * budget
+            : motion.ForwardDistance(velocity, budget);
+        if (reach + 8 < Math.Abs(dx)) return false;
         float crossing = Math.Min(from.Y, goal.Y) - 8;
         return LocalTerrain.AllowsDryFall(actor, from, goal) &&
             ClearSweep(actor, from, new(from.X, crossing)) &&
@@ -55,20 +118,31 @@ internal sealed partial class TerrainRoute
     private static bool TryRope(Player actor, NativeMotion? motion, Node from, Vector2 goal, Contact end, out Step step)
     {
         step = default;
-        if (from.Contact == Contact.Water || end == Contact.Water || actor.frozen || actor.webbed ||
+        if (from.Contact == Contact.Water || from.Contact == Contact.Track || end is Contact.Water or Contact.Track ||
+            actor.mount.Active || actor.frozen || actor.webbed ||
             actor.stoned || actor.tongued || from.Contact != Contact.Rope && actor.ropeCount > 0) return false;
         Vector2 feet = from.Feet;
         float delta = goal.Y - feet.Y;
-        if (Math.Abs(delta) > 192 || from.Contact != Contact.Rope && Math.Abs(delta) < 24) return false;
-        int row = (int)((feet.Y - actor.height - 8) / 16);
+        if (Math.Abs(delta) > 256 || from.Contact != Contact.Rope && Math.Abs(delta) < 16) return false;
+        int headRow = (int)((feet.Y - actor.height - 8) / 16);
+        int feetRow = (int)((feet.Y + 2) / 16);
         int column = (int)(feet.X / 16);
-        int reach = from.Contact == Contact.Ground ? 2 : 0;
+        int reach = from.Contact == Contact.Ground ? 3 : 0;
         for (int offset = 0; offset <= reach; offset++)
         for (int side = offset == 0 ? 1 : -1; side <= 1; side += 2)
         {
             int x = column + offset * side;
             float centerX = x * 16 + 8;
-            if (!RopeAt(x, row) || Math.Abs(goal.X - centerX) > 48) continue;
+            if (Math.Abs(goal.X - centerX) > 56) continue;
+            // Detect rope at head height, slightly below when descending off a ledge/platform, or 1 tile overhead when climbing up.
+            int row = headRow;
+            if (!RopeAt(x, row))
+            {
+                if (delta > 0 && RopeAt(x, headRow + 1)) row = headRow + 1;
+                else if (delta > 0 && RopeAt(x, feetRow)) row = feetRow;
+                else if (delta < 0 && from.Contact == Contact.Ground && RopeAt(x, headRow - 1)) row = headRow - 1;
+                else continue;
+            }
             if (Math.Abs(centerX - feet.X) > 4 && from.Contact != Contact.Rope &&
                 (from.Contact != Contact.Ground || !CanWalkStraight(actor, feet, centerX - feet.X))) continue;
             int targetRow = (int)((goal.Y - actor.height - 8) / 16);
@@ -76,16 +150,16 @@ internal sealed partial class TerrainRoute
             int current = row;
             while (current != targetRow && RopeAt(x, current + direction))
             {
-                float nextY = feet.Y + (current + direction - row) * 16;
+                float nextY = feet.Y + (current + direction - headRow) * 16;
                 if (!ClearBody(actor, new(centerX, nextY))) break;
                 current += direction;
             }
             if (end == Contact.Rope && current != targetRow) continue;
-            float exitY = current == targetRow ? goal.Y : feet.Y + (current - row) * 16;
+            float exitY = current == targetRow ? goal.Y : feet.Y + (current - headRow) * 16;
             int press = 0;
             if (end == Contact.Ground)
             {
-                if (Math.Abs(current - targetRow) > 1) continue;
+                if (Math.Abs(current - targetRow) > 2) continue;
                 Vector2 exit = new(centerX, exitY);
                 if (Math.Abs(goal.X - centerX) > 16 || exitY > goal.Y)
                 {
@@ -205,27 +279,32 @@ internal sealed partial class TerrainRoute
             modePosition = feet;
             modeProgress = now;
         }
-        if (actor.dead || actor.gravDir != 1 || actor.mount.Active || actor.frozen || actor.stoned ||
+        if (actor.dead || actor.gravDir != 1 || actor.frozen || actor.stoned ||
+            actor.mount.Active && !IsMountCompatibleMotion(step.Motion) ||
             LocalTerrain.PlayerLiquid(actor) is not ("dry" or "water") ||
-            actor.wet && step.Motion != Motion.Swim)
+            actor.wet && step.Motion is not (Motion.Swim or Motion.MinecartRide or Motion.MountMove))
             return FinishMode(demo, feet, goal, "motion_conditions_changed");
-        if (now - modeProgress >= 75 || now - started >= 300)
+        ulong timeLimit = step.Motion is Motion.MinecartRide or Motion.MountMove ? 600ul : 300ul;
+        if (now - modeProgress >= 75 || now - started >= timeLimit)
             return FinishMode(demo, feet, goal, "motion_no_progress");
         if (IsAirMotion(step.Motion)) return AdvanceAirMode(demo, actor, goal, step, horizontal, vertical);
 
         bool grounded = LocalTerrain.Grounded(actor);
         modeLeftGround |= !grounded;
-        bool landed = grounded && !actor.pulley && actor.grapCount == 0;
+        bool landed = grounded && !actor.pulley && actor.grapCount == 0 && !actor.mount.Cart;
         bool atEndpoint = step.End switch
         {
             Contact.Rope => actor.pulley && Near(feet, step.Feet, 8, 6),
+            Contact.Track => NativeMinecart.IsRidingCart(actor) && Near(feet, step.Feet, 24, 24),
             Contact.Water => actor.wet && Near(feet, step.Feet, 8, 8),
-            _ => landed && Near(feet, step.Feet, 10, 8)
+            _ => landed && Near(feet, step.Feet, step.Motion == Motion.Dash ? 20 : 12, 10)
         };
-        if (atEndpoint && (step.Motion == Motion.Swim || modeLeftGround || modeAttached || modeDetached ||
-            step.Motion == Motion.Rope && step.End == Contact.Rope))
+        if (atEndpoint && (step.Motion is Motion.Swim or Motion.MinecartRide or Motion.MountMove ||
+            modeLeftGround || modeAttached || modeDetached || modeLaunched && step.Motion == Motion.Dash ||
+            step.Motion == Motion.Rope && step.End == Contact.Rope ||
+            step.Motion == Motion.MinecartBoard && NativeMinecart.IsRidingCart(actor)))
             return FinishMode(demo, feet, goal, null,
-                arrived: step.End != Contact.Rope && Near(feet, goal, horizontal, vertical));
+                arrived: step.End is not (Contact.Rope or Contact.Track) && Near(feet, goal, horizontal, vertical));
 
         int steer = GroundNavigation.Steer(actor, step.Feet.X - feet.X, 4);
         switch (step.Motion)
@@ -262,24 +341,188 @@ internal sealed partial class TerrainRoute
                 }
                 else
                 {
-                    if (!RopeAt(step.Anchor.X, row) || modeAttached)
+                    bool ropeAtHead = RopeAt(step.Anchor.X, row);
+                    bool ropeAbove = RopeAt(step.Anchor.X, row - 1);
+                    bool ropeBelow = RopeAt(step.Anchor.X, row + 1) || RopeAt(step.Anchor.X, (int)((feet.Y + 2) / 16));
+                    if ((!ropeAtHead && !ropeAbove && !ropeBelow) || modeAttached)
                         return FinishMode(demo, feet, goal, "rope_contact_lost");
+                    int wantVert = Math.Sign(ropeTargetY - feet.Y);
+                    bool aligned = Math.Abs(ropeX - feet.X) <= 8;
+                    bool hopToCatch = aligned && wantVert < 0 && !ropeAtHead && ropeAbove && grounded && actor.releaseJump;
                     demo.SetRouteInput(horizontal: GroundNavigation.Steer(actor, ropeX - feet.X, 4),
-                        vertical: Math.Abs(ropeX - feet.X) <= 6 ? Math.Sign(ropeTargetY - feet.Y) : 0);
+                        vertical: aligned ? (wantVert == 0 ? -1 : wantVert) : 0,
+                        jump: hopToCatch, groundPress: hopToCatch);
                 }
                 break;
+            case Motion.Dash:
+            {
+                int dir = step.Press != 0 ? Math.Sign(step.Press) : Math.Sign(step.Feet.X - feet.X);
+                if (dir == 0) return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                if (!modeLaunched)
+                {
+                    if (!NativeDash.HasDash(actor) || actor.dashDelay > 0)
+                        return FinishMode(demo, feet, goal, "dash_unavailable");
+                    var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
+                    var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
+                    bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
+                    if (dashSys != null && !dashSys.CanDashSafely(actor, dir, demo.ActorGeneration, combatAllowed))
+                        return FinishMode(demo, feet, goal, "dash_restricted");
+                    if (actor.dashDelay < 0)
+                    {
+                        modeLaunched = true;
+                        demo.SetRouteInput(horizontal: steer);
+                    }
+                    else
+                    {
+                        demo.SetRouteInput(dash: dir);
+                    }
+                }
+                else
+                {
+                    if (actor.dashDelay >= 0 && (grounded && Math.Abs(feet.X - step.Feet.X) <= 24 || now - started >= 35))
+                        return FinishMode(demo, feet, goal,
+                            Near(feet, step.Feet, 24, 16) ? null : "landing_missed",
+                            arrived: Near(feet, goal, horizontal, vertical));
+                    // Clear short gaps smoothly while maintaining dash momentum.
+                    bool needHop = grounded && feet.Y > step.Feet.Y + 4 && actor.releaseJump;
+                    demo.SetRouteInput(horizontal: steer, jump: needHop, groundPress: needHop);
+                }
+                break;
+            }
+            case Motion.MinecartBoard:
+            {
+                if (NativeMinecart.IsRidingCart(actor))
+                    return FinishMode(demo, feet, goal, null, arrived: false);
+                if (!NativeMinecart.IsTrack(step.Anchor.X, step.Anchor.Y))
+                    return FinishMode(demo, feet, goal, "minecart_board_failed");
+                Vector2 trackCenter = step.Anchor.ToWorldCoordinates();
+                if (!modeLaunched)
+                {
+                    if (Math.Abs(trackCenter.X - actor.Center.X) > 64f)
+                    {
+                        demo.SetRouteInput(horizontal: GroundNavigation.Steer(actor, trackCenter.X - feet.X, 8));
+                    }
+                    else
+                    {
+                        modeLaunched = true;
+                        modeDetachTick = now;
+                        int boardDir = Math.Sign(goal.X - feet.X);
+                        if (boardDir == 0) boardDir = actor.direction;
+                        demo.SetRouteInput(horizontal: boardDir, minecartTrack: step.Anchor);
+                    }
+                }
+                else if (now - modeDetachTick > 45 || (now - modeDetachTick > 6 && !demo.HasRouteHook && actor.grapCount == 0))
+                {
+                    return FinishMode(demo, feet, goal, "minecart_board_failed");
+                }
+                break;
+            }
+            case Motion.MinecartRide:
+            {
+                if (!NativeMinecart.IsRidingCart(actor))
+                    return FinishMode(demo, feet, goal, "minecart_derailed");
+                float dx = step.Feet.X - feet.X;
+                int dir = Math.Sign(dx);
+                var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
+                bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
+                if (!combatAllowed && dir != 0 &&
+                    NativeMinecart.HasRestrictedNpcAheadOnTrack(actor, dir, 64f, true, null))
+                {
+                    // Brake cleanly to avoid unauthorized minecart collision damage in logistics/hold-fire mode.
+                    int brake = Math.Abs(actor.velocity.X) > 0.5f ? -Math.Sign(actor.velocity.X) : 0;
+                    demo.SetRouteInput(horizontal: brake);
+                    if (Math.Abs(actor.velocity.X) <= 0.5f)
+                        return FinishMode(demo, feet, goal, "minecart_blocked");
+                    break;
+                }
+                // Check if next planned step continues riding in the same direction; if not, brake smoothly near target.
+                bool continuingSameDir = remaining.TryPeek(out Step nextStep) &&
+                    nextStep.Motion == Motion.MinecartRide && Math.Sign(nextStep.Feet.X - step.Feet.X) == dir;
+                int drive = dir;
+                if (!continuingSameDir)
+                {
+                    float speed = Math.Abs(actor.velocity.X);
+                    float brakeDist = speed * speed / 0.45f + 12f;
+                    if (Math.Abs(dx) <= brakeDist && actor.velocity.X * dir > 1.5f)
+                        drive = -dir;
+                    else if (Math.Abs(dx) <= 16f && speed <= 1.5f)
+                        drive = 0;
+                }
+                demo.SetRouteInput(horizontal: drive, vertical: step.Press);
+                break;
+            }
+            case Motion.MinecartDismount:
+            {
+                if (NativeMinecart.IsRidingCart(actor))
+                {
+                    float dx = step.Feet.X - feet.X;
+                    if (Math.Abs(actor.velocity.X) > 3f && Math.Abs(dx) <= 48f)
+                        demo.SetRouteInput(horizontal: -Math.Sign(actor.velocity.X));
+                    else if (Math.Abs(dx) > 32f)
+                        demo.SetRouteInput(horizontal: Math.Sign(dx));
+                    else
+                    {
+                        modeDetached = true;
+                        demo.SetRouteInput(horizontal: steer, dismountCart: true);
+                    }
+                }
+                else
+                {
+                    modeDetached = true;
+                    if (grounded && Near(feet, step.Feet, 16, 12))
+                        return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                    if (grounded && now - started > 30)
+                        return FinishMode(demo, feet, goal, "landing_missed");
+                    demo.SetRouteInput(horizontal: steer);
+                }
+                break;
+            }
+            case Motion.MountMove:
+            {
+                if (!actor.mount.Active || actor.mount.Cart)
+                    return FinishMode(demo, feet, goal, "motion_conditions_changed");
+                if (NativeMotion.CanHoverMount(actor))
+                {
+                    int vDir = Math.Abs(feet.Y - step.Feet.Y) <= 8f ? 0 : Math.Sign(step.Feet.Y - feet.Y);
+                    bool lift = feet.Y > step.Feet.Y + 6f;
+                    demo.SetRouteInput(horizontal: steer, vertical: vDir, jump: lift);
+                    if (Near(feet, step.Feet, 14, 14))
+                        return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                }
+                else if (NativeMotion.CanFlyMount(actor))
+                {
+                    bool launch = grounded && actor.releaseJump && (feet.Y > step.Feet.Y + 8 || Math.Abs(step.Feet.X - feet.X) > 24);
+                    bool rising = actor.jump > 0 && actor.velocity.Y < 0;
+                    bool flyThrust = feet.Y > step.Feet.Y + 6 && (NativeMotion.HasInfiniteFlight(actor) || actor.mount.FlyTime > 0);
+                    demo.SetRouteInput(horizontal: steer, jump: launch || rising || flyThrust, groundPress: launch);
+                    if (Near(feet, step.Feet, 14, 14) && (grounded || Math.Abs(actor.velocity.Y) < 2f))
+                        return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                }
+                else
+                {
+                    // Ground mount navigation
+                    bool needJump = grounded && actor.releaseJump &&
+                        (feet.Y > step.Feet.Y + 8 || LocalTerrain.Blocked(actor, steer));
+                    bool holdJump = actor.jump > 0 && actor.velocity.Y < 0 && feet.Y > step.Feet.Y;
+                    demo.SetRouteInput(horizontal: steer, jump: needJump || holdJump, groundPress: needJump);
+                }
+                break;
+            }
             case Motion.ExtraJump:
             case Motion.Flight:
                 if (modeLeftGround && grounded) return FinishMode(demo, feet, goal, "landing_missed");
-                bool launch = grounded && actor.releaseJump;
-                bool rising = actor.jump > 0 && actor.velocity.Y < 0;
+                bool launchJump = grounded && actor.releaseJump;
+                bool risingJump = actor.jump > 0 && actor.velocity.Y < 0;
                 bool extra = actor.velocity.Y >= 0 && feet.Y > step.Feet.Y + 4 && actor.releaseJump &&
                     NativeMotion.AvailableExtraJumps(actor) > 0;
-                bool flight = step.Motion == Motion.Flight &&
-                    (feet.Y > step.Feet.Y + 4 && NativeMotion.PropulsionTicks(actor) > 0 ||
-                    actor.wingsLogic > 0 && actor.velocity.Y > 0 && Math.Abs(step.Feet.X - feet.X) > 4);
-                bool rocketReady = actor.wingsLogic > 0 && actor.wingTime > 0 || actor.rocketRelease;
-                demo.SetRouteInput(steer, jump: launch || rising || extra || flight && rocketReady, groundPress: launch);
+                bool hasThrust = NativeMotion.HasInfiniteFlight(actor) || NativeMotion.PropulsionTicks(actor) > 0;
+                bool wingGlide = actor.wingsLogic > 0 && actor.velocity.Y > 0 &&
+                    (Math.Abs(step.Feet.X - feet.X) > 4 || !LocalTerrain.AllowsDryFall(actor, feet, step.Feet));
+                bool wantFlight = step.Motion == Motion.Flight && (feet.Y > step.Feet.Y + 4 && hasThrust || wingGlide);
+                // Standalone rocket boots require a 1-tick release (rocketRelease == true) after ground jump ends.
+                bool rocketReady = actor.wingsLogic > 0 && (actor.wingTime > 0 || actor.empressBrooch || wingGlide) ||
+                    actor.rocketBoots > 0 && actor.rocketRelease;
+                demo.SetRouteInput(steer, jump: launchJump || risingJump || extra || wantFlight && rocketReady, groundPress: launchJump);
                 break;
             case Motion.Grapple:
                 if (!modeDetached && (!SolidAnchor(step.Anchor) || NativeGrapple.Range(actor) <= 0))
@@ -352,11 +595,24 @@ internal sealed partial class TerrainRoute
     private void BrakeBeforeLanding(DemoPlayerSystem demo, Player actor, Vector2 landing)
     {
         float distance = landing.Y - actor.Bottom.Y;
-        if (!fallBrakeIssued && actor.velocity.Y > 0 && distance > actor.velocity.Y + 2 &&
-            distance <= actor.velocity.Y * 4 + 8 && actor.releaseJump && NativeMotion.AvailableExtraJumps(actor) > 0)
+        if (actor.velocity.Y <= 0 || distance <= actor.velocity.Y + 2) return;
+        if (distance <= actor.velocity.Y * 5 + 12)
         {
-            fallBrakeIssued = true;
-            demo.SetRouteInput(jump: true);
+            if (actor.wingsLogic > 0 || actor.slowFall)
+            {
+                demo.SetRouteInput(jump: true);
+                return;
+            }
+            if (!fallBrakeIssued && actor.releaseJump && NativeMotion.AvailableExtraJumps(actor) > 0)
+            {
+                fallBrakeIssued = true;
+                demo.SetRouteInput(jump: true);
+                return;
+            }
+            if (actor.rocketBoots > 0 && actor.rocketTime > 0)
+            {
+                demo.SetRouteInput(jump: actor.rocketRelease);
+            }
         }
     }
 }

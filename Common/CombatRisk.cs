@@ -129,7 +129,7 @@ internal sealed class CombatRisk
         return impact;
     }
 
-    internal readonly record struct Escape(Vector2 Feet, int Press = 0, bool Brake = false);
+    internal readonly record struct Escape(Vector2 Feet, int Press = 0, bool Brake = false, int DashDirection = 0);
 
     internal Escape? Choose(DemoPlayerSystem demo, Player actor, Player? owner)
     {
@@ -141,13 +141,13 @@ internal sealed class CombatRisk
         bool grounded = LocalTerrain.Grounded(actor);
         Escape? best = null;
         float score = Cost(actor.velocity * Horizon);
-        void Offer(Vector2 goal, Vector2 predicted, float effort, int press = 0)
+        void Offer(Vector2 goal, Vector2 predicted, float effort, int press = 0, int dashDirection = 0)
         {
             if (owner != null && Vector2.Distance(goal, owner.Bottom) > Math.Max(144, Vector2.Distance(feet, owner.Bottom))) return;
             float candidate = Cost(predicted) + effort;
             if (candidate + 0.5f >= score) return;
             score = candidate;
-            best = new(goal, press);
+            best = new(goal, press, false, dashDirection);
         }
         if (grounded && Math.Abs(actor.velocity.X) > 0.15f && actor.runSlowdown > 0)
         {
@@ -173,6 +173,22 @@ internal sealed class CombatRisk
                 Vector2 raised = LocalTerrain.GroundNear(goal - new Vector2(0, 80));
                 if (TerrainRoute.Standable(actor, raised) && LocalTerrain.AllowsDryFall(actor, feet, raised))
                     Offer(raised, (raised - feet) * 0.5f, 8);
+            }
+            if (NativeDash.CanStartNow(actor))
+            {
+                var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
+                var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
+                bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
+                if (dashSys != null && dashSys.CanDashSafely(actor, side, demo.ActorGeneration, combatAllowed))
+                {
+                    float dashReach = Math.Clamp(dashSys.EstimateReach(actor, demo.ActorGeneration), 64f, 160f);
+                    Vector2 dashGoal = feet + new Vector2(side * dashReach, 0);
+                    if (demo.CanTargetRouteX(actor, dashGoal.X) &&
+                        (grounded && TerrainRoute.CanWalkStraight(actor, feet, side * dashReach) ||
+                        !Collision.SolidCollision(feet + new Vector2(side * 16 - actor.width / 2f, -actor.height), actor.width, actor.height - 2)))
+                        Offer(dashGoal, new Vector2(side * Math.Min(dashReach, dashSys.EstimateSpeed(actor, demo.ActorGeneration) * 7f), 0),
+                            2.5f, dashDirection: side);
+                }
             }
         }
         if (grounded && LocalTerrain.TryLandingBelow(actor, feet, feet.Y + 112, true, out var below) &&

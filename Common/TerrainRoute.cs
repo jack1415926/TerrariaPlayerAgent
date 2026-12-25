@@ -12,7 +12,7 @@ internal sealed partial class TerrainRoute
 {
     private const int WalkStride = 96, NoVerticalProgressTicks = 75, NoRouteProgressTicks = 900;
     private const int UnmeasuredJumpSpan = 64, UnmeasuredJumpRise = 96;
-    private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight, AirLaunch, AirBoost, HookAttach, HookRelease }
+    private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight, AirLaunch, AirBoost, HookAttach, HookRelease, Dash, MinecartBoard, MinecartRide, MinecartDismount, MountMove }
     private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0, Point Anchor = default,
         bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null, AirState Air = default, Vector2? LandingHint = null);
     private Step? running;
@@ -126,11 +126,16 @@ internal sealed partial class TerrainRoute
             Clear();
             return RecordBlocked(demo, feet, goal, "route_no_progress");
         }
-        if (!actor.mount.Active && running is { } special && IsSpecial(special.Motion))
+        if (running is { } special && IsSpecial(special.Motion) &&
+            (!actor.mount.Active || IsMountCompatibleMotion(special.Motion)))
             return AdvanceMode(demo, actor, goal, special, horizontal, vertical);
 
+        bool ridingCart = NativeMinecart.IsRidingCart(actor);
+        bool navigableMount = actor.mount.Active && (ridingCart || SurvivalEquipment.IsNavigableMount(actor.mount.Type));
         string? unsupported = LocalTerrain.UnsupportedGroundMovement(actor);
-        if (unsupported != null && (unsupported != "liquid_movement" || LocalTerrain.PlayerLiquid(actor) != "water"))
+        if (unsupported != null &&
+            (unsupported != "liquid_movement" || LocalTerrain.PlayerLiquid(actor) != "water") &&
+            (unsupported != "mounted" || !navigableMount))
         {
             if (OwnsInput(demo)) demo.Stop();
             Clear();
@@ -138,10 +143,11 @@ internal sealed partial class TerrainRoute
         }
 
         bool grounded = LocalTerrain.Grounded(actor);
-        Contact contact = actor.pulley ? Contact.Rope : actor.wet ? Contact.Water : grounded ? Contact.Ground : Contact.Air;
+        Contact contact = ridingCart ? Contact.Track : actor.pulley ? Contact.Rope : actor.wet ? Contact.Water :
+            grounded ? Contact.Ground : Contact.Air;
         var at = new Node(feet, contact, contact == Contact.Air ? AirState.Observe(actor) : default);
         NativeMotion? motion = demo.CurrentMotion(actor);
-        if (running != null && contact is Contact.Water or Contact.Rope)
+        if (running != null && contact is Contact.Water or Contact.Rope or Contact.Track)
         {
             demo.Stop();
             running = null;
@@ -280,7 +286,7 @@ internal sealed partial class TerrainRoute
         float stepX = Math.Clamp(offsetX, -WalkStride, WalkStride);
         bool risk = false;
         Step? unsafeDescent = null;
-        if (next == null && search == null && contact == Contact.Ground)
+        if (next == null && search == null && contact == Contact.Ground && !actor.mount.Active)
         {
             if (Math.Abs(offsetX) <= 12 && goal.Y - feet.Y > vertical)
             {
@@ -300,7 +306,7 @@ internal sealed partial class TerrainRoute
                 {
                     risk = !LocalTerrain.AllowsDryFall(actor, feet, below);
                     if (!risk) next = new(below, Motion.Drop);
-                    else if (NativeMotion.AvailableExtraJumps(actor) > 0)
+                    else if (NativeMotion.CanBrakeFallInAir(actor))
                         unsafeDescent = new(below, Motion.Drop, BrakeFall: true);
                     else if (allowFallDamage) unsafeDescent = new(below, Motion.Drop, Risky: true);
                 }
@@ -389,9 +395,21 @@ internal sealed partial class TerrainRoute
         return StartStep(demo, actor, goal, next.Value, horizontal, vertical);
     }
 
-    // Jumping over a shot can land back on the same floor. A normal position goal would already be arrived.
+    // Jumping over a shot or dashing away can evade imminent hazards through native input.
     internal RouteProgress Evade(DemoPlayerSystem demo, Player actor, CombatRisk.Escape escape)
     {
+        if (escape.DashDirection != 0)
+        {
+            if (OwnsInput(demo) && running is { Motion: Motion.Dash })
+                return AdvanceMode(demo, actor, escape.Feet, running.Value, 12, 24);
+            if (!NativeDash.CanStartNow(actor))
+                return RouteProgress.Blocked;
+            Clear();
+            routeActor = actor;
+            generation = demo.ActorGeneration;
+            stopRevision = demo.StopRevision;
+            return StartStep(demo, actor, escape.Feet, new(escape.Feet, Motion.Dash, Press: escape.DashDirection), 12, 24);
+        }
         if (escape.Press == 0) return Advance(demo, actor, escape.Feet);
         if (OwnsInput(demo) && running is { Motion: Motion.Jump })
             return demo.MovementInputActive ? RouteProgress.Moving : RouteProgress.Arrived;
@@ -499,6 +517,11 @@ internal sealed partial class TerrainRoute
         "grapple_shot_missing" => "抓钩未发射或未能抓附",
         "grapple_target_changed" or "grapple_contact_lost" or "grapple_unexpected_anchor" => "抓钩目标或抓附状态已失效",
         "grapple_landing_missed" => "抓钩路线未到达落脚点",
+        "dash_unavailable" => "当前冲刺能力不可用或处于冷却",
+        "dash_restricted" => "当前战斗权限禁止冲刺撞击目标",
+        "minecart_board_failed" => "未能成功乘坐矿车上轨",
+        "minecart_derailed" => "矿车已脱离轨道",
+        "minecart_blocked" => "轨道前方受阻或禁止撞击前方敌怪",
         _ => fallback
     };
 
@@ -709,12 +732,24 @@ internal sealed partial class TerrainRoute
         updated = step;
         if (IsAirMotion(step.Motion)) return CanStartAirMotion(demo, actor, motion, from, step);
         if (!demo.CanTargetRouteX(actor, step.Feet.X) || step.Risky && !allowFallDamage ||
-            step.End != Contact.Rope && ProbeContact(actor, step.Feet) != step.End) return false;
+            step.End is not (Contact.Rope or Contact.Track) && ProbeContact(actor, step.Feet) != step.End) return false;
         if (step.Motion == Motion.Rope)
             return TryRope(actor, motion, from, step.Feet, step.End, out updated) &&
                 demo.CanTargetRouteX(actor, updated.Anchor.ToWorldCoordinates().X);
         if (step.Motion == Motion.Swim)
             return TrySwim(actor, motion, from, step.Feet, step.End, actor.accFlipper, out updated);
+        if (step.Motion == Motion.MinecartBoard)
+            return from.Contact == Contact.Ground && !actor.mount.Active &&
+                NativeMinecart.CanBoardAt(actor, from.Feet, step.Anchor, NativeMinecart.ResolveCartMountType(actor));
+        if (step.Motion == Motion.MinecartRide)
+            return from.Contact == Contact.Track && NativeMinecart.IsRidingCart(actor) &&
+                NativeMinecart.IsTrack(step.Anchor.X, step.Anchor.Y);
+        if (step.Motion == Motion.MinecartDismount)
+            return from.Contact == Contact.Track && NativeMinecart.IsRidingCart(actor) &&
+                NativeMinecart.CanDismountTo(actor, step.Anchor, step.Feet);
+        if (step.Motion == Motion.MountMove)
+            return actor.mount.Active && !actor.mount.Cart && SurvivalEquipment.IsNavigableMount(actor.mount.Type) &&
+                CanMountMove(actor, Capabilities.Read(actor, motion), from.Feet, step.Feet);
         if (from.Contact != Contact.Ground) return false;
         switch (step.Motion)
         {
@@ -726,9 +761,11 @@ internal sealed partial class TerrainRoute
                 return true;
             case Motion.Drop:
                 return step.Risky || LocalTerrain.AllowsDryFall(actor, from.Feet, step.Feet) ||
-                    step.BrakeFall && NativeMotion.AvailableExtraJumps(actor) > 0;
+                    step.BrakeFall && NativeMotion.CanBrakeFallInAir(actor);
             case Motion.Fall:
                 return CanWalkDown(actor, from.Feet, step.Feet, step.Risky);
+            case Motion.Dash:
+                return CanDash(demo, actor, Capabilities.Read(actor, motion), from.Feet, step.Feet);
             case Motion.ExtraJump:
                 return CanExtraJump(actor, Capabilities.Read(actor, motion), from.Feet, step.Feet, out _);
             case Motion.Flight:

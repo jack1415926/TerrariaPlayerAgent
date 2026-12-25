@@ -65,7 +65,10 @@ static void Run()
     var world = New("WorldSession"); var probe = New("MultiplayerProbe");
     var scalingSystem = New("CompanionDifficultyScaling");
     var fishingSystem = New("NativeFishing");
-    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, scalingSystem, fishingSystem, New("FacilityMemory"), New("MultiplayerGoalAcceptance"), New("AmbientReactions")})
+    var dashSystem = New("NativeDash");
+    var minecartSystem = New("NativeMinecart");
+    var summonSystem = New("NativeSummon");
+    foreach (var system in new[] {demo, mining, tasks, bridge, world, probe, profile, scalingSystem, fishingSystem, dashSystem, minecartSystem, summonSystem, New("FacilityMemory"), New("MultiplayerGoalAcceptance"), New("AmbientReactions")})
     {
         typeof(Terraria.ModLoader.ModType).GetField("<Mod>k__BackingField", all)!.SetValue(system,gameMod);
         register.Invoke(null,new[]{system});
@@ -94,6 +97,9 @@ static void Run()
     };
     ((Terraria.ModLoader.ModSystem)New("NativePlayerInteractions")).Load();
     ((Terraria.ModLoader.ModSystem)fishingSystem).Load();
+    ((Terraria.ModLoader.ModSystem)dashSystem).Load();
+    ((Terraria.ModLoader.ModSystem)minecartSystem).Load();
+    ((Terraria.ModLoader.ModSystem)summonSystem).Load();
     ((Terraria.ModLoader.ModSystem)demo).Load();
     ((Terraria.ModLoader.ModSystem)scalingSystem).Load();
 
@@ -8525,6 +8531,529 @@ static void Run()
         Netplay.Clients[1].State = 0; Netplay.Clients[1].IsActive = false; Netplay.Clients[1].Socket = null;
     }
 
+    // =========================================================================
+    // Batch 18A & 18B: Special Movement Capabilities + Boss/Event Trigger Items
+    // =========================================================================
+    {
+        var nativeDashType = asm.GetType("TerrariaPlayerAgent.Common.NativeDash")!;
+        var nativeMinecartType = asm.GetType("TerrariaPlayerAgent.Common.NativeMinecart")!;
+        var nativeMotionType = asm.GetType("TerrariaPlayerAgent.Common.NativeMotion")!;
+        var survivalEquipType = asm.GetType("TerrariaPlayerAgent.Common.SurvivalEquipment")!;
+        var terrainRouteType = asm.GetType("TerrariaPlayerAgent.Common.TerrainRoute")!;
+        var combatRiskType = asm.GetType("TerrariaPlayerAgent.Common.CombatRisk")!;
+        var nativeSummonType = asm.GetType("TerrariaPlayerAgent.Common.NativeSummon")!;
+        var nativeContainerType = asm.GetType("TerrariaPlayerAgent.Common.NativeContainer")!;
+        var nativeSurvivalType = asm.GetType("TerrariaPlayerAgent.Common.NativeSurvival")!;
+        var roleConfigType = asm.GetType("TerrariaPlayerAgent.Common.CompanionRoleConfig")!;
+        var roleModeType = asm.GetType("TerrariaPlayerAgent.Common.CompanionRoleMode")!;
+
+        // Initialize native Mount & Minecart lookup tables
+        Mount.Initialize();
+        Minecart.Initialize();
+
+        // Re-bind clean controller + actor on flat dry terrain
+        Terraria.Main.maxTilesX = 128;
+        Terraria.Main.maxTilesY = 128;
+        Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] { (ushort)128, (ushort)128 }, null)!;
+        Terraria.Main.tileSolid[TileID.Dirt] = true;
+        Terraria.Main.tileSolid[TileID.Platforms] = true;
+        Terraria.Main.tileSolidTop[TileID.Platforms] = true;
+        Terraria.Main.tileRope[TileID.Rope] = true;
+        Terraria.Main.tileRope[TileID.VineRope] = true;
+        for (int x = 10; x < 115; x++)
+        {
+            var t = Terraria.Main.tile[x, 50];
+            t.HasTile = true;
+            t.TileType = TileID.Dirt;
+        }
+        for (int i = 0; i < Terraria.Main.npc.Length; i++) Terraria.Main.npc[i] = new NPC { whoAmI = i };
+        for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
+
+        var hostSock18 = new LocalhostTestSocket();
+        Netplay.Clients[0].State = 10; Netplay.Clients[0].IsActive = true; Netplay.Clients[0].Socket = hostSock18;
+        owner = Terraria.Main.player[0];
+        owner.active = true; owner.dead = false; owner.statLife = 400; owner.statLifeMax = 400; owner.statLifeMax2 = 400;
+        owner.ConsumedLifeCrystals = 10;
+        owner.position = new Vector2(30 * 16f, 50 * 16f - 42);
+        Field(probe, "controller", 0);
+        Field(probe, "controllerPlayer", owner);
+        Field(probe, "controllerSocket", hostSock18);
+        Field(probe, "controllerToken", "batch18-host");
+
+        var actor18 = new Player
+        {
+            whoAmI = 254, active = true, dead = false, width = 20, height = 42,
+            statLife = 200, statLifeMax = 200, statLifeMax2 = 200,
+            ConsumedLifeCrystals = 5, releaseJump = true, releaseLeft = true, releaseRight = true,
+            gravDir = 1f, gravity = 0.4f, maxFallSpeed = 10f, maxRunSpeed = 3f, accRunSpeed = 3f,
+            runAcceleration = 0.15f, runSlowdown = 0.2f, direction = 1,
+            position = new Vector2(20 * 16f, 50 * 16f - 42)
+        };
+        for (int i = 0; i < actor18.inventory.Length; i++) actor18.inventory[i] = new Item();
+        for (int i = 0; i < actor18.armor.Length; i++) actor18.armor[i] = new Item();
+        for (int i = 0; i < actor18.miscEquips.Length; i++) actor18.miscEquips[i] = new Item();
+        Terraria.Main.player[254] = actor18;
+        Field(demo, "<Actor>k__BackingField", actor18);
+        Field(demo, "<ActorGeneration>k__BackingField", 18);
+        Call(demo, "ApplyRole", roleConfigType.GetField("Default", all)!.GetValue(null));
+        Call(dashSystem, "Reset");
+
+        var dashMovementMethod = typeof(Player).GetMethod("DashMovement", all)!;
+        var horizMovementMethod = typeof(Player).GetMethod("HorizontalMovement", all)!;
+        var dryCollisionMethod = typeof(Player).GetMethod("DryCollision", all)!;
+        var grappleMovementMethod = typeof(Player).GetMethod("GrappleMovement", all)!;
+        var itemCheckInnerMethod = typeof(Player).GetMethod("ItemCheck_Inner", all)!;
+        var ai007Method = typeof(Projectile).GetMethod("AI_007_GrapplingHooks", all)!;
+
+        // --- 18A.1: Native Dash (Tabi vs Shield of Cthulhu vs Unequipped + Logistics Safety + Stop) ---
+        actor18.dashType = 1; // Tabi / Master Ninja Gear
+        actor18.dash = 1;
+        actor18.dashDelay = 0;
+        actor18.dashTime = 0;
+        Check((bool)nativeDashType.GetMethod("HasDash", all)!.Invoke(null, [actor18])!,
+            "18A dash: recognizes equipped Tabi dashType=1");
+        Check((bool)nativeDashType.GetMethod("CanStartNow", all)!.Invoke(null, [actor18])!,
+            "18A dash: ready when dashDelay==0 and unmounted");
+        Check(!(bool)nativeDashType.GetMethod("DealsContactDamage", all)!.Invoke(null, [actor18])!,
+            "18A dash: Tabi dash does not deal contact damage");
+
+        float dashStartX = actor18.position.X;
+        bool dashStarted = (bool)Call(demo, "TryStartDash", 1, 10)!;
+        Check(dashStarted, "18A dash: TryStartDash accepted through DemoPlayerSystem");
+        bool sawNativeDash = false;
+        bool sawCooldown = false;
+        float peakDashVx = 0f;
+        for (int tick = 0; tick < 100; tick++)
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            Call(demo, "PreUpdatePlayers");
+            horizMovementMethod.Invoke(actor18, null);
+            dashMovementMethod.Invoke(actor18, null);
+            actor18.position += actor18.velocity;
+            actor18.releaseRight = !actor18.controlRight;
+            actor18.releaseLeft = !actor18.controlLeft;
+            if (actor18.dashDelay < 0) sawNativeDash = true;
+            if (actor18.dashDelay > 0) sawCooldown = true;
+            peakDashVx = Math.Max(peakDashVx, Math.Abs(actor18.velocity.X));
+        }
+        Check(sawNativeDash && sawCooldown && peakDashVx >= 10f && actor18.position.X - dashStartX > 80f,
+            $"18A dash: genuine double-tap triggered native DashMovement (peakVx={peakDashVx:F2}, dx={actor18.position.X - dashStartX:F1})");
+        var tabiProfile = Call(dashSystem, "CurrentProfile", actor18, 18);
+        Check(tabiProfile != null && (int)tabiProfile.GetType().GetProperty("Samples", all)!.GetValue(tabiProfile)! >= 1,
+            "18A dash: runtime profile sampled real dash speed and cooldown");
+
+        // Equip Shield of Cthulhu (dashType=2) & verify 15.2P Logistics collision-damage guard
+        actor18.dashType = 2;
+        actor18.dash = 2;
+        actor18.dashDelay = 0;
+        actor18.dashTime = 0;
+        actor18.velocity = Vector2.Zero;
+        actor18.position = new Vector2(20 * 16f, 50 * 16f - 42);
+        Check((bool)nativeDashType.GetMethod("DealsContactDamage", all)!.Invoke(null, [actor18])!,
+            "18A dash: Shield of Cthulhu (dashType=2) recognized as contact-damaging dash");
+        var slime18 = Terraria.Main.npc[5];
+        slime18.SetDefaults(NPCID.BlueSlime);
+        slime18.active = true;
+        slime18.position = new Vector2(24 * 16f, 50 * 16f - slime18.height);
+        Check((bool)Call(dashSystem, "CanDashSafely", actor18, 1, 18, true, null)!,
+            "18A dash: EoC dash allowed in Combat mode when combat permitted");
+        Check(!(bool)Call(dashSystem, "CanDashSafely", actor18, 1, 18, false, null)!,
+            "18A dash: EoC dash blocked toward hostile NPC in Logistics/HoldFire mode");
+        Check((bool)Call(dashSystem, "CanDashSafely", actor18, -1, 18, false, null)!,
+            "18A dash: EoC dash away from NPCs remains safe in Logistics mode");
+
+        // Unequip dash -> capability disappears immediately
+        actor18.dashType = 0;
+        actor18.dash = 0;
+        Check(!(bool)nativeDashType.GetMethod("HasDash", all)!.Invoke(null, [actor18])!,
+            "18A dash: unequipping accessory immediately disables dash capability");
+
+        // Stop mid-dash clears pending double-tap input
+        actor18.dashType = 1; actor18.dash = 1; actor18.dashDelay = 0;
+        Call(demo, "TryStartDash", 1, 10);
+        Call(demo, "RequestStop");
+        Call(demo, "PreUpdatePlayers");
+        Check(!actor18.controlRight && !actor18.controlLeft && !(bool)demo.GetType().GetProperty("MovementInputActive", all)!.GetValue(demo)!,
+            "18A dash: RequestStop immediately clears pending dash inputs");
+        slime18.active = false;
+
+        // --- 18A.2: CombatRisk Dash Evasion ---
+        actor18.dashType = 1; actor18.dash = 1; actor18.dashDelay = 0; actor18.velocity = Vector2.Zero;
+        actor18.position = new Vector2(30 * 16f, 50 * 16f - 42);
+        var hostArrow = Terraria.Main.projectile[12];
+        hostArrow.SetDefaults(ProjectileID.WoodenArrowHostile);
+        hostArrow.active = true; hostArrow.hostile = true; hostArrow.damage = 25; hostArrow.timeLeft = 120;
+        hostArrow.Center = actor18.Center + new Vector2(72f, 0f);
+        hostArrow.velocity = new Vector2(-10f, 0f);
+        var risk18 = Activator.CreateInstance(combatRiskType)!;
+        Call(risk18, "Observe", actor18);
+        var escape18 = Call(risk18, "Choose", demo, actor18, null);
+        Check(escape18 != null, "18A combat evasion: CombatRisk proposes escape for incoming projectile with dash equipped");
+        hostArrow.active = false;
+
+        // --- 18A.3: Native Minecart Equipment, Track Topology, Boarding, Riding & Dismounting ---
+        actor18.dashType = 0; actor18.dash = 0; actor18.velocity = Vector2.Zero;
+        Check((int)nativeMinecartType.GetMethod("ResolveCartMountType", all)!.Invoke(null, [actor18])! == MountID.MinecartWood,
+            "18A minecart: defaults to built-in Wooden Minecart (MountID.MinecartWood) when miscEquips[2] empty");
+        actor18.miscEquips[Player.miscSlotCart] = new Item(ItemID.MinecartMech);
+        int mechCartMount = (int)nativeMinecartType.GetMethod("ResolveCartMountType", all)!.Invoke(null, [actor18])!;
+        float baseCartSpeed = (float)nativeMinecartType.GetMethod("CartRunSpeed", all)!.Invoke(null, [actor18, MountID.MinecartWood])!;
+        float mechCartSpeed = (float)nativeMinecartType.GetMethod("CartRunSpeed", all)!.Invoke(null, [actor18, mechCartMount])!;
+        Check(mechCartMount == MountID.MinecartMech && mechCartSpeed > baseCartSpeed,
+            $"18A minecart: recognizes equipped Mechanical Cart with higher real speed ({mechCartSpeed:F1} > {baseCartSpeed:F1})");
+
+        // Lay a real continuous track from x=22..56 at y=48 (2 tiles above dirt floor y=50)
+        for (int x = 22; x <= 56; x++)
+        {
+            var tr = Terraria.Main.tile[x, 48];
+            tr.HasTile = true;
+            tr.TileType = TileID.MinecartTrack;
+            tr.TileFrameX = 1; // horizontal track
+            tr.TileFrameY = -1;
+        }
+        actor18.position = new Vector2(23 * 16f, 50 * 16f - 42);
+        actor18.velocity = Vector2.Zero;
+        Check((bool)nativeMinecartType.GetMethod("CanBoardAt", all)!.Invoke(null, [actor18, actor18.Bottom, new Point(23, 48), mechCartMount])!,
+            "18A minecart: detects legal nearby boarding track tile");
+        var traced = nativeMinecartType.GetMethod("TraceTrack", all)!.Invoke(null, [actor18, new Point(23, 48), 1, 24, 0, mechCartMount]);
+        Check(traced != null && (int)traced.GetType().GetProperty("Length", all)!.GetValue(traced)! == 24,
+            "18A minecart: traces connected real track topology across 24 tiles");
+
+        // Trigger genuine native TrackHook (403) -> AI_007 -> GrappleMovement -> Minecart.GetOnTrack -> Mount.SetMount
+        Check((bool)nativeMinecartType.GetMethod("TryTriggerNativeBoard", all)!.Invoke(null, [actor18, new Point(23, 48), 1])!,
+            "18A minecart: LaunchMinecartHook spawns native TrackHook (403)");
+        Projectile? trackHookProj = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.type == ProjectileID.TrackHook && p.owner == actor18.whoAmI);
+        Check(trackHookProj != null, "18A minecart: TrackHook projectile exists in Main.projectile[]");
+        for (int t = 0; t < 5 && !actor18.mount.Active; t++)
+        {
+            if (trackHookProj!.active) ai007Method.Invoke(trackHookProj, null);
+            grappleMovementMethod.Invoke(actor18, null);
+        }
+        Check(actor18.mount.Active && actor18.mount.Cart && actor18.mount.Type == MountID.MinecartMech,
+            $"18A minecart: native TrackHook+GrappleMovement mounted Mechanical Cart (active={actor18.mount.Active}, type={actor18.mount.Type})");
+
+        // Ride along real track via TerrainRoute + native Minecart.TrackCollision and dismount at destination
+        var cartRoute = Activator.CreateInstance(terrainRouteType)!;
+        Vector2 cartGoal = new(44 * 16f + 8f, 50 * 16f);
+        bool rodeRight = false;
+        bool dismounted = false;
+        float cartStartX = actor18.position.X;
+        for (int t = 0; t < 240; t++)
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            var cartProgress = Call(cartRoute, "Advance", demo, actor18, cartGoal, 20f, 20f, false, false)!;
+            Call(demo, "PreUpdatePlayers");
+            if (actor18.mount.Active && actor18.mount.Cart)
+            {
+                if (actor18.controlRight) actor18.velocity.X = Math.Min(mechCartSpeed, actor18.velocity.X + 0.4f);
+                else if (actor18.controlLeft) actor18.velocity.X = Math.Max(-mechCartSpeed, actor18.velocity.X - 0.4f);
+                else actor18.velocity.X *= 0.96f;
+                var pos = actor18.position;
+                var vel = actor18.velocity;
+                var boost = actor18.lastBoost;
+                Minecart.TrackCollision(actor18, ref pos, ref vel, ref boost, actor18.width, actor18.height,
+                    actor18.controlDown, actor18.controlUp, actor18.fallStart2, false, actor18.mount.Delegations);
+                actor18.position = pos + vel;
+                actor18.velocity = vel;
+                if (actor18.position.X > cartStartX + 96f) rodeRight = true;
+            }
+            else
+            {
+                if (rodeRight) dismounted = true;
+                horizMovementMethod.Invoke(actor18, null);
+                actor18.velocity.Y = Math.Min(actor18.velocity.Y + actor18.gravity, actor18.maxFallSpeed);
+                dryCollisionMethod.Invoke(actor18, [false, false]);
+                actor18.position += actor18.velocity;
+                if (actor18.Bottom.Y >= 50 * 16f) { actor18.position.Y = 50 * 16f - actor18.height; actor18.velocity.Y = 0; }
+            }
+            if (cartProgress.ToString() == "Arrived") break;
+        }
+        Check(rodeRight && dismounted && !actor18.mount.Active && Math.Abs(actor18.Bottom.X - cartGoal.X) <= 32f,
+            $"18A minecart: TerrainRoute rode real track and dismounted cleanly near goal (rode={rodeRight}, dismounted={dismounted}, x={actor18.Bottom.X:F1})");
+
+        // Minecart Logistics hostile-ahead safety check & stop/clear behavior
+        actor18.position = new Vector2(26 * 16f, 48 * 16f - 42);
+        actor18.mount.SetMount(MountID.MinecartMech, actor18);
+        var trackSlime = Terraria.Main.npc[6];
+        trackSlime.SetDefaults(NPCID.BlueSlime);
+        trackSlime.active = true;
+        trackSlime.position = new Vector2(29 * 16f, 48 * 16f - trackSlime.height);
+        Check((bool)nativeMinecartType.GetMethod("HasRestrictedNpcAheadOnTrack", all)!.Invoke(null, [actor18, 1, 96f, true, null])!,
+            "18A minecart: detects hostile NPC ahead on track for Logistics/HoldFire safety brake");
+        Check(!(bool)nativeMinecartType.GetMethod("HasRestrictedNpcAheadOnTrack", all)!.Invoke(null, [actor18, -1, 96f, true, null])!,
+            "18A minecart: opposite track direction remains clear");
+        trackSlime.active = false;
+        Call(demo, "RequestStop");
+        Call(demo, "PreUpdatePlayers");
+        Check(!actor18.controlRight && !actor18.controlLeft && !(bool)demo.GetType().GetProperty("MovementInputActive", all)!.GetValue(demo)!,
+            "18A minecart: RequestStop clears minecart directional input cleanly");
+        actor18.mount.Dismount(actor18);
+
+        // --- 18A.4: Flight, Infinite Flight, Flying Mounts & Rope Climbing ---
+        actor18.wingsLogic = 32; // high-tier wings
+        actor18.wingTime = 360f;
+        actor18.wingTimeMax = 360;
+        Check((int)nativeMotionType.GetMethod("PropulsionTicks", all)!.Invoke(null, [actor18])! == 360,
+            "18A flight: PropulsionTicks reads real wingTime=360 without artificial 240 cap");
+        actor18.empressBrooch = true;
+        Check((bool)nativeMotionType.GetMethod("HasInfiniteFlight", all)!.Invoke(null, [actor18])!,
+            "18A flight: Soaring Insignia (empressBrooch) enables infinite flight detection");
+        actor18.empressBrooch = false;
+        actor18.wingsLogic = 0; actor18.wingTime = 0;
+        Check(!(bool)nativeMotionType.GetMethod("HasInfiniteFlight", all)!.Invoke(null, [actor18])!,
+            "18A flight: removing Soaring Insignia immediately disables infinite flight");
+
+        // Flying mount (UFO / Cosmic Car Key)
+        var ufoKey = new Item(ItemID.CosmicCarKey);
+        Check((bool)survivalEquipType.GetMethod("Rideable", all)!.Invoke(null, [ufoKey])!,
+            "18A mount: SurvivalEquipment.Rideable supports flying mounts (Cosmic Car Key UFO)");
+        actor18.mount.SetMount(MountID.UFO, actor18);
+        Check((bool)nativeMotionType.GetMethod("CanHoverMount", all)!.Invoke(null, [actor18])! &&
+            (bool)nativeMotionType.GetMethod("HasInfiniteFlight", all)!.Invoke(null, [actor18])!,
+            "18A mount: active UFO mount detected as infinite hover-flying mount");
+        actor18.mount.Dismount(actor18);
+
+        // Rope descending onto rope below ledge (open vertical shaft with rope at x=30, y=50..56)
+        for (int y = 50; y <= 56; y++)
+        {
+            var rt = Terraria.Main.tile[30, y];
+            rt.HasTile = true;
+            rt.TileType = TileID.Rope;
+        }
+        var ropeLedgeTile = Terraria.Main.tile[30, 50];
+        ropeLedgeTile.TileType = TileID.Rope;
+        for (int x = 28; x <= 32; x++) { var fl = Terraria.Main.tile[x, 57]; fl.HasTile = true; fl.TileType = TileID.Dirt; }
+        for (int y = 51; y <= 56; y++) { var sp = Terraria.Main.tile[29, y]; sp.HasTile = false; var sp2 = Terraria.Main.tile[31, y]; sp2.HasTile = false; }
+        actor18.position = new Vector2(28 * 16f, 50 * 16f - 42);
+        actor18.velocity = Vector2.Zero;
+        actor18.pulley = false;
+        var ropeRoute = Activator.CreateInstance(terrainRouteType)!;
+        var ropeStep = Call(ropeRoute, "Advance", demo, actor18, new Vector2(30 * 16f + 8f, 57 * 16f), 20f, 20f, false, false)!;
+        Check(ropeStep.ToString() != "Blocked",
+            $"18A rope: TerrainRoute plans descent onto rope shaft below ledge ({ropeStep})");
+        // Clean rope & shaft tiles
+        for (int y = 50; y <= 56; y++) { var rt = Terraria.Main.tile[30, y]; rt.HasTile = false; }
+        var restoreDirt = Terraria.Main.tile[30, 50]; restoreDirt.HasTile = true; restoreDirt.TileType = TileID.Dirt;
+        for (int x = 28; x <= 32; x++) { var fl = Terraria.Main.tile[x, 57]; fl.HasTile = false; }
+
+        // Clean track tiles for 18B
+        for (int x = 22; x <= 56; x++) { var tr = Terraria.Main.tile[x, 48]; tr.HasTile = false; }
+
+        // =====================================================================
+        // 18B: Boss Summon Items & Event Trigger Items
+        // =====================================================================
+        bool Goal18(int who, string text, out string reply)
+        {
+            object?[] p = [who, text, null];
+            bool ok = (bool)tasks.GetType().GetMethod("QueueGoal", all)!.Invoke(tasks, p)!;
+            reply = (string)p[2]!;
+            return ok;
+        }
+        void StepSummonTick()
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            if (actor18.reuseDelay > 0) actor18.reuseDelay--;
+            Call(tasks, "UpdateOwnershipAndCompanion");
+            Call(tasks, "Advance");
+            Call(demo, "PreUpdatePlayers");
+            itemCheckInnerMethod.Invoke(actor18, null);
+        }
+
+        // Clear all inventory & world events
+        for (int i = 0; i < actor18.inventory.Length; i++) actor18.inventory[i] = new Item();
+        for (int i = 0; i < Terraria.Main.npc.Length; i++) Terraria.Main.npc[i] = new NPC { whoAmI = i };
+        Terraria.Main.dayTime = true;
+        Terraria.Main.time = 27000; // noon
+        Terraria.Main.invasionType = 0;
+        Terraria.Main.invasionSize = 0;
+        Terraria.Main.pumpkinMoon = false;
+        Terraria.Main.snowMoon = false;
+        Terraria.Main.eclipse = false;
+        Terraria.Main.bloodMoon = false;
+        NPC.MoonLordCountdown = 0;
+
+        // 18B.1: Classification & Protection against accidental container/consumable trigger
+        var eyeItem = new Item(ItemID.SuspiciousLookingEye); eyeItem.stack = 2;
+        var skullItem = new Item(ItemID.MechanicalSkull); skullItem.stack = 2;
+        var goblinItem = new Item(ItemID.GoblinBattleStandard); goblinItem.stack = 2;
+        var bloodTear = new Item(ItemID.BloodMoonStarter); bloodTear.stack = 2;
+        var solarTab = new Item(ItemID.SolarTablet); solarTab.stack = 2;
+        var pumpkinMed = new Item(ItemID.PumpkinMoonMedallion); pumpkinMed.stack = 2;
+        var truffleWorm = new Item(ItemID.TruffleWorm);
+        Check((bool)nativeSummonType.GetMethod("IsUsableSummonItem", all)!.Invoke(null, [eyeItem])! &&
+            (bool)nativeSummonType.GetMethod("IsUsableSummonItem", all)!.Invoke(null, [goblinItem])! &&
+            !(bool)nativeSummonType.GetMethod("IsUsableSummonItem", all)!.Invoke(null, [truffleWorm])!,
+            "18B classify: identifies vanilla Boss/Event summons and distinguishes special non-handheld triggers (TruffleWorm)");
+        Check(!(bool)nativeContainerType.GetMethod("IsStandardContainer", all)!.Invoke(null, [eyeItem])! &&
+            nativeSurvivalType.GetMethod("CannotUse", all)!.Invoke(null, [actor18, eyeItem, true]) != null,
+            "18B safety: NativeContainer and NativeSurvival both reject Boss summon items from accidental use");
+
+        // 18B.1b: Name-only guessing strictly forbidden; ModItem recognition relies on SortingPriorityBossSpawns + custom adapter registry
+        var fakeNamed = new Item(ItemID.DirtBlock);
+        fakeNamed.SetNameOverride("Boss Summon Eye of Cthulhu");
+        Check(nativeSummonType.GetMethod("Classify", all)!.Invoke(null, [fakeNamed]) == null,
+            "18B safety: never guesses summon behavior from item name alone");
+        var modSummonItem = new Item { type = ItemID.Gel, stack = 1, useStyle = ItemUseStyleID.HoldUp, useAnimation = 45, useTime = 45, damage = -1, createTile = -1, createWall = -1 };
+        modSummonItem.SetNameOverride("Calamity Boss Summon");
+        var fakeModItem = (Terraria.ModLoader.ModItem)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SampleModBossSummon));
+        typeof(Item).GetProperty("ModItem", all)!.SetValue(modSummonItem, fakeModItem);
+        Check(nativeSummonType.GetMethod("Classify", all)!.Invoke(null, [modSummonItem]) == null,
+            "18B mod-compat: ModItem without SortingPriorityBossSpawns is not guessed from name");
+        int origGelBossVal = ItemID.Sets.SortingPriorityBossSpawns[ItemID.Gel];
+        try
+        {
+            ItemID.Sets.SortingPriorityBossSpawns[ItemID.Gel] = 1;
+            var modLike = nativeSummonType.GetMethod("Classify", all)!.Invoke(null, [modSummonItem]);
+            Check(modLike != null && (bool)nativeSummonType.GetMethod("IsUsableSummonItem", all)!.Invoke(null, [modSummonItem])!,
+                "18B mod-compat: recognizes ModItem via native ItemID.Sets.SortingPriorityBossSpawns");
+        }
+        finally
+        {
+            ItemID.Sets.SortingPriorityBossSpawns[ItemID.Gel] = origGelBossVal;
+        }
+
+        // 18B.2: Daytime query & direct daytime rejection (0 consumption)
+        actor18.inventory[0] = eyeItem;
+        actor18.selectedItem = 0;
+        Check(Goal18(0, "现在能不能召唤克苏鲁之眼？", out string queryDayReply) && queryDayReply.Contains("白天") && eyeItem.stack == 2,
+            $"18B query: daytime readiness query reports night requirement without consuming ({queryDayReply})");
+        Check(!Goal18(0, "帮我召唤克苏鲁之眼", out string rejectDayReply) && rejectDayReply.Contains("白天") && eyeItem.stack == 2,
+            $"18B precheck: daytime direct summon rejected with 0 consumption ({rejectDayReply})");
+
+        // 18B.3: Wait for night -> cancel mid-wait -> switch to night -> must NOT trigger!
+        Check(Goal18(0, "等到晚上再召唤克苏鲁之眼", out string waitCancelReply) && waitCancelReply.Contains("等待"),
+            $"18B wait-cancel: accepted wait-for-night task ({waitCancelReply})");
+        for (int t = 0; t < 5; t++) StepSummonTick();
+        Check(eyeItem.stack == 2 && !NPC.AnyNPCs(NPCID.EyeofCthulhu), "18B wait-cancel: no premature consumption during day");
+        Check(Goal18(0, "停止", out _), "18B wait-cancel: stop accepted");
+        Terraria.Main.dayTime = false; Terraria.Main.time = 5000;
+        for (int t = 0; t < 10; t++) StepSummonTick();
+        Check(eyeItem.stack == 2 && !NPC.AnyNPCs(NPCID.EyeofCthulhu),
+            "18B wait-cancel: stopped wait order never fires when night arrives");
+
+        // 18B.4: Wait for night -> night arrives -> native ItemCheck spawns REAL Eye of Cthulhu & consumes 1
+        Terraria.Main.dayTime = true; Terraria.Main.time = 27000;
+        Check(Goal18(0, "等到晚上再使用这个召唤物", out string waitRealReply),
+            $"18B wait-real: accepted generic wait-for-night summon ({waitRealReply})");
+        for (int t = 0; t < 5; t++) StepSummonTick();
+        Check(eyeItem.stack == 2 && !NPC.AnyNPCs(NPCID.EyeofCthulhu), "18B wait-real: waits non-blockingly during day");
+        Terraria.Main.dayTime = false; Terraria.Main.time = 5000;
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(NPC.AnyNPCs(NPCID.EyeofCthulhu) && eyeItem.stack == 1,
+            $"18B wait-real: native ItemCheck spawned real Eye of Cthulhu and consumed 1 (stack={eyeItem.stack})");
+
+        // 18B.5: Conflict check while Eye of Cthulhu is already active
+        Check(!Goal18(0, "帮我召唤克苏鲁之眼", out string conflictReply) && eyeItem.stack == 1,
+            $"18B conflict: rejects duplicate Eye of Cthulhu summon while boss active ({conflictReply})");
+        for (int i = 0; i < Terraria.Main.npc.Length; i++) Terraria.Main.npc[i].active = false;
+
+        // 18B.6: Mechanical Skull ("用背包里的召唤物召唤机械骷髅王") at night
+        actor18.inventory[0] = new Item();
+        actor18.inventory[1] = skullItem;
+        actor18.itemAnimation = 0; actor18.itemTime = 0;
+        Check(Goal18(0, "用背包里的召唤物召唤机械骷髅王", out string mechReply),
+            $"18B boss: accepted Skeletron Prime summon ({mechReply})");
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(NPC.AnyNPCs(NPCID.SkeletronPrime) && skullItem.stack == 1,
+            $"18B boss: native ItemCheck spawned real Skeletron Prime and consumed 1 (stack={skullItem.stack})");
+        for (int i = 0; i < Terraria.Main.npc.Length; i++) Terraria.Main.npc[i].active = false;
+
+        // 18B.7: Ambiguity clarification when multiple different summon items are in backpack
+        actor18.inventory[0] = new Item(ItemID.SlimeCrown);
+        actor18.inventory[1] = new Item(ItemID.SuspiciousLookingEye);
+        Check(!Goal18(0, "使用这个召唤物", out string ambigReply) && ambigReply.Contains("多个"),
+            $"18B ambiguity: asks player to clarify when multiple summon items exist ({ambigReply})");
+
+        // 18B.8: Real Event Triggers on Dedicated Server (Goblin Army, Pumpkin Moon, Blood Moon, Solar Eclipse)
+        actor18.inventory[0] = goblinItem;
+        actor18.inventory[1] = new Item();
+        actor18.itemAnimation = 0; actor18.itemTime = 0;
+        Check(Goal18(0, "召唤哥布林入侵", out string gobReply), $"18B event: accepted Goblin Invasion ({gobReply})");
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(Terraria.Main.invasionType == 1 && Terraria.Main.invasionSize > 0 && goblinItem.stack == 1,
+            $"18B event: native Goblin Battle Standard started Goblin Invasion (size={Terraria.Main.invasionSize}, stack={goblinItem.stack})");
+        Terraria.Main.invasionType = 0; Terraria.Main.invasionSize = 0;
+
+        actor18.inventory[0] = pumpkinMed;
+        actor18.itemAnimation = 0; actor18.itemTime = 0;
+        Terraria.Main.dayTime = false;
+        Check(Goal18(0, "触发南瓜月", out _), "18B event: accepted Pumpkin Moon");
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(Terraria.Main.pumpkinMoon && pumpkinMed.stack == 1,
+            $"18B event: native Pumpkin Moon Medallion started Pumpkin Moon (stack={pumpkinMed.stack})");
+        Terraria.Main.pumpkinMoon = false;
+
+        actor18.inventory[0] = bloodTear;
+        actor18.itemAnimation = 0; actor18.itemTime = 0;
+        Terraria.Main.dayTime = false; Terraria.Main.bloodMoon = false;
+        Check(Goal18(0, "触发血月", out _), "18B event: accepted Blood Moon");
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(Terraria.Main.bloodMoon && bloodTear.stack == 1,
+            $"18B event: native Bloody Tear started Blood Moon on dedicated server netMode=2 (stack={bloodTear.stack})");
+        Terraria.Main.bloodMoon = false;
+
+        actor18.inventory[0] = solarTab;
+        actor18.itemAnimation = 0; actor18.itemTime = 0; actor18.reuseDelay = 0;
+        Terraria.Main.dayTime = true; Terraria.Main.eclipse = false;
+        bool savedHardMode = Terraria.Main.hardMode;
+        Terraria.Main.hardMode = false;
+        Check(!Goal18(0, "使用日耀碑牌", out string preHardSolarReply) && preHardSolarReply.Contains("困难模式") && solarTab.stack == 2,
+            $"18B progression: Solar Tablet rejected in pre-Hardmode with 0 consumption ({preHardSolarReply})");
+        Terraria.Main.hardMode = true;
+        Check(Goal18(0, "使用日耀碑牌", out _), "18B event: accepted Solar Eclipse in Hardmode");
+        for (int t = 0; t < 60; t++) StepSummonTick();
+        Check(Terraria.Main.eclipse && solarTab.stack == 1,
+            $"18B event: native Solar Tablet started Solar Eclipse on dedicated server netMode=2 (stack={solarTab.stack})");
+        Terraria.Main.eclipse = false;
+        Terraria.Main.hardMode = savedHardMode;
+
+        // 18B.9: Logistics Role, HoldFire & MP1 Non-Controller Permission Enforcement
+        Terraria.Main.dayTime = false;
+        var eyePerm = new Item(ItemID.SuspiciousLookingEye); eyePerm.stack = 2;
+        actor18.inventory[0] = eyePerm;
+        actor18.itemAnimation = 0; actor18.itemTime = 0;
+
+        // Non-controller player (slot 1) cannot trigger boss or event
+        var visitor18 = Terraria.Main.player[1]; visitor18.active = true;
+        Check(!Goal18(1, "帮我召唤克苏鲁之眼", out string nonCtrlReply) && eyePerm.stack == 2,
+            $"18B MP1 auth: non-controller player rejected from boss summon ({nonCtrlReply})");
+        visitor18.active = false;
+
+        // HoldFire rejects boss summon
+        Check(Goal18(0, "停手", out _), "18B holdfire: HoldFire activated");
+        Check(!Goal18(0, "帮我召唤克苏鲁之眼", out string hfReply) && hfReply.Contains("禁攻") && eyePerm.stack == 2,
+            $"18B holdfire: boss summon rejected while HoldFire active ({hfReply})");
+        Check(Goal18(0, "允许攻击", out _), "18B holdfire: HoldFire lifted");
+
+        // Logistics role rejects boss & combat event summon and does NOT auto-switch role
+        var logisticsRole18 = roleConfigType.GetField("Logistics", all)!.GetValue(null)!;
+        var combatRole18 = roleConfigType.GetField("Combat", all)!.GetValue(null)!;
+        Field(demo, "<Role>k__BackingField", logisticsRole18);
+        Check(!Goal18(0, "帮我召唤克苏鲁之眼", out string logBossReply) && logBossReply.Contains("后勤助手") &&
+            !(bool)demo.GetType().GetProperty("Role", all)!.GetValue(demo)!.GetType().GetProperty("AllowCombat", all)!.GetValue(demo.GetType().GetProperty("Role", all)!.GetValue(demo)!)! && eyePerm.stack == 2,
+            $"18B logistics: Boss summon rejected without auto-switching role ({logBossReply})");
+        actor18.inventory[0] = new Item(ItemID.BloodMoonStarter);
+        Check(!Goal18(0, "触发血月", out string logEventReply) && logEventReply.Contains("后勤助手") && !Terraria.Main.bloodMoon,
+            $"18B logistics: Blood Moon rejected in Logistics mode ({logEventReply})");
+        var summonFacts18 = (Array)Call(tasks, "DescribeSummonFacts", actor18)!;
+        Check(summonFacts18.Length == 1,
+            "18B intent facts: DescribeSummonFacts exposes verified backpack summon items for intent-poll");
+        var intentGoal18 = Call(tasks, "CreateGoal", "召唤血月", "", null, null, null, null)!;
+        var intentRunType18 = tasks.GetType().GetNestedType("IntentRun", all)!;
+        var intentSelType18 = asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!;
+        var intentRun18 = Activator.CreateInstance(intentRunType18, all, null, [Activator.CreateInstance(intentSelType18)!, true], null)!;
+        var summonArgsJson = System.Text.Json.JsonDocument.Parse("{\"item\":\"血泪\",\"wait\":\"none\"}").RootElement;
+        object?[] prepArgs18 = ["summon_boss_or_event", intentGoal18, intentRun18, actor18, 0, summonArgsJson, null];
+        var prepOffer18 = tasks.GetType().GetMethod("PrepareCheckedIntent", all)!.Invoke(tasks, prepArgs18);
+        Check(prepOffer18 == null && ((string?)prepArgs18[6] ?? "").Contains("后勤助手"),
+            $"18B logistics: PrepareCheckedIntent rejects model-proposed summon_boss_or_event in Logistics mode ({prepArgs18[6]})");
+
+        // Clean up 18AB state
+        Field(demo, "<Role>k__BackingField", combatRole18);
+        Call(demo, "Remove");
+        Call(probe, "ResetController");
+    }
+
 }
 
 static void Check(bool passed, string label)
@@ -8536,6 +9065,10 @@ static void Check(bool passed, string label)
 internal sealed class WarehouseSampleMod : Terraria.ModLoader.Mod
 {
     public override string Name => "WarehouseFixture";
+}
+
+internal sealed class SampleModBossSummon : Terraria.ModLoader.ModItem
+{
 }
 
 internal sealed class RecordingSocket : Terraria.Net.Sockets.TcpSocket, Terraria.Net.Sockets.ISocket

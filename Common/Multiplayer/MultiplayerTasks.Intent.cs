@@ -169,7 +169,7 @@ public sealed partial class MultiplayerTasks
                 intent = new
                 {
                     goal.id, goal.text, automatic = intent.Automatic, round = intent.Round, answers = intent.Answers.ToArray(),
-                    skills = IntentSkills.Where(s => Demo.Role.AllowCombat || s.Id != "attack")
+                    skills = IntentSkills.Where(s => Demo.Role.AllowCombat || s.Id is not ("attack" or "summon_boss_or_event"))
                         .Select(s => new { id = s.Id, description = s.Description,
                             parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
                     facts = new
@@ -199,6 +199,7 @@ public sealed partial class MultiplayerTasks
                                 NativeSurvival.IsShellphone(i.type) || i.type == ItemID.WormholePotion))
                             .GroupBy(i => i.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }).ToArray(),
                         fishing = DescribeFishingFact(actor),
+                        summons = DescribeSummonFacts(actor),
                         recentGear = Demo.RecentCraftedGear(actor, goal.controllerToken)?.AffixName(),
                         mark = intent.Selection.Mark is { } mark ? new { mark.X, mark.Y } : null,
                         area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null

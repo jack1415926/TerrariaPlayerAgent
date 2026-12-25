@@ -282,6 +282,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
             !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
             !FishingPolicy.IsFishingQuery(normalized) &&
+            !SummonPolicy.IsSummonQuery(normalized) &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -333,6 +334,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             unresolved = ambiguousFishing;
             message = fishingReply;
             return acceptedFishing;
+        }
+        if (QueueSummon(text, normalized, sender, actor, out string summonReply, out bool ambiguousSummon) is bool acceptedSummon)
+        {
+            unresolved = ambiguousSummon;
+            message = summonReply;
+            return acceptedSummon;
         }
         if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
         {

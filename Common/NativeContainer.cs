@@ -29,6 +29,7 @@ internal static class NativeContainer
     internal static bool IsStandardContainer(Item item)
     {
         if (item == null || item.IsAir || item.type <= ItemID.None) return false;
+        if (NativeSummon.IsBossOrEventTriggerItem(item)) return false;
         int type = item.type;
         if (ItemID.Sets.BossBag[type] || ItemID.Sets.IsFishingCrate[type] || ItemID.Sets.OpenableBag[type])
             return true;

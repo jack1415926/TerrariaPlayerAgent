@@ -41,6 +41,15 @@ internal static class NativeGrapple
             if (Main.netMode == NetmodeID.Server)
                 NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
         }
+        else if (projectile.type == ProjectileID.TrackHook &&
+            projectile.owner >= 0 && projectile.owner < Main.maxPlayers &&
+            Main.player[projectile.owner] is { dead: false } cartActor &&
+            NativeCombat.IsAuthoritativeActor(cartActor))
+        {
+            ModContent.GetInstance<DemoPlayerSystem>().RecordRouteHook(projectile);
+            if (Main.netMode == NetmodeID.Server)
+                NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
+        }
     }
 
     private static Vector2? Aim(Player actor) => NativeCombat.IsAuthoritativeActor(actor)
@@ -83,7 +92,8 @@ internal static class NativeGrapple
             cursor.EmitDelegate<Func<int, Projectile, int>>((owner, hook) =>
             {
                 var demo = ModContent.GetInstance<DemoPlayerSystem>();
-                return demo.IsRouteHook(hook) && hook.type == ProjectileID.Hook && demo.Actor is { dead: false } actor &&
+                return (demo.IsRouteHook(hook) && hook.type is ProjectileID.Hook or ProjectileID.TrackHook ||
+                    hook.type == ProjectileID.TrackHook) && demo.Actor is { dead: false } actor &&
                     hook.owner == actor.whoAmI && NativeCombat.IsAuthoritativeActor(actor) ? hook.owner : owner;
             });
         }

@@ -48,7 +48,8 @@ public sealed partial class MultiplayerTasks
         new("sell_to_npc", "Sell an exact quantity of a named unfavorited item from AI backpack to one observed shop NPC.", [new("npc", 1, 12), IntentItem, IntentCount]),
         new("open_container", "Open an exact quantity of a standard right-click container item (Boss Bag, crate, present, etc.) in AI backpack.", [IntentItem, new("quantity", 1, NativeContainer.MaxOpenQuantity)]),
         new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)]),
-        new("fish", "Start a native fishing task using AI's real fishing rod and bait. mode is fish|any|item|continuous; quantity is 1-200 when mode != continuous; item is required only when mode='item'; location is nearby|here; chest is optional nearby chest name to deposit catches; return_when_full=1 stops when backpack full and returns.", [new("mode", TextLimit: 12), new("quantity", 0, FishingRequest.MaxTargetCount, Optional: true), IntentItem with { Optional = true }, new("location", Optional: true, TextLimit: 12), new("chest", Optional: true, TextLimit: 40), new("return_when_full", 0, 1, Optional: true)])
+        new("fish", "Start a native fishing task using AI's real fishing rod and bait. mode is fish|any|item|continuous; quantity is 1-200 when mode != continuous; item is required only when mode='item'; location is nearby|here; chest is optional nearby chest name to deposit catches; return_when_full=1 stops when backpack full and returns.", [new("mode", TextLimit: 12), new("quantity", 0, FishingRequest.MaxTargetCount, Optional: true), IntentItem with { Optional = true }, new("location", Optional: true, TextLimit: 12), new("chest", Optional: true, TextLimit: 40), new("return_when_full", 0, 1, Optional: true)]),
+        new("summon_boss_or_event", "Use a verified Boss summon or Event trigger item currently in AI backpack through native item execution. wait is none|night|day|ready.", [IntentItem, new("wait", Optional: true, TextLimit: 12)])
     ];
 
     private IntentOffer? PrepareCheckedIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
@@ -313,6 +314,51 @@ public sealed partial class MultiplayerTasks
                     bool ok = StartValidatedFishingOrder(goal.text, sender, actor, req, intent.Selection, out string reply, out _);
                     return (ok, reply);
                 });
+            }
+            case "summon_boss_or_event":
+            {
+                if (!Demo.Role.AllowCombat)
+                {
+                    failure = "当前角色定位为「后勤助手」，不允许触发 Boss 或战斗事件，也不会自动切换模式。";
+                    return null;
+                }
+                if (HoldFire)
+                {
+                    failure = $"当前处于{FireRestriction}状态，不允许触发 Boss 或战斗事件。";
+                    return null;
+                }
+                string rawTarget = ItemText();
+                NativeSummon.InventorySummon[] matches = NativeSummon.MatchTarget(actor, rawTarget);
+                var distinct = matches.GroupBy(m => m.Item.type).Select(g => g.First()).ToArray();
+                if (distinct.Length == 0)
+                {
+                    failure = $"AI 普通背包里没有匹配「{rawTarget}」的未收藏 Boss 或事件召唤物。";
+                    return null;
+                }
+                if (distinct.Length > 1)
+                {
+                    failure = $"背包里有多个匹配的召唤物：{string.Join("、", distinct.Take(6).Select(m => m.Descriptor.DisplayName))}，请明确指明哪一个。";
+                    return null;
+                }
+                string waitRaw = IntentText(args, "wait").ToLowerInvariant();
+                SummonWaitTarget wt = waitRaw switch
+                {
+                    "night" => SummonWaitTarget.Night,
+                    "day" => SummonWaitTarget.Day,
+                    "ready" => SummonWaitTarget.Ready,
+                    _ => SummonWaitTarget.None
+                };
+                bool wait = wt != SummonWaitTarget.None;
+                var chosen = distinct[0];
+                var req = new SummonRequest(false, wait, wt, $"#{chosen.Item.type}", true);
+                string desc = wait
+                    ? $"等待{SummonPolicy.DescribeWaitTarget(wt)}后使用 {chosen.Descriptor.DisplayName} 触发 {chosen.Descriptor.TargetName}"
+                    : $"使用背包中的 {chosen.Descriptor.DisplayName} 触发 {chosen.Descriptor.TargetName}";
+                return new(desc, () =>
+                {
+                    bool ok = StartValidatedSummonOrder(goal.text, sender, actor, req, out string reply, out _);
+                    return (ok, reply);
+                }, IsCombat: true);
             }
         }
         int type = 0;

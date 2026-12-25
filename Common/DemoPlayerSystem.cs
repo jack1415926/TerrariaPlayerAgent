@@ -23,7 +23,9 @@ public sealed class DemoPlayerSystem : ModSystem
     private int moveTicks;
     private int jumpTicks;
     private bool groundJumpInput;
-    private (int Horizontal, int Vertical, bool Jump, Vector2? Hook, bool GroundPress, ulong Tick)? routedInput;
+    private int dashDirection;
+    private int dashTicks;
+    private (int Horizontal, int Vertical, bool Jump, Vector2? Hook, bool GroundPress, int Dash, Point? MinecartTrack, bool DismountCart, ulong Tick)? routedInput;
     private (Projectile Projectile, int Identity, int Owner, int Generation, Player ActorRef)? routeHook;
     internal bool HasRouteHook => routeHook is { } shot && IsRouteHook(shot.Projectile);
     internal bool IsHookAttachedAt(Point anchor) => routeHook is { } shot && IsRouteHook(shot.Projectile) &&
@@ -169,6 +171,7 @@ public sealed class DemoPlayerSystem : ModSystem
         Role = resolvedRole;
         navigation.Clear();
         ModContent.GetInstance<NativeMining>().Reset();
+        ModContent.GetInstance<NativeDash>()?.Reset();
         Main.player[slot] = actor;
         ActorGeneration++;
         totalUpdates = 0;
@@ -243,7 +246,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal bool NavigationActive => navigation.Active;
     internal bool NavigationTracksMotion => navigation.MovingTarget;
     internal bool AttackInputActive => attackTicks > 0;
-    internal bool MovementInputActive => moveTicks > 0 || jumpTicks > 0 || dropTicks > 0 || routedInput.HasValue;
+    internal bool MovementInputActive => moveTicks > 0 || jumpTicks > 0 || dropTicks > 0 || dashTicks > 0 || routedInput.HasValue;
     internal bool NavigationFailed => navigation.Failed;
 
     internal bool ExtendMoveTo(float x, int ticks, float targetVelocity = 0)
@@ -309,7 +312,20 @@ public sealed class DemoPlayerSystem : ModSystem
         navigation.Validate(actor, feetX - actor.width / 2f) == null;
 
     internal void SetRouteInput(int horizontal = 0, int vertical = 0, bool jump = false, Vector2? hook = null,
-        bool groundPress = false) => routedInput = (horizontal, vertical, jump, hook, groundPress, Main.GameUpdateCount);
+        bool groundPress = false, int dash = 0, Point? minecartTrack = null, bool dismountCart = false) =>
+        routedInput = (horizontal, vertical, jump, hook, groundPress, dash, minecartTrack, dismountCart, Main.GameUpdateCount);
+
+    internal bool TryStartDash(int direction, int maxTicks = 8)
+    {
+        if (direction == 0 || Actor is not { dead: false } actor || !NativeDash.CanStartNow(actor))
+            return false;
+        if (navigation.AtOutwardBoundary(actor, direction, targetMove: false))
+            return false;
+        StopMovement();
+        dashDirection = Math.Sign(direction);
+        dashTicks = Math.Clamp(maxTicks, 3, 20);
+        return true;
+    }
 
     internal void RecordRouteHook(Projectile projectile)
     {
@@ -381,7 +397,7 @@ public sealed class DemoPlayerSystem : ModSystem
         ReleaseRouteHook();
         routedInput = null;
         navigation.Cancel(Actor?.position.X);
-        moveTicks = jumpTicks = moveDirection = dropTicks = stalledTicks = recoveryJumps = 0;
+        moveTicks = jumpTicks = moveDirection = dropTicks = dashTicks = dashDirection = stalledTicks = recoveryJumps = 0;
         groundJumpInput = false;
         obstacleJump = null;
         progressDirection = 0;
@@ -662,6 +678,7 @@ public sealed class DemoPlayerSystem : ModSystem
         movementProbeTicks = 0;
         previousSlot = null;
         navigation.Clear();
+        ModContent.GetInstance<NativeDash>()?.Reset();
     }
 
     public override void PreUpdatePlayers()
@@ -730,6 +747,27 @@ public sealed class DemoPlayerSystem : ModSystem
         if (moveTicks == 0) Actor.controlLeft = Actor.controlRight = false;
         Actor.controlJump = jumpTicks > 0;
         Actor.controlDown = dropTicks > 0;
+        if (dashTicks > 0)
+        {
+            if (!NativeDash.HasDash(Actor) || Actor.mount.Active || Actor.pulley || Actor.grapCount > 0 ||
+                navigation.AtOutwardBoundary(Actor, dashDirection, targetMove: false))
+            {
+                dashTicks = dashDirection = 0;
+            }
+            else if (Actor.dashDelay < 0)
+            {
+                // Native dash has launched; let native DashMovement complete deceleration.
+                dashTicks = dashDirection = 0;
+            }
+            else if (Actor.dashDelay > 0)
+            {
+                dashTicks = dashDirection = 0;
+            }
+            else
+            {
+                NativeDash.ApplyDoubleTapInput(Actor, dashDirection);
+            }
+        }
         if (routedInput is { } input && input.Tick == Main.GameUpdateCount && NativeCombat.IsAuthoritativeActor(Actor))
         {
             bool insideRange = !navigation.AtOutwardBoundary(Actor, input.Horizontal, targetMove: false);
@@ -739,6 +777,13 @@ public sealed class DemoPlayerSystem : ModSystem
             Actor.controlDown = input.Vertical > 0;
             Actor.controlJump = input.Jump;
             groundJumpInput = input.GroundPress;
+            if (input.Dash != 0 && NativeDash.CanStartNow(Actor) &&
+                !navigation.AtOutwardBoundary(Actor, input.Dash, targetMove: false))
+                NativeDash.ApplyDoubleTapInput(Actor, input.Dash);
+            if (input.DismountCart && NativeMinecart.IsRidingCart(Actor))
+                NativeMinecart.DismountCleanly(Actor);
+            if (input.MinecartTrack is { } track && !NativeMinecart.IsRidingCart(Actor) && !HasRouteHook && !Actor.dead)
+                NativeMinecart.TryTriggerNativeBoard(Actor, track, input.Horizontal);
             if (input.Hook.HasValue && !HasRouteHook && NativeGrapple.Range(Actor) > 0 && !Actor.dead)
             {
                 Actor.controlHook = true;
@@ -752,6 +797,7 @@ public sealed class DemoPlayerSystem : ModSystem
             var tasks = ModContent.GetInstance<MultiplayerTasks>();
             tasks.PrepareCapture(Actor);
             tasks.PrepareFishing(Actor);
+            tasks.PrepareSummon(Actor);
         }
         if (attackTicks > 0 && (!Role.AllowCombat || !ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
             (!ReferenceEquals(pressedWeapon, Actor.HeldItem) && !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
@@ -788,6 +834,7 @@ public sealed class DemoPlayerSystem : ModSystem
         if (moveTicks > 0) moveTicks--;
         if (jumpTicks > 0) jumpTicks--;
         if (dropTicks > 0) dropTicks--;
+        if (dashTicks > 0) dashTicks--;
         // The engine updates and draws this occupied slot. Do not call Player.Update again.
     }
 
@@ -943,6 +990,11 @@ public sealed class DemoPlayerSystem : ModSystem
             actor.gravity, actor.maxFallSpeed, actor.noFallDmg, actor.extraFall, actor.slowFall,
             grounded = LocalTerrain.Grounded(actor), actor.pulley, actor.grapCount,
             extraJumpsAvailable = NativeMotion.AvailableExtraJumps(actor), actor.rocketTime, actor.wingTime,
+            infiniteFlight = NativeMotion.HasInfiniteFlight(actor),
+            mountActive = actor.mount.Active, mountType = actor.mount.Type, mountCart = actor.mount.Cart,
+            mountCanFly = NativeMotion.CanFlyMount(actor), mountCanHover = NativeMotion.CanHoverMount(actor),
+            mountFlyTime = actor.mount.Active ? actor.mount.FlyTime : 0, actor.onTrack,
+            dash = ModContent.GetInstance<NativeDash>()?.Snapshot(actor, ActorGeneration),
             liquid = LocalTerrain.PlayerLiquid(actor), unsupported = LocalTerrain.UnsupportedGroundMovement(actor),
             jumpSampleTick = sample?.Tick, jumpHoldTicks = sample?.HoldTicks, jumpSpeed = sample?.JumpSpeed
         };

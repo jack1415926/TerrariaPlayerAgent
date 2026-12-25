@@ -6,8 +6,24 @@
 
 ## 本轮交付状态
 
-- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C 及 14.1P 普通聊天保留修复）、15.1P（原生角色创建复用与 AI 外观自定义）与 15.2P（AI 角色定位与原生多人难度缩放适配）均已完成离线回归。[16ABC 候选包](#16abc-基础战斗回归)通过 **871 项**游戏程序集检查、**4,361 项**纯 C# 自检，打包 0 警告、0 错误。新版联机只复验受影响场景。 [15.2P 证据](#152p-角色定位与原生多人难度缩放回归) · [15.1P 证据](#151p-原生角色创建复用与外观自定义回归) · [第十五批证据](#第十五批原生物品使用与-npc-交互回归) · [14.1P 证据](#141p-统一交互与施工魔杖回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
+- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1 及 **18AB（特殊移动能力与原生 Boss/事件触发）** 均已完成离线编译与程序集回归。当前工作树 `BuildMod=false` 编译 0 警告、0 错误；纯 C# `Unit.SelfCheck`（9 套件）**4,429 项**通过；实际游戏程序集 `Gameplay.SelfCheck` **1,055 项**全部通过（含 18A 30 项、18B 35 项）。 [18AB 证据](#18ab-特殊移动能力与-boss事件触发回归) · [MP1 证据](#mp1-多人联机架构与兼容性回归) · [16ABC 证据](#16abc-基础战斗回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
 - 环境反应气泡因现场触发和检查不便，本轮暂缓验收。历史记录保留，后续从可重复触发的单个事件着手优化。Magic Storage 的 Host & Play 专项继续后移。雨天 AI 跟随在干地离线对照未复现，留待实机再次出现时取证。
+
+## 18AB 特殊移动能力与 Boss/事件触发回归
+
+2026-12-26，基于本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 安装程序集与 Debug DLL。见 [18A 技术设计](technical-design.md#18a-特殊移动能力与多运动模式统一寻路) 与 [18B 技术设计](technical-design.md#18b-原生-boss-召唤物与事件触发物品)。未生成正式 `.tmod` 发布包与哈希（按本批要求）。
+
+- **源码审查与安装程序集 IL 实查**：
+  - 核查现有移动体系（行走、跳跃/二段跳、平台下穿、下落、抓钩、火箭/翅膀、坐骑、游泳、绳索）实际接入深度，确认冲刺与矿车轨道缺失、飞行存在 240 tick 固定截断、无限飞行与飞行坐骑未完全进入寻路、绳索缺少沿崖边下抓下方竖井连接。
+  - 实查 `tModLoader.dll`：`Player.GrappleMovement` 在 `miscEquips[2]` 为空时默认挂载 `MountID.MinecartWood`（`13`，`runSpeed=10`）并校验 `expertOnly`/`masterOnly`；`Player.UsingSuperCart` 需同时满足 `unlockedSuperCart && enabledSuperCart`（`Player..ctor` 默认 `enabledSuperCart=true`）；`Player.ItemCheck_OwnerOnlyCode` 按 `Main.myPlayer` 跳过专服虚拟 AI 的 `ItemCheck_UseEventItems` / `ItemCheck_UseBossSpawners`；`ItemCheck_CheckCanUse` 要求日耀碑牌满足 `Main.hardMode`；`ItemCheck_UseEventItems` 中日耀碑牌（`2767`）、血泪（`4271`）、天界符（`3601`）在 `netMode == 2` 时发包 61 而不直接改世界状态。
+- **编译与自动化检查**：
+  - `dotnet build TerrariaPlayerAgent.csproj -p:BuildMod=false --nologo`：**0 警告、0 错误**。
+  - 纯 C# `Unit.SelfCheck`（Release，9 套件）：**4,429 项全部通过**（含新增 `summon` 套件 **34 项**，覆盖查询/等待/直接召唤/结构化指令/非 Boss 排除/疑问句防护/目标清洗）。
+  - 实际游戏程序集 `Gameplay.SelfCheck`（Release）：**1,055 项全部通过**（全部 990 项历史回归 + **18A 30 项** + **18B 35 项**）：
+    - **18A（30 项）**：分趾袜 `dashType=1` 识别、3-tick 真双击触发原生 `DashMovement`（`peakVx=16.90, dx=384.5`）与运行时参数采样、克苏鲁护盾（`dashType=2`）接触伤害识别与后勤/禁攻方向拦阻、卸装失能、`RequestStop` 立即清输入、`CombatRisk` 弹幕冲刺闪避；默认木矿车与机械矿车真实速度识别（`13.0 > 10.0`）、24 格实轨道拓扑追踪、原生 `LaunchMinecartHook` → 403 `TrackHook` → `AI_007` → `GrappleMovement` 挂载机械矿车（`type=11`）、`TerrainRoute` 沿轨行驶并到站下车（`x=713.6`）、后勤轨道前方敌怪安全检测、`RequestStop` 清矿车输入；360 tick 翅膀无 240 人为上限、翱翔徽章（`empressBrooch`）无限飞行与卸装失效、`SurvivalEquipment.Rideable` 支持 UFO（`CosmicCarKey`）且识别为无限悬停飞行坐骑；`TerrainRoute` 规划沿崖边下方竖井绳索下降。
+    - **18B（35 项）**：12 种 Boss / 7 种事件分类与 4 种非手持特殊触发物（松露虫等）区分；`NativeContainer` 与 `NativeSurvival` 双重防误触；严禁按名称猜测普通/模组物品行为，验证 `ModItem` 仅在设置原生 `ItemID.Sets.SortingPriorityBossSpawns` 时自动识别；克苏鲁之眼白天只读查询与直接召唤 0 消耗拒单、等待夜晚途中 `停止` 后入夜不误触、真实等夜→入夜单次原生 `ItemCheck` 生成真实克苏鲁之眼并消耗 1 个、Boss 在场重复召唤冲突拒单；机械骷髅头生成真实机械骷髅王；多召唤物歧义澄清；专服 `netMode=2` 原生触发哥布林入侵（`size=160`）、南瓜月、血月（血泪）、日耀碑牌肉前 0 消耗拒单与困难模式白天触发日食；MP1 非控制者拒单、禁攻拒单、后勤助手拒单且不自动切模式、`DescribeSummonFacts` 与 `PrepareCheckedIntent` 在后勤模式下硬拒绝 `summon_boss_or_event`。
+- **验证边界（未执行项）**：
+  - 未运行完整游戏物理主循环（`Main.DoUpdate`）、未进行真实双端 Host & Play 实机游玩、未连接真实第三方内容 Mod（如 Calamity/Fargo）运行实例、未调用真实 LLM API、未生成正式 `.tmod` 发布包。Host & Play 定向复验步骤已登记于 [18AB 定向复验](testing.md#18ab-特殊移动与原生-boss事件触发定向复验)。
 
 ## MP1 多人联机架构与兼容性回归
 

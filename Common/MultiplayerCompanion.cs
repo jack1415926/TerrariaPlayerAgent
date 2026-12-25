@@ -340,7 +340,9 @@ internal sealed class MultiplayerCompanion
             return;
         }
         float distanceX = Math.Abs(offset.X);
-        if (terrainRoute.InProgress || actor.pulley || actor.wet || owner.wet && distanceX <= 96 ||
+        if (terrainRoute.InProgress || actor.pulley || actor.wet || actor.mount.Active ||
+            owner.wet && distanceX <= 96 ||
+            distanceX > 144f && NativeMinecart.FindNearestTrackTile(actor.Bottom).HasValue ||
             LocalTerrain.Grounded(owner) && (Math.Abs(offset.Y) >= 24f && distanceX <= 96 ||
                 waypoint.HasValue && demo.NavigationFailed))
         {

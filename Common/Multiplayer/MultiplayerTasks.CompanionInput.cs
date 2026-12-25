@@ -71,6 +71,11 @@ public sealed partial class MultiplayerTasks
         }
         if (FishingPolicy.IsFishingQuery(normalized))
             return FishingInspector.DescribeStatus(actor);
+        if (SummonPolicy.IsSummonQuery(normalized))
+        {
+            SummonRequest? sq = SummonPolicy.TryParse(text, normalized, out _);
+            return NativeSummon.DescribeInventoryAndStatus(actor, Demo.Role.AllowCombat, HoldFire, sq?.TargetText);
+        }
         if (CompanionInput.IsSocial(normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
@@ -149,6 +154,12 @@ public sealed partial class MultiplayerTasks
             QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool unresolvedFishing) is bool fishingOk &&
             (fishingOk || !unresolvedFishing))
             return fishingReply;
+
+        // 18B: explicit Boss summon & Event trigger orders sharing the same SummonOrder & WorldWorkOrder executor.
+        if (SummonPolicy.TryParse(text, normalized, out _) != null &&
+            QueueSummon(text, normalized, sender, actor, out string summonReply, out bool unresolvedSummon) is bool summonOk &&
+            (summonOk || !unresolvedSummon))
+            return summonReply;
 
         string fallback = "[TPA] 我没听懂这句话。可以试试「跟我来」「看看背包」或明确说操作、对象和数量。";
         PendingModel? preserved = pendingModel is { goal.Intent: { } activeIntent } current &&

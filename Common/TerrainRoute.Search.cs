@@ -48,10 +48,12 @@ internal sealed partial class TerrainRoute
     }
     private static readonly Point[] LandingOffsets = MakeLandingOffsets();
 
-    private enum Contact { Ground, Rope, Water, Air, Hook }
+    private enum Contact { Ground, Rope, Water, Air, Hook, Track }
     private readonly record struct Node(Vector2 Feet, Contact Contact, AirState Air = default);
     private readonly record struct Capabilities(NativeMotion? Motion, float ExtraRise, float NextExtraRise, int Jumps, int Fuel,
-        bool Glide, bool SwimUp, float HookRange, bool FallProtected, int ExtraFall, int Width, int Height)
+        bool Glide, bool InfiniteFlight, bool SwimUp, float HookRange, bool FallProtected, int ExtraFall, int Width, int Height,
+        int DashType, bool DashReady, float DashReach, int CartMountType, float CartSpeed,
+        int MountType, bool MountCanFly, bool MountCanHover, int MountFlightTicks)
     {
         internal static Capabilities Read(Player actor, NativeMotion? motion)
         {
@@ -60,9 +62,23 @@ internal sealed partial class TerrainRoute
             float extraRise = jumps > 0 ? motion?.ExtraRise(actor) ?? 0 : 0;
             float nextExtraRise = hookRange <= 0 || jumps <= 1 ? extraRise :
                 motion?.ExtraRise(actor, firstOnly: true) ?? 0;
+            var demo = Terraria.ModLoader.ModContent.GetInstance<DemoPlayerSystem>();
+            var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
+            int dashType = actor.dashType;
+            bool dashReady = NativeDash.CanStartNow(actor);
+            float dashReach = dashType > 0 && dashSys != null && demo != null
+                ? dashSys.EstimateReach(actor, demo.ActorGeneration) : 0f;
+            int cartType = NativeMinecart.ResolveCartMountType(actor);
+            float cartSpeed = NativeMinecart.CartRunSpeed(actor, cartType);
+            int mountType = actor.mount.Active ? actor.mount.Type : -1;
+            bool mountCanFly = NativeMotion.CanFlyMount(actor);
+            bool mountCanHover = NativeMotion.CanHoverMount(actor);
+            int mountFlight = mountCanFly || mountCanHover ? NativeMotion.PropulsionTicks(actor) : 0;
             return new(motion is { } sample ? sample with { Tick = 0 } : null, extraRise, nextExtraRise,
-                jumps, NativeMotion.PropulsionTicks(actor), actor.wingsLogic > 0, actor.accFlipper,
-                hookRange, actor.noFallDmg || actor.equippedWings != null, actor.extraFall, actor.width, actor.height);
+                jumps, NativeMotion.PropulsionTicks(actor), actor.wingsLogic > 0 || actor.slowFall,
+                NativeMotion.HasInfiniteFlight(actor), actor.accFlipper,
+                hookRange, actor.noFallDmg || actor.equippedWings != null || actor.slowFall, actor.extraFall, actor.width, actor.height,
+                dashType, dashReady, dashReach, cartType, cartSpeed, mountType, mountCanFly, mountCanHover, mountFlight);
         }
     }
 
@@ -241,7 +257,7 @@ internal sealed partial class TerrainRoute
                     if (candidate is not { } edge) continue;
                     var next = new Node(edge.Feet, edge.End, edge.Air);
                     if (!CanEnd(next) && !area.Contains(next.Feet)) continue;
-                    float cost = parent.Cost + ActionCost(parent.Node.Feet, edge);
+                    float cost = parent.Cost + ActionCost(parent.Node.Feet, edge, capabilities.CartSpeed);
                     if (labels.TryGetValue(next, out Label? known) && known.Cost <= cost) continue;
                     var reached = new Label(next, cost, parent, edge);
                     labels[next] = reached;
@@ -304,6 +320,16 @@ internal sealed partial class TerrainRoute
                 Point head = (feet - new Vector2(0, actor.height + 8)).ToTileCoordinates();
                 return sides.HasFlag(Boundary.Top) && feet.Y - area.Top <= 32 && RopeAt(head.X, head.Y - 1) ||
                     sides.HasFlag(Boundary.Bottom) && area.Bottom - feet.Y <= 32 && RopeAt(head.X, head.Y + 1);
+            }
+            if (at.Contact == Contact.Track)
+            {
+                if (NativeMinecart.FindNearestTrackTile(feet) is not { } trackTile) return false;
+                return sides.HasFlag(Boundary.Left) && feet.X - area.Left <= 48 &&
+                        demo.CanTargetRouteX(actor, feet.X - 16) &&
+                        NativeMinecart.HasTrackContinuation(actor, trackTile, -1, capabilities.CartMountType) ||
+                    sides.HasFlag(Boundary.Right) && area.Right - feet.X <= 48 &&
+                        demo.CanTargetRouteX(actor, feet.X + 16) &&
+                        NativeMinecart.HasTrackContinuation(actor, trackTile, 1, capabilities.CartMountType);
             }
             return at.Contact == Contact.Water &&
                 (sides.HasFlag(Boundary.Left) && feet.X - area.Left <= 32 &&
@@ -377,7 +403,7 @@ internal sealed partial class TerrainRoute
 
         private static bool CanReachGoal(Node node) => node.Contact is Contact.Ground or Contact.Water;
 
-        private static bool CanEnd(Node node) => node.Contact is Contact.Ground or Contact.Water or Contact.Rope;
+        private static bool CanEnd(Node node) => node.Contact is Contact.Ground or Contact.Water or Contact.Rope or Contact.Track;
 
         private IEnumerable<Step?> Edges(DemoPlayerSystem demo, Player actor, Label label, SearchArea current, SearchArea? previous)
         {
@@ -410,7 +436,7 @@ internal sealed partial class TerrainRoute
                 {
                     if (LocalTerrain.AllowsDryFall(actor, from.Feet, below))
                         yield return new Step(below, Motion.Drop);
-                    else if (capabilities.Jumps > 0)
+                    else if (capabilities.Jumps > 0 || capabilities.Fuel > 0 || capabilities.Glide)
                         yield return new Step(below, Motion.Drop, BrakeFall: true);
                     else if (allowFallDamage)
                         yield return new Step(below, Motion.Drop, Risky: true);
@@ -418,9 +444,45 @@ internal sealed partial class TerrainRoute
                 }
             }
 
+            // Minecart boarding from nearby ground onto real connected tracks.
+            if (from.Contact == Contact.Ground && !actor.mount.Active && previous == null)
+            {
+                foreach (Point track in NativeMinecart.FindBoardableTracks(actor, from.Feet, capabilities.CartMountType))
+                {
+                    yield return null;
+                    Vector2 trackFeet = NativeMinecart.TrackFeet(track);
+                    if (!InNewBand(trackFeet) || !demo.CanTargetRouteX(actor, trackFeet.X)) continue;
+                    Watch(trackFeet);
+                    yield return new Step(trackFeet, Motion.MinecartBoard, Anchor: track, End: Contact.Track);
+                }
+            }
+
+            // Riding along real connected minecart tracks (flat, slopes, junctions, ends).
+            if (from.Contact == Contact.Track && NativeMinecart.FindNearestTrackTile(from.Feet) is { } currentTrack)
+            {
+                foreach (int dir in new[] { -1, 1 })
+                {
+                    foreach (int stride in TrackStrides)
+                    {
+                        foreach (int prefDy in TrackVerticalPreferences)
+                        {
+                            yield return null;
+                            if (NativeMinecart.TraceTrack(actor, currentTrack, dir, stride, prefDy, capabilities.CartMountType) is not { } seg)
+                                continue;
+                            Vector2 segFeet = NativeMinecart.TrackFeet(seg.EndTile);
+                            if (!InNewBand(segFeet) || !demo.CanTargetRouteX(actor, segFeet.X)) continue;
+                            Watch(segFeet);
+                            yield return new Step(segFeet, Motion.MinecartRide, Press: seg.SteeringVertical,
+                                Anchor: seg.EndTile, End: Contact.Track);
+                            if (seg.HitEnd || seg.Length < stride) break;
+                        }
+                    }
+                }
+            }
+
             // Rope nodes retain the column and live contact, so a long rope can
             // be traversed in segments without inventing an airborne launch.
-            if (from.Contact != Contact.Water)
+            if (from.Contact is not (Contact.Water or Contact.Track) && !actor.mount.Active)
             {
                 foreach (int delta in RopeProbes)
                 {
@@ -471,6 +533,19 @@ internal sealed partial class TerrainRoute
             if (from.Contact == Contact.Water || end == Contact.Water)
             {
                 if (TrySwim(actor, capabilities.Motion, from, to, end, capabilities.SwimUp, out Step swim)) yield return swim;
+                yield break;
+            }
+            if (from.Contact == Contact.Track)
+            {
+                if (end == Contact.Ground && NativeMinecart.FindNearestTrackTile(from.Feet) is { } exitTrack &&
+                    NativeMinecart.CanDismountTo(actor, exitTrack, to))
+                    yield return new Step(to, Motion.MinecartDismount, Anchor: exitTrack, End: Contact.Ground);
+                yield break;
+            }
+            if (actor.mount.Active && !actor.mount.Cart)
+            {
+                if (end == Contact.Ground && CanMountMove(actor, capabilities, from.Feet, to))
+                    yield return new Step(to, Motion.MountMove);
                 yield break;
             }
             if (from.Contact == Contact.Hook)
@@ -531,7 +606,8 @@ internal sealed partial class TerrainRoute
                 yield return new Step(to, Motion.Jump, press);
                 yield break;
             }
-
+            if (capabilities.DashReady && CanDash(demo, actor, capabilities, from.Feet, to))
+                yield return new Step(to, Motion.Dash);
             if (CanExtraJump(actor, capabilities, from.Feet, to, out bool shortOfRise))
                 yield return new Step(to, Motion.ExtraJump);
             else ability |= shortOfRise && Near(to, target, toleranceX, toleranceY);
@@ -547,7 +623,9 @@ internal sealed partial class TerrainRoute
 
     private static Point Region(Vector2 feet) => new((int)feet.X / 64, (int)feet.Y / 64);
 
-    private static readonly int[] RopeProbes = [-192, 192, -32, 32];
+    private static readonly int[] RopeProbes = [-224, 224, -128, 128, -32, 32];
+    private static readonly int[] TrackStrides = [6, 14, 24];
+    private static readonly int[] TrackVerticalPreferences = [0, -1, 1];
     private static readonly int[] NearbyColumns = [0, -16, 16, -32, 32];
 
     private static Point[] MakeLandingOffsets()
@@ -566,7 +644,7 @@ internal sealed partial class TerrainRoute
     private static float Estimate(Vector2 feet, Vector2 goal) =>
         Math.Abs(feet.X - goal.X) * 0.28f + Math.Abs(feet.Y - goal.Y) * 0.30f;
 
-    private static float ActionCost(Vector2 from, Step step)
+    private static float ActionCost(Vector2 from, Step step, float cartSpeed = 10f)
     {
         Vector2 delta = step.Feet - from;
         float x = Math.Abs(delta.X), y = Math.Abs(delta.Y);
@@ -577,8 +655,13 @@ internal sealed partial class TerrainRoute
             Motion.Drop or Motion.Fall => 12 + x / 3 + y / 6 + (step.Risky ? 70 : step.BrakeFall ? 30 : 0),
             Motion.Rope => 12 + x / 2 + y / 2,
             Motion.Swim => 14 + (x + y) / 2,
+            Motion.Dash => 18 + x / 5 + y / 6,
+            Motion.MinecartBoard => 16,
+            Motion.MinecartRide => 3 + x / Math.Max(4.5f, cartSpeed * 0.55f) + y / 6,
+            Motion.MinecartDismount => 10 + (x + y) / 4,
+            Motion.MountMove => 8 + x / 4 + y / 5,
             Motion.ExtraJump => 40 + x / 3 + y / 5,
-            Motion.Flight => 50 + x / 3 + y / 4,
+            Motion.Flight => 42 + x / 3.5f + y / 4,
             Motion.Grapple => 55 + (x + y) / 5,
             Motion.AirLaunch => 24 + y / 4,
             Motion.AirBoost => 32 + y / 4,

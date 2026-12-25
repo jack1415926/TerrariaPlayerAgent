@@ -137,7 +137,11 @@ internal static class LocalTerrain
 
     internal static bool AllowsDryFall(Player player, Vector2 from, Vector2 landing)
     {
-        if (!player.stoned && (player.noFallDmg || player.equippedWings != null)) return true;
+        if (!player.stoned && (player.noFallDmg || player.equippedWings != null || player.slowFall ||
+            player.mount.Active && (player.mount.CanFly() || player.mount.CanHover() ||
+                Mount.mounts != null && player.mount.Type >= MountID.Rudolph && player.mount.Type < Mount.mounts.Length &&
+                Mount.mounts[player.mount.Type] is { fallDamage: <= 0f })))
+            return true;
         // Player.Update measures tiles from the top of the body and adds extraFall
         // to the native threshold. Default navigation avoids predicted damage.
         int start = (int)((from.Y - player.height) / 16);

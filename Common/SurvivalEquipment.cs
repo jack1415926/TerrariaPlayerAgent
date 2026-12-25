@@ -20,8 +20,13 @@ internal static class SurvivalEquipment
         return Main.lightPet[item.buffType] ? 1 : Main.vanityPet[item.buffType] ? 0 : -1;
     }
 
-    internal static bool Rideable(Item item) => item.ModItem == null && MiscSlot(item) == 3 &&
-        item.mountType is MountID.Bunny or MountID.Slime;
+    internal static bool Rideable(Item item) => MiscSlot(item) == 3 &&
+        item.mountType >= MountID.Rudolph && item.mountType < MountLoader.MountCount &&
+        (item.mountType >= MountID.Sets.Cart.Length || !MountID.Sets.Cart[item.mountType]);
+
+    internal static bool IsNavigableMount(int mountType) =>
+        mountType >= MountID.Rudolph && mountType < MountLoader.MountCount &&
+        mountType != MountID.Drill;
 
     private static readonly int[] FairyBuffs = [BuffID.FairyBlue, BuffID.FairyRed, BuffID.FairyGreen];
     // The first three bits in the existing mirror packet keep their original meanings.

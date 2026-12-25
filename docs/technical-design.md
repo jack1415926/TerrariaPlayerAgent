@@ -1,6 +1,6 @@
 # 当前技术设计与实现
 
-更新于 2026-12-14。本文维护当前模块归属和扩展入口。长期约束见 [开发规范](../AGENTS.md)，验收见 [集中清单](acceptance-checklist.md)。
+更新于 2026-12-26。本文维护当前模块归属和扩展入口。长期约束见 [开发规范](../AGENTS.md)，验收见 [集中清单](acceptance-checklist.md)。
 
 C# 服务器持有 AI 与游戏事实，直接处理明确的同行、战斗、拾取、交付、采集、配方查询和制作。内置 C# 宿主异步处理口语理解、模型对话、受限短任务、显式技能委托和有界复合计划。开发模式仍可用 Python 宿主处理旧协议。计划接单、版本与预算校验、技能推进及写入由服务端处理。客户端显示镜像和反馈。
 
@@ -275,6 +275,28 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 - `CritterCapture` 是已有 `WorldWorkOrder` 上的原生捕捉任务。接单从 AI 周围 24 格内选最近的合法个体，目标移动有额外 2 格余量，沿用订单期限。普通「兔子」和「兔兔」匹配原生捕捉结果为普通兔兔的原版个体，特殊品种仍可按原生名称或类型明确指定。目标绑定 NPC 实例及出生标记，使用实际捕虫网和原生挥网、`NPC.CheckCatchNPC`、`NPC.CatchNPC`。只在原生捕捉调用中认可带匹配 `EntitySource_Caught` 的产物，并由既有 `MultiplayerPickup` 确认入包。雕像产物、特殊转化和需要防熔岩网的生物暂不纳入代表性范围。接受目标时记录类型、掉落物和距离；找不到匹配项与找到但不可捕捉分别回报。
 
 基础钓鱼另有多个本地所有者阶段。安装程序集的 `AI_061_FishingBobber` 对浮漂、咬钩与收线分别门控，`FishingCheck` 会处理渔获和可能的敌怪，`GiveItemToPlayer` 则直接调用原生入包。后续需要绑定浮漂及出入账、验证饵料和收线分支，并验证停止期间的浮漂回收。复杂隧道、大型洞穴施工和自动农场也保留在后续阶段。
+
+## 18A 特殊移动能力与多运动模式统一寻路
+
+依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 的 IL（`Player.DashMovement`、`Player.GrappleMovement`、`Player.LaunchMinecartHook`、`Minecart.GetOnTrack` / `TrackCollision`、`Mount.Initialize` / `RunSpeed` / `DoesHoverIgnoresFatigue`）。所有新增能力均融入既有 `NativeMotion`、`LocalTerrain`、`TerrainRoute`、`DemoPlayerSystem` 与 `CombatRisk`，不另建独立寻路或假物理系统。
+
+- **原生冲刺（[NativeDash](../Common/NativeDash.cs)）**：挂载 `On_Player.DashMovement`，按 `(ActorGeneration, dashType)` 采样单次冲刺的真实峰值速度、持续帧数、冷却帧数与位移（不把任何单件饰品的原版数值写死为统一上限，天然适配原版分趾袜/克盾/日耀冲刺及走原生 `DashMovement` 的第三方模组冲刺）。通过 `DemoPlayerSystem.TryStartDash` 在 `PreUpdatePlayers` 注入 3-tick 原生双击方向键序列（`doubleTapCardinalTimer` 路径），从不直接改写 `player.position`；卸下饰品后 `dashType` 归零立即失能。接触伤害冲刺（克苏鲁护盾 `dashType=2`、日耀甲 `dashType=3`）执行走廊敌怪检测，在 15.2P 后勤助手模式或禁攻状态下禁止朝敌怪方向冲刺，同时保留安全方向移动/闪避；[CombatRisk](../Common/CombatRisk.cs) 为弹幕闪避评估安全冲刺方向。
+- **原生矿车与轨道移动（[NativeMinecart](../Common/NativeMinecart.cs)、[NativeGrapple](../Common/NativeGrapple.cs)）**：挂载 `IL_Player.GrappleMovement`（并扩展 `NativeGrapple` 接受 `ProjectileID.TrackHook (403)`），使权威 AI 调用原生 `Player.LaunchMinecartHook` 发射 403 轨道钩后，按真实 `Minecart.GetOnTrack` → `Mount.SetMount` 上车，并同步射弹。空 `miscEquips[2]` 时对齐原版默认 `MountID.MinecartWood`（`13`，并校验 `expertOnly`/`masterOnly`），速度与加速度读取 `Mount.mounts[cartType]` 与 `Player.UsingSuperCart`（`unlockedSuperCart && enabledSuperCart`），从真实 `TileID.MinecartTrack` 帧数据（`TileFrameX`/`TileFrameY`、末端缓冲器、坡道、岔路与净空）追踪拓扑与合法上下车点；`TerrainRoute` 扩展 `Contact.Track` 及 `Motion.MinecartBoard` / `MinecartRide` / `MinecartDismount`，在存在可行轨道时将矿车路线纳入统一寻路候选，到站调用原生 `mount.Dismount(actor)` 切回步行；后勤/禁攻模式下对轨道前方敌怪执行安全检测与减速/下车。暂不覆盖复杂接线轨道机关（压力板/变速轨联动机关）。
+- **绳索攀爬与垂直寻路（[TerrainRoute.Modes](../Common/TerrainRoute.Modes.cs)）**：在原有 `Motion.Rope` 基础上扩大合法接触搜寻范围（`±3` 格），补齐沿崖边下方直接下抓竖井绳索与跳抓上方 1 格悬垂绳索的连接，允许经由现有跨窗口续搜沿长绳索竖井持续移动，仍严格依赖真实 `Main.tileRope` 图格与原生 `controlUp`/`controlDown`/`pulley` 状态。
+- **飞行、火箭推进与飞行/普通坐骑（[NativeMotion](../Common/NativeMotion.cs)、[SurvivalEquipment](../Common/SurvivalEquipment.cs)、[LocalTerrain](../Common/LocalTerrain.cs)）**：移除 `NativeMotion.PropulsionTicks` 原本 240 tick 的人为上限，改为按实际 `wingTime`/`rocketTime` 计量；新增 `HasInfiniteFlight`（翱翔徽章 `empressBrooch` 及 `Mount.DoesHoverIgnoresFatigue` 无限悬停坐骑）、`CanFlyMount`、`CanHoverMount` 与 `CanBrakeFallInAir`。扩展 `SurvivalEquipment.Rideable` 支持全量原版与 `ModMount` 非矿车坐骑（含 UFO、女巫扫帚、蜂坐骑等），同时保持 `LocalTerrain.UnsupportedGroundMovement` 对普通纯地面检核的既有返回契约；`TerrainRoute` 新增 `Motion.MountMove`、补齐火箭靴松键续推（`rocketRelease`）与翅膀滑翔/缓降着陆制动（`BrakeBeforeLanding`）。
+- **输入仲裁与停止清理**：[DemoPlayerSystem](../Common/DemoPlayerSystem.cs) 将 `dash`、`minecartTrack`、`dismountCart` 纳入统一 `routedInput` 与 `ClearMovementIntent`，确保停止、换令、死亡、失权或装备变化时立即撤销残余冲刺与矿车输入；[MultiplayerCompanion](../Common/MultiplayerCompanion.cs) 跟随复用 `TerrainRoute` 承载骑乘与轨道组合路线。
+
+## 18B 原生 Boss 召唤物与事件触发物品
+
+依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 的 IL（`Player.ItemCheck_OwnerOnlyCode`、`Player.ItemCheck_CheckCanUse`、`Player.ItemCheck_UseEventItems`、`Player.ItemCheck_UseBossSpawners`、`MessageBuffer.GetData` case 61）。本批仅负责让 AI 像真实玩家一样通过原生物品链路触发 Boss/事件，不包含 Boss 专属战术或自动开荒进度规划。
+
+- **服务端原生执行链适配（[NativeSummon](../Common/NativeSummon.cs)）**：
+  1. 原生 `Player.ItemCheck_OwnerOnlyCode` 仅在 `whoAmI == Main.myPlayer` 时执行，导致专服（`netMode == 2`）下虚拟 AI 使用召唤物时跳过 `ItemCheck_UseEventItems` 与 `ItemCheck_UseBossSpawners`。挂载 `On_Player.ItemCheck_OwnerOnlyCode`，仅当权威 AI 处于已授权的 `SummonOrder` 激活窗口内时，精准调用上述两个方法（绝不运行 `PlaceThing`/挖矿/接线等其他分支）。
+  2. 原生 `ItemCheck_UseEventItems` 中日耀碑牌（`2767`）、血泪（`4271`）与天界符（`3601`）以 `Main.netMode == 0` 分支，在专服 `netMode == 2` 下会改为发 61 号包而不落盘世界状态。挂载 `On_Player.ItemCheck_UseEventItems`，仅在 `orig` 通过原版条件并执行 `ApplyItemTime` 后，按 `MessageBuffer.GetData` case 61（`-6` / `-10` / `-8`）镜像设置 `Main.eclipse` / `Main.bloodMoon` / `WorldGen.StartImpendingDoom(720)` 并广播 `MessageID.WorldData`。
+  3. [NativeSurvival](../Common/NativeSurvival.cs) 的物品消耗放行门控同步扩展至 `Tasks.UsingSummonItem`，确保原生消耗品扣减按真实 `Item.consumable` / `ItemLoader.ConsumeItem` 规则执行（非消耗型模组召唤物自然不扣减）。
+- **分类、前置核验与 Mod 兼容**：覆盖 12 种原版手持 Boss 召唤物与 7 种原版事件触发物，并显式标注 4 种非手持特殊触发物（松露虫、向导巫毒娃娃、丛林蜥蜴电池、七彩草蛉）作为支持边界。第三方内容 Mod 物品（如 Calamity、Fargo）严格通过原生 `ItemID.Sets.SortingPriorityBossSpawns[type] != -1` + 可用物品统计 + `CombinedHooks.CanUseItem` 通用识别，并预留 `NativeSummon.RegisterAdapter` 扩展入口，**禁止仅凭名称或文本猜测任意物品行为**。使用前逐项核对库存/非收藏、控制权、时间（昼/夜）、群落（刷新隔离 `SceneMetrics`）、世界进度（含日耀碑牌困难模式 `Main.hardMode`、天界符石巨人后、天顶种子禁用机械召唤物）、已有 Boss/事件冲突及 `CombinedHooks.CanUseItem`。
+- **防误触、授权与权限隔离**：[NativeContainer](../Common/NativeContainer.cs) 与 [NativeSurvival](../Common/NativeSurvival.cs) 显式拒绝 Boss/事件召唤物，防止自动生存、容器开启或普通采集意外触发。仅当前 MP1 控制者可通过明确自然语言、结构化 `summon` 指令或 `summon_boss_or_event` 技能授权触发；多目标歧义先澄清；15.2P 后勤助手模式与禁攻状态硬拒绝全部战斗 Boss/事件触发且不自动切换角色模式，并在 `intent-poll` 技能目录中对后勤模式隐藏 `summon_boss_or_event`。完整保留 15.2P 与 MP1 原生多人难度缩放体系，不改写 Boss 血量。
+- **非阻塞等待与真实状态确认（[SummonPolicy](../Common/SummonPolicy.cs)、[SummonOrder](../Common/SummonOrder.cs)、[MultiplayerTasks.Summon](../Common/Multiplayer/MultiplayerTasks.Summon.cs)）**：复用 `WorldWorkOrder`，支持「等到晚上/白天/条件满足再使用」非阻塞等待，随时响应停止、换令、死亡与失权。触发阶段严格限制单次 `controlUseItem` 按下（防止未观察到结果时连耗多个召唤物），通过触发前后的真实世界快照（新增 Boss NPC 实例与生成标识、`invasionType`/`invasionSize`、`pumpkinMoon`/`snowMoon`/`eclipse`/`bloodMoon`/`MoonLordCountdown` 与实际堆叠变化）区分触发成功、消耗状态、条件不满足与触发失败。
 
 ## 17C 原生钓鱼与持续钓鱼任务
 

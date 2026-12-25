@@ -206,8 +206,9 @@ public sealed class NativeSurvival : ModSystem
             !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
             throw new InvalidOperationException("TPA consumable debit gate changed.");
         EmitOwner(cursor, (owner, player) =>
-            ServerActor(player) && Tasks.UsingSurvivalItem(player) &&
-            player.HeldItem.type != ItemID.TeleportationPotion || NativeCombat.UsingThrownWeapon(player)
+            ServerActor(player) && (Tasks.UsingSurvivalItem(player) &&
+            player.HeldItem.type != ItemID.TeleportationPotion || Tasks.UsingSummonItem(player)) ||
+            NativeCombat.UsingThrownWeapon(player)
                 ? player.whoAmI : owner);
         if (!cursor.TryGotoNext(MoveType.Before, i => i.MatchStsfld<Main>(nameof(Main.blockMouse))))
             throw new InvalidOperationException("TPA last held consumable mouse gate changed.");
@@ -238,6 +239,7 @@ public sealed class NativeSurvival : ModSystem
     internal static string? CannotUse(Player actor, Item item, bool explicitOrder)
     {
         if (actor.dead || !WorldChest.Available(item)) return "角色或未收藏物品不可用";
+        if (NativeSummon.IsBossOrEventTriggerItem(item)) return "Boss 或事件召唤物需通过明确召唤指令使用";
         if (item.channel || item.useAnimation <= 0 || item.useStyle <= ItemUseStyleID.None || item.useTime <= 0) return "不支持该输入方式";
         if (IsTeleportItem(item.type) || SurvivalEquipment.Rideable(item))
         {
