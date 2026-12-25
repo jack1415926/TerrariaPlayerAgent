@@ -6,8 +6,31 @@
 
 ## 本轮交付状态
 
-- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C 及 14.1P 普通聊天保留修复）与 15.1P（原生角色创建复用与 AI 外观自定义）均已完成离线回归。当前候选包通过 **820 项**游戏程序集检查、**4,338 项**纯 C# 自检，打包 0 警告、0 错误。新版联机只复验受影响场景。 [15.1P 证据](#151p-原生角色创建复用与外观自定义回归) · [第十五批证据](#第十五批原生物品使用与-npc-交互回归) · [14.1P 证据](#141p-统一交互与施工魔杖回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
+- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C 及 14.1P 普通聊天保留修复）、15.1P（原生角色创建复用与 AI 外观自定义）与 15.2P（AI 角色定位与原生多人难度缩放适配）均已完成离线回归。当前候选包通过 **857 项**游戏程序集检查、**4,361 项**纯 C# 自检，打包 0 警告、0 错误。新版联机只复验受影响场景。 [15.2P 证据](#152p-角色定位与原生多人难度缩放回归) · [15.1P 证据](#151p-原生角色创建复用与外观自定义回归) · [第十五批证据](#第十五批原生物品使用与-npc-交互回归) · [14.1P 证据](#141p-统一交互与施工魔杖回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
 - 环境反应气泡因现场触发和检查不便，本轮暂缓验收。历史记录保留，后续从可重复触发的单个事件着手优化。Magic Storage 的 Host & Play 专项继续后移。雨天 AI 跟随在干地离线对照未复现，留待实机再次出现时取证。
+
+## 15.2P 角色定位与原生多人难度缩放回归
+
+- 正式候选包 `.local/tModLoader/Mods/TerrariaPlayerAgent.tmod` 的 SHA-256 为 `D8318D2AEDCB785844A89B269E5E670092F6B88F290BADBF96D7CBB9B3F02465`。编译打包 0 警告、0 错误。
+- **4,361 项**纯 C# 自检（7 套件，含新增 `role` 套件 23 项）与 **857 项**实际游戏程序集检查（含 15.2P 新增 37 项）全部通过。
+- **安装版 `tModLoader.dll`（Terraria 1.4.4.9 / tModLoader 2026.10.3.1）IL 审查结论**：
+  - 原先 AI 虚拟 `Player` 因 `Main.player[slot].active == true`，已自然进入 `NPC.GetActivePlayerCount()`、`Main.StartInvasion` / `CanStartInvasion`（当 AI ≥ 5 颗生命水晶时）与 `Main.CurrentFrameFlags.ActivePlayersCount`（含 `DD2Event` 与 `DropOneByOne`）。
+  - `NPC.ScaleStats` 仅在专家/大师（及旅行 ≥ 2.0× / FTW）启用多人缩放，且仅缩放 Boss 与特定 Boss 部件，普通怪物如蓝史莱姆无人数血量倍率；`ScaleStats_ApplyMultiplayerStats` 末尾调用 `NPCLoader.ApplyDifficultyAndPlayerScaling` 将 `numPlayers` 与 `balance` 透传给第三方 `ModNPC`/`GlobalNPC`。
+- **代表性原生多人难度缩放程序集对照结果（真实 `tModLoader.dll` `NPC.SetDefaults` + `Main.StartInvasion` + 测试 `GlobalNPC`）**：
+
+| 对照组合 | `GetActivePlayerCount` | 普通克眼 | 专家克眼 | 大师克眼 | 专家史莱姆王 | 专家骷髅王 | 专家蓝史莱姆 | 哥布林 / 海盗 / 火星（≥5水晶） | `GlobalNPC` 收到 `(numPlayers, balance)` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 真人（无 AI） | 1 | 2800 | 3640 | 4641 | 2800 | 8800 | 50 | 120 / 180 / 200 | `(1, 1.00)` |
+| 1 真人 + 战斗队友 | 2 | 2800 | 4914 | 6265 | 3780 | 11880 | 50 | 160（<5水晶为120） / 240 / 240 | `(2, 1.35)` |
+| 1 真人 + 后勤助手 | 1 | 2800 | 3640 | 4641 | 2800 | 8800 | 50 | 120 / 180 / 200 | `(1, 1.00)` |
+| 2 真人（无 AI 对照） | 2 | 2800 | 4914 | 6265 | 3780 | 11880 | 50 | 160 / 240 / 240 | `(2, 1.35)` |
+| 2 真人 + 战斗队友（对照 3 真人） | 3 | — | 6976（=3P） | 8895（=3P） | — | — | — | 哥布林 200（=3P） | — |
+| 2 真人 + 后勤助手（对照 2 真人） | 2 | — | 4914（=2P） | 6265（=2P） | — | — | — | 哥布林 160（=2P） | — |
+
+- **离线验证覆盖**：`CompanionRoleConfig` 权限与人数统计解耦模型、二进制线协议与 1 字节状态标志位往返、非法模式与权限错配拦截；后勤模式下 `Player.active` 保持为 `true`，指定攻击、自动反击/追击、`/tpamp attack` 调试入口及模型 `intent-poll`/`intent-result` 攻击技能全部受阻且不自动切换模式；后勤模式保留避险撤步、受伤治疗及采集/制作/仓储/施工任务；Boss 战、入侵事件、持续攻击期间拒绝模式切换（允许仅编辑外观），战斗→后勤切换清理战斗射弹同时保留非战斗宠物与进行中的非战斗任务，切换后不改既有 Boss 血量且对新生成 Boss 立即生效；`SaveWorldData`/`LoadWorldData`/`Prepare` 角色模式往返、无 `role` 老档默认恢复为战斗队友、`CreateCustomKind` 后勤新建与客户端 `StateKind` 镜像同步；14.1P 三入口与 `/tpamp chat` 的模式/打怪/Boss 人数自然语言查询与聊天切模式拒绝。
+- **修复的真实缺陷**：初版 `CompanionDifficultyScaling.SaveTag` 将 `bool` 直接写入 `TagCompound`，被 `Gameplay.SelfCheck` 的 `TagIO.ToStream` 拦截（tML NBT 不支持原生 `bool` 标签）；改为 `byte`（`0`/`1`）标量后通过；另收窄 `CombatCapabilityQuestionPattern`，避免误拦截旧回归中的具体目标疑问句「你能攻击蓝史莱姆吗？」。
+- **第三方 Mod 兼容边界**：经由 `ModNPC`/`GlobalNPC.ApplyDifficultyAndPlayerScaling`、`NPC.GetActivePlayerCount()`、`NPC.GetBalance()`、`NPC.GetMyBalance()` 或 `NPC.statsAreScaledForThisManyPlayers` 计算难度的 Mod 自动兼容；直接手动遍历 `Main.player[i].active` 或 `Netplay.Clients[i].IsActive` 的 Mod 不在当前最小适配范围内。
+- **待实机验收**：单真人 Host & Play 的设置弹窗/面板徽章显示、真实 Boss 战切换锁定与多端体验待 [15.2P 定向复验](testing.md#152p-角色定位与多人难度缩放定向复验)；2 真人 + 不同 AI 模式真机联机对照标记待 MP1 实机验证。
 
 ## 15.1P 原生角色创建复用与外观自定义回归
 

@@ -65,6 +65,14 @@ public sealed class NativeMining : ModSystem
     private bool LiveToolProjectile => toolProjectile is { } shot && shot.Entity.active &&
         shot.Entity.identity == shot.Identity && shot.Entity.owner == miner?.whoAmI;
 
+    internal static bool IsToolProjectile(Projectile projectile)
+    {
+        if (projectile.aiStyle == ProjAIStyleID.Drill) return true; // Vanilla drills & chainsaws
+        var mining = ModContent.GetInstance<NativeMining>();
+        return mining?.toolProjectile is { } shot && ReferenceEquals(shot.Entity, projectile) &&
+            shot.Identity == projectile.identity;
+    }
+
     internal static void ObserveToolProjectile(IEntitySource source, Projectile projectile)
     {
         if (source is not EntitySource_ItemUse { Entity: Player player } use ||

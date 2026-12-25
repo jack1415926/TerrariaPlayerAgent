@@ -60,6 +60,8 @@ internal sealed class CompanionAppearanceModal : UIState
     private bool isOpen;
     private bool editMode;
     private Player? previewPlayer;
+    private CompanionRoleConfig initialRole = CompanionRoleConfig.Default;
+    private CompanionRoleConfig selectedRole = CompanionRoleConfig.Default;
     private List<int> creationHairstyles = [];
     private CategoryId selectedCategory = CategoryId.CharInfo;
     private Vector3 currentColorHsl;
@@ -92,8 +94,12 @@ internal sealed class CompanionAppearanceModal : UIState
     private UIText? hslHexLabel;
     private UIText? statusLabel;
     private ModalButton? confirmButton;
+    private RoleModeCard? combatModeCard;
+    private RoleModeCard? logisticsModeCard;
+    private UIText? roleDetailLine1;
+    private UIText? roleDetailLine2;
 
-    // Reserved layout host for 15.2P companion mode & player-count scaling controls.
+    // Host container for 15.2P companion role & multiplayer difficulty scaling controls.
     internal UIElement? ExtensionContainer { get; private set; }
 
     internal bool IsOpen => isOpen;
@@ -104,12 +110,12 @@ internal sealed class CompanionAppearanceModal : UIState
 
     internal void OpenCreate()
     {
-        OpenInternal(isEdit: false, CompanionAppearance.Default);
+        OpenInternal(isEdit: false, CompanionAppearance.Default, CompanionRoleConfig.Default);
     }
 
-    internal void OpenEdit(CompanionAppearance current)
+    internal void OpenEdit(CompanionAppearance current, CompanionRoleConfig currentRole)
     {
-        OpenInternal(isEdit: true, current);
+        OpenInternal(isEdit: true, current, currentRole);
     }
 
     internal void Close()
@@ -120,17 +126,21 @@ internal sealed class CompanionAppearanceModal : UIState
         nameInputTick = null;
         previewPlayer = null;
         charPreview = null;
+        combatModeCard = logisticsModeCard = null;
+        roleDetailLine1 = roleDetailLine2 = null;
         hoverTooltips.Clear();
         UISliderBase.EscapeElements();
         RemoveAllChildren();
         modalBox = null;
     }
 
-    private void OpenInternal(bool isEdit, CompanionAppearance initial)
+    private void OpenInternal(bool isEdit, CompanionAppearance initial, CompanionRoleConfig role)
     {
         Close();
         editMode = isEdit;
         isOpen = true;
+        initialRole = role.TryValidate(out var validRole, out _) ? validRole : CompanionRoleConfig.Default;
+        selectedRole = initialRole;
         statusNote = "";
         statusIsError = false;
         editingName = false;
@@ -159,7 +169,7 @@ internal sealed class CompanionAppearanceModal : UIState
         modalBox.SetPadding(0);
         Append(modalBox);
 
-        headerTitle = new UIText(editMode ? "编辑 AI 队友外观" : "创建 AI 队友", 0.96f)
+        headerTitle = new UIText(editMode ? "AI 队友角色设置" : "创建 AI 队友", 0.96f)
         {
             TextColor = new Color(246, 238, 222),
             IgnoresMouseInteraction = true
@@ -396,17 +406,17 @@ internal sealed class CompanionAppearanceModal : UIState
         nameTip.Top.Set(70, 0);
         infoPane.Append(nameTip);
 
-        // 15.2P extension slot: reserved space for combat/logistics role & player-count scaling settings.
+        // 15.2P companion role & multiplayer difficulty scaling controls.
         var extPanel = new UIPanel { BackgroundColor = new Color(22, 30, 46, 224), BorderColor = CardBorder };
         extPanel.Left.Set(0, 0);
-        extPanel.Top.Set(98, 0);
+        extPanel.Top.Set(94, 0);
         extPanel.Width.Set(0, 1f);
-        extPanel.Height.Set(118, 0);
-        extPanel.SetPadding(10);
+        extPanel.Height.Set(124, 0);
+        extPanel.SetPadding(8);
         infoPane.Append(extPanel);
         ExtensionContainer = extPanel;
 
-        var extTitle = new UIText("队友配置（预留扩展区）", 0.82f)
+        var extTitle = new UIText("角色定位与多人难度缩放", 0.80f)
         {
             TextColor = Brass,
             IgnoresMouseInteraction = true
@@ -415,32 +425,47 @@ internal sealed class CompanionAppearanceModal : UIState
         extTitle.Top.Set(0, 0);
         extPanel.Append(extTitle);
 
-        var extBody1 = new UIText("• 当前沿用默认初始装备、生命/魔力成长与控制权限规则。", 0.74f)
-        {
-            TextColor = new Color(204, 216, 234),
-            IgnoresMouseInteraction = true
-        };
-        extBody1.Left.Set(2, 0);
-        extBody1.Top.Set(28, 0);
-        extPanel.Append(extBody1);
+        combatModeCard = new RoleModeCard(
+            "战斗队友",
+            "主动战斗/自卫 · 计入难度人数",
+            new Color(92, 184, 134),
+            () => SelectRole(CompanionRoleConfig.Combat));
+        combatModeCard.Left.Set(0, 0);
+        combatModeCard.Top.Set(22, 0);
+        combatModeCard.Width.Set(252, 0);
+        combatModeCard.Height.Set(44, 0);
+        extPanel.Append(combatModeCard);
 
-        var extBody2 = new UIText("• 后续 15.2P 将在此扩展：战斗队友模式 / 后勤助手模式、玩家人数缩放配置。", 0.74f)
-        {
-            TextColor = new Color(156, 174, 202),
-            IgnoresMouseInteraction = true
-        };
-        extBody2.Left.Set(2, 0);
-        extBody2.Top.Set(56, 0);
-        extPanel.Append(extBody2);
+        logisticsModeCard = new RoleModeCard(
+            "后勤助手",
+            "禁攻仅后勤避险 · 排除难度人数",
+            new Color(102, 182, 232),
+            () => SelectRole(CompanionRoleConfig.Logistics));
+        logisticsModeCard.Left.Set(264, 0);
+        logisticsModeCard.Top.Set(22, 0);
+        logisticsModeCard.Width.Set(252, 0);
+        logisticsModeCard.Height.Set(44, 0);
+        extPanel.Append(logisticsModeCard);
 
-        var extBody3 = new UIText("• 外观自定义仅影响角色视觉显示，不改变任何战斗属性或初始物资。", 0.72f)
+        roleDetailLine1 = new UIText("", 0.70f)
         {
-            TextColor = new Color(142, 162, 190),
+            TextColor = new Color(206, 218, 236),
             IgnoresMouseInteraction = true
         };
-        extBody3.Left.Set(2, 0);
-        extBody3.Top.Set(80, 0);
-        extPanel.Append(extBody3);
+        roleDetailLine1.Left.Set(2, 0);
+        roleDetailLine1.Top.Set(72, 0);
+        extPanel.Append(roleDetailLine1);
+
+        roleDetailLine2 = new UIText("", 0.68f)
+        {
+            TextColor = new Color(152, 174, 206),
+            IgnoresMouseInteraction = true
+        };
+        roleDetailLine2.Left.Set(2, 0);
+        roleDetailLine2.Top.Set(92, 0);
+        extPanel.Append(roleDetailLine2);
+
+        RefreshRoleControls();
     }
 
     private void BuildClothingPane()
@@ -672,7 +697,7 @@ internal sealed class CompanionAppearanceModal : UIState
         cancelBtn.Height.Set(30, 0);
         root.Append(cancelBtn);
 
-        confirmButton = new ModalButton(editMode ? "保存外观" : "确认创建", () => true, confirm: true, ConfirmAndSubmit);
+        confirmButton = new ModalButton(editMode ? "保存设置" : "确认创建", () => true, confirm: true, ConfirmAndSubmit);
         confirmButton.Left.Set(ModalWidth - 116, 0);
         confirmButton.Top.Set(ModalHeight - 42, 0);
         confirmButton.Width.Set(102, 0);
@@ -902,6 +927,56 @@ internal sealed class CompanionAppearanceModal : UIState
         statusLabel.SetText(text);
     }
 
+    private void SelectRole(CompanionRoleConfig next)
+    {
+        if (editMode && Probe.MirrorModeSwitchBlocked && next.Mode != initialRole.Mode)
+        {
+            SetStatus("当前处于 Boss 战、事件或持续攻击期间，暂不可切换模式。", isError: true);
+            SoundEngine.PlaySound(SoundID.MenuTick);
+            return;
+        }
+        selectedRole = next;
+        RefreshRoleControls();
+        SetStatus($"已选择「{selectedRole.DisplayName}」模式", isError: false);
+        SoundEngine.PlaySound(SoundID.MenuTick);
+    }
+
+    private void RefreshRoleControls()
+    {
+        bool blocked = editMode && Probe.MirrorModeSwitchBlocked;
+        if (combatModeCard != null)
+        {
+            combatModeCard.Selected = selectedRole.IsCombat;
+            combatModeCard.Locked = blocked && !initialRole.IsCombat;
+        }
+        if (logisticsModeCard != null)
+        {
+            logisticsModeCard.Selected = selectedRole.IsLogistics;
+            logisticsModeCard.Locked = blocked && !initialRole.IsLogistics;
+        }
+        if (roleDetailLine1 != null)
+        {
+            roleDetailLine1.SetText(selectedRole.IsCombat
+                ? "战斗权限：允许主动攻击、Boss 战与自动自卫；保留全部采集/制作/仓储/施工。"
+                : "战斗权限：禁止攻击与反击，保留正常受伤、治疗、避险撤退与全部后勤能力。");
+        }
+        if (roleDetailLine2 != null)
+        {
+            if (blocked)
+            {
+                roleDetailLine2.TextColor = new Color(246, 178, 96);
+                roleDetailLine2.SetText("当前处于 Boss 战、入侵事件或持续攻击中：暂不可切换模式（仍可保存外观）。");
+            }
+            else
+            {
+                roleDetailLine2.TextColor = new Color(152, 174, 206);
+                roleDetailLine2.SetText(selectedRole.CountInDifficultyScaling
+                    ? "难度统计：按原生规则计入适用 Boss/入侵人数；切换后仅对后续新生成生效。"
+                    : "难度统计：从适用 Boss/入侵人数缩放中排除；切换后不修改已存在 Boss 血量。");
+            }
+        }
+    }
+
     private void CancelAndClose()
     {
         SoundEngine.PlaySound(SoundID.MenuClose);
@@ -927,16 +1002,22 @@ internal sealed class CompanionAppearanceModal : UIState
                 SetStatus("当前已失去队友控制权，无法保存。", isError: true);
                 return;
             }
-            Probe.RequestEditAppearance(validated);
+            if (selectedRole.Mode != initialRole.Mode && Probe.MirrorModeSwitchBlocked)
+            {
+                SetStatus("当前处于 Boss 战、事件或持续攻击期间，暂不可切换模式。", isError: true);
+                SelectCategory(CategoryId.CharInfo);
+                return;
+            }
+            Probe.RequestEditAppearance(validated, selectedRole);
         }
         else
         {
             if (Probe.HasActor)
             {
-                SetStatus("AI 队友已存在，请改为编辑外观。", isError: true);
+                SetStatus("AI 队友已存在，请改为角色设置。", isError: true);
                 return;
             }
-            Probe.RequestCreateCustom(validated);
+            Probe.RequestCreateCustom(validated, selectedRole);
         }
         SoundEngine.PlaySound(SoundID.MenuTick);
         Close();
@@ -997,6 +1078,7 @@ internal sealed class CompanionAppearanceModal : UIState
         }
         nameCountLabel?.SetText($"{nameDraft.Trim().Length}/{CompanionAppearance.MaxNameLength}");
         previewNameText?.SetText(string.IsNullOrWhiteSpace(nameDraft) ? "（未命名）" : nameDraft.Trim());
+        if (editMode) RefreshRoleControls();
     }
 
     public override void Draw(SpriteBatch spriteBatch)
@@ -1076,6 +1158,49 @@ internal sealed class CompanionAppearanceModal : UIState
             Utils.DrawBorderStringFourWay(sb, font, caption,
                 r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
                 text, new Color(10, 14, 22), Vector2.Zero, scale);
+        }
+    }
+
+    private sealed class RoleModeCard : UIElement
+    {
+        private readonly string title;
+        private readonly string subtitle;
+        private readonly Color accent;
+        public bool Selected;
+        public bool Locked;
+
+        public RoleModeCard(string title, string subtitle, Color accent, Action onClick)
+        {
+            this.title = title;
+            this.subtitle = subtitle;
+            this.accent = accent;
+            OnLeftClick += (_, _) => onClick();
+        }
+
+        protected override void DrawSelf(SpriteBatch sb)
+        {
+            Rectangle r = GetDimensions().ToRectangle();
+            Texture2D px = TextureAssets.MagicPixel.Value;
+            Color bg = Locked ? new Color(24, 28, 38)
+                : Selected ? new Color(36, 52, 74)
+                : IsMouseHovering ? new Color(32, 44, 64)
+                : new Color(24, 33, 49);
+            Color border = Locked ? new Color(50, 58, 72)
+                : Selected ? accent
+                : IsMouseHovering ? new Color(104, 134, 174)
+                : CardBorder;
+            sb.Draw(px, r, bg);
+            CompanionSpeech.DrawBorder(sb, px, r, border);
+            if (Selected)
+                sb.Draw(px, new Rectangle(r.X + 1, r.Y + 1, 4, r.Height - 2), accent);
+
+            DynamicSpriteFont font = FontAssets.MouseText.Value;
+            Color titleColor = Locked ? new Color(122, 130, 144) : Selected ? new Color(248, 244, 228) : new Color(216, 226, 240);
+            Color subColor = Locked ? new Color(98, 106, 120) : Selected ? accent : new Color(148, 168, 196);
+            Utils.DrawBorderStringFourWay(sb, font, title + (Selected ? " ✓" : ""), r.X + 10, r.Y + 4,
+                titleColor, new Color(10, 14, 22), Vector2.Zero, 0.78f);
+            Utils.DrawBorderStringFourWay(sb, font, subtitle, r.X + 10, r.Y + 24,
+                subColor, new Color(10, 14, 22), Vector2.Zero, 0.64f);
         }
     }
 }

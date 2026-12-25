@@ -33,7 +33,7 @@ public sealed partial class MultiplayerTasks
     }
 
     internal sealed record IntentOffer(string Description, Func<(bool Accepted, string Reply)> Execute,
-        bool NeedsSelection = false);
+        bool NeedsSelection = false, bool IsCombat = false);
     private const int IntentMaxAnswers = 2;
 
     private bool QueueIntent(int sender, string text, Player actor, IntentSelection selection, string fallback, out string reply,
@@ -169,10 +169,18 @@ public sealed partial class MultiplayerTasks
                 intent = new
                 {
                     goal.id, goal.text, automatic = intent.Automatic, round = intent.Round, answers = intent.Answers.ToArray(),
-                    skills = IntentSkills.Select(s => new { id = s.Id, description = s.Description,
-                        parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
+                    skills = IntentSkills.Where(s => Demo.Role.AllowCombat || s.Id != "attack")
+                        .Select(s => new { id = s.Id, description = s.Description,
+                            parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
                     facts = new
                     {
+                        role = new
+                        {
+                            mode = Demo.Role.ModeKey,
+                            label = Demo.Role.DisplayName,
+                            allowCombat = Demo.Role.AllowCombat,
+                            countInDifficultyScaling = Demo.Role.CountInDifficultyScaling
+                        },
                         drops = intent.Drops.Select((d, i) => new { choice = i + 1, item = d.Drop.Type,
                             description = MultiplayerPickup.DescribeDrop(actor, d.Drop.Instance) }).ToArray(),
                         chests = IntentChestChoices(intent),

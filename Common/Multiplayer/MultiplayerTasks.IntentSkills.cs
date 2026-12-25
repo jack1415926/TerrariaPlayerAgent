@@ -69,7 +69,7 @@ public sealed partial class MultiplayerTasks
         WorldChest? ChestAt(int index) => index >= 1 && index <= intent.Chests.Length ? intent.Chests[index - 1] : null;
         string Label(WorldChest b) => $"「{b.Name}」({b.Tile.X}, {b.Tile.Y})";
         bool ceaseFire = MultiplayerLocalGoals.HasCeaseFireClause(MultiplayerLocalGoals.Normalize(goal.text));
-        IntentOffer Local(string description, string command, bool selection = false, CombatTarget? target = null) =>
+        IntentOffer Local(string description, string command, bool selection = false, CombatTarget? target = null, bool isCombat = false) =>
             new(description, () =>
             {
                 bool accepted = QueueLocalGoal(sender, command, command, actor, out string reply, out _, target);
@@ -81,7 +81,7 @@ public sealed partial class MultiplayerTasks
                     reply += " 本次已禁攻，自卫也遵守。";
                 }
                 return (accepted, reply);
-            }, selection);
+            }, selection, isCombat);
 
         failure = "请明确要操作的对象。";
         if (ceaseFire && skill is not ("collect" or "follow" or "return" or "wait" or "hold_fire"))
@@ -118,12 +118,17 @@ public sealed partial class MultiplayerTasks
                     actor.ItemSpace(drop.Instance).CanTakeItemToPersonalInventory
                         ? Accepted(StartPickup(CreateGoal(goal.text, ""), actor, drop.Slot)) : RejectChanged());
             case "attack":
+                if (!Demo.Role.AllowCombat)
+                {
+                    failure = "当前角色定位为「后勤助手」，不允许主动攻击或接受战斗任务，也不会自动切换模式。";
+                    return null;
+                }
                 int enemyIndex = Number("enemy") - 1;
                 if (enemyIndex >= intent.Enemies.Length) return null;
                 CombatTarget enemy = intent.Enemies[enemyIndex];
                 int hits = Number("hits");
                 return Local($"限 {hits} 次命中，攻击 {enemy.Npc.FullName}（候选 {enemyIndex + 1}）",
-                    $"攻击{(enemy.Type == NPCID.TargetDummy ? "傀儡" : "敌怪")} {hits} 次", target: enemy);
+                    $"攻击{(enemy.Type == NPCID.TargetDummy ? "傀儡" : "敌怪")} {hits} 次", target: enemy, isCombat: true);
             case "sort_warehouse":
                 string category = IntentText(args, "category");
                 StockGroup? group = Category(category);

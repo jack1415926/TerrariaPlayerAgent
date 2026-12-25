@@ -13,6 +13,10 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class DemoPlayerSystem : ModSystem
 {
     internal Player? Actor { get; private set; }
+    internal CompanionRoleConfig Role { get; private set; } = CompanionRoleConfig.Default;
+    internal CompanionRoleMode RoleMode => Role.Mode;
+    internal bool CanParticipateInCombat => Actor != null && Role.AllowCombat;
+    internal bool CountsForMultiplayerDifficulty => Actor != null && Role.CountInDifficultyScaling;
     internal long StopRevision { get; private set; }
     private Player? previousSlot;
     private int moveDirection;
@@ -114,7 +118,8 @@ public sealed class DemoPlayerSystem : ModSystem
         if (measureRouteSearch) peakRouteSearch = Math.Max(peakRouteSearch, Stopwatch.GetTimestamp() - started);
     }
 
-    internal string Spawn(Player owner, bool createProfile = false, CompanionAppearance? customAppearance = null)
+    internal string Spawn(Player owner, bool createProfile = false, CompanionAppearance? customAppearance = null,
+        CompanionRoleConfig? customRole = null)
     {
         if (Actor != null)
             return "Demo already exists. Use /tpa status or /tpa remove.";
@@ -148,14 +153,20 @@ public sealed class DemoPlayerSystem : ModSystem
         };
         CompanionAppearanceNative.ApplyTo(actor, customAppearance ?? CompanionAppearance.Default);
         actor.fallStart = actor.fallStart2 = (int)(actor.position.Y / 16);
+        CompanionRoleConfig resolvedRole = customRole is { } requested && requested.TryValidate(out var validRole, out _)
+            ? validRole : CompanionRoleConfig.Default;
         if (Main.netMode == NetmodeID.Server)
         {
-            if (ModContent.GetInstance<MultiplayerProfile>().Prepare(owner, actor, createProfile) is { } failure)
+            var profile = ModContent.GetInstance<MultiplayerProfile>();
+            if (profile.Prepare(owner, actor, createProfile) is { } failure)
                 return failure;
+            if (!createProfile)
+                resolvedRole = profile.RestoredRole;
             Mod.Logger.Info($"[TPA] starting inventory: {StartingInventory.Describe(actor)}");
         }
         previousSlot = Main.player[slot];
         Actor = actor;
+        Role = resolvedRole;
         navigation.Clear();
         ModContent.GetInstance<NativeMining>().Reset();
         Main.player[slot] = actor;
@@ -165,8 +176,9 @@ public sealed class DemoPlayerSystem : ModSystem
         autoJumpCount = 0;
         combatEvents.Clear();
         hitCount = hurtCount = deathCount = respawnCount = 0;
-        Mod.Logger.Info($"[TPA] Spawn slot={slot}, name={actor.name}, human={owner.whoAmI}, position={actor.position}");
-        return $"Spawned {actor.name} in player slot {slot}. Use /tpa status.";
+        Mod.Logger.Info($"[TPA] Spawn slot={slot}, name={actor.name}, role={Role.ModeKey}, allowCombat={Role.AllowCombat}, " +
+            $"difficultyScaling={Role.CountInDifficultyScaling}, human={owner.whoAmI}, position={actor.position}");
+        return $"Spawned {actor.name} ({Role.DisplayName}) in player slot {slot}. Use /tpa status.";
     }
 
     internal bool ApplyAppearance(CompanionAppearance appearance)
@@ -174,6 +186,16 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor)) return false;
         CompanionAppearanceNative.ApplyTo(actor, appearance);
         Mod.Logger.Info($"[TPA] Appearance updated slot={actor.whoAmI}, name={actor.name}, skinVariant={actor.skinVariant}, hair={actor.hair}");
+        return true;
+    }
+
+    internal bool ApplyRole(CompanionRoleConfig role)
+    {
+        if (Actor is not { } actor || !NativeCombat.IsAuthoritativeActor(actor)) return false;
+        if (!role.TryValidate(out CompanionRoleConfig validated, out _)) return false;
+        Role = validated;
+        Mod.Logger.Info($"[TPA] Role updated slot={actor.whoAmI}, name={actor.name}, role={Role.ModeKey}, " +
+            $"allowCombat={Role.AllowCombat}, difficultyScaling={Role.CountInDifficultyScaling}");
         return true;
     }
 
@@ -358,17 +380,36 @@ public sealed class DemoPlayerSystem : ModSystem
         Stop();
     }
 
+    internal void StopCombatOnly()
+    {
+        bool hadWeaponPress = attackTicks > 0 || pressedWeapon != null;
+        AttackSequence++;
+        attackTicks = 0;
+        attackReady = null;
+        AttackAim = null;
+        ReleaseWeaponChannel();
+        attackItem = pressedWeapon = null;
+        ammoBeforeShot = null;
+        if (hadWeaponPress && Actor is { } actor && NativeCombat.IsSupportedServerWeapon(actor.HeldItem))
+            actor.controlUseItem = false;
+    }
+
     internal void Attack(int direction, int ticks, Vector2? aim = null, Func<bool>? ready = null)
     {
+        if (!Role.AllowCombat) return;
         Stop();
         QueueAttack(direction, ticks, aim, ready);
     }
 
-    internal void AttackWhileMoving(int direction, int ticks, Vector2? aim, Func<bool> ready) =>
+    internal void AttackWhileMoving(int direction, int ticks, Vector2? aim, Func<bool> ready)
+    {
+        if (!Role.AllowCombat) return;
         QueueAttack(direction, ticks, aim, ready);
+    }
 
     private void QueueAttack(int direction, int ticks, Vector2? aim, Func<bool>? ready)
     {
+        if (!Role.AllowCombat) return;
         AttackSequence++;
         attackDirection = direction;
         attackTicks = ticks;
@@ -577,6 +618,7 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         Mod.Logger.Info($"[TPA] Removed slot={slot}, updates={totalUpdates}");
         Actor = null;
+        Role = CompanionRoleConfig.Default;
         jumpSample = null;
         lastRoute = null;
         routeSearches = 0;
@@ -665,11 +707,11 @@ public sealed class DemoPlayerSystem : ModSystem
         routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
         if (Main.netMode == NetmodeID.Server) ModContent.GetInstance<MultiplayerTasks>().PrepareCapture(Actor);
-        if (attackTicks > 0 && (!ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
+        if (attackTicks > 0 && (!Role.AllowCombat || !ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
             (!ReferenceEquals(pressedWeapon, Actor.HeldItem) && !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
         {
             RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem?.type,
-                tick = Main.GameUpdateCount, reason = "attack_conditions_changed" });
+                tick = Main.GameUpdateCount, reason = Role.AllowCombat ? "attack_conditions_changed" : "role_forbids_combat" });
             attackTicks = 0;
         }
         if (attackTicks > 0)
@@ -779,6 +821,10 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         slot = Actor.whoAmI,
         name = Actor.name,
+        roleMode = Role.ModeKey,
+        roleLabel = Role.DisplayName,
+        allowCombat = Role.AllowCombat,
+        countInDifficultyScaling = Role.CountInDifficultyScaling,
         active = Actor.active,
         generation = ActorGeneration,
         x = Actor.position.X, y = Actor.position.Y,
@@ -849,7 +895,8 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         if (Actor == null)
             return "No demo. Use /tpa spawn.";
-        return $"AI name={Actor.name}, slot={Actor.whoAmI}, human={owner.whoAmI}, sameObject={ReferenceEquals(Actor, owner)}; " +
+        return $"AI name={Actor.name}, role={Role.DisplayName}({Role.ModeKey},combat={Role.AllowCombat},scaling={Role.CountInDifficultyScaling}), " +
+            $"slot={Actor.whoAmI}, human={owner.whoAmI}, sameObject={ReferenceEquals(Actor, owner)}; " +
             $"pos=({Actor.position.X:F1},{Actor.position.Y:F1}), velocity=({Actor.velocity.X:F2},{Actor.velocity.Y:F2}); " +
             $"life={Actor.statLife}/{Actor.statLifeMax2}, dead={Actor.dead}, respawnTicks={Actor.respawnTimer}; " +
             $"moveTicks={moveTicks}, jumpTicks={jumpTicks}, autoJumps={autoJumpCount}, attackTicks={attackTicks}, item={Actor.HeldItem.type}; " +

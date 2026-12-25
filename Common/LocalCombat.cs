@@ -68,6 +68,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         string Fail(string why) => (equipped ? $"已选中{actor.HeldItem.Name}。" : "") +
             (HitCount > 0 ? HitSummary() : "") + why;
 
+        if (!demo.Role.AllowCombat) return Fail("当前角色定位为「后勤助手」，已终止战斗任务。");
         if (now >= deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
         if (hitLimit is int limit && HitCount >= limit)
         {

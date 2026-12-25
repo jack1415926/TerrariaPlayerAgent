@@ -151,8 +151,9 @@ public sealed partial class MultiplayerTasks
             companion.HasOrder ? new(LocalBehavior.Guard, 15, "player_hold_order") :
             new BehaviorCandidate(LocalBehavior.Wait, 10, modelWaiting ? "model_wait" : "idle");
         var defense = companion.ConsiderDefense(Demo, actor, owner, localRisk,
-            !workRunning && warehouse?.CarriesAmmunition != true && craftBatch?.CarriesAmmunition != true &&
-                (!HoldFire || protectedNpc.HasValue), interruptedWork || modelWaiting, gap);
+            Demo.Role.AllowCombat && !workRunning && warehouse?.CarriesAmmunition != true &&
+                craftBatch?.CarriesAmmunition != true && (!HoldFire || protectedNpc.HasValue),
+            interruptedWork || modelWaiting, gap);
         Vector2 retreatGoal = default;
         var retreat = workRunning ? new BehaviorCandidate(LocalBehavior.Retreat, 0, "active_input_owner", false) :
             companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork, defense.Candidate.Allowed, out retreatGoal);

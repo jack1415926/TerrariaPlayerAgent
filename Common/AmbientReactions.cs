@@ -82,10 +82,16 @@ public sealed class AmbientReactions : ModSystem
             return null;
 
         AmbientSnapshot snap = Capture(actor, includeHighlights: true);
+        CompanionRoleConfig role = Demo.Role;
         return new
         {
             companionName = actor.name,
-            summary = engine.BuildContextSummary(snap),
+            roleMode = role.ModeKey,
+            roleLabel = role.DisplayName,
+            allowCombat = role.AllowCombat,
+            countInDifficultyScaling = role.CountInDifficultyScaling,
+            summary = engine.BuildContextSummary(snap) +
+                $"；角色定位：{role.DisplayName}（{(role.AllowCombat ? "可战斗与自卫，计入适用多人难度人数" : "禁止攻击与反击，排除多人难度人数，仅后勤与避险")}）",
             dayTime = snap.DayTime,
             biome = AmbientDialogue.BiomeName(snap.Biome),
             depth = AmbientDialogue.DepthName(snap.Depth),

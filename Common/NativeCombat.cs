@@ -102,8 +102,49 @@ public sealed class NativeCombat : ModSystem
 
     private static DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
 
+    // Unified authoritative combat permission check shared across weapons, projectiles,
+    // self-defense, and future summon/sentry/continuous damage extensions.
+    internal static bool CanActorFight(Player player) =>
+        !player.dead && IsAuthoritativeActor(player) && Demo.Role.AllowCombat;
+
+    internal static bool CanUseContinuousDamage(Player player) => CanActorFight(player);
+
     private static bool AuthorizedAttack(Player player, Item item) =>
-        !player.dead && IsAuthoritativeActor(player) && Demo.OwnsWeaponUse(item);
+        CanActorFight(player) && Demo.OwnsWeaponUse(item);
+
+    // Cleans up active AI-owned combat projectiles, minions, sentries, and continuous damage sources
+    // when transitioning to Logistics mode, while leaving non-combat pets, light pets, hooks, and tools untouched.
+    internal static int ClearActiveCombatDamageSources(Player actor)
+    {
+        if (!IsAuthoritativeActor(actor)) return 0;
+        int removed = 0;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+        {
+            Projectile projectile = Main.projectile[i];
+            if (!projectile.active || projectile.owner != actor.whoAmI) continue;
+            if (SurvivalEquipment.IsPetProjectile(projectile.type) ||
+                Main.projPet[projectile.type] ||
+                (projectile.type >= ProjectileID.None && projectile.type < ProjectileID.Sets.LightPet.Length && ProjectileID.Sets.LightPet[projectile.type]) ||
+                projectile.aiStyle == ProjAIStyleID.Hook ||
+                projectile.aiStyle == ProjAIStyleID.Bobber ||
+                (projectile.type >= ProjectileID.None && projectile.type < ProjectileID.Sets.IsAGravestone.Length && ProjectileID.Sets.IsAGravestone[projectile.type]))
+                continue;
+
+            bool trackedShot = FindWeaponShot(projectile) is { } shot && ReferenceEquals(shot.Owner, actor);
+            bool combatDamageSource = trackedShot || projectile.minion || projectile.sentry ||
+                (projectile.friendly && !projectile.hostile && projectile.damage > 0 &&
+                 projectile.aiStyle is not (10 or 16 or 26 or 75 or 146) &&
+                 !NativeMining.IsToolProjectile(projectile));
+            if (!combatDamageSource) continue;
+
+            projectileOwners.Remove(projectile);
+            projectile.Kill();
+            if (Main.netMode == NetmodeID.Server)
+                NetMessage.SendData(MessageID.SyncProjectile, number: i);
+            removed++;
+        }
+        return removed;
+    }
 
     internal static bool UsingThrownWeapon(Player player) => player.selectedItem is >= 0 and < 50 &&
         player.HeldItem is { consumable: true, noMelee: true } item && item.useAmmo == AmmoID.None &&
@@ -240,7 +281,7 @@ public sealed class NativeCombat : ModSystem
 
     internal static bool IsCurrentShot(Projectile projectile, WeaponShot shot) =>
         Main.netMode == NetmodeID.Server && !shot.Owner.dead && projectile.owner == shot.Owner.whoAmI &&
-        shot.Generation == Demo.ActorGeneration && IsAuthoritativeActor(shot.Owner);
+        shot.Generation == Demo.ActorGeneration && CanActorFight(shot.Owner);
 
     private static void ServerProjectileDamage(ILContext il)
     {

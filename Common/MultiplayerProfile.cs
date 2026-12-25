@@ -13,11 +13,13 @@ public sealed class MultiplayerProfile : ModSystem
     private TagCompound? checkpoint;
     private Guid actorId;
     private string? problem;
+    internal CompanionRoleConfig RestoredRole { get; private set; } = CompanionRoleConfig.Default;
     internal string? ActorId => actorId == Guid.Empty ? null : actorId.ToString("N");
     internal bool HasSavedProfile => checkpoint != null && actorId != Guid.Empty && problem == null;
 
     internal string? Prepare(Player owner, Player actor, bool create)
     {
+        RestoredRole = CompanionRoleConfig.Default;
         if (MultiplayerTestEquipPolicy.Enabled)
             return checkpoint != null || create ? "Use a separate test world for equipment fixtures." :
                 Initialize(actor);
@@ -37,9 +39,12 @@ public sealed class MultiplayerProfile : ModSystem
             if (create) return "已有队友档案，请点击「恢复」或输入 /tpamp spawn。";
             try
             {
-                Restore(actor, checkpoint ?? throw new InvalidOperationException("Missing checkpoint."));
-                foreach (int slot in checkpoint.GetList<int>("craftedSlots"))
-                    ModContent.GetInstance<DemoPlayerSystem>().TrackCraft(actor.inventory[slot]);
+                TagCompound saved = checkpoint ?? throw new InvalidOperationException("Missing checkpoint.");
+                Restore(actor, saved);
+                RestoredRole = ReadRole(saved);
+                var demo = ModContent.GetInstance<DemoPlayerSystem>();
+                foreach (int slot in saved.GetList<int>("craftedSlots"))
+                    demo.TrackCraft(actor.inventory[slot]);
             }
             catch (Exception ex)
             {
@@ -48,9 +53,14 @@ public sealed class MultiplayerProfile : ModSystem
                 return problem;
             }
         }
-        Mod.Logger.Info($"[TPA-MP] Profile actor={actorId:N}, world={Main.ActiveWorldFileData.UniqueId}, created={create}");
+        Mod.Logger.Info($"[TPA-MP] Profile actor={actorId:N}, world={Main.ActiveWorldFileData.UniqueId}, created={create}, role={RestoredRole.ModeKey}");
         return null;
     }
+
+    internal static CompanionRoleConfig ReadRole(TagCompound? data) =>
+        data != null && data.ContainsKey("role")
+            ? CompanionDifficultyScaling.LoadTag(data.GetCompound("role"))
+            : CompanionRoleConfig.Default;
 
     private string? Initialize(Player actor)
     {
@@ -70,6 +80,7 @@ public sealed class MultiplayerProfile : ModSystem
                 ["format"] = Format, ["actor"] = actorId.ToString("N"),
                 ["world"] = Main.ActiveWorldFileData.UniqueId.ToString("N"),
                 ["appearance"] = CompanionAppearanceNative.SaveTag(CompanionAppearanceNative.CaptureFrom(actor)),
+                ["role"] = CompanionDifficultyScaling.SaveTag(demo.Role),
                 ["inventory"] = actor.inventory.Select(ItemIO.Save).ToList(),
                 ["craftedSlots"] = Enumerable.Range(0, 50).Where(slot => !actor.inventory[slot].IsAir &&
                     demo.CraftedSlot(actor, actor.inventory[slot].type) == slot).ToList(),
@@ -203,5 +214,6 @@ public sealed class MultiplayerProfile : ModSystem
         checkpoint = null;
         actorId = Guid.Empty;
         problem = null;
+        RestoredRole = CompanionRoleConfig.Default;
     }
 }

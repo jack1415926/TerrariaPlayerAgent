@@ -87,9 +87,14 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
         if (question is "你现在在做什么" or "你现在怎么样" or "状态")
         {
-            string statusReply = $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}。{Tasks.DescribeActivity()}。";
+            string statusReply = $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{Tasks.DescribeActivity()}。";
             if (recordPlayer) Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(statusReply), mirrorToChat: false, showBubble: true);
             return statusReply;
+        }
+        if (Tasks.TryAnswerRoleQuery(text, question, actor, out string roleReply))
+        {
+            if (recordPlayer) Probe.SendSpeech(SpeechChannel.Companion, StripPrefix(roleReply), mirrorToChat: false, showBubble: true);
+            return roleReply;
         }
         if (!Tasks.TryHost(out string hostSession))
             return "[TPA] 未连接模型服务。请在本机 llm.json 配置 apiKey（输入 /tpamp llm 查看路径），或启动外部宿主。";

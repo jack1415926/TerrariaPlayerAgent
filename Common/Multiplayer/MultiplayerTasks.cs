@@ -249,6 +249,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (TryAnswerRoleQuery(text, normalized, actor, out message))
+            return true;
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out message) is bool answer)
             return answer;
         if (pendingModel?.goal.Intent != null) ClearPending();
@@ -396,6 +398,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         MultiplayerLocalGoal? localGoal = MultiplayerLocalGoals.Parse(text);
         if (localGoal == MultiplayerLocalGoal.AllowFire)
         {
+            if (!Demo.Role.AllowCombat)
+            {
+                message = CompanionRoleQuery.LogisticsCombatDeniedReply;
+                return false;
+            }
             holdFireGeneration = -1;
             protectedNpc = null;
             message = "[TPA] 已恢复主动自卫，不会恢复旧任务。";
@@ -403,6 +410,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (localGoal == MultiplayerLocalGoal.HoldFire || MultiplayerLocalGoals.IsCeaseFire(normalized))
         {
+            if (!Demo.Role.AllowCombat)
+            {
+                message = "[TPA] 当前角色定位为「后勤助手」，已默认禁止战斗与自动反击。";
+                return true;
+            }
             int? restriction = normalized.Contains("蓝史莱姆") || normalized.Contains("蓝色史莱姆") ? NPCID.BlueSlime :
                 normalized.Contains("傀儡") || normalized.Contains("假人") ? NPCID.TargetDummy : null;
             // Multiple restrictions must never implicitly release a previous prohibition.
@@ -658,6 +670,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         int? requestedHits = null;
         if (!pickupRequested && !woodAmount.HasValue && mining == null && (attack || repeat))
         {
+            if (!Demo.Role.AllowCombat)
+            {
+                message = CompanionRoleQuery.LogisticsCombatDeniedReply;
+                return false;
+            }
             if (!LocalCombat.TryParseHitCount(normalized, out requestedHits))
             {
                 message = $"[TPA] 请指定一个 1–{LocalCombat.MaxRequestedHits} 次的命中次数。";
@@ -832,10 +849,47 @@ public sealed partial class MultiplayerTasks : ModSystem
         Matches(goal) && HostValid(goal) && CanOrderChest(Probe.ControllerSlot, Demo.Actor!) &&
         (goal.Plan == null || OwnsPlan(goal, goal.Plan));
 
-    internal string StopMessage => HoldFire ? $"[TPA] 已取消当前任务，仍然{FireRestriction}。" :
-        "[TPA] 已取消当前任务，原地待命，保留主动自卫。";
+    internal bool TryAnswerRoleQuery(string text, string normalized, Player actor, out string reply)
+    {
+        string? switchBlock = CompanionDifficultyScaling.GetModeSwitchBlockReason(actor, Demo);
+        return CompanionRoleQuery.TryAnswer(text, normalized, Demo.Role, HoldFire, FireRestriction,
+            switchBlock != null, switchBlock, out reply);
+    }
+
+    internal string StopMessage => !Demo.Role.AllowCombat
+        ? "[TPA] 已取消当前任务，原地待命（当前为后勤助手模式，不会主动攻击）。"
+        : HoldFire ? $"[TPA] 已取消当前任务，仍然{FireRestriction}。"
+        : "[TPA] 已取消当前任务，原地待命，保留主动自卫。";
 
     internal void StopFromPlayer() => StopGoal();
+
+    // Clears pending/running combat goals, attack inputs, defense pursuit, and active combat projectiles
+    // when switching from Combat to Logistics, while preserving non-combat tasks and companion follow/wait.
+    internal int RevokeCombatForLogisticsSwitch(Player actor)
+    {
+        lastCombatTarget = null;
+        companion.ClearCombatOnly(Demo);
+        Demo.StopCombatOnly();
+
+        if (pendingModel is { } pending && (pending.target != null || pending.goal.Intent?.Offer?.IsCombat == true))
+            ClearPending();
+
+        if (localCombat != null || goalTarget != null)
+        {
+            if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
+            activeGoal = null;
+            localCombat = null;
+            goalTarget = null;
+            goalHit = null;
+            targetLost = retreatStarted = false;
+            goalAttackSequence = goalAttackAttempts = goalAttackDirection = 0;
+            modelInputIssued = false;
+            modelActionInterrupted = false;
+            Demo.RequestStop();
+        }
+
+        return NativeCombat.ClearActiveCombatDamageSources(actor);
+    }
 
     private void ActivateModelGoal(Goal goal, CombatTarget? target)
     {
@@ -1407,6 +1461,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (targetLost || goalHit != null) throw new InvalidOperationException("该战斗目标已结束出招。");
         if (command == "/tpa approach")
         {
+            if (!Demo.Role.AllowCombat)
+                throw new InvalidOperationException("当前角色定位为后勤助手，不允许执行战斗接近动作。");
             if (ResolveTarget() is not { } npc || Demo.Actor is not { } player ||
                 !NativeCombat.IsAuthoritativeActor(player) ||
                 Math.Abs(IsSlimeGoal ? npc.Bottom.Y - player.Bottom.Y : npc.Center.Y - player.Center.Y) > 24f)
@@ -1438,6 +1494,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (parts.Length >= 2 && parts[0] == "/tpa" && parts[1] == "attack")
         {
+            if (!Demo.Role.AllowCombat)
+                throw new InvalidOperationException("当前角色定位为后勤助手，不允许执行战斗攻击。");
             if (ResolveTarget() is not { } npc || goalAttackAttempts >= 3 ||
                 Demo.Actor is not { itemAnimation: 0 } actor || actor.HeldItem.type != activeGoal?.attackWeapon ||
                 !NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ||
@@ -1537,6 +1595,14 @@ public sealed partial class MultiplayerTasks : ModSystem
         attackHit = pending == null ? goalHit : null,
         attackTarget = ObserveTarget(npc),
         activity = Activity,
+        role = new
+        {
+            mode = Demo.Role.ModeKey,
+            label = Demo.Role.DisplayName,
+            allowCombat = Demo.Role.AllowCombat,
+            countInDifficultyScaling = Demo.Role.CountInDifficultyScaling,
+            switchBlocked = CompanionDifficultyScaling.GetModeSwitchBlockReason(Demo.Actor, Demo) != null
+        },
         inputOwner = InputOwner,
         decision = DecisionSnapshot(),
         modelInputActive = pending == null && ModelInputActive,

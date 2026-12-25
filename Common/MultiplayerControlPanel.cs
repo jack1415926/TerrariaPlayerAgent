@@ -72,7 +72,7 @@ public sealed class MultiplayerControlPanel : ModSystem
         var probe = ModContent.GetInstance<MultiplayerProbe>();
         if (!probe.CanControlActor) return;
         appearanceModal ??= new CompanionAppearanceModal();
-        appearanceModal.OpenEdit(probe.MirrorAppearance);
+        appearanceModal.OpenEdit(probe.MirrorAppearance, probe.MirrorRole);
         appearanceUi.SetState(appearanceModal);
     }
 
@@ -265,7 +265,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             // Lifecycle, appearance & diagnostics
             AddButton(overviewPage, "新建", 12, 132, 70, 28, () => ModContent.GetInstance<MultiplayerControlPanel>().OpenCreateModal(), () => !Probe.HasActor);
             AddButton(overviewPage, "恢复", 86, 132, 70, 28, () => Probe.Request("spawn"), () => !Probe.HasActor);
-            AddButton(overviewPage, "编辑外观", 160, 132, 84, 28, () => ModContent.GetInstance<MultiplayerControlPanel>().OpenEditModal(), Owner);
+            AddButton(overviewPage, "角色设置", 160, 132, 84, 28, () => ModContent.GetInstance<MultiplayerControlPanel>().OpenEditModal(), Owner);
             AddButton(overviewPage, "状态", 248, 132, 64, 28, () => Probe.Request("status"), () => true);
             AddButton(overviewPage, "诊断", 316, 132, 64, 28, () =>
             {
@@ -652,7 +652,7 @@ public sealed class MultiplayerControlPanel : ModSystem
 
             vitalsCard.Sync(Probe.HasActor, Owner(), Probe.PanelDead,
                 Probe.PanelLife, Probe.PanelMaxLife, Probe.PanelMana, Probe.PanelMaxMana,
-                Probe.PanelRespawnTicks, Probe.PanelActivity);
+                Probe.PanelRespawnTicks, Probe.PanelActivity, Probe.MirrorRole);
 
             int activeTeam = Probe.HasActor ? Math.Clamp(Probe.PanelTeam, 0, 5) : -1;
             for (int i = 0; i < teamChips.Length; i++)
@@ -883,10 +883,11 @@ public sealed class MultiplayerControlPanel : ModSystem
             private bool hasActor, owner, dead;
             private int life, maxLife, mana, maxMana, respawnTicks;
             private string activity = "";
+            private CompanionRoleConfig role = CompanionRoleConfig.Default;
 
             public VitalsCard() { IgnoresMouseInteraction = true; }
 
-            public void Sync(bool hasActor, bool owner, bool dead, int life, int maxLife, int mana, int maxMana, int respawnTicks, string activity)
+            public void Sync(bool hasActor, bool owner, bool dead, int life, int maxLife, int mana, int maxMana, int respawnTicks, string activity, CompanionRoleConfig role)
             {
                 this.hasActor = hasActor;
                 this.owner = owner;
@@ -897,6 +898,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 this.maxMana = Math.Max(1, maxMana);
                 this.respawnTicks = respawnTicks;
                 this.activity = activity ?? "";
+                this.role = role;
             }
 
             protected override void DrawSelf(SpriteBatch sb)
@@ -937,8 +939,20 @@ public sealed class MultiplayerControlPanel : ModSystem
 
                 Color dot = dead ? new Color(214, 78, 86) : new Color(86, 196, 118);
                 sb.Draw(px, new Rectangle(r.X + 13, r.Y + 48, 7, 7), dot);
+
+                // Role badge pill (Combat vs Logistics) on the right side of the activity row
+                Color badgeColor = role.IsLogistics ? new Color(102, 182, 232) : new Color(92, 184, 134);
+                string badgeText = role.ShortTag;
+                Vector2 badgeSize = font.MeasureString(badgeText) * 0.68f;
+                int badgeW = (int)Math.Ceiling(badgeSize.X) + 12;
+                var badgeRect = new Rectangle(r.Right - badgeW - 10, r.Y + 43, badgeW, 18);
+                sb.Draw(px, badgeRect, badgeColor * 0.22f);
+                CompanionSpeech.DrawBorder(sb, px, badgeRect, badgeColor * 0.8f);
+                Utils.DrawBorderStringFourWay(sb, font, badgeText, badgeRect.X + 6, badgeRect.Y + 1,
+                    badgeColor, new Color(10, 14, 22), Vector2.Zero, 0.68f);
+
                 string line = (owner ? "" : "[仅观察] ") + (string.IsNullOrWhiteSpace(activity) ? "待命中" : activity);
-                if (line.Length > 26) line = line[..25] + "…";
+                if (line.Length > 21) line = line[..20] + "…";
                 Utils.DrawBorderStringFourWay(sb, font, line, r.X + 26, r.Y + 43,
                     new Color(214, 226, 242), new Color(10, 14, 22), Vector2.Zero, 0.78f);
             }

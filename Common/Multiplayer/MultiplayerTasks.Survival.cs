@@ -529,7 +529,7 @@ public sealed partial class MultiplayerTasks
         int lifeMissing = actor.statLifeMax2 - actor.statLife;
         bool heal = lifeMissing >= 20 && (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
             actor.statLife <= 35 && threatened);
-        bool mana = !heal && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
+        bool mana = !heal && Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
             !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) &&
             NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0;
         bool food = !heal && !mana && !threatened && actor.HasBuff(BuffID.Starving);

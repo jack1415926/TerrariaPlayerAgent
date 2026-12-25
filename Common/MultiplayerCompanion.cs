@@ -95,6 +95,16 @@ internal sealed class MultiplayerCompanion
         DefenseDecision = "inactive";
     }
 
+    internal void ClearCombatOnly(DemoPlayerSystem demo)
+    {
+        defenseAttack = null;
+        defenseInputSequence = null;
+        if (defenseRoute.OwnsInput(demo)) demo.StopMovement();
+        defenseRoute.Clear();
+        if (DefenseDecision is "approaching_threat" or "target_found" or "approach_blocked")
+            DefenseDecision = "inactive";
+    }
+
     internal readonly record struct Perception(NPC? Target, bool TargetUrgent, bool Hostile, bool Environment);
     internal readonly record struct DefenseOption(BehaviorCandidate Candidate, NPC? Target = null, int Slot = -1,
         Vector2? Approach = null);
@@ -126,6 +136,7 @@ internal sealed class MultiplayerCompanion
         Perception sense, bool enabled, bool urgentOnly, float gap)
     {
         DefenseOption Rejected(string why) => new(new(LocalBehavior.Defend, 0, why, false));
+        if (!demo.Role.AllowCombat) return Rejected("logistics_role_no_combat");
         if (!enabled) return Rejected("blocked_by_owner_or_task");
         if ((!Active && demo.MovementInputActive && !defenseRoute.OwnsInput(demo) && !retreatRoute.OwnsInput(demo) &&
             !terrainRoute.OwnsInput(demo)) ||
@@ -164,7 +175,7 @@ internal sealed class MultiplayerCompanion
 
     internal bool ExecuteDefense(DemoPlayerSystem demo, MultiplayerProbe probe, Player actor, DefenseOption option)
     {
-        if (option.Target is not { } threat || !option.Candidate.Allowed || !probe.ControllerValid ||
+        if (!demo.Role.AllowCombat || option.Target is not { } threat || !option.Candidate.Allowed || !probe.ControllerValid ||
             !NativeCombat.IsAuthoritativeActor(actor) || actor.dead || threat.netID == ProtectedNpc ||
             actor.itemAnimation > 0 || actor.itemTime > 0 || !Eligible(actor, threat)) return false;
         EndRetreat(demo);
