@@ -34,7 +34,8 @@ internal static class Program
             ("policy", PolicyChecks.Run),
             ("agent", BuiltInAgentChecks.Run),
             ("appearance", AppearanceChecks.Run),
-            ("role", RoleChecks.Run)
+            ("role", RoleChecks.Run),
+            ("fishing", FishingChecks.Run)
         };
 
         var runner = new CheckRunner();

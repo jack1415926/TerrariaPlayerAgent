@@ -254,6 +254,18 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 
 基础钓鱼另有多个本地所有者阶段。安装程序集的 `AI_061_FishingBobber` 对浮漂、咬钩与收线分别门控，`FishingCheck` 会处理渔获和可能的敌怪，`GiveItemToPlayer` 则直接调用原生入包。后续需要绑定浮漂及出入账、验证饵料和收线分支，并验证停止期间的浮漂回收。复杂隧道、大型洞穴施工和自动农场也保留在后续阶段。
 
+## 17C 原生钓鱼与持续钓鱼任务
+
+依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 stable 的 IL。复用现有 `WorldWorkOrder`、`TerrainRoute`、`ChestOrder`、16DE `SafetyPause`、空间选区与控制者输入架构，不建立第二套物品使用或任务体系。
+
+- **原生机制与受限适配**。[NativeFishing](../Common/NativeFishing.cs) 针对本机程序集中依赖 `Main.myPlayer` 的五个核心钓鱼门控做最小作用域适配（不全局修改 `Main.myPlayer`）：
+  1. 抛竿复用 `NativeCombat` 的 `ItemCheck_Inner`/`ItemCheck_Shoot` 门控与瞄点（`NativeFishing.ValidateCast`、`CastAim`、`ObserveBobberSpawn`），通过 `DemoPlayerSystem.PreUpdatePlayers` 的 `PrepareFishing` 触发原生物品按键，保留 `overrideFishingBobber`、模组鱼竿与 `ItemLoader.Shoot`，生成后同步 `MessageID.SyncProjectile`。
+  2. 收线适配 `IL_Player.ItemCheck_CheckFishingBobbers`（`IL_0039`），完整保留原生 `PickAndConsumeBait`（`accTackleBox`、垃圾不耗饵、松露虫、瓢虫幸运及 `CombinedHooks.CanConsumeBait`）与 `PullBobber`（1/7 无防断线断线概率、敌怪钓出 `EntitySource_FishedOut` 与 `ai[1] = localAI[1]`），通过 `On_` 钩子观测真实耗饵、断线与钓出敌怪。
+  3. 浮漂 AI 适配 `IL_Projectile.AI_061_FishingBobber` 的 4 处所有者检查（回收到体 `Kill`、微光减益 `BuffID.Shimmer`、松露虫提示与咬钩进度/`FishingCheck`）。在 `On_Projectile.FishingCheck` 调用前按服务端 AI 位置执行 `Main.SceneMetrics.ScanAndExportToMain` 与 `actor.UpdateBiomes()`，确保专服群落渔获准确，并在调用后观测 `GameUI.NotEnoughWater`。
+  4. 结算适配 `IL_Projectile.Kill`（`IL_4bf6`）并在 `On_Projectile.AI_061_FishingBobber_GiveItemToPlayer` 中按 `ConditionalWeakTable<Projectile, TrackedBobber>` 强制单浮漂单次结算和订单/代次/取消校验；对比调用前后背包与地面物品快照，完整保留原生 `ModifyCaughtFish`、`CaughtFishStack`、`Player.GetItem` 与满包 `EntitySource_OverfullInventory` 地面溢出。
+- **资源、能力与钓点识别**。[FishingInspector](../Common/FishingInspector.cs) 从真实库存与原生 `Player.GetFishingConditions()` 读取鱼竿（`item.fishingPole > 0`）、顺位鱼饵（54–57 弹药槽优先，其次 0–49 背包，拒绝首位松露虫用于常规钓鱼）、有效渔力、时间/天气/月相倍率、防断线/省饵/防熔岩钓钩/各类钓鱼 Buff 与黏性蠕虫，按 `ItemID.Sets.CanFishInLava` / `IsLavaBait` / `accLavaFishing` 判定岩浆资格，并对渔夫任务鱼、肉前/肉后宝匣、液态专属及明确群落专属目标做确定性预检。支持「钓鱼状态」「能钓鱼吗」只读查询。[FishingSpot](../Common/FishingSpot.cs) 仅在锚点（玩家、AI、魔杖标记/选区或坐标）±32×18 格本地范围内调用原生 `Projectile.GetFishingPondState` 与大气水体公式（≥ 75 格，蜂蜜原生 ×1.5，排除微光与无权限岩浆），筛选干燥可站立且视线畅通的岸边/平台站位。
+- **持续任务、避险协同与交付**。[FishingPolicy](../Common/FishingPolicy.cs)（纯 C# 零游戏依赖）解析自然语言与 `fish` 指令，区分抛竿次数、成功收获次数、有效渔获数、鱼类数与指定物品数，支持单次、指定数量鱼/有效渔获/指定物品、持续直到停止与满包结束/返回。[FishingOrder](../Common/FishingOrder.cs)（继承 `WorldWorkOrder`，`PauseForSafety = true`）经 `MultiplayerTasks.Fishing` 接入三入口与模型口语技能 `fish`：遇敌或治疗进入 16DE `SafetyPause` 时安全回收等待中的浮漂并保留进度，后勤助手不因钓鱼或钓出敌怪获得攻击权，危险解除后返回钓点续钓；停止或换令立即清零 `ai[1]/localAI[1]` 并销毁浮漂，杜绝迟到或重复结算；支持完成后经 `ChestOrder` 仅存入本次实获物品（保护收藏品与无关库存）、返回控制者或交付控制者，并具备无咬钩/未入水看门狗防死循环。第三方特殊多浮漂或自定义小游戏模组按实际浮漂行为如实反馈，不误报完整支持。
+
 ## 17AB 原生召唤与特殊武器
 
 依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 stable 的 IL。扩展 [CombatWeapon](../Common/CombatWeapon.cs)、[NativeCombat](../Common/NativeCombat.cs) 及其[持续攻击适配](../Common/NativeCombat.Persistent.cs)。沿用明确攻击和同行自卫的选武、站位、使用前复核与原生伤害入口。未改难度人数统计。

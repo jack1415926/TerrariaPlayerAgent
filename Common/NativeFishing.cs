@@ -1,0 +1,384 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using Microsoft.Xna.Framework;
+using Mono.Cecil.Cil;
+using MonoMod.Cil;
+using Terraria;
+using Terraria.DataStructures;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace TerrariaPlayerAgent.Common;
+
+// Native fishing owner/lifecycle adapter inspected against Terraria 1.4.4.9 / tModLoader 2026.10.3.1.
+// Never mutates Main.myPlayer globally; every hook scopes owner checks strictly to the authoritative
+// server AI actor and its currently authorized FishingOrder / tracked bobber instances.
+public sealed class NativeFishing : ModSystem
+{
+    internal sealed class TrackedBobber(Player owner, int generation, string orderId, int castSequence, int identity)
+    {
+        internal Player Owner { get; } = owner;
+        internal int Generation { get; } = generation;
+        internal string OrderId { get; } = orderId;
+        internal int CastSequence { get; } = castSequence;
+        internal int Identity { get; } = identity;
+        internal bool Settled { get; set; }
+        internal bool Cancelled { get; set; }
+        internal bool EnteredLiquid { get; set; }
+        internal bool BitingObserved { get; set; }
+        internal bool ReelAttempted { get; set; }
+        internal bool LineSnapped { get; set; }
+        internal bool EnemySpawned { get; set; }
+    }
+
+    private static readonly ConditionalWeakTable<Projectile, TrackedBobber> trackedBobbers = new();
+
+    private static DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
+    private static MultiplayerTasks Tasks => ModContent.GetInstance<MultiplayerTasks>();
+
+    public override void Load()
+    {
+        IL_Player.ItemCheck_CheckFishingBobbers += ReelBobbersOwner;
+        On_Player.ItemCheck_CheckFishingBobber_PickAndConsumeBait += ObserveBaitConsumption;
+        On_Player.ItemCheck_CheckFishingBobber_PullBobber += ObservePullBobber;
+        IL_Projectile.AI_061_FishingBobber += BobberAiOwner;
+        On_Projectile.FishingCheck += ObserveFishingCheck;
+        IL_Projectile.Kill += BobberKillOwner;
+        On_Projectile.AI_061_FishingBobber_GiveItemToPlayer += ObserveCatchDelivery;
+    }
+
+    public override void Unload()
+    {
+        IL_Player.ItemCheck_CheckFishingBobbers -= ReelBobbersOwner;
+        On_Player.ItemCheck_CheckFishingBobber_PickAndConsumeBait -= ObserveBaitConsumption;
+        On_Player.ItemCheck_CheckFishingBobber_PullBobber -= ObservePullBobber;
+        IL_Projectile.AI_061_FishingBobber -= BobberAiOwner;
+        On_Projectile.FishingCheck -= ObserveFishingCheck;
+        IL_Projectile.Kill -= BobberKillOwner;
+        On_Projectile.AI_061_FishingBobber_GiveItemToPlayer -= ObserveCatchDelivery;
+        trackedBobbers.Clear();
+    }
+
+    internal static TrackedBobber? FindBobber(Projectile projectile) =>
+        trackedBobbers.TryGetValue(projectile, out var tracked) && tracked.Identity == projectile.identity ? tracked : null;
+
+    internal static bool IsServerActor(Player player) =>
+        Main.netMode == NetmodeID.Server && !player.dead && NativeCombat.IsAuthoritativeActor(player);
+
+    internal static bool UsingRod(Player player) =>
+        IsServerActor(player) && Tasks.UsingFishing(player, player.HeldItem) != null;
+
+    internal static bool ValidateCast(Player player, Item item) =>
+        IsServerActor(player) && item.fishingPole > 0 && Tasks.UsingFishing(player, item) is { CastingAuthorized: true };
+
+    internal static Vector2? CastAim(Player player, Item item) =>
+        IsServerActor(player) && item.fishingPole > 0 && Tasks.UsingFishing(player, item) is { } order
+            ? order.CurrentCastAim
+            : null;
+
+    internal static bool CanReelBobber(Player player) =>
+        IsServerActor(player) && Tasks.UsingFishing(player, player.HeldItem) is { ReelingAuthorized: true };
+
+    internal static void ObserveBobberSpawn(IEntitySource source, Projectile projectile)
+    {
+        if (Main.netMode != NetmodeID.Server || !projectile.bobber) return;
+        Player? owner = source switch
+        {
+            EntitySource_ItemUse { Entity: Player p } => p,
+            EntitySource_Parent { Entity: Player p } => p,
+            _ => projectile.owner is >= 0 and < Main.maxPlayers ? Main.player[projectile.owner] : null
+        };
+        if (owner == null || !IsServerActor(owner) || projectile.owner != owner.whoAmI) return;
+        if (Tasks.ActiveFishingOrder(owner) is not { } order) return;
+
+        var tracked = new TrackedBobber(owner, Demo.ActorGeneration, order.OrderId, order.CastSequence, projectile.identity);
+        trackedBobbers.AddOrUpdate(projectile, tracked);
+        order.ObserveBobberSpawned(projectile, tracked);
+        NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
+    }
+
+    internal static void CancelBobber(Projectile projectile)
+    {
+        if (FindBobber(projectile) is { } tracked)
+            tracked.Cancelled = true;
+        if (projectile.active && projectile.bobber)
+        {
+            // Zero out catch fields before Kill() so a cancelled/paused waiting bobber never grants a stale item.
+            projectile.ai[1] = 0f;
+            projectile.localAI[1] = 0f;
+            projectile.Kill();
+            if (Main.netMode == NetmodeID.Server && projectile.whoAmI >= 0 && projectile.whoAmI < Main.maxProjectiles)
+                NetMessage.SendData(MessageID.SyncProjectile, number: projectile.whoAmI);
+        }
+    }
+
+    // Safely kills every bobber belonging to the authoritative AI actor (e.g. on actor removal/death/stop).
+    internal static void ClearActorBobbers(Player actor)
+    {
+        if (actor == null) return;
+        int slot = actor.whoAmI;
+        for (int i = 0; i < Main.maxProjectiles; i++)
+        {
+            Projectile p = Main.projectile[i];
+            if (!p.active || !p.bobber || p.owner != slot) continue;
+            CancelBobber(p);
+        }
+    }
+
+    private static bool IsActiveOrderBobber(Projectile projectile, out FishingOrder? order, out TrackedBobber? tracked)
+    {
+        order = null;
+        tracked = FindBobber(projectile);
+        if (tracked == null || tracked.Cancelled || tracked.Settled) return false;
+        if (Main.netMode != NetmodeID.Server || projectile.owner != tracked.Owner.whoAmI) return false;
+        if (!NativeCombat.IsAuthoritativeActor(tracked.Owner) || tracked.Owner.dead || tracked.Generation != Demo.ActorGeneration)
+            return false;
+        order = Tasks.ActiveFishingOrder(tracked.Owner);
+        return order != null && order.OrderId == tracked.OrderId;
+    }
+
+    private static bool AllowsBobberHitboxRetract(Projectile projectile)
+    {
+        if (Main.netMode != NetmodeID.Server || !projectile.bobber) return false;
+        if (projectile.owner is < 0 or >= Main.maxPlayers) return false;
+        Player owner = Main.player[projectile.owner];
+        if (!NativeCombat.IsAuthoritativeActor(owner)) return false;
+        return FindBobber(projectile) != null;
+    }
+
+    private static bool AllowsBobberTick(Projectile projectile) =>
+        IsActiveOrderBobber(projectile, out _, out _);
+
+    private static bool AllowsCatchDelivery(Projectile projectile) =>
+        IsActiveOrderBobber(projectile, out _, out var tracked) && tracked != null && !tracked.Settled;
+
+    // IL Hook 1: Player.ItemCheck_CheckFishingBobbers (IL_0039: this.whoAmI == Main.myPlayer)
+    private static void ReelBobbersOwner(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException("TPA could not locate fishing bobber reel owner check in ItemCheck_CheckFishingBobbers.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<int, Player, int>>((local, player) =>
+            CanReelBobber(player) ? player.whoAmI : local);
+    }
+
+    // IL Hook 2: Projectile.AI_061_FishingBobber
+    // Four Main.myPlayer owner gates exist in Terraria 1.4.4.9 / tML 2026.10.3.1:
+    //  1) Reeling hitbox intersection -> Kill() (IL_02ab)
+    //  2) shimmerWet -> AddBuff(BuffID.Shimmer) (IL_03a3)
+    //  3) TruffleWorm warning text (IL_069b)
+    //  4) Bite progression & FishingCheck() (IL_06f5)
+    private static void BobberAiOwner(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        int patched = 0;
+        while (cursor.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+        {
+            patched++;
+            int gate = patched;
+            cursor.Emit(OpCodes.Ldarg_0);
+            if (gate == 1)
+            {
+                cursor.EmitDelegate<Func<int, Projectile, int>>((local, proj) =>
+                    AllowsBobberHitboxRetract(proj) ? proj.owner : local);
+            }
+            else
+            {
+                cursor.EmitDelegate<Func<int, Projectile, int>>((local, proj) =>
+                    AllowsBobberTick(proj) ? proj.owner : local);
+            }
+        }
+        if (patched < 4)
+            throw new InvalidOperationException($"TPA expected 4 fishing bobber owner checks in AI_061_FishingBobber, found {patched}.");
+    }
+
+    // IL Hook 3: Projectile.Kill -> AI_061_FishingBobber_GiveItemToPlayer owner gate (IL_4bf6)
+    private static void BobberKillOwner(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(i => i.MatchCall<Projectile>("AI_061_FishingBobber_GiveItemToPlayer")) ||
+            !cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException("TPA could not locate bobber delivery owner check in Projectile.Kill.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<int, Projectile, int>>((local, proj) =>
+            AllowsCatchDelivery(proj) ? proj.owner : local);
+    }
+
+    private static void ObserveFishingCheck(On_Projectile.orig_FishingCheck orig, Projectile projectile)
+    {
+        if (!IsActiveOrderBobber(projectile, out var order, out var tracked) || order == null || tracked == null)
+        {
+            orig(projectile);
+            return;
+        }
+        Player owner = tracked.Owner;
+        RefreshServerBiomes(owner);
+        owner.displayedFishingInfo = "";
+        orig(projectile);
+        order.ObserveFishingCheckResult(projectile, owner.displayedFishingInfo);
+    }
+
+    // On dedicated server, Main.SceneMetrics is not scanned by any client render loop.
+    // Scan around the AI right before UpdateBiomes so native biome fish & crates work accurately.
+    internal static void RefreshServerBiomes(Player actor)
+    {
+        if (Main.netMode != NetmodeID.Server || actor == null) return;
+        try
+        {
+            if (Main.SceneMetrics != null && Main.maxTilesX > 20 && Main.maxTilesY > 20)
+            {
+                Main.SceneMetrics.ScanAndExportToMain(new SceneMetricsScanSettings
+                {
+                    BiomeScanCenterPositionInWorld = actor.Center,
+                    ScanOreFinderData = false
+                });
+            }
+            actor.UpdateBiomes();
+        }
+        catch
+        {
+            // Minimal headless fixtures may not populate all tile/biome arrays.
+        }
+    }
+
+    private static void ObserveBaitConsumption(
+        On_Player.orig_ItemCheck_CheckFishingBobber_PickAndConsumeBait orig,
+        Player player, Projectile bobber, out bool pullTheBobber, out int baitTypeUsed)
+    {
+        if (!IsActiveOrderBobber(bobber, out var order, out var tracked) || order == null || tracked == null)
+        {
+            orig(player, bobber, out pullTheBobber, out baitTypeUsed);
+            return;
+        }
+
+        // Snapshot exact bait slot before native PickAndConsumeBait runs (native scans 54..57 then 0..49).
+        int baitSlot = FindNativeBaitSlot(player);
+        int beforeType = baitSlot >= 0 ? player.inventory[baitSlot].type : 0;
+        int beforeStack = baitSlot >= 0 ? player.inventory[baitSlot].stack : 0;
+        string beforeName = baitSlot >= 0 && !player.inventory[baitSlot].IsAir ? player.inventory[baitSlot].Name : "";
+
+        orig(player, bobber, out pullTheBobber, out baitTypeUsed);
+
+        int consumed = 0;
+        if (baitSlot >= 0 && beforeType > 0)
+        {
+            Item after = player.inventory[baitSlot];
+            int afterStack = after != null && !after.IsAir && after.type == beforeType ? after.stack : 0;
+            consumed = Math.Max(0, beforeStack - afterStack);
+        }
+        tracked.ReelAttempted = true;
+        order.ObserveBaitResult(bobber, pullTheBobber, baitTypeUsed > 0 ? baitTypeUsed : beforeType, beforeName, consumed);
+    }
+
+    private static void ObservePullBobber(
+        On_Player.orig_ItemCheck_CheckFishingBobber_PullBobber orig,
+        Player player, Projectile bobber, int baitTypeUsed)
+    {
+        if (!IsActiveOrderBobber(bobber, out var order, out var tracked) || order == null || tracked == null)
+        {
+            orig(player, bobber, baitTypeUsed);
+            return;
+        }
+
+        bool expectsEnemy = baitTypeUsed == ItemID.TruffleWorm || bobber.localAI[1] < 0f;
+        int expectedNpcType = baitTypeUsed == ItemID.TruffleWorm ? NPCID.DukeFishron :
+            bobber.localAI[1] < 0f ? (int)(-bobber.localAI[1]) : 0;
+        bool[] activeNpcBefore = expectsEnemy ? SnapshotActiveNpcs() : [];
+
+        orig(player, bobber, baitTypeUsed);
+
+        if (expectsEnemy)
+        {
+            tracked.EnemySpawned = true;
+            string spawnedName = FindNewlySpawnedNpcName(activeNpcBefore, expectedNpcType);
+            order.ObserveEnemyFished(bobber, expectedNpcType, spawnedName);
+        }
+        else if (bobber.ai[0] >= 2f && bobber.ai[1] <= 0f)
+        {
+            tracked.LineSnapped = true;
+            order.ObserveLineSnap(bobber);
+        }
+        if (Main.netMode == NetmodeID.Server && bobber.whoAmI >= 0 && bobber.whoAmI < Main.maxProjectiles)
+            NetMessage.SendData(MessageID.SyncProjectile, number: bobber.whoAmI);
+    }
+
+    private static void ObserveCatchDelivery(
+        On_Projectile.orig_AI_061_FishingBobber_GiveItemToPlayer orig,
+        Projectile projectile, Player thePlayer, int itemType)
+    {
+        if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(thePlayer))
+        {
+            orig(projectile, thePlayer, itemType);
+            return;
+        }
+
+        // Strict single-settlement and ownership guard: cancelled, stale, or already-settled bobbers never award items.
+        if (!IsActiveOrderBobber(projectile, out var order, out var tracked) || order == null || tracked == null)
+            return;
+
+        tracked.Settled = true;
+        var invBefore = SnapshotInventoryByType(thePlayer);
+        var groundBefore = SnapshotGroundItems();
+
+        orig(projectile, thePlayer, itemType);
+
+        var invAfter = SnapshotInventoryByType(thePlayer);
+        var groundAfter = SnapshotGroundItems();
+        order.ObserveCatchSettled(projectile, itemType, invBefore, invAfter, groundBefore, groundAfter);
+    }
+
+    internal static int FindNativeBaitSlot(Player player)
+    {
+        for (int i = 54; i < 58; i++)
+            if (player.inventory[i] is { stack: > 0, bait: > 0 } item && !item.IsAir)
+                return i;
+        for (int i = 0; i < 50; i++)
+            if (player.inventory[i] is { stack: > 0, bait: > 0 } item && !item.IsAir)
+                return i;
+        return -1;
+    }
+
+    private static Dictionary<int, int> SnapshotInventoryByType(Player player)
+    {
+        var counts = new Dictionary<int, int>();
+        for (int i = 0; i < 58; i++)
+        {
+            Item item = player.inventory[i];
+            if (item == null || item.IsAir || item.stack <= 0 || item.type <= ItemID.None) continue;
+            counts[item.type] = counts.TryGetValue(item.type, out int existing) ? existing + item.stack : item.stack;
+        }
+        return counts;
+    }
+
+    private static (Item? Ref, int Type, int Stack)[] SnapshotGroundItems()
+    {
+        var snap = new (Item? Ref, int Type, int Stack)[Main.maxItems];
+        for (int i = 0; i < Main.maxItems; i++)
+        {
+            Item g = Main.item[i];
+            snap[i] = g is { active: true, IsAir: false, stack: > 0 } ? (g, g.type, g.stack) : (null, 0, 0);
+        }
+        return snap;
+    }
+
+    private static bool[] SnapshotActiveNpcs()
+    {
+        var active = new bool[Main.maxNPCs];
+        for (int i = 0; i < Main.maxNPCs; i++)
+            active[i] = Main.npc[i]?.active == true;
+        return active;
+    }
+
+    private static string FindNewlySpawnedNpcName(bool[] before, int expectedType)
+    {
+        for (int i = 0; i < Main.maxNPCs && i < before.Length; i++)
+        {
+            NPC npc = Main.npc[i];
+            if (!before[i] && npc is { active: true })
+                return string.IsNullOrWhiteSpace(npc.FullName) ? Lang.GetNPCNameValue(npc.type) : npc.FullName;
+        }
+        return expectedType > 0 ? Lang.GetNPCNameValue(expectedType) : "敌怪";
+    }
+}

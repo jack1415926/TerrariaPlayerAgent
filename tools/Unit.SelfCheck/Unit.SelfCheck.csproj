@@ -22,6 +22,7 @@
     <Compile Include="..\..\Common\MultiplayerAttackPolicy.cs" Link="Shared\MultiplayerAttackPolicy.cs" />
     <Compile Include="..\..\Common\MultiplayerTestEquipPolicy.cs" Link="Shared\MultiplayerTestEquipPolicy.cs" />
     <Compile Include="..\..\Common\WoodCollectionPolicy.cs" Link="Shared\WoodCollectionPolicy.cs" />
+    <Compile Include="..\..\Common\FishingPolicy.cs" Link="Shared\FishingPolicy.cs" />
     <Compile Include="..\..\Common\MultiplayerLocalGoal.cs" Link="Shared\MultiplayerLocalGoal.cs" />
     <Compile Include="..\..\Common\Multiplayer\WindowsAgentPipe.cs" Link="Shared\WindowsAgentPipe.cs" />
     <Compile Include="..\..\Common\Multiplayer\AgentHostLease.cs" Link="Shared\AgentHostLease.cs" />

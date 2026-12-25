@@ -281,6 +281,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) &&
             !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
             !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
+            !FishingPolicy.IsFishingQuery(normalized) &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -301,7 +302,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = StartTimedMove(movement.Groups["side"].Value == "左", seconds);
             return true;
         }
-        bool accepted = QueueLocalGoal(sender, text, normalized, actor, out message, out bool unresolved);
+        bool accepted = QueueLocalGoal(sender, text, normalized, actor, out message, out bool unresolved, selection: selection);
         return unresolved ? QueueIntent(sender, text, actor, selection, message, out message, automatic) : accepted;
     }
 
@@ -318,7 +319,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     }
 
     private bool QueueLocalGoal(int sender, string text, string normalized, Player actor, out string message,
-        out bool unresolved, CombatTarget? requestedTarget = null)
+        out bool unresolved, CombatTarget? requestedTarget = null, IntentSelection selection = default)
     {
         unresolved = false;
         message = "[TPA] 当前无法执行目标。";
@@ -326,6 +327,12 @@ public sealed partial class MultiplayerTasks : ModSystem
         {
             message = pickupAnswer;
             return pickedOption;
+        }
+        if (QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool ambiguousFishing) is bool acceptedFishing)
+        {
+            unresolved = ambiguousFishing;
+            message = fishingReply;
+            return acceptedFishing;
         }
         if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
         {

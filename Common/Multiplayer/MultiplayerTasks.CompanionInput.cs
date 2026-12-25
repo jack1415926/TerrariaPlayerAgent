@@ -69,6 +69,8 @@ public sealed partial class MultiplayerTasks
         {
             if (QueueNpcShop(text, normalized, sender, actor, out string npcRead, out _) is not null) return npcRead;
         }
+        if (FishingPolicy.IsFishingQuery(normalized))
+            return FishingInspector.DescribeStatus(actor);
         if (CompanionInput.IsSocial(normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
@@ -141,6 +143,12 @@ public sealed partial class MultiplayerTasks
         // 15A/15B/15C natural companion messages sharing the same domain executors.
         if (TryRouteCompanionNpcContainerTeleport(sender, actor, text, normalized, selection, out string extendedReply))
             return extendedReply;
+
+        // 17C: natural fishing delegation sharing the same FishingOrder & WorldWorkOrder executor.
+        if (FishingPolicy.TryParse(text, normalized, out _) != null &&
+            QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool unresolvedFishing) is bool fishingOk &&
+            (fishingOk || !unresolvedFishing))
+            return fishingReply;
 
         string fallback = "[TPA] 我没听懂这句话。可以试试「跟我来」「看看背包」或明确说操作、对象和数量。";
         PendingModel? preserved = pendingModel is { goal.Intent: { } activeIntent } current &&

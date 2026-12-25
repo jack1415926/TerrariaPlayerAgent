@@ -47,7 +47,8 @@ public sealed partial class MultiplayerTasks
         new("buy_from_npc", "Buy an exact quantity of a named item from one observed shop NPC using AI coins.", [new("npc", 1, 12), IntentItem, IntentCount]),
         new("sell_to_npc", "Sell an exact quantity of a named unfavorited item from AI backpack to one observed shop NPC.", [new("npc", 1, 12), IntentItem, IntentCount]),
         new("open_container", "Open an exact quantity of a standard right-click container item (Boss Bag, crate, present, etc.) in AI backpack.", [IntentItem, new("quantity", 1, NativeContainer.MaxOpenQuantity)]),
-        new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)])
+        new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)]),
+        new("fish", "Start a native fishing task using AI's real fishing rod and bait. mode is fish|any|item|continuous; quantity is 1-200 when mode != continuous; item is required only when mode='item'; location is nearby|here; chest is optional nearby chest name to deposit catches; return_when_full=1 stops when backpack full and returns.", [new("mode", TextLimit: 12), new("quantity", 0, FishingRequest.MaxTargetCount, Optional: true), IntentItem with { Optional = true }, new("location", Optional: true, TextLimit: 12), new("chest", Optional: true, TextLimit: 40), new("return_when_full", 0, 1, Optional: true)])
     ];
 
     private IntentOffer? PrepareCheckedIntent(string skill, Goal goal, IntentRun intent, Player actor, int sender,
@@ -84,7 +85,7 @@ public sealed partial class MultiplayerTasks
             }, selection, isCombat);
 
         failure = "请明确要操作的对象。";
-        if (ceaseFire && skill is not ("collect" or "follow" or "return" or "wait" or "hold_fire"))
+        if (ceaseFire && skill is not ("collect" or "follow" or "return" or "wait" or "hold_fire" or "fish"))
         {
             failure = "请将禁攻和这项操作分开下达。";
             return null;
@@ -271,6 +272,47 @@ public sealed partial class MultiplayerTasks
                     return Local($"使用 {WeaponName(tpType)}（{NativeSurvival.DescribeTeleportKind(tpType)}）", $"use {tpType}");
                 failure = "请指定 AI 背包中受支持的传送物品（如魔镜、魔法海螺、恶魔海螺、贝壳电话、传送药水或虫洞药水）。";
                 return null;
+            }
+            case "fish":
+            {
+                string fishMode = IntentText(args, "mode").ToLowerInvariant();
+                FishingGoalMode parsedMode = fishMode switch
+                {
+                    "fish" => FishingGoalMode.FishCount,
+                    "any" => FishingGoalMode.AnyCatch,
+                    "item" => FishingGoalMode.SpecificItem,
+                    "continuous" => FishingGoalMode.Continuous,
+                    _ => FishingGoalMode.Continuous
+                };
+                int fishQty = Number("quantity");
+                if (parsedMode != FishingGoalMode.Continuous && fishQty <= 0) fishQty = 1;
+                string fishItem = ItemText();
+                if (parsedMode == FishingGoalMode.SpecificItem && fishItem.Length == 0)
+                {
+                    failure = "请指定要钓取的鱼类或物品名称。";
+                    return null;
+                }
+                string loc = IntentText(args, "location").ToLowerInvariant();
+                FishingAreaAnchor anchor = loc == "here" ? FishingAreaAnchor.NearController : FishingAreaAnchor.NearbyActor;
+                string chestName = IntentText(args, "chest");
+                bool returnWhenFull = Number("return_when_full") == 1;
+                FishingPostAction post = chestName.Length > 0 ? FishingPostAction.DepositToChest :
+                    returnWhenFull ? FishingPostAction.ReturnToController : FishingPostAction.None;
+                var req = new FishingRequest(parsedMode, parsedMode == FishingGoalMode.Continuous ? 0 : fishQty,
+                    fishItem.Length > 0 ? fishItem : null, anchor, null, returnWhenFull, post,
+                    chestName.Length > 0 ? chestName : null, null);
+                var profile = FishingInspector.Inspect(actor);
+                if (profile.BlockingReason != null)
+                {
+                    failure = profile.BlockingReason;
+                    return null;
+                }
+                string summary = FishingPolicy.DescribeGoal(req) + $"（{profile.BestRod!.Name} + {profile.ActiveBait!.Name}）";
+                return new(summary, () =>
+                {
+                    bool ok = StartValidatedFishingOrder(goal.text, sender, actor, req, intent.Selection, out string reply, out _);
+                    return (ok, reply);
+                });
             }
         }
         int type = 0;

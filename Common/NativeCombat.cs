@@ -187,7 +187,7 @@ public sealed partial class NativeCombat : ModSystem
 
     private static void CheckShotResources(On_Player.orig_ItemCheck_Shoot orig, Player player, int slot, Item item, int damage)
     {
-        if (IsAuthoritativeActor(player) && !NativeMining.ValidateToolShot(player, item))
+        if (IsAuthoritativeActor(player) && !NativeMining.ValidateToolShot(player, item) && !NativeFishing.ValidateCast(player, item))
         {
             // ItemCheck_PayMana already ran. Requiring a second cast worth of mana loses exact-cost shots.
             if (!AuthorizedAttack(player, item) || !Demo.RefreshWeaponUse(item) ||
@@ -213,9 +213,10 @@ public sealed partial class NativeCombat : ModSystem
         OwnerRule.ServerSwing => HasServerSwingPose(player, player.HeldItem),
         // PickAmmo can already have consumed the last round at the owner gate.
         OwnerRule.Ranged => NativeMining.ToolAim(player, player.HeldItem).HasValue ||
+            NativeFishing.UsingRod(player) ||
             AuthorizedAttack(player, player.HeldItem) && IsAimed(player.HeldItem),
         OwnerRule.Supported => AuthorizedAttack(player, player.HeldItem) || NativeMining.Active(player) ||
-            NativePlayerInteractions.UsingCatch(player),
+            NativePlayerInteractions.UsingCatch(player) || NativeFishing.UsingRod(player),
         _ => true
     };
 
@@ -253,7 +254,8 @@ public sealed partial class NativeCombat : ModSystem
     }
 
     private static Vector2? ProjectileAim(Player player) =>
-        NativeMining.ToolAim(player, player.HeldItem) ?? (AuthorizedAttack(player, player.HeldItem)
+        NativeMining.ToolAim(player, player.HeldItem) ?? NativeFishing.CastAim(player, player.HeldItem) ??
+        (AuthorizedAttack(player, player.HeldItem)
             ? Demo.AttackAim ?? player.MountedCenter + new Vector2(64f * player.direction, 0f)
             : null);
 
@@ -282,6 +284,7 @@ public sealed partial class NativeCombat : ModSystem
         Projectile projectile = Main.projectile[index];
         NativeGrapple.ObserveSpawn(source, projectile);
         NativeMining.ObserveToolProjectile(source, projectile);
+        NativeFishing.ObserveBobberSpawn(source, projectile);
         if (Main.netMode != NetmodeID.Server) return index;
         if (source is EntitySource_Buff { Entity: Player petOwner } && IsAuthoritativeActor(petOwner) &&
             projectile.owner == petOwner.whoAmI && SurvivalEquipment.PetBuffs.Any(buff =>

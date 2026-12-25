@@ -577,6 +577,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void RecordDeath(PlayerDeathReason reason)
     {
         deathCount++;
+        if (Actor != null) NativeFishing.ClearActorBobbers(Actor);
         Stop();
         RecordCombat(new { kind = "death", tick = Main.GameUpdateCount, victim = Actor!.whoAmI,
             npc = reason.SourceNPCIndex, life = Actor.statLife, dead = Actor.dead,
@@ -620,6 +621,7 @@ public sealed class DemoPlayerSystem : ModSystem
             return;
         int slot = Actor.whoAmI;
         NativeCombat.RetirePersistent(Actor);
+        NativeFishing.ClearActorBobbers(Actor);
         if (NativeCombat.IsAuthoritativeActor(Actor) && Main.netMode == NetmodeID.Server)
             foreach (Projectile projectile in Main.ActiveProjectiles)
                 if (projectile.owner == slot && SurvivalEquipment.IsPetProjectile(projectile.type))
@@ -728,7 +730,12 @@ public sealed class DemoPlayerSystem : ModSystem
         }
         routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
-        if (Main.netMode == NetmodeID.Server) ModContent.GetInstance<MultiplayerTasks>().PrepareCapture(Actor);
+        if (Main.netMode == NetmodeID.Server)
+        {
+            var tasks = ModContent.GetInstance<MultiplayerTasks>();
+            tasks.PrepareCapture(Actor);
+            tasks.PrepareFishing(Actor);
+        }
         if (attackTicks > 0 && (!Role.AllowCombat || !ReferenceEquals(Actor.HeldItem, attackItem) || attackReady?.Invoke() == false ||
             (!ReferenceEquals(pressedWeapon, Actor.HeldItem) && !NativeCombat.CanAttack(Actor, Actor.HeldItem))))
         {

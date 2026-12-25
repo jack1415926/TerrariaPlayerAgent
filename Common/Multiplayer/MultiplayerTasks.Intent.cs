@@ -198,6 +198,7 @@ public sealed partial class MultiplayerTasks
                             .Where(i => WorldChest.Available(i) && (NativeSurvival.IsTeleportItem(i.type) ||
                                 NativeSurvival.IsShellphone(i.type) || i.type == ItemID.WormholePotion))
                             .GroupBy(i => i.type).Select(g => new { item = g.Key, name = g.First().Name, count = g.Sum(i => i.stack) }).ToArray(),
+                        fishing = DescribeFishingFact(actor),
                         recentGear = Demo.RecentCraftedGear(actor, goal.controllerToken)?.AffixName(),
                         mark = intent.Selection.Mark is { } mark ? new { mark.X, mark.Y } : null,
                         area = intent.Selection.Area is { } box ? new { box.X, box.Y, box.Width, box.Height } : null
