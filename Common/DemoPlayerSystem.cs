@@ -330,12 +330,12 @@ public sealed class DemoPlayerSystem : ModSystem
     }
 
     // Only the verified retract-on-release weapon may be cancelled this way.
-    // Mining owns its own drill channel. Unknown charged weapons are never armed.
+    // Mining owns its own drill channel.
     private void ReleaseWeaponChannel()
     {
-        if (Actor is { } actor && pressedWeapon is { channel: true } weapon &&
-            ReferenceEquals(actor.HeldItem, weapon) && ItemID.Sets.Yoyo[weapon.type])
-            actor.channel = false;
+        if (Actor is not { } actor || pressedWeapon is not { } weapon) return;
+        if (weapon.type == ItemID.BookStaff && actor.altFunctionUse == 1) actor.altFunctionUse = 0;
+        if (weapon.channel && NativeCombat.IsSupportedServerWeapon(weapon)) actor.channel = false;
     }
 
     internal void Stop()
@@ -346,6 +346,7 @@ public sealed class DemoPlayerSystem : ModSystem
         attackTicks = 0;
         attackReady = null;
         AttackAim = null;
+        if (Actor != null) NativeCombat.CancelControlled(Actor);
         ReleaseWeaponChannel();
         attackItem = pressedWeapon = null;
         ammoBeforeShot = null;
@@ -387,6 +388,7 @@ public sealed class DemoPlayerSystem : ModSystem
         attackTicks = 0;
         attackReady = null;
         AttackAim = null;
+        if (Actor != null) NativeCombat.CancelControlled(Actor);
         ReleaseWeaponChannel();
         attackItem = pressedWeapon = null;
         ammoBeforeShot = null;
@@ -412,8 +414,9 @@ public sealed class DemoPlayerSystem : ModSystem
         if (!Role.AllowCombat) return;
         AttackSequence++;
         attackDirection = direction;
-        attackTicks = ticks;
         attackItem = Actor?.HeldItem;
+        var form = attackItem == null ? AttackForm.None : CombatWeapon.Form(attackItem);
+        attackTicks = form.Summon() || form.Controlled() ? Math.Min(ticks, CombatWeapon.PressTicks(form)) : ticks;
         pressedWeapon = null;
         AttackAim = aim;
         attackReady = ready;
@@ -515,6 +518,13 @@ public sealed class DemoPlayerSystem : ModSystem
             ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, AttackSequence, item.type, damage, hit);
     }
 
+    internal void RecordSummon(Projectile projectile, NativeCombat.WeaponShot shot)
+    {
+        ModContent.GetInstance<MultiplayerTasks>().ObserveSummon(shot);
+        RecordCombat(new { kind = "summon-spawn", tick = Main.GameUpdateCount, item = shot.ItemType,
+            attackSequence = shot.AttackSequence, projectile = projectile.type, projectile.minionSlots, projectile.sentry });
+    }
+
     internal void RecordProjectileHit(Projectile projectile, NPC npc, int damage)
     {
         if (Actor == null || NativeCombat.FindWeaponShot(projectile) is not { } shot ||
@@ -527,6 +537,11 @@ public sealed class DemoPlayerSystem : ModSystem
             heldItemAtHit = Actor.HeldItem.type, npc = npc.whoAmI, npcType = npc.type,
             damage, targetLifeAfter = npc.life };
         RecordCombat(hit);
+        if (shot.Form.Summon())
+        {
+            ModContent.GetInstance<MultiplayerTasks>().ObserveSummonHit(npc, shot.ItemType, damage);
+            return;
+        }
         ModContent.GetInstance<MultiplayerTasks>().ObserveAttackHit(npc, shot.AttackSequence, shot.ItemType, damage, hit);
     }
 
@@ -582,6 +597,7 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void RecordActorRespawn()
     {
         if (Actor == null || !Actor.active) return;
+        NativeCombat.RetirePersistent(Actor);
         ActorGeneration++;
         RecordRespawn();
     }
@@ -603,6 +619,7 @@ public sealed class DemoPlayerSystem : ModSystem
         if (Actor == null)
             return;
         int slot = Actor.whoAmI;
+        NativeCombat.RetirePersistent(Actor);
         if (NativeCombat.IsAuthoritativeActor(Actor) && Main.netMode == NetmodeID.Server)
             foreach (Projectile projectile in Main.ActiveProjectiles)
                 if (projectile.owner == slot && SurvivalEquipment.IsPetProjectile(projectile.type))
@@ -644,6 +661,11 @@ public sealed class DemoPlayerSystem : ModSystem
             return;
         }
         updatesThisTick = 0;
+        if (Main.netMode == NetmodeID.Server && !NativeCombat.CanUseContinuousDamage(Actor))
+        {
+            if (attackItem != null) StopCombatOnly();
+            NativeCombat.RetirePersistent(Actor);
+        }
         ClearInput(Actor);
         if (Actor.dead || !Actor.active)
         {
@@ -712,15 +734,26 @@ public sealed class DemoPlayerSystem : ModSystem
         {
             RecordCombat(new { kind = "attack-aborted", attackSequence = AttackSequence, item = attackItem?.type,
                 tick = Main.GameUpdateCount, reason = Role.AllowCombat ? "attack_conditions_changed" : "role_forbids_combat" });
+            NativeCombat.CancelControlled(Actor);
             attackTicks = 0;
         }
+        if (attackTicks > 0 && pressedWeapon is { channel: true } held &&
+            NativeCombat.ShouldRelease(Actor, held, AttackAim)) attackTicks = 0;
         if (attackTicks > 0)
         {
             Actor.direction = attackDirection;
             pressedWeapon = Actor.HeldItem;
             Actor.controlUseItem = true;
             // A new press between swings preserves vanilla non-auto-reuse swords.
-            if (Actor.itemAnimation == 0) Actor.releaseUseItem = true;
+            if (Actor.itemAnimation == 0)
+            {
+                Actor.releaseUseItem = true;
+                // Native BookStaff right-click branch, without sending a world-interaction input.
+                if (Actor.HeldItem.type == ItemID.BookStaff && AttackAim is Vector2 target &&
+                    Math.Abs(target.X - Actor.Center.X) >= 96 && Math.Abs(target.Y - Actor.Center.Y) < 64 &&
+                    Actor.statMana >= Actor.GetManaCost(Actor.HeldItem) * 2)
+                    Actor.altFunctionUse = 1;
+            }
             attackTicks--;
         }
         else if (pressedWeapon is { channel: true })

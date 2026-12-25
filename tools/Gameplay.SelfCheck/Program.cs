@@ -31,6 +31,7 @@ static void Run()
     Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] {(ushort)128, (ushort)128}, null)!;
     Terraria.Main.tileAxe[TileID.Trees] = true;
     Terraria.Main.tileSolid[TileID.Grass] = true;
+    for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
     for (int i = 0; i < Terraria.Main.item.Length; i++) Terraria.Main.item[i] = new Item();
     for (int i = 0; i < Terraria.Main.player.Length; i++) Terraria.Main.player[i] = new Player {whoAmI = i};
     for (int i = 0; i < 257; i++)
@@ -2270,7 +2271,6 @@ static void Run()
     actor.statMana = actor.statManaMax2 = 40;
     Check(CanAttack(actor.inventory[7]), "staff is eligible again after actual mana is available");
 
-    for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
     Call(demo, "SelectItem", 5);
     Call(demo, "Attack", 1, 1, actor.Center + new Vector2(120, 0), null);
     Step();
@@ -3467,6 +3467,171 @@ static void Run()
     Check(Goal($"用 #{ItemID.Grenade} 攻击傀儡一次", out _) is false &&
         !CanAttack(new Item(ItemID.Dynamite)) && !CanAttack(new Item(ItemID.Sandgun)),
         "native explosive and terrain-placement families never receive an ordinary attack press");
+
+    Projectile StartSpecial(int weapon, int distance, int mana = 100)
+    {
+        SetupOrdinaryShot(weapon, distance);
+        ContentSamples.ItemsByType.TryAdd(weapon, new Item(weapon));
+        actor.statMana = mana;
+        actor.channel = false;
+        actor.reuseDelay = 0;
+        Order($"用 #{weapon} 攻击傀儡一次");
+        Step();
+        Check(actor.controlUseItem, $"17AB native press {weapon} ({Activity()})");
+        Call(actor, "ItemCheck_Inner");
+        var spawned = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI);
+        Check(spawned != null && findShot.Invoke(null, [spawned]) != null,
+            $"17AB attributed spawn {weapon}, mana={actor.statMana}, buff={actor.HasBuff(actor.HeldItem.buffType)}");
+        return spawned!;
+    }
+
+    void AdvanceSpecial()
+    {
+        Step();
+        Call(actor, "ItemCheck_Inner");
+        actor.slotsMinions = 0;
+        actor.numMinions = 0;
+        foreach (var p in Terraria.Main.projectile)
+            if (p.active && p.owner == actor.whoAmI) p.Update(p.whoAmI);
+    }
+
+    // A full world normally creates the shared static immunity rows at startup.
+    for (int i = 0; i < Projectile.perIDStaticNPCImmunity.Length; i++)
+        Projectile.perIDStaticNPCImmunity[i] ??= new uint[Terraria.Main.maxNPCs];
+    int oldMinions = actor.maxMinions, oldTurrets = actor.maxTurrets;
+    actor.maxMinions = actor.maxTurrets = 1;
+    hitGlobals.SetValue(hitHook, new[] { dummyCombat });
+    hitGlobalsByType.SetValue(hitHook, dummyHitGlobals);
+    var baby = StartSpecial(ItemID.SlimeStaff, 64, 10);
+    Check(baby.minion && actor.HasBuff(actor.HeldItem.buffType) && actor.statMana == 0 &&
+        actor.MinionAttackTargetNPC == farDummy.whoAmI && farDummy.life == 1000,
+        "17A summon cast has native buff, exact mana debit and target without claiming a hit");
+    actor.statMana = 40;
+    for (int tick = 0; tick < 120 && farDummy.life == 1000; tick++)
+    {
+        // No Main.Update in this fixture. Refresh the native buff input from live projectiles.
+        actor.ownedProjectileCounts[baby.type] = Terraria.Main.projectile.Count(p =>
+            p.active && p.owner == actor.whoAmI && p.type == baby.type);
+        actor.UpdateBuffs(actor.whoAmI);
+        AdvanceSpecial();
+    }
+    Check(farDummy.life < 1000 && actor.statMana == 40, $"17A slime hits through native AI ({baby.active}, {baby.Center}, {farDummy.Center}, {actor.slime})");
+    Step();
+    Check(Property(tasks, "CurrentGoalId") == null && actor.slime && baby.active,
+        "17A only the native minion hit completes the bound order");
+    hitGlobals.SetValue(hitHook, originalHitGlobals);
+    hitGlobalsByType.SetValue(hitHook, originalHitGlobalsByType);
+    actor.ownedProjectileCounts[baby.type] = 0;
+    Order("停止");
+    Check(baby.active && actor.MinionAttackTargetNPC == -1, "17A ordinary stop clears focus but retains the minion");
+    int slimeBuff = actor.HeldItem.buffType;
+    actor.itemAnimation = actor.itemTime = actor.reuseDelay = 0;
+    actor.inventory[5] = new Item(ItemID.BlandWhip);
+    farDummy.position = actor.position + new Vector2(52, 0);
+    farDummy.immune[actor.whoAmI] = 0;
+    Order($"用 #{ItemID.BlandWhip} 攻击傀儡一次");
+    Step();
+    Call(actor, "ItemCheck_Inner");
+    var whip = Terraria.Main.projectile.Single(p => p.active && p.owner == actor.whoAmI && ProjectileID.Sets.IsAWhip[p.type]);
+    // Clear the tactical designation so only the native whip hit can restore it.
+    actor.MinionAttackTargetNPC = -1;
+    int lifeBeforeWhip = farDummy.life;
+    for (int tick = 0; tick < 40 && whip.active && farDummy.life == lifeBeforeWhip; tick++)
+    {
+        Call(actor, "ItemCheck_Inner");
+        whip.Update(whip.whoAmI);
+    }
+    Check(farDummy.life < lifeBeforeWhip && baby.active && baby.OwnerMinionAttackTargetNPC == farDummy,
+        "17A native whip hit restores the living minion's focus");
+    Order("停手");
+    Check(!baby.active && !actor.HasBuff(slimeBuff), "17A cease fire removes the minion and buff");
+    Order("允许攻击");
+    _ = StartSpecial(ItemID.OpticStaff, 80);
+    var twins = Terraria.Main.projectile.Where(p => p.active && p.minion && p.owner == actor.whoAmI).ToArray();
+    Check(twins.Length == 2 && twins.All(p => p.minionSlots == 0.5f), "17A optic pair occupies two native half slots");
+    actor.maxMinions = 0;
+    AdvanceSpecial();
+    Check(twins.All(p => !p.active), "17A native update retires over-capacity twins");
+    actor.maxMinions = 1;
+    actor.ClearBuff(actor.HeldItem.buffType);
+    var turret = StartSpecial(ItemID.StaffoftheFrostHydra, 240);
+    Check(turret.sentry && actor.statMana == 80, "17A sentry consumes native mana");
+    bool fired = false;
+    for (int tick = 0; tick < 140; tick++)
+    {
+        AdvanceSpecial();
+        fired |= Terraria.Main.projectile.Any(p => p.active && p.type == ProjectileID.FrostBlastFriendly &&
+            p.owner == actor.whoAmI && findShot.Invoke(null, [p]) != null);
+    }
+    Check(fired, $"17A hydra fires an attributed projectile ({turret.Center}, {turret.ai[0]})");
+    Check(turret.active && actor.statMana == 80, "17A full turret capacity prevents recasting");
+    Order("停手");
+    Check(!turret.active, "17A cease fire retires sentry");
+    Order("允许攻击");
+    var switched = StartSpecial(ItemID.SlimeStaff, 64);
+    Call(tasks, "RevokeCombatForLogisticsSwitch", actor);
+    Check(!switched.active && !actor.HasBuff(actor.HeldItem.buffType) && Property(tasks, "CurrentGoalId") == null,
+        "17A logistics revocation removes active minion, buff and task");
+    var dismissed = StartSpecial(ItemID.SlimeStaff, 64);
+    Order("解除召唤");
+    Check(!dismissed.active && !(bool)Property(tasks, "HoldFire")!, "17A dismissal does not impose cease fire");
+    var abandoned = StartSpecial(ItemID.SlimeStaff, 64);
+    Netplay.Clients[0].State = 0;
+    Call(demo, "PreUpdatePlayers");
+    Netplay.Clients[0].State = 10;
+    Check(!abandoned.active && !actor.HasBuff(actor.HeldItem.buffType), "17A controller loss retires summon and buff");
+
+    var claimedMinion = StartSpecial(ItemID.SlimeStaff, 64);
+    var realPet = Terraria.Main.projectile[12];
+    realPet.SetDefaults(ProjectileID.Puppy);
+    realPet.owner = owner.whoAmI;
+    realPet.active = true;
+    Netplay.Clients[actor.whoAmI].State = 1;
+    Call(demo, "PreUpdatePlayers");
+    Netplay.Clients[actor.whoAmI].State = 0;
+    Check(!claimedMinion.active && realPet.active, "17A slot takeover retires only AI summons");
+    realPet.active = false;
+    actor.maxMinions = oldMinions;
+    actor.maxTurrets = oldTurrets;
+
+    var flail = StartSpecial(ItemID.BallOHurt, 108);
+    for (int tick = 0; tick < 10; tick++) AdvanceSpecial();
+    Check(!actor.channel && flail.ai[0] != 0, "17B flail spins then launches on release");
+    for (int tick = 0; tick < 90 && flail.active; tick++) AdvanceSpecial();
+    Check(!flail.active, "17B native flail returns");
+    var missile = StartSpecial(ItemID.MagicMissile, 192);
+    AdvanceSpecial();
+    Check(actor.channel && missile.velocity.X > 0, "17B guided missile follows actor aim");
+    Order("原地等我");
+    Check(!actor.channel && !missile.active, "17B canceled guidance cannot fire on release");
+    var cannon = StartSpecial(ItemID.ChargedBlasterCannon, 192, 400);
+    for (int tick = 0; tick < 35; tick++) AdvanceSpecial();
+    Check(actor.channel && cannon.ai[0] >= 30 && actor.statMana < 400, "17B cannon charges on native AI clock and pays mana");
+    Order("停止");
+    AdvanceSpecial();
+    Check(!actor.channel && !Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI),
+        "17B cancel leaves no armed cannon or fragments");
+    cannon = StartSpecial(ItemID.ChargedBlasterCannon, 192, 400);
+    farDummy.life = farDummy.lifeMax = 100000;
+    bool laser = false;
+    for (int tick = 0; tick < 220 && cannon.active; tick++)
+    {
+        AdvanceSpecial();
+        laser |= Terraria.Main.projectile.Any(p => p.active && p.type == ProjectileID.ChargedBlasterLaser &&
+            p.owner == actor.whoAmI && findShot.Invoke(null, [p]) != null);
+    }
+    Check(laser && !actor.channel && !cannon.active, $"17B native full charge produces beam then ends ({laser}, {cannon.ai[0]}, {actor.channel})");
+    var tornado = StartSpecial(ItemID.BookStaff, 160);
+    Check(actor.altFunctionUse == 2 && tornado.type != actor.HeldItem.shoot, "17B native BookStaff alternate produces the tornado");
+    actor.altFunctionUse = 0;
+
+    actor.yoyoGlove = true;
+    var primaryYoyo = StartSpecial(ItemID.WoodYoyo, 76);
+    for (int tick = 0; tick < 45 && farDummy.life == 1000; tick++) AdvanceSpecial();
+    Check(farDummy.life < 1000 && Terraria.Main.projectile.Any(p => p.active && p != primaryYoyo &&
+        p.type == primaryYoyo.type && p.owner == actor.whoAmI && findShot.Invoke(null, [p]) != null),
+        "17B native glove creates a second attributed yoyo on hit");
+    actor.yoyoGlove = false;
 
     // Yoyo AI_099_2 gets the live per-actor cursor and performs its own return on stop.
     SetupOrdinaryShot(ItemID.WoodYoyo, 80);
@@ -5575,7 +5740,8 @@ static void Run()
         Terraria.Main.rockLayer = 90;
         foreach (var enemy in Terraria.Main.npc) enemy.active = false;
         foreach (var projectile in Terraria.Main.projectile) projectile.active = false;
-        for (int i = 0; i < Terraria.Main.item.Length; i++) Terraria.Main.item[i] = new Item();
+        for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
+    for (int i = 0; i < Terraria.Main.item.Length; i++) Terraria.Main.item[i] = new Item();
         for (int i = 0; i < 58; i++) actor.inventory[i] = new Item();
         actor.inventory[0] = new Item(tool);
         actor.selectedItem = 0;

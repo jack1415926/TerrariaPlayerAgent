@@ -40,6 +40,30 @@ public sealed partial class MultiplayerTasks : ModSystem
     private int holdFireGeneration = -1;
     private int? protectedNpc;
     internal bool HoldFire => Demo.Actor != null && holdFireGeneration == Demo.ActorGeneration;
+    internal bool AllowsContinuousDamage => !HoldFire || protectedNpc.HasValue;
+
+    internal bool AllowsProjectile(NPC npc, NativeCombat.WeaponShot shot, Projectile projectile)
+    {
+        if (HoldFire && (!protectedNpc.HasValue || npc.netID == protectedNpc ||
+            protectedNpc == NPCID.TargetDummy && npc.type == NPCID.TargetDummy)) return false;
+        if (!shot.Form.Summon()) return true;
+        if (goalTarget == null) return LocalCombat.IsHostile(npc);
+        return activeGoal != null && Matches(activeGoal) && IsBoundTarget(npc) &&
+            (projectile.minion || projectile.sentry || shot.Goal == CurrentGoalId);
+    }
+
+    internal void ObserveSummon(NativeCombat.WeaponShot shot)
+    {
+        if (shot.Goal == CurrentGoalId) localCombat?.ObserveSummon(shot.AttackSequence);
+    }
+
+    internal void ObserveSummonHit(NPC npc, int type, int damage)
+    {
+        if (localCombat is { } combat && combat.AcceptsSummon(type) &&
+            activeGoal is { } fight && Matches(fight) && IsBoundTarget(npc))
+            combat.ObserveSummonHit(damage);
+    }
+
     private string FireRestriction => protectedNpc switch
     {
         NPCID.BlueSlime => "蓝史莱姆禁攻",
@@ -396,6 +420,13 @@ public sealed partial class MultiplayerTasks : ModSystem
             return false;
         }
         MultiplayerLocalGoal? localGoal = MultiplayerLocalGoals.Parse(text);
+        if (normalized is "解除召唤" or "解除战斗召唤物")
+        {
+            StopKeepingFollow();
+            int removed = NativeCombat.RetirePersistent(actor);
+            message = $"[TPA] 已解除召唤，清理 {removed} 个战斗实体。禁攻设置保持不变。";
+            return true;
+        }
         if (localGoal == MultiplayerLocalGoal.AllowFire)
         {
             if (!Demo.Role.AllowCombat)
@@ -421,6 +452,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             protectedNpc = HoldFire && protectedNpc != restriction ? null : restriction;
             StopKeepingFollow();
             holdFireGeneration = Demo.ActorGeneration;
+            if (!protectedNpc.HasValue && Demo.Actor is { } guard) NativeCombat.RetirePersistent(guard);
             message = $"[TPA] {FireRestriction}（自卫也遵守）。说「允许攻击」解除，重生或重新生成后也会解除。";
             return true;
         }
@@ -748,6 +780,9 @@ public sealed partial class MultiplayerTasks : ModSystem
             int slot = flexibleWeapon ? SurvivalEquipment.WeaponSlot(actor, npc) : Array.FindIndex(actor.inventory, 0, 50,
                 item => item.type == specified && NativeCombat.IsSupportedServerWeapon(item) &&
                     (item.mana > 0 || NativeCombat.CanAttack(actor, item)));
+            if (slot < 0 && flexibleWeapon && NativeCombat.HasSummon(actor))
+                slot = Array.FindIndex(actor.inventory, 0, 50, item => CombatWeapon.Form(item).Summon() &&
+                    NativeCombat.HasSummon(actor, type => type == item.type));
             if (slot < 0)
             {
                 message = "[TPA] 没有满足弹药、魔力或使用条件的可用武器。";

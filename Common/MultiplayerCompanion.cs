@@ -221,10 +221,11 @@ internal sealed class MultiplayerCompanion
                 !ReferenceEquals(Main.npc[threat.whoAmI], threat) ||
                 !ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
                 threat.netID == ProtectedNpc || !Eligible(actor, threat, Main.player[probe.ControllerSlot]) ||
-                !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed)) return false;
+                !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed, !demo.OwnsWeaponUse(item))) return false;
             if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(refreshed);
             return true;
         });
+        NativeCombat.FocusSummons(actor, threat);
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
         defenseInputSequence = demo.AttackSequence;
         defenseInputEpoch = demo.InputSequence;

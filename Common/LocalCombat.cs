@@ -29,6 +29,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private readonly int initialDirection = target.Center.X < actor.Center.X ? -1 : 1;
     private int selectedWeapon = weapon;
     private int lastDamage, attacks;
+    private int? pendingSummon;
     private readonly Dictionary<int, int> pendingHits = new();
     private ulong confirmUntil, blockedSince, repositionAfter, manaWaitUntil;
     private CombatRisk.Escape? repositionGoal;
@@ -88,6 +89,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         lastDamage = damage;
     }
 
+    internal void ObserveSummon(int sequence)
+    {
+        if (pendingSummon == sequence) pendingSummon = null;
+    }
+
+    internal bool AcceptsSummon(int type) => flexible || type == selectedWeapon;
+
+    internal void ObserveSummonHit(int damage)
+    {
+        if (damage <= 0) return;
+        HitCount++;
+        lastDamage = damage;
+    }
+
     internal string? Advance(DemoPlayerSystem demo, NPC? current, CombatRisk risk)
     {
         ulong now = Main.GameUpdateCount;
@@ -123,6 +138,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
+        if (actor.MinionAttackTargetNPC != current.whoAmI && NativeCombat.HasSummon(actor))
+            NativeCombat.FocusSummons(actor, current);
         if (risk.Critical(actor))
         {
             criticalSince ??= now;
@@ -134,9 +151,18 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
         {
             // TerrainRoute defers new movement during an animation. Only check an owned walk for reversal.
-            if (actor.HeldItem.type == selectedWeapon && (actor.itemAnimation == 0 || route.OwnsInput(demo))) Space();
+            if (actor.HeldItem.type == selectedWeapon && demo.AttackInputActive && actor.HeldItem.channel)
+            {
+                if (risk.Critical(actor)) demo.StopCombatOnly();
+                else if (risk.Imminent && now >= repositionAfter && risk.Choose(demo, actor, null) is { Press: > 0 } escape &&
+                    escape.Feet == actor.Bottom && demo.TryGroundJump(escape.Press))
+                    repositionAfter = now + 30;
+            }
+            else if (actor.HeldItem.type == selectedWeapon && (actor.itemAnimation == 0 || route.OwnsInput(demo))) Space();
             return null;
         }
+        if (pendingSummon.HasValue)
+            return Fail("未确认召唤物生成，已停止重复施法。");
         if (hitLimit.HasValue && pendingHits.Count > 0)
         {
             if (now < confirmUntil) return null;
@@ -147,6 +173,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             ? SurvivalEquipment.WeaponSlot(actor, current)
             : craftedSlot >= 0 && NativeCombat.CanAttack(actor, actor.inventory[craftedSlot]) ? craftedSlot :
                 Array.FindIndex(actor.inventory, 0, 50, item => item.type == selectedWeapon && NativeCombat.CanAttack(actor, item));
+        if (slot < 0 && NativeCombat.HasSummon(actor, AcceptsSummon))
+        {
+            Space();
+            return null;
+        }
         if (slot < 0)
         {
             // Equip an explicitly requested magic weapon so the existing survival task can restore mana.
@@ -157,6 +188,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                         candidate.useAmmo == AmmoID.None && NativeCombat.IsSupportedServerWeapon(candidate));
                 if (magic >= 0)
                 {
+                    Item staff = actor.inventory[magic];
+                    if (!CombatWeapon.HasRoom(actor, staff, CombatWeapon.Form(staff)))
+                        return Fail("当前召唤容量不足，未替换已有召唤物。");
                     if (manaWaitUntil == 0) manaWaitUntil = now + 240;
                     if (now < manaWaitUntil)
                     {
@@ -180,7 +214,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         AttackForm form = CombatWeapon.Form(item);
         bool ranged = form == AttackForm.Shot;
         bool repositioning = Space();
-        if (hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
+        if (!form.Summon() && hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
             return Fail($"出招后未确认达到指定的 {requested} 次命中。");
 
         float dx = current.Center.X - actor.Center.X;
@@ -201,8 +235,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             positioned = true;
         bool ReadyToFire(out Vector2 aim)
         {
-            int facing = form == AttackForm.Yoyo ? (current.Center.X < actor.Center.X ? -1 : 1) : direction;
-            return TryAim(actor, current, item, facing, !retreatBeforeShot, out aim);
+            int facing = item.channel ? (current.Center.X < actor.Center.X ? -1 : 1) : direction;
+            return TryAim(actor, current, item, facing, !retreatBeforeShot, out aim, !demo.OwnsWeaponUse(item));
         }
         if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim))
         {
@@ -226,8 +260,13 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             int pressTicks = CombatWeapon.PressTicks(form);
             if (repositioning) demo.AttackWhileMoving(direction, pressTicks, shotAim, ReadyAtUse);
             else demo.Attack(direction, pressTicks, shotAim, ReadyAtUse);
-            pendingHits.Add(demo.AttackSequence, selectedWeapon);
-            attacks++;
+            NativeCombat.FocusSummons(actor, current);
+            if (form.Summon()) pendingSummon = demo.AttackSequence;
+            else
+            {
+                pendingHits.Add(demo.AttackSequence, selectedWeapon);
+                attacks++;
+            }
             confirmUntil = now + (form == AttackForm.Swing ? 12u : 90u);
             demo.RecordAttackStart(direction, pressTicks);
             return null;
@@ -367,7 +406,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         AttackForm.Swing => Math.Clamp(Math.Max(item.width, item.height) * player.GetAdjustedItemScale(item) + 16, 28, 100),
         AttackForm.Thrust => Math.Clamp(18 + item.shootSpeed * 5, 32, 70),
         AttackForm.Spear => Math.Clamp(44 + item.shootSpeed * 4 * player.GetTotalAttackSpeed(item.DamageType), 48, 118),
-        AttackForm.Yoyo => ProjectileID.Sets.YoyosMaximumRange[item.shoot] * (player.yoyoString ? 1.25f : 1f) * 0.85f,
+        AttackForm.Minion or AttackForm.Sentry => ObservationRange,
+        AttackForm.Flail => 160,
+        AttackForm.Guided or AttackForm.Charge => ObservationRange,
+        // AI_099_2 applies string before attack speed. Keep a margin for a moving target.
+        AttackForm.Yoyo => (ProjectileID.Sets.YoyosMaximumRange[item.shoot] * (player.yoyoString ? 1.25f : 1f) +
+            (player.yoyoString ? 30 : 0)) * 4 / (1 + 3 / player.GetTotalAttackSpeed(Terraria.ModLoader.DamageClass.Melee)) * 0.85f,
         AttackForm.Whip => Math.Clamp(item.shootSpeed * item.useAnimation * player.whipRangeMultiplier *
             (CombatWeapon.Defaults(item.shoot)?.WhipSettings.RangeMultiplier ?? 1f) * 0.65f, 48, 240),
         AttackForm.Shot when CombatWeapon.TryResources(player, item, out _, out int type, out float speed) =>
@@ -399,6 +443,23 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (checkResources && !CombatWeapon.TryResources(player, item, out _, out projectile, out speed)) return false;
         Vector2 offset = npc.Center - start;
         float range = form == AttackForm.Shot ? 0 : Reach(player, item, form);
+        if (form.Summon())
+        {
+            if (offset.LengthSquared() > range * range) return false;
+            aim = npc.Center - new Vector2(0, 16);
+            if (form == AttackForm.Sentry)
+            {
+                // Prefer a clear patch of ground between the actor and the target.
+                aim = Vector2.Lerp(center, npc.Center, 0.5f);
+                var tile = aim.ToTileCoordinates();
+                if (!WorldGen.InWorld(tile.X, tile.Y, 2)) return false;
+                int y = tile.Y;
+                while (y < Main.maxTilesY - 2 && y < tile.Y + 16 && !WorldGen.SolidTile(tile.X, y)) y++;
+                if (y == tile.Y || y >= tile.Y + 16 || y >= Main.maxTilesY - 2) return false;
+                aim.Y = y * 16 - 24;
+            }
+            return !Collision.SolidCollision(aim - new Vector2(8), 16, 16);
+        }
         if (form == AttackForm.Swing)
             return Math.Abs(offset.X) <= range && Math.Abs(npc.Bottom.Y - (center.Y + player.height / 2f)) <=
                 Math.Clamp(item.height * player.GetAdjustedItemScale(item), 28, 70);
@@ -411,10 +472,17 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (path.Speed <= 0 || offset.LengthSquared() > path.Distance * path.Distance) return false;
         Vector2 velocity = npc.type == NPCID.TargetDummy ? Vector2.Zero : npc.velocity;
         float flight = InterceptTime(offset, velocity, path.Speed);
-        if (path.Model == CombatWeapon.Path.Unmodeled)
+        if (path.Model is not (CombatWeapon.Path.Direct or CombatWeapon.Path.WoodenArrow))
         {
             // Aim near the observed hitbox. Do not project an unknown AI over the full flight.
-            Vector2 nearby = aim + velocity * Math.Min(flight, 4);
+            float lead = path.Model switch
+            {
+                CombatWeapon.Path.Homing => 0,
+                CombatWeapon.Path.Returning => 2,
+                CombatWeapon.Path.Splitting => 3,
+                _ => 4
+            };
+            Vector2 nearby = aim + velocity * Math.Min(flight, lead);
             if (Collision.CanHitLine(start, 1, 1, nearby, 1, 1)) aim = nearby;
             return true;
         }

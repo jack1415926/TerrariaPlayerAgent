@@ -184,7 +184,11 @@ internal static class SurvivalEquipment
                 Item item = actor.inventory[i];
                 float distance = actor.Distance(target.Center);
                 int cycle = Math.Max(1, CombatWeapon.Cycle(actor, item));
+                var form = CombatWeapon.Form(item);
+                if (form == AttackForm.Minion || form == AttackForm.Sentry && (target.boss || target.life > actor.GetWeaponDamage(item) * 3))
+                    return float.MaxValue;
                 float damagePerSecond = 60f * actor.GetWeaponDamage(item) / cycle;
+                if (form == AttackForm.Whip && NativeCombat.HasSummon(actor)) damagePerSecond *= 1.5f;
                 float switchCost = actor.selectedItem == i ? 1.15f : 1f;
                 bool shot = CombatWeapon.Form(item) == AttackForm.Shot;
                 float rangeFit = shot && distance < LocalCombat.StandOff(actor, item) * 0.45f ? 0.6f : 1f;

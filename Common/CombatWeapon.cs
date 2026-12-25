@@ -6,7 +6,7 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum AttackForm { None, Swing, Thrust, Spear, Whip, Yoyo, Shot }
+internal enum AttackForm { None, Swing, Thrust, Spear, Whip, Yoyo, Shot, Minion, Sentry, Flail, Guided, Charge }
 
 internal static class CombatWeapon
 {
@@ -21,11 +21,30 @@ internal static class CombatWeapon
 
         bool melee = item.DamageType.CountsAsClass(DamageClass.Melee);
         if (item.channel)
-            return Main.netMode == NetmodeID.Server && melee && ItemID.Sets.Yoyo[item.type] &&
-                CombatProjectile(item.shoot) && ProjectileID.Sets.YoyosMaximumRange[item.shoot] > 0
-                ? AttackForm.Yoyo : AttackForm.None;
+        {
+            if (Main.netMode != NetmodeID.Server || item.consumable || item.useAmmo != AmmoID.None ||
+                Defaults(item.shoot) is not { friendly: true, hostile: false } held) return AttackForm.None;
+            if (item.type == ItemID.ChargedBlasterCannon && held.type == ProjectileID.ChargedBlasterCannon)
+                return AttackForm.Charge;
+            if (!CombatProjectile(item.shoot)) return AttackForm.None;
+            if (melee && ItemID.Sets.Yoyo[item.type] && ProjectileID.Sets.YoyosMaximumRange[item.shoot] > 0)
+                return AttackForm.Yoyo;
+            if (held.ModProjectile == null && held.aiStyle == ProjAIStyleID.Flail && melee) return AttackForm.Flail;
+            if (held.type is ProjectileID.MagicMissile or ProjectileID.Flamelash or ProjectileID.RainbowRodBullet)
+                return AttackForm.Guided;
+            return AttackForm.None;
+        }
         if (item.shoot <= ProjectileID.None)
             return melee && item.useStyle == ItemUseStyleID.Swing && !item.noMelee ? AttackForm.Swing : AttackForm.None;
+        if (Main.netMode == NetmodeID.Server && item.DamageType.CountsAsClass(DamageClass.Summon) &&
+            !item.consumable && item.useAmmo == AmmoID.None && Defaults(item.shoot) is { hostile: false } summon &&
+            !ProjectileID.Sets.Explosive[item.shoot] && !ProjectileID.Sets.IsAnNPCAttachedExplosive[item.shoot])
+        {
+            // DD2 towers may consume event currency. Segmented and rank-based minions need separate adapters.
+            if (summon.sentry && summon.aiStyle is not (130 or 134 or 137 or 138)) return AttackForm.Sentry;
+            if (summon.minion && summon.aiStyle != ProjAIStyleID.DesertTigerBall && summon.minionSlots > 0 && item.buffType > 0)
+                return AttackForm.Minion;
+        }
         if (!CombatProjectile(item.shoot)) return AttackForm.None;
         if (ProjectileID.Sets.IsAWhip[item.shoot]) return AttackForm.Whip;
         if (melee && item.useStyle == ItemUseStyleID.Rapier) return AttackForm.Thrust;
@@ -60,12 +79,34 @@ internal static class CombatWeapon
             projectile.aiStyle is not (7 or 10 or 16 or 26 or 75 or 146);
     }
 
-    internal static bool TryResources(Player actor, Item item, out Item? ammo, out int projectile, out float speed)
+    internal static bool Summon(this AttackForm form) => form is AttackForm.Minion or AttackForm.Sentry;
+    internal static bool Controlled(this AttackForm form) => form is AttackForm.Flail or AttackForm.Guided or AttackForm.Charge;
+
+    internal static float SlotCost(Item item, Projectile sample) =>
+        Math.Max(sample.minionSlots, ItemID.Sets.StaffMinionSlotsRequired[item.type]);
+
+    internal static bool HasRoom(Player actor, Item item, AttackForm form)
+    {
+        if (!form.Summon()) return true;
+        float slots = 0;
+        int turrets = 0;
+        foreach (Projectile p in Main.ActiveProjectiles)
+        {
+            if (p.owner != actor.whoAmI) continue;
+            if (p.minion) slots += p.minionSlots;
+            if (p.sentry && !p.TurretShouldPersist()) turrets++;
+        }
+        return form == AttackForm.Sentry ? turrets < actor.maxTurrets :
+            slots + SlotCost(item, Defaults(item.shoot)!) <= actor.maxMinions;
+    }
+
+    internal static bool TryResources(Player actor, Item item, out Item? ammo, out int projectile, out float speed, bool paid = false)
     {
         ammo = null;
         projectile = item.shoot;
         speed = item.shootSpeed;
-        if (Form(item) == AttackForm.None || item.mana > 0 && !actor.CheckMana(item, pay: false, blockQuickMana: true))
+        var form = Form(item);
+        if (form == AttackForm.None || !HasRoom(actor, item, form) || !paid && item.mana > 0 && !actor.CheckMana(item, pay: false, blockQuickMana: true))
             return false;
         if (item.useAmmo == AmmoID.None) return true;
 
@@ -80,7 +121,7 @@ internal static class CombatWeapon
         CombinedHooks.TotalUseTime(item.useTime, actor, item),
         CombinedHooks.TotalAnimationTime(item.useAnimation, actor, item)) + Math.Max(0, item.reuseDelay);
 
-    internal enum Path { Unmodeled, Direct, WoodenArrow }
+    internal enum Path { Unmodeled, Direct, WoodenArrow, Returning, Homing, Splitting }
     internal readonly record struct Flight(Path Model, float Speed, float Distance, int Updates, bool Collides);
 
     internal static Flight Estimate(int type, float speed, bool extended, bool dry)
@@ -91,6 +132,9 @@ internal static class CombatWeapon
         // aiStyle alone does not identify a trajectory. Custom AI may turn, accelerate or split.
         Path model = type switch
         {
+            ProjectileID.ChlorophyteBullet => Path.Homing,
+            ProjectileID.CrystalBullet => Path.Splitting,
+            _ when sample.aiStyle == ProjAIStyleID.Boomerang => Path.Returning,
             ProjectileID.WoodenArrowFriendly when dry => Path.WoodenArrow,
             ProjectileID.Bullet or ProjectileID.SilverBullet => Path.Direct,
             _ when sample.aiStyle == ProjAIStyleID.GemStaffBolt && sample.ModProjectile == null => Path.Direct,
@@ -101,6 +145,7 @@ internal static class CombatWeapon
             Path.WoodenArrow => extended ? 43 : 28,
             Path.Direct when dry && extended && sample.aiStyle == ProjAIStyleID.GemStaffBolt => 72,
             Path.Direct => 40,
+            Path.Returning => 20,
             _ => 36
         };
         float distance = speed * Math.Min(sample.timeLeft, horizon * updates);
@@ -108,7 +153,15 @@ internal static class CombatWeapon
     }
 
     // One bounded hold. Native yoyo lifetime, early return and cooldown still apply.
-    internal static int PressTicks(AttackForm form) => form == AttackForm.Yoyo ? 90 : 1;
+    internal static int PressTicks(AttackForm form) => form switch
+    {
+        AttackForm.Yoyo => 90,
+        // Watchdogs only. Native state and target proximity drive normal release.
+        AttackForm.Flail => 45,
+        AttackForm.Guided => 120,
+        AttackForm.Charge => 240,
+        _ => 1
+    };
 
     internal static bool UsesMeleeHitbox(Item item) =>
         !item.noMelee && Form(item) is AttackForm.Swing or AttackForm.Shot;

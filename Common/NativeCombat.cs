@@ -13,9 +13,9 @@ using Terraria.ModLoader;
 namespace TerrariaPlayerAgent.Common;
 
 // The owner checks used here were inspected in tML 2026.10.3.1. Never change Main.myPlayer.
-public sealed class NativeCombat : ModSystem
+public sealed partial class NativeCombat : ModSystem
 {
-    internal sealed record WeaponShot(Player Owner, int Generation, int AttackSequence, int ItemType, AttackForm Form);
+    internal sealed record WeaponShot(Player Owner, int Generation, int AttackSequence, int ItemType, AttackForm Form, string? Controller, int Buff, string? Goal);
     private static readonly ConditionalWeakTable<Projectile, WeaponShot> projectileOwners = new();
 
     internal static WeaponShot? FindWeaponShot(Projectile projectile) =>
@@ -24,6 +24,7 @@ public sealed class NativeCombat : ModSystem
     public override void Load()
     {
         NativeYoyo.Load();
+        HookPersistent(true);
         IL_Player.ItemCheck_Inner += ItemStart;
         IL_Player.ItemCheck_OwnerOnlyCode += MeleeOwner;
         IL_Player.ItemCheck_Shoot += ProjectileStart;
@@ -41,6 +42,7 @@ public sealed class NativeCombat : ModSystem
     public override void Unload()
     {
         NativeYoyo.Unload();
+        HookPersistent(false);
         IL_Player.ItemCheck_Inner -= ItemStart;
         IL_Player.ItemCheck_OwnerOnlyCode -= MeleeOwner;
         IL_Player.ItemCheck_Shoot -= ProjectileStart;
@@ -107,17 +109,22 @@ public sealed class NativeCombat : ModSystem
     internal static bool CanActorFight(Player player) =>
         !player.dead && IsAuthoritativeActor(player) && Demo.Role.AllowCombat;
 
-    internal static bool CanUseContinuousDamage(Player player) => CanActorFight(player);
+    internal static bool CanUseContinuousDamage(Player player) => CanActorFight(player) &&
+        (Main.netMode != NetmodeID.Server || Probe.ControllerValid && Tasks.AllowsContinuousDamage);
 
     private static bool AuthorizedAttack(Player player, Item item) =>
-        CanActorFight(player) && Demo.OwnsWeaponUse(item);
+        CanActorFight(player) && Demo.OwnsWeaponUse(item) &&
+        (!RequiresControl(item) || CanUseContinuousDamage(player));
+
+    private static bool RequiresControl(Item item) => Main.netMode == NetmodeID.Server &&
+        (item.channel || CombatWeapon.Form(item).Summon());
 
     // Cleans up active AI-owned combat projectiles, minions, sentries, and continuous damage sources
     // when transitioning to Logistics mode, while leaving non-combat pets, light pets, hooks, and tools untouched.
     internal static int ClearActiveCombatDamageSources(Player actor)
     {
         if (!IsAuthoritativeActor(actor)) return 0;
-        int removed = 0;
+        int removed = RetirePersistent(actor);
         for (int i = 0; i < Main.maxProjectiles; i++)
         {
             Projectile projectile = Main.projectile[i];
@@ -156,12 +163,14 @@ public sealed class NativeCombat : ModSystem
     internal static bool IsSupportedServerWeapon(Item item) => CombatWeapon.Form(item) != AttackForm.None;
 
     internal static bool IsAimed(Item item) => CombatWeapon.Form(item) is
-        AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip or AttackForm.Yoyo or AttackForm.Shot;
+        AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip or AttackForm.Yoyo or AttackForm.Shot or
+        AttackForm.Minion or AttackForm.Sentry or AttackForm.Guided or AttackForm.Flail or AttackForm.Charge;
 
     internal static bool CanAttack(Player player, Item item) => CanAttack(player, item, out _);
 
     internal static bool CanAttack(Player player, Item item, out Item? ammo) =>
-        CombatWeapon.TryResources(player, item, out ammo, out _, out _);
+        CombatWeapon.TryResources(player, item, out ammo, out _, out _) &&
+        (!RequiresControl(item) || CanUseContinuousDamage(player));
 
     internal static bool IsWoodenBow(Item item) => item.type == ItemID.WoodenBow &&
         item.useAmmo == AmmoID.Arrow && item.shoot == ProjectileID.WoodenArrowFriendly &&
@@ -180,7 +189,9 @@ public sealed class NativeCombat : ModSystem
     {
         if (IsAuthoritativeActor(player) && !NativeMining.ValidateToolShot(player, item))
         {
-            if (!Demo.RefreshWeaponUse(item) || player.dead || !CanAttack(player, item, out Item? ammo)) return;
+            // ItemCheck_PayMana already ran. Requiring a second cast worth of mana loses exact-cost shots.
+            if (!AuthorizedAttack(player, item) || !Demo.RefreshWeaponUse(item) ||
+                !CombatWeapon.TryResources(player, item, out Item? ammo, out _, out _, paid: true)) return;
             Demo.ObserveAmmoBeforeShot(player, ammo);
         }
         orig(player, slot, item, damage);
@@ -208,7 +219,11 @@ public sealed class NativeCombat : ModSystem
         _ => true
     };
 
-    private static void ItemStart(ILContext il) => ExtendOwnerCheck(il, false, OwnerRule.Supported);
+    private static void ItemStart(ILContext il)
+    {
+        ExtendOwnerCheck(il, false, OwnerRule.Supported);
+        SummonUse(il);
+    }
     private static void MeleeOwner(ILContext il) => ExtendOwnerCheck(il, false, OwnerRule.Melee);
     // The first hit sets a per-NPC cooldown. Let the authoritative server swing run its native countdown.
     private static void MeleeCooldown(ILContext il) => ExtendOwnerCheck(il, false, OwnerRule.ServerSwing);
@@ -252,9 +267,14 @@ public sealed class NativeCombat : ModSystem
         if (Main.netMode == NetmodeID.Server)
         {
             if (source is EntitySource_ItemUse { Entity: Player player } use && AuthorizedAttack(player, use.Item))
-                shot = new WeaponShot(player, Demo.ActorGeneration, Demo.AttackSequence, use.Item.type, CombatWeapon.Form(use.Item));
+                shot = new WeaponShot(player, Demo.ActorGeneration, Demo.AttackSequence, use.Item.type, CombatWeapon.Form(use.Item),
+                    Probe.ControllerToken, use.Item.buffType, Tasks.CurrentGoalId);
             else if (source is EntitySource_Parent { Entity: Projectile parent })
+            {
                 shot = FindWeaponShot(parent);
+                if (shot != null && shot.Form.Summon() && (parent.minion || parent.sentry))
+                    shot = shot with { Goal = Tasks.CurrentGoalId };
+            }
         }
         int index = orig(source, x, y, speedX, speedY, type, damage, knockback, owner, ai0, ai1, ai2);
         if (index < 0 || index >= Main.maxProjectiles) return index;
@@ -263,14 +283,18 @@ public sealed class NativeCombat : ModSystem
         NativeGrapple.ObserveSpawn(source, projectile);
         NativeMining.ObserveToolProjectile(source, projectile);
         if (Main.netMode != NetmodeID.Server) return index;
-        projectileOwners.Remove(projectile);
         if (source is EntitySource_Buff { Entity: Player petOwner } && IsAuthoritativeActor(petOwner) &&
             projectile.owner == petOwner.whoAmI && SurvivalEquipment.PetBuffs.Any(buff =>
                 SurvivalEquipment.MatchesPetProjectile(buff, projectile.type) && petOwner.HasBuff(buff)))
             NetMessage.SendData(MessageID.SyncProjectile, number: index);
-        if (shot != null && IsCurrentShot(projectile, shot) && CombatWeapon.CombatProjectile(projectile.type))
+        if (shot != null && IsCurrentShot(projectile, shot) &&
+            (CombatWeapon.CombatProjectile(projectile.type) || !projectile.hostile &&
+             (shot.Form.Summon() && (projectile.minion || projectile.sentry) ||
+              shot.Form == AttackForm.Charge && projectile.type == ProjectileID.ChargedBlasterCannon)))
         {
-            projectileOwners.Add(projectile, shot);
+            projectileOwners.AddOrUpdate(projectile, shot);
+            if (shot.Form.Summon() && (projectile.minion || projectile.sentry))
+                Demo.RecordSummon(projectile, shot);
             if (source is EntitySource_ItemUse_WithAmmo ammo && ammo.AmmoItemIdUsed > ItemID.None)
                 Demo.RecordAmmoShot(projectile, shot.ItemType, ammo.AmmoItemIdUsed);
             // Vanilla only broadcasts creation for the local owner.
@@ -281,7 +305,9 @@ public sealed class NativeCombat : ModSystem
 
     internal static bool IsCurrentShot(Projectile projectile, WeaponShot shot) =>
         Main.netMode == NetmodeID.Server && !shot.Owner.dead && projectile.owner == shot.Owner.whoAmI &&
-        shot.Generation == Demo.ActorGeneration && CanActorFight(shot.Owner);
+        shot.Generation == Demo.ActorGeneration && CanActorFight(shot.Owner) &&
+        (!(shot.Form.Summon() || shot.Form.Controlled()) ||
+         CanUseContinuousDamage(shot.Owner) && shot.Controller == Probe.ControllerToken);
 
     private static void ServerProjectileDamage(ILContext il)
     {
@@ -296,6 +322,15 @@ public sealed class NativeCombat : ModSystem
         cursor.Emit(OpCodes.Ldarg_0);
         cursor.EmitDelegate<Func<int, Projectile, int>>((local, projectile) =>
             FindWeaponShot(projectile) is { Owner.hostile: false } shot && IsCurrentShot(projectile, shot) ? projectile.owner : local);
+
+        // Keep native hook vetoes and immunities. Only add a denial for unauthorized targets.
+        int index = -1;
+        cursor.GotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.npc)), i => i.MatchLdloc(out index),
+            i => i.OpCode == OpCodes.Ldelem_Ref, i => i.MatchCall(typeof(CombinedHooks), "CanHitNPCWithProj"));
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.Emit(OpCodes.Ldloc, il.Body.Variables[index]);
+        cursor.EmitDelegate<Func<bool?, Projectile, int, bool?>>((result, p, slot) =>
+            FindWeaponShot(p) is { } source && !Tasks.AllowsProjectile(Main.npc[slot], source, p) ? false : result);
     }
 
     private static void LethalHurt(ILContext il) => ExtendOwnerCheck(il, true, OwnerRule.Any);

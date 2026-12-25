@@ -58,7 +58,7 @@ flowchart LR
   - `DD2Event.Difficulty_{1,2,3}_SpawnMonsterFromGate` 与 `DropOneByOne.TryDroppingItem`（天界柱碎片每名玩家额外掉落）读取 `Main.CurrentFrameFlags.ActivePlayersCount`；全局 `ActivePlayersCount` 同时服务于 `Main.PlayerLoaded` 和睡觉加速，不应全局篡改。
 - **身份与模式解耦**：[CompanionRole](../Common/CompanionRole.cs)（纯 C# 零游戏依赖）将 `Player.active`、战斗权限（`AllowCombat`）与多人难度人数统计（`CountInDifficultyScaling`）拆分为独立语义，并通过界面中的两种模式统一管理：`Combat`（**战斗队友**，老档默认）与 `Logistics`（**后勤助手**）。`DemoPlayerSystem` 为运行期唯一权威所有者；[MultiplayerProfile](../Common/MultiplayerProfile.cs) 在原 `Format = 1` 下新增可选 `role` 子块（使用 `byte` 标量满足 NBT 序列化），缺失 `role` 的旧档默认按战斗队友恢复；[MultiplayerProbe](../Common/MultiplayerProbe.cs) 在 `CreateCustomKind` / `EditAppearanceKind` / `AppearanceSyncKind` 后向兼容附带角色配置，并在每 6 tick `StateKind` 末尾追加 1 字节位标志（含角色与当前是否允许切换）。
 - **最小作用域原生难度适配**：[CompanionDifficultyScaling](../Common/CompanionDifficultyScaling.cs) 挂载 `On_NPC.GetActivePlayerCount`、`IL_Main.StartInvasion`、`IL_Main.CanStartInvasion`、`IL_DD2Event.Difficulty_{1,2,3}_SpawnMonsterFromGate` 及 `IL_DropOneByOne.TryDroppingItem`。战斗队友模式不重复计算且不手动改血；后勤助手模式保持 `Player.active = true` 与完整角色生命周期，仅在以上战斗难度统计入口排除该 AI。第三方 Mod 只要走 `ModNPC`/`GlobalNPC.ApplyDifficultyAndPlayerScaling`、`NPC.GetActivePlayerCount()`、`NPC.GetBalance()`、`NPC.GetMyBalance()` 或 `NPC.statsAreScaledForThisManyPlayers` 即可自动继承该语义；绕过公共入口直接遍历 `Main.player[i].active` 或 `Netplay.Clients[i].IsActive` 的 Mod 属于兼容边界，不宣称全面覆盖。
-- **统一战斗权限与模式切换**：`NativeCombat.CanActorFight` / `CanUseContinuousDamage`（预留召唤物与哨兵等持续伤害权限扩展口）统一把关，覆盖 `DemoPlayerSystem.Attack`/`PreUpdatePlayers`、`NativeCombat.AuthorizedAttack`/`IsCurrentShot`、`LocalCombat.Advance`、`MultiplayerCompanion.ConsiderDefense`/`ExecuteDefense`、`MultiplayerTasks.Behaviors`、`MultiplayerTasks` 本地攻击与 `/tpa attack`/`/tpa approach`、`MultiplayerTasks.Intent`/`IntentSkills`（后勤模式下向模型隐藏并由服务端硬拒绝 `attack`）、以及 `/tpamp attack` 调试入口。后勤模式保留危险感知、预警、受限撤步避险（`ConsiderRetreat`）、原生受伤/治疗/死亡/重生、非战斗宠物与照明宠物，以及全部采集、制作、仓储、施工与交付能力。
+- **统一战斗权限与模式切换**：`NativeCombat.CanActorFight` / `CanUseContinuousDamage`（17AB 接入仆从、哨兵与受控射弹）统一把关，覆盖 `DemoPlayerSystem.Attack`/`PreUpdatePlayers`、`NativeCombat.AuthorizedAttack`/`IsCurrentShot`、`LocalCombat.Advance`、`MultiplayerCompanion.ConsiderDefense`/`ExecuteDefense`、`MultiplayerTasks.Behaviors`、`MultiplayerTasks` 本地攻击与 `/tpa attack`/`/tpa approach`、`MultiplayerTasks.Intent`/`IntentSkills`（后勤模式下向模型隐藏并由服务端硬拒绝 `attack`）、以及 `/tpamp attack` 调试入口。后勤模式保留危险感知、预警、受限撤步避险（`ConsiderRetreat`）、原生受伤/治疗/死亡/重生、非战斗宠物与照明宠物，以及全部采集、制作、仓储、施工与交付能力。
 - **模式切换门槛与清理**：仅控制者可在 [CompanionAppearanceUI](../Common/CompanionAppearanceUI.cs) 角色设置界面的 `ExtensionContainer` 中切换，模型与自然语言不能自动切换。`CompanionDifficultyScaling.GetModeSwitchBlockReason` 在活跃 Boss 战（含 `NPC.AnyDanger`/世界吞噬怪/克苏鲁之脑/月亮领主倒计时）、入侵/旧日军团/南瓜月/霜月/天界柱事件或未结束的持续攻击期间拒绝模式切换（仍允许仅编辑外观），永不修改已存在 Boss 的血量；切换仅对后续新生成的 Boss 与新开始的入侵生效。战斗→后勤切换时调用 `MultiplayerTasks.RevokeCombatForLogisticsSwitch` 与 `NativeCombat.ClearActiveCombatDamageSources`，精准清理未执行的战斗任务、攻击输入与 AI 持有的战斗射弹/仆从/哨兵，同时保留非战斗任务、跟随/等候、普通宠物与照明宠物。
 - **自然语言交互**：[CompanionRoleQuery](../Common/CompanionRole.cs) 接入 14.1P 三入口（公共聊天 `@名称`/`@队友` 与私聊、面板「记录」、`/tpamp goal`）及 `/tpamp chat`，在不打断现有任务的前提下直接回复当前模式、是否主动打怪与是否计入 Boss/入侵人数缩放；后勤模式下的攻击指令明确拒绝且不自动切模式。 [定向复验](testing.md#152p-角色定位与多人难度缩放定向复验)
 
@@ -254,6 +254,16 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 
 基础钓鱼另有多个本地所有者阶段。安装程序集的 `AI_061_FishingBobber` 对浮漂、咬钩与收线分别门控，`FishingCheck` 会处理渔获和可能的敌怪，`GiveItemToPlayer` 则直接调用原生入包。后续需要绑定浮漂及出入账、验证饵料和收线分支，并验证停止期间的浮漂回收。复杂隧道、大型洞穴施工和自动农场也保留在后续阶段。
 
+## 17AB 原生召唤与特殊武器
+
+依据本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 stable 的 IL。扩展 [CombatWeapon](../Common/CombatWeapon.cs)、[NativeCombat](../Common/NativeCombat.cs) 及其[持续攻击适配](../Common/NativeCombat.Persistent.cs)。沿用明确攻击和同行自卫的选武、站位、使用前复核与原生伤害入口。未改难度人数统计。
+
+- **召唤决策**。按召唤伤害类别、注册样本的 minion / sentry、Buff 和栏位识别。用同主活动实体的实际浮点占用与角色 maxMinions、maxTurrets 预检，以 StaffMinionSlotsRequired 和单体占用的较大值估计一次施法需求。可用时优先补仆从，对 Boss 或预计要多次攻击的目标提高哨兵优先级。满员保留已有实体，有召唤物时提高鞭子评分。扩展特殊占位或自定义生成应先核对 Form、SlotCost 和 TrackWeaponShot 的来源条件。
+- **施法**。按目标附近净空和沿途地面选择光标。ItemCheck_Inner、ItemCheck_ApplyPetBuffs、FreeUpPetsAndMinions、SpawnMinionOnCursor 和 FindSentryRestingSpot 的所有者或光标读取只对权威动作适配。原生支付魔力后不再要求第二份魔力。仆从超限走 Projectile.Update，哨兵走 UpdateMaxTurrets，后者的 WipableTurret 原本比较全局 myPlayer，现局部核对实际拥有者及 TurretShouldPersist。AI_062 与 VanillaAI 的 53 分支补充原生开火所有者。保留原生 Buff、AI、索敌及命中逻辑。
+- **命中和权限**。生成回执只确认施法，存续按活动实体查询。战斗设置 MinionAttackTargetNPC 并同步。命中时再次检查角色实例、代次、控制者、角色定位及禁攻。指定任务限制召唤伤害到绑定的 NPC 出生实例，子弹保留发射时的目标任务 ID。有效召唤命中逐次计入接受该来源的任务，其他攻击仍按序号确认。停止清除集火，保留可对敌怪自卫的召唤物。「解除召唤」清理战斗召唤物并保留禁攻设置。「停手」、后勤、死亡、移除、控制失效清退持续来源。按来源清 Buff 和实体，避免 Kill 触发额外载荷，重用射弹对象时清旧归属。
+- **特殊输入**。普通与自动连用武器继续按原生冷却重新出招。AI_015_Flails 根据旋转进度和敌距放键，AI_009_MagicMissiles 在接近目标时放行，AI_075 的蓄能炮由原生 ai[0] 推进到 180 出激光，策略在 210 后放键。45、120、240 次输入是三者的看门上限。停止、换令或失去射界先撤受控实体再松键。沿用行进中攻击，受控引导可按危险预测原地起跳，危急时释放物品控制供生存任务接管。悠悠球沿用 AI_099_2，估距纳入线和攻速，AI_099_1 配重忽略真人鼠标位移。
+- **替代使用和边界**。智慧之书 BookStaff 在较远、近水平且魔力充足时提交原生 altFunctionUse 请求，保留 ItemCheck 和 ItemLoader 使用、耗魔与射击钩子。未开放通用右键或第三方特殊事务。叶绿弹、回旋镖和水晶弹只做有限提前量估计，穿透、子弹与射线交原生处理。未适配旧日军团货币、分段龙、升阶型仆从、任意模组自定义光标或无来源实体。注册识别不能证明自定义 AI 在服务端可执行。
+
 ## 16DE 战斗生存与任务协同
 
 - **观察与证据。** 安装版 tModLoader 2026.10.3.1 的 Projectile.Update 在 IL_0071 读取 extraUpdates，在 IL_0499、IL_1221、IL_1575 分别调用 AI、HandleMovement、Damage，随后扣减 timeLeft。Damage 使用 Colliding 和 Player.Hurt。AI_001 的 IL_960a–IL_964b 对敌方木箭从 ai[0] 达到 20 起每次子更新增加 0.07 向下速度。预测只读当前状态，不调用射弹 AI、更新、伤害或自定义碰撞钩子。
@@ -301,7 +311,7 @@ PreUpdatePlayers先清除旧输入，再施加本次移动、跳跃、向下或�
 - `NativeYoyo` 只给有来源记录的权威悠悠球接入原生 `AI_099_2` 的寿命、瞄点和回收门。每次引导至多按住 90 次更新，提前失效或停止时放开输入，原生回收继续。正在回收的旧球不占用新动作的持物状态。
 - 攻击记录绑定角色、代次、开始序号及物品，直接射弹取原生物品来源，有明确父射弹来源的后继射弹沿用现有记录。目标仍按 NPC 出生身份绑定。同一持续目标可收取多个尚在途的攻击记录，每个序号只确认一次；退役目标无权接收旧记录。释放攻击按键后，已经发射的普通射弹仍可按原生规则命中。
 
-后续仆从及哨兵需要把原生召唤光标、`FreeUpPetsAndMinions`、Buff 续存、数量上限与持续伤害的禁攻判定一并接入，再以独立证据确认召唤与实际命中。原生仆从右键指定同样需绑定 NPC 实例。连枷和其他蓄力武器的正常放键可能触发实际发射，需要明确区分提交与取消后再放行。悠悠球配件、未覆盖的镜像效果及异常弹道留待专项验证。
+仆从、哨兵及特殊武器的后续实现和归因规则见 [17AB](#17ab-原生召唤与特殊武器)。
 
 ## 跟随穿门
 

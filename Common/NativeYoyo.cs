@@ -13,6 +13,7 @@ internal static class NativeYoyo
 {
     internal static void Load()
     {
+        IL_Projectile.AI_099_1 += Counterweight;
         IL_Projectile.AI_099_2 += Apply;
         On_Projectile.AI_099_2 += Update;
     }
@@ -20,6 +21,7 @@ internal static class NativeYoyo
     internal static void Unload()
     {
         On_Projectile.AI_099_2 -= Update;
+        IL_Projectile.AI_099_1 -= Counterweight;
         IL_Projectile.AI_099_2 -= Apply;
     }
 
@@ -44,6 +46,29 @@ internal static class NativeYoyo
         var demo = ModContent.GetInstance<DemoPlayerSystem>();
         return shot.AttackSequence == demo.AttackSequence && shot.Owner.controlUseItem &&
             demo.OwnsWeaponUse(shot.Owner.HeldItem) ? demo.AttackAim : null;
+    }
+
+    // Vanilla spawns glove yoyos and counterweights from the original projectile on a hit.
+    // Counterweights use mouse deltas. Do not feed the human cursor into the AI's orbit.
+    private static void Counterweight(ILContext il)
+    {
+        var c = new ILCursor(il);
+        while (c.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+        {
+            c.Emit(OpCodes.Ldarg_0);
+            c.EmitDelegate<Func<int, Projectile, int>>((local, p) => Shot(p) != null ? p.owner : local);
+        }
+        c.Index = 0;
+        c.GotoNext(MoveType.After, i => i.MatchLdfld<Player>(nameof(Player.channel)));
+        c.Emit(OpCodes.Ldarg_0);
+        c.EmitDelegate<Func<bool, Projectile, bool>>((channel, p) =>
+            channel && (Shot(p) is not { } shot || Aim(shot).HasValue));
+        foreach (string field in new[] { nameof(Main.lastMouseX), nameof(Main.lastMouseY) })
+        {
+            c.GotoNext(MoveType.After, i => i.MatchLdsfld<Main>(field), i => i.OpCode == OpCodes.Sub);
+            c.Emit(OpCodes.Ldarg_0);
+            c.EmitDelegate<Func<int, Projectile, int>>((delta, p) => Shot(p) != null ? 0 : delta);
+        }
     }
 
     private static void Apply(ILContext il)
