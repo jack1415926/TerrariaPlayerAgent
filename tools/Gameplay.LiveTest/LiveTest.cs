@@ -21,6 +21,8 @@ public sealed partial class LiveTest : ModSystem
     private long revision;
     private float start, stopX;
     private bool received, sentCreate;
+    private int gameThread;
+    private bool spawnFailed;
     private string replies = "", phase = "join";
     private NPC? enemy;
     private int initialLife;
@@ -68,6 +70,7 @@ public sealed partial class LiveTest : ModSystem
         if (current is not { } run) return;
         run.NoteWorkGoal();
         run.boundGoal ??= Tasks.CurrentGoalId;
+        if (text.Contains("提议：")) run.proposals++;
         run.replies += text + "\n";
         run.Log("reply", text);
     }
@@ -76,7 +79,15 @@ public sealed partial class LiveTest : ModSystem
     {
         if (current is not { } run) return;
         if (!Probe.CanControl(sender)) return;
-        run.Log("received", new { sequence, text, automatic, selection.Area, selection.Mark });
+        run.Log("received", new
+        {
+            sequence,
+            text,
+            automatic,
+            area = selection.Area is { } a ? new { a.X, a.Y, a.Width, a.Height } : null,
+            mark = selection.Mark is { } m ? new { m.X, m.Y } : null
+        });
+        if (text == "确认") run.confirmations++;
         bool matches = text == run.Command;
         if (!automatic && run.Case.setup is "house" or "bridge" &&
             ConstructionArea.TryReadSelectionAction(run.Command, out var action))
@@ -86,6 +97,10 @@ public sealed partial class LiveTest : ModSystem
         }
         if (matches && automatic == (run.Case.entry != "goal"))
         {
+            // A summon can be cast by independent defense in the network transit window.
+            // Seed this encounter at authenticated receipt, before production target selection.
+            if (run.Id == "minion" && !run.received && Demo.Actor is { } actor)
+                run.spawnFailed = Environment.CurrentManagedThreadId != run.gameThread || !run.SpawnTarget(actor, run.battleOffset);
             run.NoteWorkRequest();
             if (!run.received) run.inputTick = Main.GameUpdateCount;
             run.received = true;
@@ -146,12 +161,25 @@ public sealed partial class LiveTest : ModSystem
             Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().OnEnterWorld();
         if (cmd.Length > 2 && cmd[2] is "bridge" or "house" or "stale" or "changed") SelectArea(cmd[2], int.Parse(cmd[3]), int.Parse(cmd[4]));
         if (cmd[0] == "runner") { ControlRunner(cmd[1]); return; }
-        if (cmd[0] == "action") Probe.Request(cmd[1]);
-        else if (cmd[0] is "mention" or "private")
+        if (cmd[0] == "edit")
+        {
+            if (cmd[1] == "begin")
+            {
+                savedLook = Probe.MirrorAppearance;
+                savedRole = Probe.MirrorRole;
+                Probe.RequestEditAppearance(savedLook with { Name = TestName, HairColor = new RgbColor(51, 102, 153) }, CompanionRoleConfig.Logistics);
+            }
+            else Probe.RequestEditAppearance(savedLook, savedRole);
+        }
+        else if (cmd[0] == "action") Probe.Request(cmd[1]);
+        else if (cmd[0] == "panel") ModContent.GetInstance<MultiplayerControlPanel>().LiveDraft(cmd[1]);
+        else if (cmd[0] is "mention" or "named" or "private")
         {
             bool whisper = cmd[0] == "private";
             if (Probe.CompanionChatMode != whisper) Probe.ToggleCompanionChat();
-            Terraria.Chat.ChatHelper.SendChatMessageFromClient(new Terraria.Chat.ChatMessage((whisper ? "" : "@队友 ") + cmd[1]));
+            string raw = (whisper ? "" : cmd[0] == "named" ? "@" + Probe.ActorName + "：" : "@队友 ") + cmd[1];
+            ClientEvent("chat-input", new { raw, whisper, Probe.ActorName });
+            Terraria.Chat.ChatHelper.SendChatMessageFromClient(new Terraria.Chat.ChatMessage(raw));
             if (whisper) Probe.ToggleCompanionChat();
         }
         else if (cmd[0] == "message") Probe.RequestCompanionMessage(cmd[1]);
@@ -208,6 +236,7 @@ public sealed partial class LiveTest : ModSystem
         }
         Equipment(p);
         PreparePhysics(p);
+        PrepareDialogue(p);
         try { PrepareWorld(p); PrepareRecovery(p); }
         catch (InvalidOperationException ex) { Finish("BLOCKED", ex.Message); return; }
         received = false;
@@ -246,6 +275,12 @@ public sealed partial class LiveTest : ModSystem
         Demo.MovementBlockedReason,
         Demo.StopRevision,
         conditions = Conditions(p),
+        name = p.name,
+        p.hair,
+        role = Demo.RoleMode.ToString(),
+        held = p.HeldItem.type,
+        stability = Case.suite == "soak" ? Stability : null,
+        entities = Main.projectile.Where(q => q.active && q.owner == p.whoAmI).Take(20).Select(q => new { q.type, q.identity, q.bobber, q.minion, q.sentry }).ToArray(),
         world = WorldSample(),
         armor = p.armor.Take(3).Select(i => i.type).ToArray(),
         physics = Physics,
@@ -258,7 +293,9 @@ public sealed partial class LiveTest : ModSystem
 
     private void Server()
     {
+        gameThread = Environment.CurrentManagedThreadId;
         if (phase == "shutdown") return;
+        if (spawnFailed) { spawnFailed = false; Finish("BLOCKED", "Spawn not available on game thread"); return; }
         if (phase == "join" && Case.requires is { } prerequisite && !passed.Contains(prerequisite))
         { Finish("SKIP", "Requires " + prerequisite); return; }
         if (++age > 1200 && phase == "join") { Finish("BLOCKED", "No authenticated controller"); return; }
@@ -292,8 +329,12 @@ public sealed partial class LiveTest : ModSystem
             phase = "reload";
             inputTick = ulong.Parse(File.ReadAllText(PathOf("restart")));
             Log("reloaded", ProfileState(p));
+            int restoredBox = Chest.FindChest(X - 5, Y - 2);
+            Log("after-reconnect", new { Tasks.LiveGrantCount, Tasks.LiveIntent, restoredBox });
             if (File.ReadAllText(PathOf("checkpoint.json")) == JsonSerializer.Serialize(ProfileState(p)) &&
-               p.statLifeMax == 120 && p.statManaMax == 40 && Tasks.LatestGoalId == null && Tasks.LiveIntent == "none" &&
+               p.statLifeMax == 120 && p.statManaMax == 40 && restoredBox >= 0 &&
+               Main.chest[restoredBox].item[0].type == ItemID.Wood && Main.chest[restoredBox].item[0].stack == 20 &&
+               Tasks.LiveGrantCount == 0 && Tasks.LatestGoalId == null && Tasks.LiveIntent == "none" &&
                Main.tile[X + 3, Y - 1].HasTile && Main.tile[X + 3, Y - 1].TileType == TileID.WorkBenches)
                 Pass();
             else Finish("FAIL", "Profile or world changed after reboot");
@@ -324,6 +365,7 @@ public sealed partial class LiveTest : ModSystem
             replies = "";
             start = p.Center.X;
             revision = Demo.StopRevision;
+            inventoryBefore = Inventory(p);
             Log("before", Sample(p));
             Send(Case.entry, Command);
             phase = "delivery";
@@ -338,10 +380,12 @@ public sealed partial class LiveTest : ModSystem
         phase = "execution";
         Stage(p);
         if (Restart(p)) return;
-        if (age % 15 == 0) Log("sample", Sample(p));
+        if (Case.suite == "soak" ? age % 300 == 0 : Main.GameUpdateCount % 12 == 0) Log("sample", Sample(p));
+        if (Case.suite != "soak" && Main.GameUpdateCount % 6 == 0)
+            Log("position", new { x = p.Center.X, y = p.Bottom.Y, p.statLife, p.statMana, p.dead, p.hair, role = Demo.RoleMode.ToString() });
         float dx = p.Center.X - start;
         if (p.velocity.X > .1f) moving++;
-        if (ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || ObserveWorld(p)) return;
+        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || ObserveWorld(p)) return;
         switch (Id)
         {
             case "restore" when age >= 45 && p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && Count(p, ItemID.LifeCrystal) == 0:
@@ -382,6 +426,7 @@ public sealed partial class LiveTest : ModSystem
         File.WriteAllText(PathOf(Id + ".pending"), JsonSerializer.Serialize(new { status, reason, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
         File.Move(PathOf(Id + ".pending"), PathOf(Id + ".json"));
+        if (Id == "sync-role" && conversationStep is 1 or 2) Send("edit", "restore");
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;

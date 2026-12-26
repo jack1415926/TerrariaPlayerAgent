@@ -1,0 +1,317 @@
+[
+  {
+    "id": "gear-panel",
+    "suite": "dialogue",
+    "command": "查看整备",
+    "expect": "不确认，不改变库存，返回功能装备与防御",
+    "entry": "panel",
+    "setup": "flat",
+    "limit": 210
+  },
+  {
+    "id": "take-panel",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "真实确认、单份转移、对应箱收据",
+    "entry": "panel",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "gear-mention",
+    "suite": "dialogue",
+    "command": "查看整备",
+    "expect": "不确认，不改变库存，返回功能装备与防御",
+    "entry": "mention",
+    "setup": "flat",
+    "limit": 210
+  },
+  {
+    "id": "take-mention",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "真实确认、单份转移、对应箱收据",
+    "entry": "mention",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "gear-named",
+    "suite": "dialogue",
+    "command": "查看整备",
+    "expect": "不确认，不改变库存，返回功能装备与防御",
+    "entry": "named",
+    "setup": "flat",
+    "limit": 210
+  },
+  {
+    "id": "take-named",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "真实确认、单份转移、对应箱收据",
+    "entry": "named",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "gear-private",
+    "suite": "dialogue",
+    "command": "查看整备",
+    "expect": "不确认，不改变库存，返回功能装备与防御",
+    "entry": "private",
+    "setup": "flat",
+    "limit": 210
+  },
+  {
+    "id": "take-private",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "真实确认、单份转移、对应箱收据",
+    "entry": "private",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "cancel-offer",
+    "suite": "dialogue",
+    "command": "从补给箱取八个木材",
+    "expect": "取消提议后确认无效",
+    "entry": "message",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "double-confirm",
+    "suite": "dialogue",
+    "command": "从补给箱取八个木材",
+    "expect": "连续两次确认只执行一次",
+    "entry": "message",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "query-offer",
+    "suite": "dialogue",
+    "command": "从补给箱取八个木材",
+    "expect": "查询状态保留提议",
+    "entry": "message",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "replace-offer",
+    "suite": "dialogue",
+    "command": "从补给箱取八个木材",
+    "expect": "换令后旧提议失效",
+    "entry": "message",
+    "setup": "box",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-life",
+    "suite": "dialogue",
+    "command": "用生命水晶",
+    "expect": "口语简写，消耗一颗且成长",
+    "entry": "message",
+    "setup": "crystal",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-hook",
+    "suite": "dialogue",
+    "command": "把抓钩装上",
+    "expect": "装入功能槽并从背包扣除",
+    "entry": "message",
+    "setup": "hook",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-gear",
+    "suite": "dialogue",
+    "command": "你有什么装备？",
+    "expect": "给出整备信息且不改变状态",
+    "entry": "message",
+    "setup": "hook-on",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-bag",
+    "suite": "dialogue",
+    "command": "看看你的背包",
+    "expect": "列出木材库存",
+    "entry": "message",
+    "setup": "wood",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-off",
+    "suite": "dialogue",
+    "command": "下坐骑",
+    "expect": "实际下坐骑并保留粘鞍",
+    "entry": "message",
+    "setup": "slime",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-off-alt",
+    "suite": "dialogue",
+    "command": "把坐骑收起来",
+    "expect": "实际下坐骑并保留粘鞍",
+    "entry": "message",
+    "setup": "slime",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-house",
+    "suite": "dialogue",
+    "command": "在我刚才选的地方盖个木屋",
+    "expect": "确认识别已提供的选区，不擅自扩大材料权限",
+    "entry": "message",
+    "setup": "house",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-fish",
+    "suite": "dialogue",
+    "command": "去钓鱼",
+    "expect": "识别任务并说明缺饵原因",
+    "entry": "message",
+    "setup": "no-bait",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-number",
+    "suite": "dialogue",
+    "command": "帮我钓五条鱼",
+    "expect": "已给数量时不追问数量，缺饵时正确说明",
+    "entry": "message",
+    "setup": "no-bait",
+    "limit": 210
+  },
+  {
+    "id": "colloquial-sort",
+    "suite": "dialogue",
+    "command": "把这个箱子整理一下",
+    "expect": "目标不唯一时澄清且不改箱",
+    "entry": "message",
+    "setup": "sort",
+    "limit": 210
+  },
+  {
+    "id": "source-local",
+    "suite": "crafting",
+    "command": "帮我做一套木甲",
+    "expect": "回答只用备料后制作三件木甲",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 420
+  },
+  {
+    "id": "source-short",
+    "suite": "crafting",
+    "command": "给你自己做套木甲",
+    "expect": "本地来源回答后实际制作",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 420
+  },
+  {
+    "id": "gear-skill",
+    "suite": "dialogue",
+    "command": "gear status",
+    "expect": "明确整备指令只读，无确认",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 210
+  },
+  {
+    "id": "sync-hook",
+    "suite": "sync",
+    "command": "装备抓钩",
+    "expect": "服务端和客户端镜像功能槽一致",
+    "entry": "panel",
+    "setup": "hook",
+    "limit": 210
+  },
+  {
+    "id": "sync-life",
+    "suite": "sync",
+    "command": "使用生命水晶",
+    "expect": "成长完成且镜像生命上限同步",
+    "entry": "panel",
+    "setup": "crystal",
+    "limit": 210
+  },
+  {
+    "id": "sync-mount",
+    "suite": "sync",
+    "command": "召唤坐骑",
+    "expect": "原生上马后客户端坐骑号同步",
+    "entry": "panel",
+    "setup": "saddle",
+    "limit": 210
+  },
+  {
+    "id": "sync-teleport",
+    "suite": "sync",
+    "command": "use 2350",
+    "expect": "回忆药水返回出生点并收到镜像位置",
+    "entry": "goal",
+    "setup": "recall-sync",
+    "limit": 210
+  },
+  {
+    "id": "sync-death",
+    "suite": "sync",
+    "command": "向右走三秒",
+    "expect": "客户端观察死亡与重生状态及控制恢复",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 480
+  },
+  {
+    "id": "soak-motion",
+    "suite": "soak",
+    "command": "向右走三秒",
+    "expect": "10 分钟内重复移动、停止、查状态，检验响应与残留",
+    "entry": "goal",
+    "setup": "soak",
+    "limit": 45000
+  },
+  {
+    "id": "protocol-late",
+    "suite": "protocol",
+    "command": "替自己从补给箱备上八份木材吧",
+    "expect": "过期提议被拒，不能接管后发命令",
+    "entry": "message",
+    "setup": "box",
+    "limit": 540
+  },
+  {
+    "id": "protocol-take",
+    "suite": "protocol",
+    "command": "替自己从补给箱备上八份木材吧",
+    "expect": "离线意图提议确认后实取八个木材",
+    "entry": "message",
+    "setup": "box",
+    "limit": 540
+  },
+  {
+    "id": "protocol-limit",
+    "suite": "protocol",
+    "command": "替自己从补给箱备上八份木材吧",
+    "expect": "第三次请求必须被预算拒绝",
+    "entry": "message",
+    "setup": "box",
+    "limit": 540
+  },
+  {
+    "id": "sync-role",
+    "suite": "sync",
+    "entry": "panel",
+    "command": "状态",
+    "setup": "flat",
+    "limit": 360,
+    "expect": "实际改名改色、切换后勤、@新名称禁攻、跨端恢复原配置"
+  }
+]

@@ -12,6 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class MultiplayerTasks
 {
     internal object? LiveReceipt => lastWorldWork;
+    internal int LiveGrantCount => shared.Count;
     internal bool LiveGrant(Chest chest) => shared.Any(g => g.Target.Storage == chest && g.Type == ItemID.Wood && g.Remaining == 10);
 }
 
@@ -52,6 +53,7 @@ public sealed partial class LiveTest
         }
         switch (Case.setup)
         {
+            case "disk": Box(-5, "补给箱", 20); break;
             case "box": Box(3, "补给箱", 20); break;
             case "expand":
                 Box(3, "混合箱", 0);
@@ -112,7 +114,7 @@ public sealed partial class LiveTest
                                       select Main.tile[x, y];
     private object? WorldSample()
     {
-        if (Case.suite is not ("model" or "control" or "fault" or "harvest" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return null;
+        if (Case.suite is not ("model" or "control" or "dialogue" or "protocol" or "fault" or "harvest" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return null;
         var tile = Main.tile[TargetX, TargetY];
         return new
         {
@@ -145,7 +147,7 @@ public sealed partial class LiveTest
         if (Case.setup == "bench" && Id.StartsWith("source") && !answered && Tasks.LiveIntent == "clarification")
         {
             answered = true;
-            Send("message", Id == "source" ? "随便" : "都可以");
+            Send("message", Id switch { "source" => "随便", "source-any" => "都可以", _ => "只用备料" });
             return true;
         }
         if (Case.setup == "expand")

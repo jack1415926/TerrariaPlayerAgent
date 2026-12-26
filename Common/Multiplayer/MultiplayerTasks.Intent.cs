@@ -151,6 +151,9 @@ public sealed partial class MultiplayerTasks
 
     internal object DispatchIntent(Request request, string command, JsonElement root)
     {
+#if TPA_LIVE
+        if (command=="intent-result") LiveTest.IncomingIntent();
+#endif
         if (pendingModel is not { goal.Intent: { } intent, goal.hostSession.Length: > 0 } pending ||
             !MatchesPending(pending) || request.hostSession != pending.goal.hostSession || Demo.Actor is not { } actor)
             return SkillDenied(request, "authorization_lost", "口语目标已失效。");

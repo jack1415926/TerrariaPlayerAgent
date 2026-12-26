@@ -60,7 +60,7 @@ public sealed partial class LiveTest
         }
         bool ok = Case.command switch
         {
-            "查看整备" => replies.Contains("功能装备") && replies.Contains("防御") && replies.Contains("生命"),
+            "查看整备" or "gear status" => replies.Contains("功能装备") && replies.Contains("防御") && replies.Contains("生命"),
             "装备抓钩" => p.miscEquips[4].type == ItemID.GrapplingHook && Count(p, ItemID.GrapplingHook) == 0,
             "卸下抓钩" => p.miscEquips[4].IsAir && Count(p, ItemID.GrapplingHook) == 1,
             "装备宠物" => p.miscEquips[0].type == ItemID.EatersBone && Count(p, ItemID.EatersBone) == 0,

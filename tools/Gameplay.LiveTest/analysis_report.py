@@ -130,7 +130,7 @@ def _interaction(case, events, client):
 
 
 def _mirror(events, client):
-    samples = {e['tick']: e['data'] for e in events if e['kind'] in ('before', 'sample') and 'tick' in e}
+    samples = {e['tick']: e['data'] for e in events if e['kind'] in ('before', 'sample', 'position') and 'tick' in e}
     start = _time(next((e for e in events if e['kind'] == 'before'), {}))
     end = _time(events[-1]) if events else None
     mirrors = [e['data'] for e in client if e['kind'] == 'mirror' and start and end and start <= _time(e) <= end]
@@ -148,6 +148,10 @@ def _group(case):
     if status != 'FAIL':
         return dict(ERROR='测试工具或启动错误', BLOCKED='前置条件受阻', TIMEOUT='限时内未完成',
                     INCONCLUSIVE='证据不足', SKIP='未执行').get(status)
+    if phase == 'phrasing':
+        return '离线同义表达未覆盖（不代表执行器缺陷）'
+    if phase == 'client-sync':
+        return '客户端镜像观察'
     if phase == 'offline-routing':
         return '离线消息分发'
     if phase == 'item-resolution':

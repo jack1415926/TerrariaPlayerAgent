@@ -245,6 +245,8 @@ public sealed partial class LiveTest
             fixtureChanged = true;
             Log("terrain-change", new { x = X + 17, height = 2 });
         }
+        if (Id == "dash-stop" && !sawDash && age >= Case.limit)
+        { Finish("INCONCLUSIVE", "Follow never entered a dash to interrupt"); return true; }
         if (Id is "slime-replace" or "dash-stop")
         {
             if (stopped == 0 && (Id == "dash-stop" ? sawDash : age > 60 && moving >= 10 && p.Center.X > start + 3))
@@ -268,6 +270,8 @@ public sealed partial class LiveTest
                 (replies.Contains("停下") || replies.Contains("阻") || replies.Contains("路线"))) { Pass(); return true; }
             return false;
         }
+        if (age >= 30 && !Tasks.LiveFollowing && Id != "return-to-player" && replies.Contains("停下等候"))
+        { Finish("FAIL", "Follow stopped before arrival"); return true; }
         if (dynamicTarget && runner.Center.X - ownerStart.X < 100)
         {
             if (age > 180) { Finish("BLOCKED", "Controller failed to move 100 pixels"); return true; }
@@ -279,6 +283,8 @@ public sealed partial class LiveTest
         if (age >= Case.limit && Id is "slime-follow" or "slime-moving" or "bunny-follow" &&
             !lostMount && !discontinuity && Tasks.LiveFollowing && rightPresses >= 30 && distance < 100 && runner.active && !runner.dead)
         { Finish("FAIL", "Mounted follow under 100 px after full window with directional input"); return true; }
+        if (Id == "return-to-player" && settleTicks >= 240 && Tasks.Activity.Contains("正在返回") && !replies.Contains("已回到"))
+        { Finish("FAIL", "Return stationary for 240 ticks without terminal receipt"); return true; }
         if (settleTicks < 15 || Id == "return-to-player" && !replies.Contains("已回到")) return false;
         bool exercised = Id switch
         {

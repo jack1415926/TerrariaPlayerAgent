@@ -22,7 +22,11 @@ public sealed class BuiltInAgentSystem : ModSystem
         CancellationToken CancellationToken);
 
     private readonly ConcurrentQueue<PendingExchange> queue = new();
+#if TPA_LIVE
+    private readonly OpenAiCompatibleClient httpClient = new(new System.Net.Http.HttpClient(new LiveHttp()));
+#else
     private readonly OpenAiCompatibleClient httpClient = new();
+#endif
     private LlmConfigLoader? configLoader;
     private BuiltInAgentCore? core;
     private CancellationTokenSource? runCts;

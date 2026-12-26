@@ -62,6 +62,32 @@ class EvidenceGate(unittest.TestCase):
             evidence.atomic(path,'{"time":"x","id":"a","kind":"before","tick":1,"data":{}}\n{')
             self.assertEqual([e and e['kind'] for e in evidence.records(path)],['before',None])
 
+    def test_mirror_requires_two_independent_samples(self):
+        self.after.update(name='测试',hair=3,max=120,life=120)
+        row=dict(id='sync-life',after=self.after)
+        trace=[dict(kind='received',time='01'),dict(kind='result',time='09')]
+        mirror=dict(exists=True,name='测试',hair=3,max=120,life=120)
+        client=[dict(kind='mirror',time='02',data=mirror)]
+        self.assertEqual(evidence.mirror_defect(row,trace,client)[0],'INCONCLUSIVE')
+        client.append(dict(kind='mirror',time='03',data=dict(mirror,max=100)))
+        self.assertEqual(evidence.mirror_defect(row,trace,client)[0],'FAIL')
+        client[1]['data']['max']=120
+        self.assertIsNone(evidence.mirror_defect(row,trace,client))
+
+    def test_recovery_excludes_unstarted_cases(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            report=dict(start='test',online=False,world='copy',player='p',commit='test')
+            cases=[dict(id=n,suite='control',command='test',expect='stop',entry='goal') for n in ('a','b','c')]
+            evidence.atomic(folder/'a.json','{')
+            with redirect_stdout(StringIO()):
+                result=run.publish(folder,report,cases,None,True)
+            self.assertEqual(result,2)
+            self.assertFalse((folder/'report.json').exists())
+            self.assertEqual([r['status'] for r in report['results']],['ERROR','SKIP','SKIP'])
+
     def test_duplicate_selected_before_any_launch(self):
         rows=run.catalog_rows()
         self.assertEqual(len(rows),len(set(c['id'] for c in rows)))

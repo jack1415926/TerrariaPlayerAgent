@@ -24,7 +24,7 @@ class RunnerTests(unittest.TestCase):
             run.select(self.args)
 
     def test_online_requires_separate_opt_in(self):
-        self.assertFalse(any(t['suite']=='model' for t in run.select(self.args)))
+        self.assertFalse(any(t["suite"] in ("model","protocol","soak") for t in run.select(self.args)))
         self.args.allow_online = False
         self.args.suite = 'model'
         cases = run.select(self.args)

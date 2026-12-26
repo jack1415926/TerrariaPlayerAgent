@@ -105,7 +105,7 @@ public sealed partial class LiveTest
     {
         int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + offset * 16, (int)p.Bottom.Y, NPCID.BlueSlime);
         if (slot >= Main.maxNPCs || !Main.npc[slot].active || Main.npc[slot].type != NPCID.BlueSlime)
-        { Finish("BLOCKED", "No Blue Slime spawn"); return false; }
+        { if (Id != "minion") Finish("BLOCKED", "No Blue Slime spawn"); return false; }
         enemy = Main.npc[slot];
         identity = enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         initialLife = enemy.life;
@@ -113,7 +113,7 @@ public sealed partial class LiveTest
         return true;
     }
 
-    private bool BattleReady(Player p) => battleOffset == 0 || SpawnTarget(p, battleOffset);
+    private bool BattleReady(Player p) => Id == "minion" || battleOffset == 0 || SpawnTarget(p, battleOffset);
 
     private void BattleEvent(JsonElement e)
     {

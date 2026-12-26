@@ -21,6 +21,9 @@ public sealed class MultiplayerControlPanel : ModSystem
     private UserInterface? ui;
     private UserInterface? appearanceUi;
     private ControlState? panel;
+#if TPA_LIVE
+    internal void LiveDraft(string text) => (panel ??= new ControlState()).LiveDraft(text);
+#endif
     private CompanionAppearanceModal? appearanceModal;
     private GameTime time = new();
 
@@ -538,6 +541,13 @@ public sealed class MultiplayerControlPanel : ModSystem
             box.Parent != null && activePage == PanelPage.History && Owner();
 
         internal void ResetInput() { draft = ""; composing = false; textInputTick = null; }
+#if TPA_LIVE
+        internal void LiveDraft(string text)
+        {
+            draft=text;
+            SendDraft();
+        }
+#endif
 
         private void SendDraft()
         {

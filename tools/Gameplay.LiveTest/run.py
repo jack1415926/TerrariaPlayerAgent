@@ -74,13 +74,17 @@ def select(args):
         history=read(last)
         args.case = ','.join(r['id'] for r in history['results'] if r['status'] not in ('PASS','SKIP'))
         if not getattr(args,'baseline',None): args.baseline=history
+        if args.case and any(r.get('suite')=='protocol' for r in history['results']):
+            args.suite='protocol'
+            args.case=None
+            return [c for c in catalog if c['suite']=='protocol']
         if not args.case:
             print('Nothing to retry')
             return []
     field = 'id' if args.case else 'suite'
     names = set((args.case or args.suite).split(','))
     if not args.case and names == {'all'}:
-        return [c for c in catalog if c["suite"] not in ("model","soak")]
+        return [c for c in catalog if c["suite"] not in ("model","soak","protocol")]
     unknown = names - {c[field] for c in catalog}
     if unknown:
         raise ValueError(unknown)
@@ -149,6 +153,11 @@ def own_listener(process, port):
 
 def run(args, cases):
     online = model_enabled(args, cases)
+    protocol = any(c['suite']=='protocol' for c in cases)
+    if protocol and (args.suite!='protocol' or [c['id'] for c in cases]!=['protocol-late','protocol-take','protocol-limit']):
+        raise ValueError('Offline fixture requires the complete ordered -Suite protocol')
+    if any(c['suite']=='soak' for c in cases) and len(cases)!=1:
+        raise ValueError('Run stability separately')
     if online and not (1<=len(cases)<=args.max_cases<=20 and 1<=args.max_requests<=50):
         raise ValueError('Invalid online budget')
     lease=Job(BASE)
@@ -163,7 +172,8 @@ def run(args, cases):
     tml = args.tml.resolve()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TPA_', 'DEEPSEEK_', 'OPENAI_'))}
     env.update(TPA_LIVE_DIR=str(folder), TPA_MP_TEST_CONTROLS='1')
-    env['TPA_LIVE_MAX_REQUESTS']=str(args.max_requests if online else 0)
+    env['TPA_LIVE_MAX_REQUESTS']=str(args.max_requests if online else 2 if protocol else 0)
+    env['TPA_LIVE_TRANSPORT']='online' if online else 'fixture' if protocol else 'off'
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
@@ -172,6 +182,8 @@ def run(args, cases):
                   commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
 
     report['runId']=folder.name
+    report['transport']=env['TPA_LIVE_TRANSPORT']
+    report['requestLimit']=int(env['TPA_LIVE_MAX_REQUESTS'])
     report['catalogIds']=[c['id'] for c in catalog_rows()]
     report['gitStatus']=sp.check_output(['git','status','--short'],cwd=ROOT,text=True,encoding='utf8',errors='replace').splitlines()
     evidence.atomic(folder/'cases.json',json.dumps(cases,ensure_ascii=False))
@@ -238,7 +250,8 @@ def run(args, cases):
             DisplayHeight=600, UseRazerRGB=False, UseCorsairRGB=False, UseLogitechRGB=False, UseSteelSeriesRGB=False, LastLaunchedVersion=279, LastLaunchedTModLoaderVersion="2026.10.3.1", VolumeMusic=0, VolumeSound=0, VolumeAmbient=0, AutoSave=False)))
         evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
         (server / 'TPA').mkdir(exist_ok=True)
-        (server / 'TPA/llm.json').write_text(json.dumps(dict(enabled=online)))
+        (server / 'TPA/llm.json').write_text(json.dumps(
+            dict(enabled=True,baseUrl='http://127.0.0.1:1',model='offline-fixture') if protocol else dict(enabled=online)))
         if hashlib.sha256((client/'Mods'/package.name).read_bytes()).hexdigest()!=report['sha256']:
             raise RuntimeError('Package copy mismatch')
         phase = 'startup'
@@ -326,6 +339,7 @@ def publish(folder,report,cases,baseline,rebuild=False):
                     raise ValueError('Invalid result status')
             except (KeyError, ValueError, TypeError) as exc:
                 result = dict(status='ERROR', reason=str(exc), phase='report')
+                missing=True
         results.append(dict(case, **result))
     events = folder / 'events.jsonl'
     raw=evidence.records(events)
@@ -348,21 +362,27 @@ def publish(folder,report,cases,baseline,rebuild=False):
             report[side] = next((s for s in log.read_text('utf8', errors='replace').splitlines() if 'Starting tModLoader' in s or '泰拉瑞亚服务器' in s), None)
     report['summary'] = {s: sum(r['status'] == s for r in results) for s in sorted({r['status'] for r in results})}
     report.update(results=results)
+    api=folder/'model.jsonl'
+    if api.exists():
+        calls=[json.loads(line) for line in api.read_text('utf8').splitlines() if line.endswith('}')]
+        report['requests']=sum(row['state']=='start' for row in calls)
+        report['denied']=sum(row['state']=='budget-denied' for row in calls)
     report.setdefault('seconds',None)
     summary=enrich(report,traces,folder,baseline)
     stem='recovered' if rebuild else 'report'
     evidence.atomic(folder/(stem+'.json'),json.dumps(report, ensure_ascii=False, indent=2))
     lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
-    lines.extend([f"Build {report['commit']} · {report['os']} · {report['world']} / {report['player']}",
+    lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']}",
                   f'Evidence: [events](events.jsonl) · [report]({stem}.json)', ''])
+    lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
     lines.extend(summary)
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
-        retry = '-Suite model -AllowOnline' if r['suite']=='model' else '-Case '+r['id']
+        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak'}.get(r['suite'],'-Case '+r['id'])
         lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 {retry}")
         if r.get('after'):
             a = r['after']
-            lines.append(f"  - {r.get('ticks')} ticks · ({a['tileX']:.1f}, {a['tileY']:.1f}) · {a['Activity']} · HP {a['life']}/{a['max']}")
+            lines.append(f"  - {r.get('ticks') if r.get('ticks') is not None else 'cross-session'} ticks · ({a['tileX']:.1f}, {a['tileY']:.1f}) · {a['Activity']} · HP {a['life']}/{a['max']}")
         if r.get('replies'):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     evidence.atomic(folder/(stem+'.md'),'\n'.join(lines))

@@ -1,5 +1,4 @@
 """Offline evidence gate. Never infer success from the process exit code."""
-from collections import Counter
 import json
 import os
 
@@ -71,11 +70,57 @@ def defect(r, trace, client):
     return None
 
 
+def mirror_defect(r,trace,client):
+    start=next(e['time'] for e in trace if e['kind']=='received')
+    end=next(e['time'] for e in trace if e['kind']=='result')
+    frames=[e['data'] for e in client if e['kind']=='mirror' and start<=e['time']<=end and e['data'].get('exists')]
+    if len(frames)<2:
+        return 'INCONCLUSIVE','Too few mirror samples'
+    a=r['after']
+    def match(f):
+        if f['name']!=a['name'] or f['hair']!=a['hair']:
+            return False
+        if r['id']=='sync-role':
+            return f['role']=='combat'
+        if r['id']=='sync-hook':
+            return f['gear'][4]==a['gear'][4] and f['gear'][4]!=0
+        if r['id']=='sync-life':
+            return f['max']==a['max'] and f['life']==a['life']
+        if r['id']=='sync-mount':
+            return f['mounted'] and f['mount']==a['mount']
+        if r['id']=='sync-teleport':
+            return abs(f['x']-a['x'])<16 and abs(f['y']-a['y'])<16
+        if r['id']=='sync-death':
+            return not f['dead'] and f['life']>0
+        return False
+    if r['id']=='sync-role':
+        changes=[f for f in frames if f['name']=='松果验证员' and f['role']=='logistics' and f['hairRgb']=='#336699']
+        if len(changes)<2:
+            return 'INCONCLUSIVE','No sustained client name, color and role update'
+        if not any(e['kind']=='chat-input' and e['data']['raw'].startswith('@松果验证员') for e in client):
+            return 'ERROR','No named chat dispatch'
+    if r['id']=='sync-death':
+        death=next((i for i,f in enumerate(frames) if f['dead']),None)
+        if death is None:
+            return 'INCONCLUSIVE','No client death sample'
+        frames=frames[death+1:]
+    if len(frames)<2:
+        return 'INCONCLUSIVE','Insufficient samples after transition'
+    if not all(match(f) for f in frames[-2:]):
+        return 'FAIL','Last two client mirror samples disagree with authoritative outcome'
+    return None
+
+
 def validate(r, trace, client):
     if r['status']!='PASS':
         return
     try:
         problem=defect(r,trace,client)
+        if not problem and r.get('suite')=='sync':
+            sync=mirror_defect(r,trace,client)
+            if sync:
+                r.update(status=sync[0],phase='client-sync',reason=sync[1])
+                return
     except (KeyError,TypeError,ValueError,IndexError,AttributeError):
         problem='invalid evidence schema'
     if problem:

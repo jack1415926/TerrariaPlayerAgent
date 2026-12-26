@@ -38,7 +38,7 @@ public sealed partial class LiveTest
 
     private void Mirror()
     {
-        if (ticks % 12 != 0 || clientCase == "") return;
+        if (clientCase == "" || ticks % (clientCase == "soak-motion" ? 120 : 6) != 0) return;
         var p = Probe.LiveMirror;
         ClientEvent("mirror", new
         {
@@ -60,6 +60,7 @@ public sealed partial class LiveTest
             held = p?.HeldItem.type,
             animation = p?.itemAnimation,
             hair = p?.hair,
+            hairRgb = Probe.MirrorAppearance.HairColor.ToHex(),
             entities = p == null ? null : Main.projectile.Where(q => q.active && q.owner == p.whoAmI)
                 .Take(20).Select(q => new { q.type, q.bobber, q.minion, q.sentry, q.identity }).ToArray()
         });
@@ -165,6 +166,15 @@ public sealed partial class LiveTest
         if (Id != "disk-reload" || age < 60) return false;
         if (p.ConsumedLifeCrystals != 1 || Count(p, ItemID.LifeCrystal) != 0 ||
             p.ConsumedManaCrystals != 1 || !FacilityMemory.Current.Known.Any(e => e.Tile.X == X + 3)) return false;
+        if (age >= Case.limit)
+        {
+            Finish("BLOCKED", "Did not establish pending proposal and grant before saving");
+            return true;
+        }
+        if (conversationStep == 0) Turn("授权从补给箱取最多十个木材", "goal");
+        else if (conversationStep == 1 && Tasks.LiveGrant(Main.chest[boxes[0]])) Turn("从补给箱取八个木材");
+        if (conversationStep != 2 || Tasks.LiveIntent != "confirmation" || !Tasks.LiveGrant(Main.chest[boxes[0]])) return true;
+        Log("before-exit", new { Tasks.LiveGrantCount, Tasks.LiveIntent, box = Stock(0, ItemID.Wood) });
         Log("checkpoint", ProfileState(p));
         File.WriteAllText(PathOf("checkpoint.json"), JsonSerializer.Serialize(ProfileState(p)));
         phase = "shutdown";
