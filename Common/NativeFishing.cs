@@ -39,6 +39,7 @@ public sealed class NativeFishing : ModSystem
 
     public override void Load()
     {
+        if (Main.dedServ) IL_Player.UpdateBiomes += ServerBiomeData;
         IL_Player.ItemCheck_CheckFishingBobbers += ReelBobbersOwner;
         On_Player.ItemCheck_CheckFishingBobber_PickAndConsumeBait += ObserveBaitConsumption;
         On_Player.ItemCheck_CheckFishingBobber_PullBobber += ObservePullBobber;
@@ -51,6 +52,7 @@ public sealed class NativeFishing : ModSystem
 
     public override void Unload()
     {
+        if (Main.dedServ) IL_Player.UpdateBiomes -= ServerBiomeData;
         IL_Player.ItemCheck_CheckFishingBobbers -= ReelBobbersOwner;
         On_Player.ItemCheck_CheckFishingBobber_PickAndConsumeBait -= ObserveBaitConsumption;
         On_Player.ItemCheck_CheckFishingBobber_PullBobber -= ObservePullBobber;
@@ -256,30 +258,44 @@ public sealed class NativeFishing : ModSystem
         order.ObserveFishingCheckResult(projectile, owner.displayedFishingInfo);
     }
 
-    // On dedicated server, Main.SceneMetrics is not scanned by any client render loop.
-    // Scan into an isolated temporary SceneMetrics instance and restore Main.SceneMetrics in finally
-    // so global server state is never left polluted for other players or third-party mods.
+    // 2026.10.3.1: vanilla zones precede shimmer lighting. BiomeLoader.UpdateBiomes and
+    // InZonePurity are interleaved with client filters/audio; the server has no Stardust filter.
+    // Complete those two native data steps without touching lighting, visuals or achievements.
+    private static void ServerBiomeData(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.Before, i => i.MatchLdsfld<Main>("shimmerAlpha"),
+                i => i.MatchStloc(out _), i => i.MatchLdarg(0), i => i.MatchCall<Player>("CanSeeShimmerEffects")))
+            throw new InvalidOperationException("TPA could not locate the Player.UpdateBiomes lighting boundary.");
+        var lighting = cursor.DefineLabel();
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<Player, bool>>(player =>
+        {
+            if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player)) return false;
+            LoaderManager.Get<BiomeLoader>().UpdateBiomes(player);
+            player.ZonePurity = player.InZonePurity();
+            return true;
+        });
+        cursor.Emit(OpCodes.Brfalse, lighting);
+        cursor.Emit(OpCodes.Ret);
+        cursor.MarkLabel(lighting);
+    }
+
+    // Scan and update against the same temporary metrics, including native scan callbacks.
     internal static void RefreshServerBiomes(Player actor)
     {
-        if (Main.netMode != NetmodeID.Server || actor == null) return;
+        if (Main.netMode != NetmodeID.Server || actor == null || !NativeCombat.IsAuthoritativeActor(actor)) return;
+        if (Main.maxTilesX <= 20 || Main.maxTilesY <= 20) return;
         SceneMetrics? previous = Main.SceneMetrics;
         try
         {
-            if (Main.maxTilesX > 20 && Main.maxTilesY > 20)
+            Main.SceneMetrics = new SceneMetrics();
+            Main.SceneMetrics.ScanAndExportToMain(new SceneMetricsScanSettings
             {
-                var isolated = new SceneMetrics();
-                isolated.ScanAndExportToMain(new SceneMetricsScanSettings
-                {
-                    BiomeScanCenterPositionInWorld = actor.Center,
-                    ScanOreFinderData = false
-                });
-                Main.SceneMetrics = isolated;
-            }
+                BiomeScanCenterPositionInWorld = actor.Center,
+                ScanOreFinderData = false
+            });
             actor.UpdateBiomes();
-        }
-        catch
-        {
-            // Minimal headless fixtures may not populate all tile/biome arrays.
         }
         finally
         {

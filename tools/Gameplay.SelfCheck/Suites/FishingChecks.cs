@@ -152,6 +152,23 @@ internal sealed partial class GameplayFixture
 
             // --- 17C.A: Resource, bait, pond size, lava capability, and deterministic target pre-checks ---
             BuildFishingArena(12, 10, LiquidID.Water); // 120 water tiles >= 75
+            var originalMetrics = Terraria.Main.SceneMetrics;
+            float originalShimmer = Terraria.Main.shimmerAlpha;
+            Terraria.Main.shimmerAlpha = 0.5f;
+            actor.ZoneSnow = true;
+            actor.ZonePurity = true;
+            try
+            {
+                Call(fishingSystem, "RefreshServerBiomes", actor);
+                Check(Terraria.Graphics.Effects.Filters.Scene["Stardust"] == null && !actor.ZoneSnow &&
+                      actor.ZonePurity == actor.InZonePurity() && !actor.ZonePurity &&
+                      ReferenceEquals(originalMetrics, Terraria.Main.SceneMetrics) && Terraria.Main.shimmerAlpha == 0.5f,
+                    "Headless server refresh clears stale snow and purity without client filters or changes to global metrics and lighting");
+            }
+            finally
+            {
+                Terraria.Main.shimmerAlpha = originalShimmer;
+            }
             ClearActorBag();
             // Use reflection helper with out string
             bool TryFishGoal(string text, out string reply)

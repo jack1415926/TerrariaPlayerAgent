@@ -933,7 +933,8 @@ internal static class NativeWiring
         bool teleported = Vector2.DistanceSquared(actor.position, actorPosBefore) > 32f * 32f;
         if (teleported)
         {
-            actor.UpdateBiomes();
+            if (Main.netMode == NetmodeID.Server) NativeFishing.RefreshServerBiomes(actor);
+            else actor.UpdateBiomes();
             ModContent.GetInstance<DemoPlayerSystem>()?.Stop();
         }
         bool anyChange = changedCount > 0 || teleported || circuit.WireTiles > 0;
