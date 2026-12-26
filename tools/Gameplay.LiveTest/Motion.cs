@@ -235,7 +235,12 @@ public sealed partial class LiveTest
         sawDash |= p.dashDelay < 0;
         sawRope |= p.pulley;
         sawCart |= p.mount.Active && p.mount.Cart && p.mount.Type == (Id == "rail-mech" ? MountID.MinecartMech : MountID.MinecartWood);
-        sawFlight |= p.wingTimeMax > 0 && p.controlJump && p.velocity.Y < 0 && p.wingTime < p.wingTimeMax;
+        // Player.WingMovement refills wingTime before the end of every
+        // Soaring Insignia frame. Require powered ascent above native jump reach.
+        sawFlight |= p.wingsLogic > 0 && p.wingTimeMax > 0 && p.controlJump && p.velocity.Y < 0 &&
+            (p.wingTime < p.wingTimeMax || p.empressBrooch && p.jump == 0 && !p.mount.Active &&
+                Demo.CurrentMotion(p) is { CanPredictJump: true } sample &&
+                Y * 16 - p.Bottom.Y > sample.PeakRise(sample.MaximumPress));
         lostMount |= desiredMount >= 0 && (!p.mount.Active || p.mount.Type != desiredMount);
         if (accepted == false) { Finish("FAIL", "Follow order rejected"); return true; }
         if (Id == "follow-edit" && !fixtureChanged && p.Center.X - start > 64)

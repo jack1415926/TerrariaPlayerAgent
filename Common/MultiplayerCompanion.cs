@@ -342,7 +342,8 @@ internal sealed class MultiplayerCompanion
         float distanceX = Math.Abs(offset.X);
         if (terrainRoute.InProgress || actor.pulley || actor.wet || actor.mount.Active ||
             owner.wet && distanceX <= 96 ||
-            distanceX > 144f && NativeMinecart.FindNearestTrackTile(actor.Bottom).HasValue ||
+            distanceX > 144f && (NativeMinecart.FindNearestTrackTile(actor.Bottom).HasValue ||
+                NativeDash.CanStartNow(actor) && LocalTerrain.Grounded(actor)) ||
             LocalTerrain.Grounded(owner) && (Math.Abs(offset.Y) >= 24f && distanceX <= 96 ||
                 waypoint.HasValue && demo.NavigationFailed))
         {
@@ -358,6 +359,17 @@ internal sealed class MultiplayerCompanion
             {
                 string reason = terrainRoute.DescribeFailure("附近地形未找到可通行的路线");
                 Finish(demo, probe, $"{reason}，AI 已停下等候。");
+                return;
+            }
+            if (route == RouteProgress.Arrived)
+            {
+                movement.Clear();
+                MovementDecision = "in_range";
+                if (returning)
+                {
+                    Finish(demo, probe, "已回到你身边，原地等候。");
+                    guardPoint = actor.Bottom;
+                }
                 return;
             }
         }
@@ -406,7 +418,8 @@ internal sealed class MultiplayerCompanion
         float safeGap = FollowMovement.SettleDistance + GroundNavigation.BrakingDistance(actor,
             Math.Min(Math.Abs(targetVelocity), actor.accRunSpeed));
         float step = paceOnFlatGround ? Math.Clamp(distanceX - safeGap, 0, 96f) :
-            Math.Min(clear || distanceX > FollowMovement.ChaseDistance ? chaseDistance - 36f : distanceX, 96f);
+            Math.Min(clear || distanceX > FollowMovement.ChaseDistance
+                ? chaseDistance - (FollowMovement.SettleDistance - GroundNavigation.Tolerance) : distanceX, 96f);
         float targetX = actor.position.X + direction * step;
         if (waypoint is float currentTarget && demo.NavigationActive)
         {

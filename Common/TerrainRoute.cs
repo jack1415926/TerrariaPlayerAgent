@@ -316,8 +316,9 @@ internal sealed partial class TerrainRoute
             if (next == null && Math.Abs(offsetX) <= 10 && goal.Y < feet.Y &&
                 CanJumpUpThroughPlatform(actor, motion, feet, new Vector2(feet.X, goal.Y), out int press))
                 next = new(new Vector2(feet.X, goal.Y), Motion.Jump, press);
-            bool preferDashSearch = NativeDash.CanStartNow(actor) && Math.Abs(offsetX) > WalkStride;
-            if (next == null && !skipFirstWalk && !preferDashSearch && Math.Abs(feet.Y - goal.Y) <= vertical &&
+            bool compareTravelModes = Math.Abs(offsetX) > WalkStride &&
+                (NativeDash.CanStartNow(actor) || NativeMinecart.FindNearestTrackTile(feet).HasValue);
+            if (next == null && !skipFirstWalk && !compareTravelModes && Math.Abs(feet.Y - goal.Y) <= vertical &&
                 Math.Abs(offsetX) > horizontal && CanWalkStraight(actor, feet, stepX))
                 next = new(feet + new Vector2(stepX, 0), Motion.Walk);
             if (next == null && !skipFirstWalk && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
@@ -330,7 +331,7 @@ internal sealed partial class TerrainRoute
                 next = new(goal, Motion.Fall, LandingHint: landing);
 
             // Close the distance to a door on supported ground and let the native door opener try it.
-            if (next == null && !risk && !findDetour && !skipFirstWalk && !preferDashSearch && Math.Abs(offsetX) > horizontal &&
+            if (next == null && !risk && !findDetour && !skipFirstWalk && !compareTravelModes && Math.Abs(offsetX) > horizontal &&
                 Math.Abs(feet.Y - goal.Y) <= vertical &&
                 !LocalTerrain.Blocked(actor, Math.Sign(offsetX)) &&
                 Standable(actor, feet + new Vector2(Math.Sign(stepX) * 8, 0)))

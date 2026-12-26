@@ -40,6 +40,8 @@ internal sealed partial class TerrainRoute
         float maxSpan = MaxDashCandidateSpan(capabilities);
         if (absX < 40f || absX > maxSpan || dy < -32f || dy > 48f)
             return false;
+        // Don't plan a landing shorter than the expected native run-out.
+        if (absX + GroundNavigation.Tolerance < capabilities.DashReach) return false;
         int dir = Math.Sign(dx);
         var dash = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
         var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
@@ -145,6 +147,14 @@ internal sealed partial class TerrainRoute
         {
             int x = column + offset * side;
             float centerX = x * 16 + 8;
+            // Player.FindPulley permits a six-pixel side grip beside a wall.
+            // Check the same column and full climbing corridor at that grip.
+            if (!ClearBody(actor, new(centerX, feet.Y)))
+            {
+                if (ClearBody(actor, new(centerX - 6, feet.Y))) centerX -= 6;
+                else if (ClearBody(actor, new(centerX + 6, feet.Y))) centerX += 6;
+                else continue;
+            }
             if (Math.Abs(goal.X - centerX) > 56) continue;
             // Detect rope at head height, slightly below when descending off a ledge/platform, or 1 tile overhead when climbing up.
             int row = headRow;
@@ -312,7 +322,7 @@ internal sealed partial class TerrainRoute
             _ => landed && Near(feet, step.Feet, step.Motion == Motion.Dash ? 20 : 12, 10)
         };
         if (atEndpoint && (step.Motion is Motion.Swim or Motion.MinecartRide or Motion.MountMove ||
-            modeLeftGround || modeAttached || modeDetached || modeLaunched && step.Motion == Motion.Dash ||
+            modeLeftGround || modeAttached || modeDetached ||
             step.Motion == Motion.Rope && step.End == Contact.Rope ||
             step.Motion == Motion.MinecartBoard && NativeMinecart.IsRidingCart(actor)))
             return FinishMode(demo, feet, goal, null,
@@ -370,6 +380,9 @@ internal sealed partial class TerrainRoute
             {
                 int dir = step.Press != 0 ? Math.Sign(step.Press) : Math.Sign(step.Feet.X - feet.X);
                 if (dir == 0) return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                // AssessDashSafety checks availability before launch. A negative
+                // delay is the native launch receipt, not a rejected second dash.
+                if (actor.dashDelay < 0) modeLaunched = true;
                 if (!modeLaunched)
                 {
                     if (!NativeDash.HasDash(actor) || actor.dashDelay > 0)
@@ -384,15 +397,7 @@ internal sealed partial class TerrainRoute
                             return FinishMode(demo, feet, goal, safety.Status == DashSafetyStatus.BlockedByObstacle
                                 ? "dash_obstructed" : "dash_restricted");
                     }
-                    if (actor.dashDelay < 0)
-                    {
-                        modeLaunched = true;
-                        demo.SetRouteInput(horizontal: steer);
-                    }
-                    else
-                    {
-                        demo.SetRouteInput(dash: dir);
-                    }
+                    demo.SetRouteInput(dash: dir);
                 }
                 else
                 {
@@ -403,10 +408,13 @@ internal sealed partial class TerrainRoute
                     bool coastedDown = dashEnded && grounded && Math.Abs(actor.velocity.X) <= runFloor;
                     if (dashEnded && grounded && Near(feet, step.Feet, 24, 16))
                         return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
-                    if (coastedDown && now - started >= 35)
-                        return FinishMode(demo, feet, goal,
-                            Near(feet, step.Feet, 24, 16) ? null : "landing_missed",
-                            arrived: Near(feet, goal, horizontal, vertical));
+                    if (coastedDown && !Near(feet, step.Feet, 24, 16))
+                    {
+                        // The observed run-out replaces the predicted takeoff of
+                        // the next step. Replan from here without walking back.
+                        DiscardPlan();
+                        return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                    }
                     // Hop cleanly over gaps or step-ups while maintaining dash momentum.
                     bool gapAhead = grounded && !LocalTerrain.HasSupport(feet + new Vector2(dir * 16f, 0f), actor.width - 2);
                     bool needHop = grounded && actor.releaseJump && (feet.Y > step.Feet.Y + 4 || gapAhead);

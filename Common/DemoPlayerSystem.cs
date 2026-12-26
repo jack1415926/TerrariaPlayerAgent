@@ -311,7 +311,8 @@ public sealed class DemoPlayerSystem : ModSystem
 
     internal void ReleaseDrop() => dropTicks = 0;
 
-    // A route replaces these transient controls each tick, under its normal input sequence.
+    // PostUpdateEverything issues controls once per task update. PreUpdatePlayers
+    // consumes held directions/jump until the next decision, never past it.
     internal bool CanTargetRouteX(Player actor, float feetX) =>
         navigation.Validate(actor, feetX - actor.width / 2f) == null;
 
@@ -775,7 +776,8 @@ public sealed class DemoPlayerSystem : ModSystem
                 NativeDash.ApplyDoubleTapInput(Actor, dashDirection);
             }
         }
-        if (routedInput is { } input && input.Tick == Main.GameUpdateCount && NativeCombat.IsAuthoritativeActor(Actor))
+        if (routedInput is { } input && Main.GameUpdateCount - input.Tick < MultiplayerAgentBridge.TaskInterval &&
+            NativeCombat.IsAuthoritativeActor(Actor))
         {
             bool insideRange = !navigation.AtOutwardBoundary(Actor, input.Horizontal, targetMove: false);
             Actor.controlLeft = insideRange && input.Horizontal < 0;
@@ -796,8 +798,14 @@ public sealed class DemoPlayerSystem : ModSystem
                 Actor.controlHook = true;
                 Actor.QuickGrapple();
             }
+            // Hook, cart and dash triggers are single decisions. StopMovement,
+            // replacement and survival all revoke the held input immediately.
+            routedInput = Main.GameUpdateCount - input.Tick + 1 < MultiplayerAgentBridge.TaskInterval &&
+                (input.Horizontal != 0 || input.Vertical != 0 || input.Jump)
+                ? (input.Horizontal, input.Vertical, input.Jump, null, input.GroundPress, 0, null, false, input.Tick)
+                : null;
         }
-        routedInput = null;
+        else routedInput = null;
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
         if (Main.netMode == NetmodeID.Server)
         {

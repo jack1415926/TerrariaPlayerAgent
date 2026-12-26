@@ -14,6 +14,7 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class MultiplayerAgentBridge : ModSystem
 {
     public const string ServerAgentMode = MultiplayerTasks.ServerAgentMode;
+    internal const int TaskInterval = 3;
     private int pollTicks;
     private string directory = "";
     private WindowsAgentPipe? pipe;
@@ -44,7 +45,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
         }
         if (directory.Length != 0)
             ModContent.GetInstance<BuiltInAgentSystem>()?.EnsureStarted(directory);
-        if (++pollTicks % 3 != 0) return;
+        if (++pollTicks % TaskInterval != 0) return;
         long started = measureUpdates ? Stopwatch.GetTimestamp() : 0;
         // Keep dispatch and task updates in the same hook so requests take effect before tasks advance.
         if (OperatingSystem.IsWindows()) pipe?.Dispatch(ProcessRequest);
