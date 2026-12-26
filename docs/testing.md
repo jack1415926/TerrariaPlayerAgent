@@ -66,6 +66,34 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 
 ---
 
+## 专服实机自动化
+
+使用 Windows、PowerShell 7、Python 3.10+ 标准库、Git、项目 .NET SDK 和能运行本机 tModLoader 的图形会话。先确保 Steam 与游戏可正常启动。脚本自动拉起真实专服和一个本机客户端，不模拟键鼠。客户端仍可能显示窗口或占用显卡。首次运行建议先选单例。
+
+```powershell
+./scripts/live-test.ps1 -Case mount-slime-movement
+./scripts/live-test.ps1 -Suite combat
+./scripts/live-test.ps1 -Suite storage,crafting
+./scripts/live-test.ps1 -Case life,life-id,life-msg
+./scripts/live-test.ps1 -Suite all
+./scripts/live-test.ps1 -RetryFailed
+./scripts/live-test.ps1 -Report
+python -B tools/Gameplay.LiveTest/test_run.py
+```
+
+默认从 `.local/tModLoader` 只读复制「放松苔原」的 wld/twld（含队友档案）和 t 的 plr/tplr。可用 `-World`、`-Player` 指定该隔离目录下其他配对档的无扩展名文件名，使用 `-TmlPath` 指定安装目录。选择有安全出生点的普通世界、存活的战斗队友和人物。只启用测试副本中的本模组。专服绑定 127.0.0.1 随机端口，副本共享同一个测试包。不能用该包替换正常游戏包。不要在原档写入时复制或同时跑多组。每次进程结束后保留独立目录，可整目录移除已结束的单次运行。
+
+- [场景表](../tools/Gameplay.LiveTest/cases.json) 列出了所有 ID 和套件。默认 `all` 排除 `model`。测试进程不读取项目 .env，移除继承的模型配置，隔离服配置禁用在线请求。只有另行授权后才可显式同时使用 `-Suite model -AllowOnline`，并在进程环境提供 `TPA_API_KEY`，可指定 `TPA_API_BASE_URL`、`TPA_MODEL`。只向该专服传入凭据。单独指定模型场景或重试不会自动开通在线调用。
+- 运行目录为 `.local/live-tests/<run-id>/`。查看 `report.md`、`report.json`、`events.jsonl`、各场景 JSON 和 build/server/client.log。按 id 筛选事件，依次看 send、received、accepted（固定入口）、reply、host-result（若有）、sample 和 result。对照 command 与 input 确认选区转换，检查 before/after、receipt、任务进度与槽位。没有 host-result 不能断言模型理解有误。记录可能含本机路径、角色名和聊天内容，不直接公开整个运行目录。
+- 运行中按 Ctrl+C 或在本次目录创建空文件 `stop`。启动后总时限由 `-Timeout` 控制，默认 420 秒，编译另限 120 秒。编排器结束时仅终止自己启动的两个进程，不依赖退出保存。重试从新副本启动，重跑上次完成报告的非 PASS、非 SKIP 项。自定义世界和路径应重传。命令行退出码 0 表示全部通过或查看报告成功，1 表示有未通过项，2 表示工具错误。参数错误也会非零退出。
+- PASS 要有匹配结果事件，FAIL 指观察到违反预期的行为（含离线识别失败），BLOCKED 指条件不满足，SKIP 指依赖不通过或主动停止，TIMEOUT 指限时内没有预期变化，ERROR 指测试设施异常。鱼漂已入水但在观察期未见咬钩时记 INCONCLUSIVE。超时、缺日志和随机未触发不能直接归为产品错误。单次失败可用 `-Case` 单独复核，排查共享会话的历史、世界时间、敌怪等影响。
+
+### 仍需真人的最小范围
+
+1. 验证输入法候选和草稿显示、按钮排版、历史滚动、外观发色预览、物品栏完整性与操作体验。确认快捷键绑定。自动化调用公共发送入口，不操作 UI。
+2. 在正式同包 Host & Play 验证真人视角的动作、物品交接、镜像和流畅度。另约第二真人验证跨机器同步、权限隔离、重连、多人缩放。专服回环连接具有本机身份。
+3. 普通 Steam 启动、创意工坊同步与第三方整合环境保留现场验收。未自动化的游戏场景与本次结果见[验证记录](validation.md#本轮交付状态)，无需据此重复已取得同条件证据的测试。
+
 ## 当前联机验收清单
 
 所有实机测试须保证**服务端与客户端加载同一 `.tmod` 候选包**（记录源码提交号、包 SHA-256 与启动模式），并在隔离测试世界（如「放松苔原」副本）中执行。未特别说明的项均可在模型离线时验证。

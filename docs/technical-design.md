@@ -37,6 +37,16 @@ flowchart LR
 
 ## 模块职责与扩展入口
 
+### 隔离实机测试
+
+[Gameplay.LiveTest](../tools/Gameplay.LiveTest/LiveTest.cs) 只在独立源码副本中编译。普通项目排除 `tools/**/*.cs`，`build.txt` 排除工具目录。仅副本定义 `TPA_LIVE`，打开 `MultiplayerProbe` 收包、接单、回执，`MultiplayerTasks.Intent` 结果和 `DemoPlayerSystem` 战斗观察点。激活还要求 `-tpatest`、子进程的 `TPA_LIVE_DIR`、对应的副本保存路径和场景清单。服务端只为绑定到本机真实连接的控制者准备场地。没有新增网络包、模型技能或游戏命令。
+
+[编排器](../tools/Gameplay.LiveTest/run.py) 管理进程、配对存档和报告。两端在 `PostUpdateEverything` 推进，专服通过同一运行目录下按序号原子发布的文件通知客户端发令。客户端调用 `MultiplayerProbeCommand.Action`（含魔杖坐标转换）、`RequestCompanionMessage` 或原生 `ChatHelper`。全部经过原有网络、身份和任务校验。服务端按收包、回执、任务与物理状态判定，记录初态、每 15 Tick 快照及事件，结束时保留本例新产生的世界工作收据。上一任务描述和历史记忆只供排错。
+
+一个进程对串行执行一份清单。每例开始前通过客户端停止旧任务，等待停止版本推进，清理测试箱、重铺场地和准备角色。独立执行算法仍归生产代码。遇到会改变全局状态的事件放在最后。新增场景在 [清单](../tools/Gameplay.LiveTest/cases.json) 定义输入、预期、入口、布置与 Tick 上限，在对应领域文件实现准备、实际条件和结束检查。可用 `requires` 引用清单中更早的场景，上游未通过时跳过。操作与限制见[实机自动化](testing.md#专服实机自动化)。
+
+### 领域模块
+
 > 源码阅读推荐顺序：`MultiplayerProbe` → `DemoPlayerSystem` → `MultiplayerAgentBridge` & `MultiplayerTasks`（含 `Behaviors`、`WorldWork`）→ `TerrainRoute` & `LocalTerrain` → 具体领域执行器 → `BuiltInAgent` & `MultiplayerProfile`。
 
 | 领域与核心模块 | 权威状态所有者与公共入口 | 扩展边界 |

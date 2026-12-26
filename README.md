@@ -65,7 +65,7 @@ $tml = 'C:\Program Files (x86)\Steam\steamapps\common\tModLoader'
 | --- | --- |
 | `Common/`、`Commands/` | 服务端权威 AI、原生运动/战斗/采集/钓鱼/制作/仓储/施工/电路/液体/商店、内置 C# 宿主、多人同步与面板 UI |
 | `agent/` | 提示词模板（`agent/prompts/`）与可选兼容 Python 宿主及回归测试 |
-| `scripts/`、`tools/` | 构建与启动脚本、`Unit.SelfCheck`、`Gameplay.SelfCheck`、`Storage.SelfCheck` |
+| `scripts/`、`tools/` | 构建与启动脚本、`Unit.SelfCheck`、`Gameplay.SelfCheck`、`Storage.SelfCheck`、[Gameplay.LiveTest 专服实机回归](docs/testing.md#专服实机自动化) |
 | [AGENTS.md](AGENTS.md) | 仓库开发规范、架构不变量、决策权限与交付自检 |
 | [TODO.md](TODO.md) | 当前待实机验证项、暂缓专项与后续立项边界 |
 | [docs/guide.md](docs/guide.md) | 玩家与运维使用手册（安装、联机、LLM 配置与全部命令速查） |
