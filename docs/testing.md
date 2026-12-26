@@ -68,25 +68,52 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 
 ## 专服实机自动化
 
-使用 Windows、PowerShell 7、Python 3.10+ 标准库、Git、项目 .NET SDK 和能运行本机 tModLoader 的图形会话。先确保 Steam 与游戏可正常启动。脚本自动拉起真实专服和一个本机客户端，不模拟键鼠。客户端仍可能显示窗口或占用显卡。首次运行建议先选单例。
+使用 Windows、PowerShell 7、Python 3.10+ 标准库、Git、项目 .NET SDK 和可运行 tModLoader 的图形会话。脚本拉起一个专服和一个本机客户端，不使用系统键鼠。客户端可能显示窗口或占用显卡。脚本管理自己的进程，不关闭其他游戏。tML 的安装日志由游戏共享，请避免并行启动同一安装。
 
 ```powershell
-./scripts/live-test.ps1 -Case mount-slime-movement
-./scripts/live-test.ps1 -Suite combat
+./scripts/live-test.ps1 -List
+./scripts/live-test.ps1 -Case follow-flat,slime-equipped,slime-follow,slime-moving
 ./scripts/live-test.ps1 -Suite storage,crafting
-./scripts/live-test.ps1 -Case life,life-id,life-msg
 ./scripts/live-test.ps1 -Suite all
+./scripts/live-test.ps1 -Suite all -Reverse -Baseline 20261226-115110-cec95680
+./scripts/live-test.ps1 -NewOnly -Baseline 20261226-115110-cec95680
+./scripts/live-test.ps1 -Suite dialogue,sync
+./scripts/live-test.ps1 -Suite protocol
+./scripts/live-test.ps1 -Soak
 ./scripts/live-test.ps1 -RetryFailed
 ./scripts/live-test.ps1 -Report
-python -B tools/Gameplay.LiveTest/test_run.py
+python -B -m unittest discover -s tools/Gameplay.LiveTest
 ```
 
-默认从 `.local/tModLoader` 只读复制「放松苔原」的 wld/twld（含队友档案）和 t 的 plr/tplr。可用 `-World`、`-Player` 指定该隔离目录下其他配对档的无扩展名文件名，使用 `-TmlPath` 指定安装目录。选择有安全出生点的普通世界、存活的战斗队友和人物。只启用测试副本中的本模组。专服绑定 127.0.0.1 随机端口，副本共享同一个测试包。不能用该包替换正常游戏包。不要在原档写入时复制或同时跑多组。每次进程结束后保留独立目录，可整目录移除已结束的单次运行。
+默认只读复制 `.local/tModLoader` 中「放松苔原」的 wld/twld（含 AI 档案）和 t 的 plr/tplr。用 `-World`、`-Player` 指定此目录下无扩展名的其他配对档。用 `-TmlPath` 指定安装。选择安全出生点、存活的控制者和战斗队友。不要在原档写入时复制。副本仅启用本模组，双端核验包哈希，使用 127.0.0.1 随机端口。测试包不能替换正式包。
 
-- [场景表](../tools/Gameplay.LiveTest/cases.json) 列出了所有 ID 和套件。默认 `all` 排除 `model`。测试进程不读取项目 .env，移除继承的模型配置，隔离服配置禁用在线请求。只有另行授权后才可显式同时使用 `-Suite model -AllowOnline`，并在进程环境提供 `TPA_API_KEY`，可指定 `TPA_API_BASE_URL`、`TPA_MODEL`。只向该专服传入凭据。单独指定模型场景或重试不会自动开通在线调用。
-- 运行目录为 `.local/live-tests/<run-id>/`。查看 `report.md`、`report.json`、`events.jsonl`、各场景 JSON 和 build/server/client.log。按 id 筛选事件，依次看 send、received、accepted（固定入口）、reply、host-result（若有）、sample 和 result。对照 command 与 input 确认选区转换，检查 before/after、receipt、任务进度与槽位。没有 host-result 不能断言模型理解有误。记录可能含本机路径、角色名和聊天内容，不直接公开整个运行目录。
-- 运行中按 Ctrl+C 或在本次目录创建空文件 `stop`。启动后总时限由 `-Timeout` 控制，默认 420 秒，编译另限 120 秒。编排器结束时仅终止自己启动的两个进程，不依赖退出保存。重试从新副本启动，重跑上次完成报告的非 PASS、非 SKIP 项。自定义世界和路径应重传。命令行退出码 0 表示全部通过或查看报告成功，1 表示有未通过项，2 表示工具错误。参数错误也会非零退出。
-- PASS 要有匹配结果事件，FAIL 指观察到违反预期的行为（含离线识别失败），BLOCKED 指条件不满足，SKIP 指依赖不通过或主动停止，TIMEOUT 指限时内没有预期变化，ERROR 指测试设施异常。鱼漂已入水但在观察期未见咬钩时记 INCONCLUSIVE。超时、缺日志和随机未触发不能直接归为产品错误。单次失败可用 `-Case` 单独复核，排查共享会话的历史、世界时间、敌怪等影响。
+**选集与开销**
+
+- 默认 `all` 只跑离线玩法，保留首版场景。`-Case` 优先于套件。`-Reverse` 调换独立用例顺序，退服重启始终在末尾。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择，验证已有模块的变更用对应套件。
+- `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
+- `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
+
+**运行与恢复**
+
+脚本打印的目录名就是运行编号。用 PowerShell 变量 `$id` 保存此编号后可执行下列操作。
+
+```powershell
+./scripts/live-test.ps1 -Stop
+./scripts/live-test.ps1 -Report -FromRun $id
+./scripts/live-test.ps1 -RetryFailed -FromRun $id
+./scripts/live-test.ps1 -Recover $id
+./scripts/live-test.ps1 -CleanRun $id
+```
+
+- `-Stop` 向当前运行投递停止标记，也可以按 Ctrl+C。默认游戏总时限 1200 秒，可用 `-Timeout` 修改。编译另限 120 秒，启动或游戏进度超过 90 秒无更新则超时。退出码 0 表示全通过或只读操作成功，1 表示存在未通过项目，2 表示工具错误，非法参数非零退出。
+- 报告和重试默认用最后完成的报告。只重试非 PASS、非 SKIP 项，使用新副本；自定义档名和安装路径需重传。协议测试按整组复验。尚未运行的场景另用原选集重跑。
+- `-Recover` 使用本版 manifest、双端事件和单例 JSON 生成 recovered.json 与 recovered.md，不覆盖原报告。`-CleanRun` 仅清理已结束且归属可核对的本版源码副本 bin/obj，保留报告、包及配对存档。首版历史目录不支持上述两个写操作。
+
+**如何读报告**
+
+查看 `.local/live-tests/<运行编号>/report.md` 的领域矩阵和问题组，按 id 查询 report.json、events.jsonl 和 client-events.jsonl。先看客户端 dispatch/sent 与服务端 received 的 sequence，再看 accepted（固定入口）、提议、澄清、stage、输入、轨迹、结果和新收据。最终结论取汇总报告，单例 JSON 只含服务端初判。镜像比较采用同一服务端 Tick，缺样本保持未知。交付区分制作、丢出和控制者实际收到。跨重启先后 Tick 不相减。日志中的异常按时间窗口关联，不证明因果。没有 host-result 不能断言模型理解有误。
+
+PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口语表达未覆盖。BLOCKED 为前置受阻，SKIP 为依赖不通过或主动停止，TIMEOUT 为限时内未完成，ERROR 为工具或证据链异常，INCONCLUSIVE 为未触发随机事件、未观察到指定动作或样本不足。不得直接把所有非 PASS 计为产品缺陷。
 
 ### 仍需真人的最小范围
 
