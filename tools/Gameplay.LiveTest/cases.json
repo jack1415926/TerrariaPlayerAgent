@@ -223,5 +223,86 @@
     "entry": "message",
     "setup": "flat",
     "limit": 120
+  },
+  {
+    "id": "walk-speed",
+    "suite": "movement",
+    "command": "向右走三秒",
+    "expect": "持续移动，记录对照速度",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "mount-slime-movement",
+    "suite": "movement",
+    "command": "向右走三秒",
+    "expect": "粘鞍保持骑乘，平地至少达到普通步行稳态 3 px/tick",
+    "entry": "goal",
+    "setup": "slime",
+    "limit": 360
+  },
+  {
+    "id": "step",
+    "suite": "movement",
+    "command": "向右走三秒",
+    "expect": "实际跨过一格台阶并落地",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "ranged",
+    "suite": "combat",
+    "command": "用木弓攻击蓝史莱姆",
+    "expect": "木弓射弹命中、扣血",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "potion",
+    "suite": "survival",
+    "command": "use 28",
+    "expect": "生命恢复、药水减少且有冷却",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "fish-no-bait",
+    "suite": "fishing",
+    "command": "去附近的水池钓鱼",
+    "expect": "缺饵拒绝且不抛竿",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "fish-protect",
+    "suite": "fishing",
+    "command": "去附近的水池钓鱼",
+    "expect": "拒绝消耗松露虫",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "fish-stop",
+    "suite": "fishing",
+    "command": "先钓鱼，等我叫你再停止",
+    "expect": "浮漂入水后停止，持续无浮漂",
+    "entry": "goal",
+    "setup": "pond",
+    "limit": 650
+  },
+  {
+    "id": "fish-catch",
+    "suite": "fishing",
+    "command": "帮我钓1件渔获",
+    "expect": "入水、咬钩、实收入包",
+    "entry": "goal",
+    "setup": "pond",
+    "limit": 1500
   }
 ]

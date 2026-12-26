@@ -156,6 +156,7 @@ def run(args, cases):
         if r['status'] == 'PASS' and not any(e['kind'] == 'result' and e['data']['status'] == 'PASS' for e in trace):
             r.update(status='ERROR', reason='No matching event evidence', phase='report')
         if trace:
+            r['input'] = next((e['data']['text'] for e in trace if e['kind']=='received'), None)
             r['ticks'] = trace[-1]['tick'] - trace[0]['tick']
             r['before'] = next((e['data'] for e in trace if e['kind'] == 'before'), None)
     for side in ('server', 'client'):
@@ -167,7 +168,11 @@ def run(args, cases):
     (folder / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), 'utf8')
     lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, offline', str(report['summary']), '']
     for r in results:
-        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {r['reason']} · {r['command']} · {r['expect']} · ./scripts/live-test.ps1 -Case {r['id']}")
+        detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
+        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 -Case {r['id']}")
+        if r.get('after'):
+            a = r['after']
+            lines.append(f"  - {r.get('ticks')} ticks · ({a['tileX']:.1f}, {a['tileY']:.1f}) · {a['Activity']} · HP {a['life']}/{a['max']}")
         if r.get('replies'):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     (folder / 'report.md').write_text('\n'.join(lines), 'utf8')

@@ -75,7 +75,10 @@ public sealed partial class LiveTest : ModSystem
         var hit = JsonSerializer.SerializeToElement(entry);
         if (run.received && run.enemy is { } target && hit.TryGetProperty("npc", out var n) && n.GetInt32() == target.whoAmI &&
             hit.GetProperty("kind").GetString() is "item-hit" or "projectile-hit")
+            {
             run.damage += hit.GetProperty("damage").GetInt32();
+            run.projectileHit |= hit.GetProperty("kind").GetString()=="projectile-hit";
+        }
     }
 
     public override void PostUpdateEverything()
@@ -128,7 +131,7 @@ public sealed partial class LiveTest : ModSystem
     private void Prepare(Player p)
     {
         for (int x = X-16; x <= X+90; x++)
-        for (int y = Y-12; y <= Y+3; y++)
+        for (int y = Y-12; y <= Y+11; y++)
         {
             var t = Main.tile[x,y];
             t.ClearEverything();
@@ -146,6 +149,7 @@ public sealed partial class LiveTest : ModSystem
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);
         if (Id == "melee") p.inventory[0] = new Item(ItemID.IronBroadsword);
         Equipment(p);
+        PreparePhysics(p);
         received = false;
         stopped = moving = damage = 0;
         phase = "settle";
@@ -158,7 +162,7 @@ public sealed partial class LiveTest : ModSystem
         p.ConsumedLifeCrystals, p.ConsumedLifeFruit, p.selectedItem, mount=p.mount.Type, mounted=p.mount.Active,
         bag=p.inventory.Select((i,s)=>new { s,i.type,i.stack }).Where(i=>i.stack>0).ToArray(),
         hidden=(byte)p.hideMisc, intent=Tasks.LiveIntent, gear=p.miscEquips.Select(i=>i.type).ToArray(), Tasks.CurrentGoalId, Tasks.Activity, Tasks.CompanionMovement,
-        Demo.MovementBlockedReason, Demo.StopRevision, enemyLife=enemy?.life, enemyX=enemy?.Center.X, damage
+        Demo.MovementBlockedReason, Demo.StopRevision, physics=Physics,p.potionDelay,description=Tasks.DescribeActivity(),enemyLife=enemy?.life, enemyX=enemy?.Center.X, damage
     };
 
     private void Server()
@@ -190,9 +194,9 @@ public sealed partial class LiveTest : ModSystem
         {
             if (age < 15) return;
             if (!LocalTerrain.Grounded(p) || p.dead || Case.setup=="slime" && !p.mount.Active) { Finish("BLOCKED","Invalid start"); return; }
-            if (Id == "melee")
+            if (Id is "melee" or "ranged")
             {
-                int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"),(X+6)*16,Y*16,NPCID.BlueSlime);
+                int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"),(X+(Id=="ranged"?14:6))*16,Y*16,NPCID.BlueSlime);
                 if (slot >= Main.maxNPCs) { Finish("BLOCKED","No NPC slot"); return; }
                 enemy = Main.npc[slot];
                 initialLife = enemy.life;
@@ -215,7 +219,7 @@ public sealed partial class LiveTest : ModSystem
         if (age % 15 == 0) Log("sample",Sample(p));
         float dx = p.Center.X-start;
         if (p.velocity.X > .1f) moving++;
-        if (Interaction(p)) return;
+        if (ObservePhysics(p) || Interaction(p)) return;
         switch (Id)
         {
             case "flat" when dx >= 320 && moving >= 60: Pass(); return;
@@ -224,7 +228,7 @@ public sealed partial class LiveTest : ModSystem
                 if (replies.Contains("生命果需要") && p.ConsumedLifeFruit == 0 && p.inventory[0].type == ItemID.LifeFruit && p.inventory[0].stack == 1) Pass();
                 else Finish("FAIL","Expected prerequisite rejection and unchanged fruit");
                 return;
-            case "melee" when damage > 0 && enemy!.life < initialLife: Pass(); return;
+            case "melee" when !projectileHit && damage > 0 && enemy!.life < initialLife: Pass(); return;
             case "cancel":
                 if (stopped == 0 && dx > 70 && moving > 15)
                 {
