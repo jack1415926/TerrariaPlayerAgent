@@ -316,7 +316,8 @@ internal sealed partial class TerrainRoute
             if (next == null && Math.Abs(offsetX) <= 10 && goal.Y < feet.Y &&
                 CanJumpUpThroughPlatform(actor, motion, feet, new Vector2(feet.X, goal.Y), out int press))
                 next = new(new Vector2(feet.X, goal.Y), Motion.Jump, press);
-            if (next == null && !skipFirstWalk && Math.Abs(feet.Y - goal.Y) <= vertical &&
+            bool preferDashSearch = NativeDash.CanStartNow(actor) && Math.Abs(offsetX) > WalkStride;
+            if (next == null && !skipFirstWalk && !preferDashSearch && Math.Abs(feet.Y - goal.Y) <= vertical &&
                 Math.Abs(offsetX) > horizontal && CanWalkStraight(actor, feet, stepX))
                 next = new(feet + new Vector2(stepX, 0), Motion.Walk);
             if (next == null && !skipFirstWalk && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
@@ -329,7 +330,7 @@ internal sealed partial class TerrainRoute
                 next = new(goal, Motion.Fall, LandingHint: landing);
 
             // Close the distance to a door on supported ground and let the native door opener try it.
-            if (next == null && !risk && !findDetour && !skipFirstWalk && Math.Abs(offsetX) > horizontal &&
+            if (next == null && !risk && !findDetour && !skipFirstWalk && !preferDashSearch && Math.Abs(offsetX) > horizontal &&
                 Math.Abs(feet.Y - goal.Y) <= vertical &&
                 !LocalTerrain.Blocked(actor, Math.Sign(offsetX)) &&
                 Standable(actor, feet + new Vector2(Math.Sign(stepX) * 8, 0)))
@@ -518,7 +519,8 @@ internal sealed partial class TerrainRoute
         "grapple_target_changed" or "grapple_contact_lost" or "grapple_unexpected_anchor" => "抓钩目标或抓附状态已失效",
         "grapple_landing_missed" => "抓钩路线未到达落脚点",
         "dash_unavailable" => "当前冲刺能力不可用或处于冷却",
-        "dash_restricted" => "当前战斗权限禁止冲刺撞击目标",
+        "dash_restricted" => "当前战斗权限禁止冲刺撞击目标或冲刺机制安全性未确认",
+        "dash_obstructed" => "冲刺路径存在障碍或危险地形",
         "minecart_board_failed" => "未能成功乘坐矿车上轨",
         "minecart_derailed" => "矿车已脱离轨道",
         "minecart_blocked" => "轨道前方受阻或禁止撞击前方敌怪",

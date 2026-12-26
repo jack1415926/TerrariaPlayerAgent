@@ -9489,6 +9489,446 @@ static void Run()
         Call(probe, "ResetController");
     }
 
+    // ==================== 18.1P: Dash Capability/Routing Decoupling & Circuit Inspection Completeness ====================
+    {
+        Console.WriteLine("=== 18.1P: Dash Decoupling & Incremental Circuit Risk Inspection ===");
+        var nativeDashType = asm.GetType("TerrariaPlayerAgent.Common.NativeDash")!;
+        var terrainRouteType = asm.GetType("TerrariaPlayerAgent.Common.TerrainRoute")!;
+        var nativeWiringType = asm.GetType("TerrariaPlayerAgent.Common.NativeWiring")!;
+        var circuitInspectorType = nativeWiringType.GetNestedType("CircuitInspector", all)!;
+        var wireConnSessionType = nativeWiringType.GetNestedType("WireConnectivitySession", all)!;
+        var wireColorType = asm.GetType("TerrariaPlayerAgent.Common.WireColor")!;
+        var roleConfigType181 = asm.GetType("TerrariaPlayerAgent.Common.CompanionRoleConfig")!;
+        var combatRole181 = roleConfigType181.GetField("Combat", all)!.GetValue(null)!;
+        var logisticsRole181 = roleConfigType181.GetField("Logistics", all)!.GetValue(null)!;
+        var redWireEnum = Enum.Parse(wireColorType, "Red");
+
+        Terraria.Main.maxTilesX = 128;
+        Terraria.Main.maxTilesY = 128;
+        Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] { (ushort)128, (ushort)128 }, null)!;
+        Terraria.Main.tileSolid[TileID.Dirt] = true;
+        Terraria.Main.tileSolid[TileID.Stone] = true;
+        Terraria.Main.tileSolid[TileID.Platforms] = true;
+        Terraria.Main.tileSolidTop[TileID.Platforms] = true;
+        for (int x = 4; x < 124; x++)
+        {
+            Tile t = Terraria.Main.tile[x, 50];
+            t.HasTile = true; t.TileType = TileID.Dirt;
+        }
+        for (int i = 0; i < Terraria.Main.npc.Length; i++) Terraria.Main.npc[i] = new NPC { whoAmI = i };
+        for (int i = 0; i < Terraria.Main.projectile.Length; i++) Terraria.Main.projectile[i] = new Projectile { whoAmI = i };
+
+        var sock181 = new LocalhostTestSocket();
+        Netplay.Clients[0].State = 10; Netplay.Clients[0].IsActive = true; Netplay.Clients[0].Socket = sock181;
+        owner = Terraria.Main.player[0];
+        owner.active = true; owner.dead = false; owner.statLife = 400; owner.statLifeMax = 400; owner.statLifeMax2 = 400;
+        owner.position = new Vector2(15 * 16f, 50 * 16f - 42);
+        Field(probe, "controller", 0); Field(probe, "controllerPlayer", owner);
+        Field(probe, "controllerSocket", sock181); Field(probe, "controllerToken", "t181p");
+
+        var actor181 = new Player
+        {
+            whoAmI = 254, active = true, dead = false, width = 20, height = 42,
+            statLife = 200, statLifeMax = 200, statLifeMax2 = 200,
+            releaseJump = true, releaseLeft = true, releaseRight = true,
+            gravDir = 1f, gravity = 0.4f, maxFallSpeed = 10f, maxRunSpeed = 3f, accRunSpeed = 3f,
+            runAcceleration = 0.15f, runSlowdown = 0.2f, direction = 1,
+            position = new Vector2(12 * 16f, 50 * 16f - 42)
+        };
+        for (int i = 0; i < actor181.inventory.Length; i++) actor181.inventory[i] = new Item();
+        for (int i = 0; i < actor181.armor.Length; i++) actor181.armor[i] = new Item();
+        for (int i = 0; i < actor181.miscEquips.Length; i++) actor181.miscEquips[i] = new Item();
+        Terraria.Main.player[254] = actor181;
+        Field(demo, "<Actor>k__BackingField", actor181);
+        Field(demo, "<ActorGeneration>k__BackingField", 181);
+        Call(demo, "ApplyRole", combatRole181);
+        Call(dashSystem, "Reset");
+
+        var dashMove181 = typeof(Player).GetMethod("DashMovement", all)!;
+        var horizMove181 = typeof(Player).GetMethod("HorizontalMovement", all)!;
+        var dryColl181 = typeof(Player).GetMethod("DryCollision", all)!;
+
+        // ---- 18.1P-A.1: Unsampled & sampled dash reach exceed old 224px/320px caps ----
+        actor181.dashType = 1; actor181.dash = 1; actor181.dashDelay = 0; actor181.dashTime = 0;
+        actor181.maxRunSpeed = 12f; actor181.accRunSpeed = 12f; // fast modded/buffed unsampled speed
+        var fastUnsampledCap = Call(dashSystem, "EvaluateCapability", actor181, 181)!;
+        float fastUnsampledReach = (float)fastUnsampledCap.GetType().GetProperty("EstimatedReach", all)!.GetValue(fastUnsampledCap)!;
+        float fastUnsampledSafety = (float)fastUnsampledCap.GetType().GetProperty("SafetyCorridorReach", all)!.GetValue(fastUnsampledCap)!;
+        bool fastUnsampledFlag = (bool)fastUnsampledCap.GetType().GetProperty("Sampled", all)!.GetValue(fastUnsampledCap)!;
+        Check(!fastUnsampledFlag && fastUnsampledReach > 224f && fastUnsampledSafety > fastUnsampledReach,
+            $"18.1P-A unsampled: high-speed unsampled dash exceeds old 224px cap (reach={fastUnsampledReach:F1}, safety={fastUnsampledSafety:F1})");
+
+        // Restore vanilla base run speed and perform genuine Tabi double-tap dash sampling
+        actor181.maxRunSpeed = 3f; actor181.accRunSpeed = 3f; actor181.velocity = Vector2.Zero;
+        actor181.position = new Vector2(12 * 16f, 50 * 16f - 42);
+        float tabiStartX = actor181.position.X;
+        Check((bool)Call(demo, "TryStartDash", 1, 10)!, "18.1P-A dash: started genuine Tabi double-tap");
+        for (int tick = 0; tick < 100; tick++)
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            Call(demo, "PreUpdatePlayers");
+            horizMove181.Invoke(actor181, null);
+            dashMove181.Invoke(actor181, null);
+            actor181.position += actor181.velocity;
+            actor181.releaseRight = !actor181.controlRight;
+            actor181.releaseLeft = !actor181.controlLeft;
+        }
+        float tabiDisp = actor181.position.X - tabiStartX;
+        var tabiCap = Call(dashSystem, "EvaluateCapability", actor181, 181)!;
+        float tabiReach = (float)tabiCap.GetType().GetProperty("EstimatedReach", all)!.GetValue(tabiCap)!;
+        float tabiSafety = (float)tabiCap.GetType().GetProperty("SafetyCorridorReach", all)!.GetValue(tabiCap)!;
+        bool tabiSampled = (bool)tabiCap.GetType().GetProperty("Sampled", all)!.GetValue(tabiCap)!;
+        Check(tabiSampled && tabiDisp > 320f && tabiReach > 320f && tabiSafety > tabiReach,
+            $"18.1P-A sampled: Tabi sampled reach exceeds old 320px cap without truncation (actual={tabiDisp:F1}, reach={tabiReach:F1}, safety={tabiSafety:F1})");
+
+        // ---- 18.1P-A.2: Long-distance (>240px old cap, >256px SearchHalfWidth) dash candidate generation ----
+        // Carve a 19-tile (304px) chasm from x=24..42 so walking/normal jump cannot cross; landing at x=43..70 (dx=336px!)
+        for (int x = 24; x <= 42; x++) Terraria.Main.tile[x, 50].ClearEverything();
+        actor181.position = new Vector2(22 * 16f, 50 * 16f - 42); // feet.X = 362
+        actor181.velocity = Vector2.Zero; actor181.dashDelay = 0; actor181.dashTime = 0;
+        var route181 = Activator.CreateInstance(terrainRouteType)!;
+        Vector2 longDashGoal = new Vector2(43 * 16f + 8f, 50 * 16f); // feet.X = 696, dx = 334px > 240px & > 256px!
+        bool plannedLongDash = false;
+        for (int tick = 0; tick < 30; tick++)
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            var prog = Call(route181, "Advance", demo, actor181, longDashGoal, 10f, 16f, false, false)!;
+            var runningStep = terrainRouteType.GetField("running", all)!.GetValue(route181);
+            if (runningStep != null)
+            {
+                string mot = runningStep.GetType().GetProperty("Motion", all)!.GetValue(runningStep)!.ToString()!;
+                Vector2 stepFeet = (Vector2)runningStep.GetType().GetProperty("Feet", all)!.GetValue(runningStep)!;
+                if (mot == "Dash" && stepFeet.X - actor181.Bottom.X > 240f)
+                {
+                    plannedLongDash = true;
+                    break;
+                }
+            }
+            if (prog.ToString() == "Blocked") break;
+        }
+        Check(plannedLongDash, "18.1P-A routing: TerrainRoute generated long-distance Dash candidate (>240px old cap, across 304px chasm)");
+        Call(demo, "Stop");
+        Call(route181, "Clear");
+        for (int x = 24; x <= 42; x++) { Tile t = Terraria.Main.tile[x, 50]; t.HasTile = true; t.TileType = TileID.Dirt; }
+
+        // ---- 18.1P-A.3: Equipment change invalidates cached dash profile ----
+        actor181.armor[4] = new Item(ItemID.HermesBoots);
+        actor181.accRunSpeed = 6f;
+        var afterEquipProfile = Call(dashSystem, "CurrentProfile", actor181, 181);
+        var afterEquipCap = Call(dashSystem, "EvaluateCapability", actor181, 181)!;
+        Check(afterEquipProfile == null && !(bool)afterEquipCap.GetType().GetProperty("Sampled", all)!.GetValue(afterEquipCap)!,
+            "18.1P-A equip invalidation: equipping speed accessory invalidates prior dash sample cache");
+        actor181.armor[4] = new Item();
+        actor181.accRunSpeed = 3f;
+
+        // ---- 18.1P-A.4: Safety detection — obstacle, unsafe landing, far NPC beyond old cap, unknown third-party dash, unverified range ----
+        actor181.position = new Vector2(20 * 16f, 50 * 16f - 42); // feet = (330, 800)
+        actor181.dashType = 1; actor181.dash = 1; actor181.dashDelay = 0; actor181.velocity = Vector2.Zero;
+        for (int y = 47; y <= 49; y++) { Tile t = Terraria.Main.tile[28, y]; t.HasTile = true; t.TileType = TileID.Stone; }
+        var wallAssess = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(36 * 16f, 50 * 16f), 1, 181, true, null, null, false)!;
+        Check(!(bool)wallAssess.GetType().GetProperty("IsSafe", all)!.GetValue(wallAssess)! &&
+            wallAssess.GetType().GetProperty("Status", all)!.GetValue(wallAssess)!.ToString() == "BlockedByObstacle",
+            "18.1P-A safety: obstacle wall in dash corridor detected as BlockedByObstacle");
+        for (int y = 47; y <= 49; y++) Terraria.Main.tile[28, y].ClearEverything();
+
+        // Unsafe landing (3-tile pit with no floor support under the 20px player hitbox)
+        for (int x = 35; x <= 37; x++) Terraria.Main.tile[x, 50].ClearEverything();
+        var badLandingAssess = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(36 * 16f + 8f, 50 * 16f), 1, 181, true, null, null, false)!;
+        Check(!(bool)badLandingAssess.GetType().GetProperty("IsSafe", all)!.GetValue(badLandingAssess)! &&
+            badLandingAssess.GetType().GetProperty("Status", all)!.GetValue(badLandingAssess)!.ToString() == "UnsafeLanding",
+            "18.1P-A safety: unstandable dash landing rejected as UnsafeLanding");
+        for (int x = 35; x <= 37; x++) { Tile t = Terraria.Main.tile[x, 50]; t.HasTile = true; t.TileType = TileID.Dirt; }
+
+        // Contact-damaging dash (EoC dashType=2) with hostile NPC at dx=280px (beyond old 224/240px cap!) in Logistics mode
+        actor181.dashType = 2; actor181.dash = 2; actor181.dashDelay = 0;
+        var farSlime = Terraria.Main.npc[8];
+        farSlime.SetDefaults(NPCID.BlueSlime);
+        farSlime.active = true; farSlime.life = farSlime.lifeMax = 25;
+        farSlime.position = new Vector2(actor181.position.X + 280f, 50 * 16f - farSlime.height);
+        var farNpcAssess = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(actor181.Bottom.X + 160f, 50 * 16f), 1, 181, false, null, null, false)!;
+        Check(!(bool)farNpcAssess.GetType().GetProperty("IsSafe", all)!.GetValue(farNpcAssess)! &&
+            farNpcAssess.GetType().GetProperty("Status", all)!.GetValue(farNpcAssess)!.ToString() == "BlockedByRestrictedNpc",
+            "18.1P-A safety: Logistics contact-dash check covers full safety reach beyond old 224px/240px cap (NPC at 280px blocked)");
+        farSlime.active = false;
+
+        // Unknown third-party dash mechanism (dashType=9) explicitly reports uncertainty and never defaults to safe
+        actor181.dashType = 9; actor181.dash = 9; actor181.dashDelay = 0;
+        var modCap = Call(dashSystem, "EvaluateCapability", actor181, 181)!;
+        var modAssessCombat = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(actor181.Bottom.X + 120f, 50 * 16f), 1, 181, true, null, null, false)!;
+        var modAssessLog = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(actor181.Bottom.X + 120f, 50 * 16f), 1, 181, false, null, null, false)!;
+        Check((bool)modCap.GetType().GetProperty("IsUncertain", all)!.GetValue(modCap)! &&
+            modCap.GetType().GetProperty("Confidence", all)!.GetValue(modCap)!.ToString() == "UnverifiedMod" &&
+            !(bool)modAssessCombat.GetType().GetProperty("IsSafe", all)!.GetValue(modAssessCombat)! &&
+            modAssessCombat.GetType().GetProperty("Status", all)!.GetValue(modAssessCombat)!.ToString() == "UncertainMechanism" &&
+            !(bool)modAssessLog.GetType().GetProperty("IsSafe", all)!.GetValue(modAssessLog)! &&
+            modAssessLog.GetType().GetProperty("Status", all)!.GetValue(modAssessLog)!.ToString() == "UncertainMechanism",
+            "18.1P-A third-party uncertainty: unknown dashType=9 reports UnverifiedMod/UncertainMechanism instead of defaulting safe");
+
+        // Truncated safety check range explicitly reports UncertainUnverifiedRange
+        actor181.dashType = 1; actor181.dash = 1; actor181.dashDelay = 0;
+        var shortRangeAssess = Call(dashSystem, "AssessDashSafety", actor181, actor181.Bottom, new Vector2(actor181.Bottom.X + 80f, 50 * 16f), 1, 181, true, null, 80f, false)!;
+        Check(!(bool)shortRangeAssess.GetType().GetProperty("IsSafe", all)!.GetValue(shortRangeAssess)! &&
+            shortRangeAssess.GetType().GetProperty("Status", all)!.GetValue(shortRangeAssess)!.ToString() == "UncertainUnverifiedRange",
+            "18.1P-A unverified range: truncated safety scan reports UncertainUnverifiedRange instead of Safe");
+
+        // ---- 18.1P-A.5: Continuous search with high-reach dash stays strictly within compute budget ----
+        for (int y = 44; y <= 50; y++)
+        {
+            Tile tL = Terraria.Main.tile[16, y]; tL.HasTile = true; tL.TileType = TileID.Stone;
+            Tile tR = Terraria.Main.tile[24, y]; tR.HasTile = true; tR.TileType = TileID.Stone;
+        }
+        for (int x = 16; x <= 24; x++) { Tile tTop = Terraria.Main.tile[x, 44]; tTop.HasTile = true; tTop.TileType = TileID.Stone; }
+        actor181.position = new Vector2(20 * 16f, 50 * 16f - 42);
+        actor181.velocity = Vector2.Zero;
+        actor181.maxRunSpeed = 10f; actor181.accRunSpeed = 10f;
+        Call(route181, "Clear");
+        string budgetResult = "Moving";
+        for (int tick = 0; tick < 250; tick++)
+        {
+            gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+            budgetResult = Call(route181, "Advance", demo, actor181, new Vector2(90 * 16f, 50 * 16f), 10f, 16f, true, false)!.ToString()!;
+            if (budgetResult == "Blocked") break;
+        }
+        var lastSearch = ((int Nodes, int Expansions, int Work))terrainRouteType.GetProperty("LastSearch", all)!.GetValue(route181)!;
+        Check(budgetResult == "Blocked" && lastSearch.Work <= 72_000 && lastSearch.Nodes <= 1024,
+            $"18.1P-A budget: continuous unreachable dash search stayed bounded (result={budgetResult}, nodes={lastSearch.Nodes}, work={lastSearch.Work})");
+
+        // ---- 18.1P-B: Circuit Risk Inspection Completeness & Incremental Traversal ----
+        Terraria.Main.tile = (Tilemap)Activator.CreateInstance(typeof(Tilemap), all, null, new object[] { (ushort)128, (ushort)128 }, null)!;
+        Terraria.Main.tileSolid[TileID.Dirt] = true;
+        Terraria.Main.tileSolid[TileID.Stone] = true;
+        Terraria.Main.tileSolid[TileID.Traps] = true;
+        Terraria.Main.tileFrameImportant[TileID.Switches] = true;
+        Terraria.Main.tileFrameImportant[TileID.Torches] = true;
+        Wiring.Initialize();
+
+        void SetTile181(int x, int y, ushort type)
+        {
+            Tile t = Terraria.Main.tile[x, y];
+            t.HasTile = true; t.TileType = type; t.IsActuated = false;
+        }
+        // Actor platform near (10, 60)
+        for (int x = 6; x <= 16; x++) SetTile181(x, 61, TileID.Dirt);
+        actor181.position = new Vector2(10 * 16f, 61 * 16f - 42);
+        actor181.velocity = Vector2.Zero; actor181.dashType = 0; actor181.dash = 0;
+        actor181.maxRunSpeed = 3f; actor181.accRunSpeed = 3f;
+        Call(demo, "Stop");
+        Call(demo, "ApplyRole", combatRole181);
+
+        var intentSelType181 = asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!;
+        bool Goal181(int sender, string text, out string reply)
+        {
+            object sel = Activator.CreateInstance(intentSelType181, [null, null, null])!;
+            object?[] p = [sender, text, sel, null, false];
+            bool ok = (bool)tasks.GetType().GetMethod("QueueGoalWithSelection", all)!.Invoke(tasks, p)!;
+            reply = (string)p[3]!;
+            return ok;
+        }
+        void Step181(int ticks = 1)
+        {
+            for (int i = 0; i < ticks; i++)
+            {
+                gameTick.SetValue(null, Terraria.Main.GameUpdateCount + 1);
+                Call(tasks, "UpdateOwnershipAndCompanion");
+                Call(tasks, "Advance");
+                Call(demo, "PreUpdatePlayers");
+                horizMove181.Invoke(actor181, null);
+                actor181.velocity.Y = Math.Min(actor181.velocity.Y + actor181.gravity, actor181.maxFallSpeed);
+                dryColl181.Invoke(actor181, [false, false]);
+            }
+        }
+        bool WorkIdle181() => tasks.GetType().GetField("worldWork", all)!.GetValue(tasks) == null;
+
+        // 18.1P-B.1: Small safe circuit
+        SetTile181(8, 59, TileID.Switches);
+        SetTile181(12, 59, TileID.Torches);
+        { Tile t = Terraria.Main.tile[12, 59]; t.TileFrameX = 0; }
+        for (int x = 8; x <= 12; x++) { Tile t = Terraria.Main.tile[x, 59]; t.RedWire = true; }
+        var smallRep = nativeWiringType.GetMethod("InspectCircuit", all)!.Invoke(null, [new Point(8, 59), null, 2048])!;
+        Check(smallRep.GetType().GetProperty("Status", all)!.GetValue(smallRep)!.ToString() == "CompleteSafe" &&
+            (bool)smallRep.GetType().GetProperty("ConfirmedSafe", all)!.GetValue(smallRep)! &&
+            (int)smallRep.GetType().GetProperty("PendingFrontierCount", all)!.GetValue(smallRep)! == 0,
+            "18.1P-B small circuit: InspectCircuit returns CompleteSafe with ConfirmedSafe=true");
+        Check(Goal181(0, "wire trigger 8 59", out _), "18.1P-B small circuit: accepted switch trigger");
+        Step181(30);
+        Check(WorkIdle181() && Terraria.Main.tile[12, 59].TileFrameX != 0,
+            "18.1P-B small circuit: native trigger toggled Torch");
+        for (int x = 8; x <= 12; x++) Terraria.Main.tile[x, 59].ClearEverything();
+
+        // 18.1P-B.2: Large serpentine circuit (>2,048 old budget = 2,729 wire tiles!) with far Dart Trap past tile 2,700
+        int expectedLargeTiles = 0;
+        for (int rowIdx = 0; rowIdx < 26; rowIdx++)
+        {
+            int y = 60 + rowIdx * 2;
+            for (int x = 10; x <= 113; x++)
+            {
+                Tile t = Terraria.Main.tile[x, y];
+                t.RedWire = true;
+                expectedLargeTiles++;
+            }
+            if (rowIdx < 25)
+            {
+                int connX = rowIdx % 2 == 0 ? 113 : 10;
+                Tile conn = Terraria.Main.tile[connX, y + 1];
+                conn.RedWire = true;
+                expectedLargeTiles++;
+            }
+        }
+        Point largeSw = new Point(10, 60);
+        Point largeFarEnd = new Point(10, 110);
+        SetTile181(largeSw.X, largeSw.Y, TileID.Switches);
+        SetTile181(largeFarEnd.X, largeFarEnd.Y, TileID.Traps);
+
+        // Single-shot InspectCircuit (budget 2048) MUST report Incomplete (never CompleteSafe!)
+        var truncRep = nativeWiringType.GetMethod("InspectCircuit", all)!.Invoke(null, [largeSw, null, 2048])!;
+        Check(truncRep.GetType().GetProperty("Status", all)!.GetValue(truncRep)!.ToString() == "Incomplete" &&
+            !(bool)truncRep.GetType().GetProperty("IsComplete", all)!.GetValue(truncRep)! &&
+            !(bool)truncRep.GetType().GetProperty("ConfirmedSafe", all)!.GetValue(truncRep)! &&
+            (int)truncRep.GetType().GetProperty("PendingFrontierCount", all)!.GetValue(truncRep)! > 0,
+            $"18.1P-B large circuit: single-shot 2048-budget InspectCircuit explicitly reports Incomplete (total={expectedLargeTiles})");
+
+        // Single-shot AreConnectedByWire (budget 2048) MUST report Incomplete (never Disconnected!)
+        var truncConn = nativeWiringType.GetMethod("AreConnectedByWire", all)!.Invoke(null, [largeSw, largeFarEnd, redWireEnum, 2048])!;
+        Check(truncConn.GetType().GetProperty("Status", all)!.GetValue(truncConn)!.ToString() == "Incomplete" &&
+            (bool)truncConn.GetType().GetProperty("IsIncomplete", all)!.GetValue(truncConn)! &&
+            !(bool)truncConn.GetType().GetProperty("IsConfirmedDisconnected", all)!.GetValue(truncConn)!,
+            "18.1P-B connectivity: single-shot 2048-budget AreConnectedByWire returns Incomplete instead of Disconnected");
+
+        // Single-shot TriggerMechanism on incomplete large circuit: refused in Logistics (even with allowHazardous=true) & Combat without auth
+        Func<bool> alwaysOwns = () => true;
+        var trigIncLog = nativeWiringType.GetMethod("TriggerMechanism", all)!.Invoke(null, [actor181, largeSw, true, false, alwaysOwns, null, null])!;
+        var trigIncCombat = nativeWiringType.GetMethod("TriggerMechanism", all)!.Invoke(null, [actor181, largeSw, false, true, alwaysOwns, null, null])!;
+        Check(trigIncLog.GetType().GetProperty("Status", all)!.GetValue(trigIncLog)!.ToString() == "failed" &&
+            trigIncCombat.GetType().GetProperty("Status", all)!.GetValue(trigIncCombat)!.ToString() == "failed",
+            "18.1P-B incomplete trigger: single-shot TriggerMechanism refuses incomplete circuit in Logistics (even allowHazardous) and Combat (no auth)");
+
+        // Incremental WiringAndLiquidOrder detects far Trap beyond old 2048 limit in BOTH Combat (no auth) and Logistics (even with allow-hazard)!
+        Check(Goal181(0, "wire trigger 10 60", out _), "18.1P-B incremental trap: accepted large-circuit inspection task in Combat");
+        Step181(40);
+        var jsonOpts181 = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var lastWorkCombatTrap = tasks.GetType().GetField("lastWorldWork", all)!.GetValue(tasks);
+        string combatTrapJson = JsonSerializer.Serialize(lastWorkCombatTrap, jsonOpts181);
+        Check(WorkIdle181() && combatTrapJson.Contains("hazard_confirmation_required") && combatTrapJson.Contains("陷阱"),
+            $"18.1P-B far trap (Combat): incremental inspection discovered Dart Trap past 2048 tiles and refused untriggered ({combatTrapJson})");
+
+        Call(demo, "ApplyRole", logisticsRole181);
+        Check(Goal181(0, "wire trigger 10 60 allow-hazard", out _), "18.1P-B incremental trap (Logistics): accepted inspection before trigger");
+        Step181(40);
+        var lastWorkLogTrap = tasks.GetType().GetField("lastWorldWork", all)!.GetValue(tasks);
+        string logTrapJson = JsonSerializer.Serialize(lastWorkLogTrap, jsonOpts181);
+        Check(WorkIdle181() && logTrapJson.Contains("logistics_combat_hazard"),
+            $"18.1P-B far trap (Logistics): incremental inspection discovered Dart Trap past 2048 tiles and hard-denied even with allow-hazard ({logTrapJson})");
+
+        // 18.1P-B.3: Pause, Resume, Cancel, and Live Circuit Modification Invalidation (direct wire edit + adjacent branch addition)
+        var inspPause = Activator.CreateInstance(circuitInspectorType, all, null, [largeSw, null], null)!;
+        var pStep1 = Call(inspPause, "Step", 256, 512)!;
+        int visitedBeforePause = (int)pStep1.GetType().GetProperty("WireTiles", all)!.GetValue(pStep1)!;
+        Call(inspPause, "Pause");
+        var pStepPaused = Call(inspPause, "Step", 256, 512)!;
+        Check((int)pStepPaused.GetType().GetProperty("WireTiles", all)!.GetValue(pStepPaused)! == visitedBeforePause &&
+            pStepPaused.GetType().GetProperty("Status", all)!.GetValue(pStepPaused)!.ToString() == "Incomplete",
+            "18.1P-B pause: CircuitInspector preserves frontier with zero work while paused");
+        Call(inspPause, "Resume");
+        var pStepResumed = Call(inspPause, "Step", 256, 512)!;
+        Check((int)pStepResumed.GetType().GetProperty("WireTiles", all)!.GetValue(pStepResumed)! > visitedBeforePause,
+            "18.1P-B resume: CircuitInspector resumes cleanly from preserved frontier");
+
+        // Mutate an already-visited wire tile mid-inspection -> rolling check / verification detects Invalidated before completion!
+        { Tile mut = Terraria.Main.tile[15, 60]; mut.RedWire = false; }
+        object? pStepInv1 = null;
+        for (int s = 0; s < 30; s++)
+        {
+            pStepInv1 = Call(inspPause, "Step", 256, 512)!;
+            if ((bool)pStepInv1.GetType().GetProperty("IsInvalidated", all)!.GetValue(pStepInv1)!) break;
+        }
+        Check(pStepInv1 != null &&
+            pStepInv1.GetType().GetProperty("Status", all)!.GetValue(pStepInv1)!.ToString() == "Invalidated" &&
+            (bool)pStepInv1.GetType().GetProperty("IsInvalidated", all)!.GetValue(pStepInv1)!,
+            "18.1P-B invalidation: cutting an already-visited wire invalidates ongoing inspection before completion");
+        { Tile mut = Terraria.Main.tile[15, 60]; mut.RedWire = true; }
+
+        // Add a NEW adjacent wire branch off an already-visited wire tile mid-inspection -> NeighborWireMask detects Invalidated!
+        var inspBranch = Activator.CreateInstance(circuitInspectorType, all, null, [largeSw, null], null)!;
+        Call(inspBranch, "Step", 256, 512);
+        { Tile adj = Terraria.Main.tile[15, 59]; adj.RedWire = true; }
+        object? invBranchRep = null;
+        for (int s = 0; s < 30; s++)
+        {
+            invBranchRep = Call(inspBranch, "Step", 256, 512)!;
+            if ((bool)invBranchRep.GetType().GetProperty("IsInvalidated", all)!.GetValue(invBranchRep)!) break;
+        }
+        Check(invBranchRep != null && invBranchRep.GetType().GetProperty("Status", all)!.GetValue(invBranchRep)!.ToString() == "Invalidated",
+            "18.1P-B invalidation: adding adjacent wire branch off visited tile invalidates inspection");
+        { Tile adj = Terraria.Main.tile[15, 59]; adj.RedWire = false; }
+
+        // Cancel stops inspection cleanly
+        var inspCancel = Activator.CreateInstance(circuitInspectorType, all, null, [largeSw, null], null)!;
+        Call(inspCancel, "Step", 128, 512);
+        Call(inspCancel, "Cancel");
+        var cancelRep = Call(inspCancel, "Step", 256, 512)!;
+        Check((bool)circuitInspectorType.GetProperty("IsCancelled", all)!.GetValue(inspCancel)! &&
+            cancelRep.GetType().GetProperty("Status", all)!.GetValue(cancelRep)!.ToString() == "Invalidated",
+            "18.1P-B cancel: cancelling CircuitInspector halts further traversal cleanly");
+
+        // 18.1P-B.4: After removing far Trap -> large safe circuit (>2,700 tiles) completes & triggers normally even in Logistics mode!
+        SetTile181(largeFarEnd.X, largeFarEnd.Y, TileID.Torches);
+        { Tile farTorch = Terraria.Main.tile[largeFarEnd.X, largeFarEnd.Y]; farTorch.TileFrameX = 0; }
+        var connSession = Activator.CreateInstance(wireConnSessionType, all, null, [largeSw, largeFarEnd, redWireEnum], null)!;
+        object? connFinal = null;
+        int connSlices = 0;
+        for (int s = 0; s < 30; s++)
+        {
+            connSlices++;
+            connFinal = Call(connSession, "Step", 256, 512)!;
+            if (!(bool)connFinal.GetType().GetProperty("IsIncomplete", all)!.GetValue(connFinal)!) break;
+        }
+        Check(connSlices > 1 && connFinal != null && (bool)connFinal.GetType().GetProperty("IsConnected", all)!.GetValue(connFinal)!,
+            $"18.1P-B large connectivity: incremental WireConnectivitySession confirmed Connected across {expectedLargeTiles} tiles in {connSlices} slices");
+
+        // Trigger the 2,729-tile safe circuit via WiringAndLiquidOrder in Logistics mode!
+        Call(demo, "ApplyRole", logisticsRole181);
+        Check(Goal181(0, "wire trigger 10 60", out _), "18.1P-B large safe (Logistics): accepted large safe circuit trigger");
+        Step181(60);
+        Check(WorkIdle181() && Terraria.Main.tile[largeFarEnd.X, largeFarEnd.Y].TileFrameX != 0,
+            $"18.1P-B large safe (Logistics): incremental check finished all {expectedLargeTiles} tiles and natively toggled far Torch (frameX={Terraria.Main.tile[largeFarEnd.X, largeFarEnd.Y].TileFrameX})");
+
+        // 18.1P-B.5: Closed loops, multi-branch & multi-color channel isolation
+        // Build a 4x4 closed Red wire ring (20..23, 20..23) + branch (24..25, 20) with Torch at (25, 20), Switch at (20, 20)
+        void SetRedWire181(int x, int y) { Tile t = Terraria.Main.tile[x, y]; t.RedWire = true; }
+        void SetBlueWire181(int x, int y) { Tile t = Terraria.Main.tile[x, y]; t.BlueWire = true; }
+        for (int x = 20; x <= 23; x++) { SetRedWire181(x, 20); SetRedWire181(x, 23); }
+        for (int y = 20; y <= 23; y++) { SetRedWire181(20, y); SetRedWire181(23, y); }
+        SetRedWire181(24, 20); SetRedWire181(25, 20);
+        SetTile181(20, 20, TileID.Switches);
+        SetTile181(25, 20, TileID.Torches);
+        // Crossing Blue wire (22, 18..25) with Trap at (22, 25) — NOT on Switch (20, 20)
+        for (int y = 18; y <= 25; y++) SetBlueWire181(22, y);
+        SetTile181(22, 25, TileID.Traps);
+
+        var loopRep = nativeWiringType.GetMethod("InspectCircuit", all)!.Invoke(null, [new Point(20, 20), null, 2048])!;
+        int loopTiles = (int)loopRep.GetType().GetProperty("WireTiles", all)!.GetValue(loopRep)!;
+        int loopLights = ((System.Collections.ICollection)loopRep.GetType().GetProperty("Lights", all)!.GetValue(loopRep)!).Count;
+        int loopTraps = ((System.Collections.ICollection)loopRep.GetType().GetProperty("Traps", all)!.GetValue(loopRep)!).Count;
+        Check(loopRep.GetType().GetProperty("Status", all)!.GetValue(loopRep)!.ToString() == "CompleteSafe" &&
+            loopTiles == 14 && loopLights == 1 && loopTraps == 0,
+            $"18.1P-B loop & color isolation: closed loop + branch visited exact 14 Red tiles, 1 Torch, 0 Blue Trap leakage");
+
+        // Now connect Blue wire to Switch (20, 20) -> inspects both Red and Blue channels independently
+        SetBlueWire181(20, 20);
+        SetBlueWire181(21, 20);
+        var dualColorRep = nativeWiringType.GetMethod("InspectCircuit", all)!.Invoke(null, [new Point(20, 20), null, 2048])!;
+        int dualLights = ((System.Collections.ICollection)dualColorRep.GetType().GetProperty("Lights", all)!.GetValue(dualColorRep)!).Count;
+        int dualTraps = ((System.Collections.ICollection)dualColorRep.GetType().GetProperty("Traps", all)!.GetValue(dualColorRep)!).Count;
+        int dualColorCount = ((Array)dualColorRep.GetType().GetProperty("Colors", all)!.GetValue(dualColorRep)!).Length;
+        Check(dualColorRep.GetType().GetProperty("Status", all)!.GetValue(dualColorRep)!.ToString() == "HazardFound" &&
+            (bool)dualColorRep.GetType().GetProperty("IsComplete", all)!.GetValue(dualColorRep)! &&
+            dualColorCount == 2 && dualLights == 1 && dualTraps == 1,
+            "18.1P-B multi-color: switch carrying both Red and Blue wires discovers both Torch and Blue-channel Trap without duplication");
+
+        Call(demo, "Remove");
+        Call(probe, "ResetController");
+    }
+
 }
 
 static void Check(bool passed, string label)

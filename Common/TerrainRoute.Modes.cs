@@ -24,20 +24,32 @@ internal sealed partial class TerrainRoute
     private static bool IsMountCompatibleMotion(Motion motion) =>
         motion is Motion.MinecartBoard or Motion.MinecartRide or Motion.MinecartDismount or Motion.MountMove;
 
-    private static bool CanDash(DemoPlayerSystem demo, Player actor, Capabilities capabilities, Vector2 from, Vector2 to)
+    private static float MaxDashCandidateSpan(Capabilities capabilities) =>
+        capabilities.DashReach <= 0f ? 0f :
+        capabilities.DashSampled
+            ? capabilities.DashReach + 32f
+            : capabilities.DashReach + Math.Max(32f, capabilities.DashReach * 0.15f);
+
+    private static bool CanDash(DemoPlayerSystem demo, Player actor, Capabilities capabilities, Vector2 from, Vector2 to,
+        bool skipCorridorSweep = false)
     {
         if (!capabilities.DashReady || actor.mount.Active || actor.pulley) return false;
         float dx = to.X - from.X;
         float dy = to.Y - from.Y;
         float absX = Math.Abs(dx);
-        if (absX < 40f || absX > Math.Clamp(capabilities.DashReach + 48f, 80f, 240f) || Math.Abs(dy) > 32f)
+        float maxSpan = MaxDashCandidateSpan(capabilities);
+        if (absX < 40f || absX > maxSpan || dy < -32f || dy > 48f)
             return false;
         int dir = Math.Sign(dx);
         var dash = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
         var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
         bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
-        if (dash != null && !dash.CanDashSafely(actor, dir, demo.ActorGeneration, combatAllowed))
-            return false;
+        if (dash != null)
+        {
+            var safety = dash.AssessDashSafety(actor, from, to, dir, demo.ActorGeneration, combatAllowed,
+                skipCorridorSweep: skipCorridorSweep);
+            return safety.IsSafe;
+        }
         float crossing = Math.Min(from.Y, to.Y) - 4f;
         return LocalTerrain.AllowsDryFall(actor, from, to) &&
             ClearSweep(actor, from, new(from.X, crossing)) &&
@@ -365,8 +377,13 @@ internal sealed partial class TerrainRoute
                     var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
                     var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
                     bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
-                    if (dashSys != null && !dashSys.CanDashSafely(actor, dir, demo.ActorGeneration, combatAllowed))
-                        return FinishMode(demo, feet, goal, "dash_restricted");
+                    if (dashSys != null)
+                    {
+                        var safety = dashSys.AssessDashSafety(actor, feet, step.Feet, dir, demo.ActorGeneration, combatAllowed);
+                        if (!safety.IsSafe)
+                            return FinishMode(demo, feet, goal, safety.Status == DashSafetyStatus.BlockedByObstacle
+                                ? "dash_obstructed" : "dash_restricted");
+                    }
                     if (actor.dashDelay < 0)
                     {
                         modeLaunched = true;
@@ -379,12 +396,20 @@ internal sealed partial class TerrainRoute
                 }
                 else
                 {
-                    if (actor.dashDelay >= 0 && (grounded && Math.Abs(feet.X - step.Feet.X) <= 24 || now - started >= 35))
+                    // Allow long native/modded dashes to finish coasting naturally without a hardcoded 35-tick cutoff;
+                    // progress and overall mode timeouts still guard against stalls.
+                    bool dashEnded = actor.dashDelay >= 0;
+                    float runFloor = Math.Max(actor.maxRunSpeed, actor.accRunSpeed) + 0.5f;
+                    bool coastedDown = dashEnded && grounded && Math.Abs(actor.velocity.X) <= runFloor;
+                    if (dashEnded && grounded && Near(feet, step.Feet, 24, 16))
+                        return FinishMode(demo, feet, goal, null, arrived: Near(feet, goal, horizontal, vertical));
+                    if (coastedDown && now - started >= 35)
                         return FinishMode(demo, feet, goal,
                             Near(feet, step.Feet, 24, 16) ? null : "landing_missed",
                             arrived: Near(feet, goal, horizontal, vertical));
-                    // Clear short gaps smoothly while maintaining dash momentum.
-                    bool needHop = grounded && feet.Y > step.Feet.Y + 4 && actor.releaseJump;
+                    // Hop cleanly over gaps or step-ups while maintaining dash momentum.
+                    bool gapAhead = grounded && !LocalTerrain.HasSupport(feet + new Vector2(dir * 16f, 0f), actor.width - 2);
+                    bool needHop = grounded && actor.releaseJump && (feet.Y > step.Feet.Y + 4 || gapAhead);
                     demo.SetRouteInput(horizontal: steer, jump: needHop, groundPress: needHop);
                 }
                 break;

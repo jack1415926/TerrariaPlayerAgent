@@ -52,7 +52,8 @@ internal sealed partial class TerrainRoute
     private readonly record struct Node(Vector2 Feet, Contact Contact, AirState Air = default);
     private readonly record struct Capabilities(NativeMotion? Motion, float ExtraRise, float NextExtraRise, int Jumps, int Fuel,
         bool Glide, bool InfiniteFlight, bool SwimUp, float HookRange, bool FallProtected, int ExtraFall, int Width, int Height,
-        int DashType, bool DashReady, float DashReach, int CartMountType, float CartSpeed,
+        int DashType, bool DashReady, bool DashSampled, float DashSpeed, float DashReach, float DashSafetyReach,
+        int CartMountType, float CartSpeed,
         int MountType, bool MountCanFly, bool MountCanHover, int MountFlightTicks)
     {
         internal static Capabilities Read(Player actor, NativeMotion? motion)
@@ -64,10 +65,9 @@ internal sealed partial class TerrainRoute
                 motion?.ExtraRise(actor, firstOnly: true) ?? 0;
             var demo = Terraria.ModLoader.ModContent.GetInstance<DemoPlayerSystem>();
             var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
-            int dashType = actor.dashType;
-            bool dashReady = NativeDash.CanStartNow(actor);
-            float dashReach = dashType > 0 && dashSys != null && demo != null
-                ? dashSys.EstimateReach(actor, demo.ActorGeneration) : 0f;
+            NativeDash.DashCapability dashCap = dashSys != null && demo != null
+                ? dashSys.EvaluateCapability(actor, demo.ActorGeneration)
+                : default;
             int cartType = NativeMinecart.ResolveCartMountType(actor);
             float cartSpeed = NativeMinecart.CartRunSpeed(actor, cartType);
             int mountType = actor.mount.Active ? actor.mount.Type : -1;
@@ -78,7 +78,8 @@ internal sealed partial class TerrainRoute
                 jumps, NativeMotion.PropulsionTicks(actor), actor.wingsLogic > 0 || actor.slowFall,
                 NativeMotion.HasInfiniteFlight(actor), actor.accFlipper,
                 hookRange, actor.noFallDmg || actor.equippedWings != null || actor.slowFall, actor.extraFall, actor.width, actor.height,
-                dashType, dashReady, dashReach, cartType, cartSpeed, mountType, mountCanFly, mountCanHover, mountFlight);
+                dashCap.DashType, dashCap.Ready, dashCap.Sampled, dashCap.EstimatedSpeed, dashCap.EstimatedReach, dashCap.SafetyCorridorReach,
+                cartType, cartSpeed, mountType, mountCanFly, mountCanHover, mountFlight);
         }
     }
 
@@ -493,6 +494,14 @@ internal sealed partial class TerrainRoute
                 }
             }
 
+            // Dynamic dash candidate generation scaled to actual physical DashReach (no hardcoded 240px/320px cap).
+            // Uses bounded proportional probes and chunked corridor sweeps so per-frame search budget stays controlled.
+            if (from.Contact == Contact.Ground && capabilities.DashReady && !actor.mount.Active && previous == null)
+            {
+                foreach (Step? dashStep in DashEdgeCandidates(demo, actor, from.Feet, requested))
+                    yield return dashStep;
+            }
+
             // A route often needs to reach a shelf at the requested height
             // before travelling across it. Try the nearby landings at that
             // height early, while keeping all bounded detours in the grid.
@@ -579,7 +588,12 @@ internal sealed partial class TerrainRoute
             // Decompose long supported horizontal movement into walk edges.
             // Jumping merely to skip an intermediate walking node adds a needless takeoff.
             if (Math.Abs(delta.X) > WalkStride && Math.Abs(delta.Y) <= 2 &&
-                CanWalkStraight(actor, from.Feet, Math.Sign(delta.X) * WalkStride)) yield break;
+                CanWalkStraight(actor, from.Feet, Math.Sign(delta.X) * WalkStride))
+            {
+                if (capabilities.DashReady && CanDash(demo, actor, capabilities, from.Feet, to))
+                    yield return new Step(to, Motion.Dash);
+                yield break;
+            }
             bool canWalk = Math.Abs(delta.X) <= WalkStride && Math.Abs(delta.X) >= 2 &&
                 CanWalkEdge(actor, from.Feet, to);
             if (canWalk && (!root || !skipFirstWalk))
@@ -619,6 +633,115 @@ internal sealed partial class TerrainRoute
                     if (hook == null || demo.CanTargetRouteX(actor, hook.Value.Anchor.ToWorldCoordinates().X))
                         yield return hook;
         }
+        private IEnumerable<Step?> DashEdgeCandidates(DemoPlayerSystem demo, Player actor, Vector2 fromFeet, Vector2 requested)
+        {
+            float maxSpan = MaxDashCandidateSpan(capabilities);
+            if (maxSpan < 40f) yield break;
+
+            var probed = new List<Vector2>(8);
+            void QueueCandidate(Vector2 pt)
+            {
+                foreach (Vector2 seen in probed)
+                    if (Math.Abs(seen.X - pt.X) < 20f && Math.Abs(seen.Y - pt.Y) < 12f)
+                        return;
+                probed.Add(pt);
+            }
+
+            // 1. Direct goal candidate whenever within actual dash capability — even if beyond SearchHalfWidth.
+            float reqDx = Math.Abs(requested.X - fromFeet.X);
+            float reqDy = requested.Y - fromFeet.Y;
+            if (reqDx >= 40f && reqDx <= maxSpan && reqDy is >= -32f and <= 48f &&
+                demo.CanTargetRouteX(actor, requested.X))
+                QueueCandidate(requested);
+
+            // 2. Proportional distance probes scaled to real DashReach, prioritizing goal direction first.
+            int preferDir = Math.Sign(requested.X - fromFeet.X);
+            if (preferDir == 0) preferDir = actor.direction != 0 ? actor.direction : 1;
+            foreach (float ratio in DashForwardRatios)
+            {
+                float dist = capabilities.DashReach * ratio;
+                if (dist < 48f) continue;
+                float probeX = MathF.Floor((fromFeet.X + preferDir * dist) / 16f) * 16f + 8f;
+                if (!demo.CanTargetRouteX(actor, probeX)) continue;
+                yield return null;
+                if (FindDashLandingAtX(actor, probeX, fromFeet.Y) is { } landing)
+                    QueueCandidate(landing);
+            }
+            foreach (float ratio in DashReverseRatios)
+            {
+                float dist = capabilities.DashReach * ratio;
+                if (dist < 48f) continue;
+                float probeX = MathF.Floor((fromFeet.X - preferDir * dist) / 16f) * 16f + 8f;
+                if (!demo.CanTargetRouteX(actor, probeX)) continue;
+                yield return null;
+                if (FindDashLandingAtX(actor, probeX, fromFeet.Y) is { } landing)
+                    QueueCandidate(landing);
+            }
+
+            // 3. Validate each candidate with chunked corridor sweeps (16 samples = 128px per slice yield)
+            // so even very long modded dashes stay strictly within per-frame compute budgets.
+            foreach (Vector2 to in probed)
+            {
+                yield return null;
+                if (!contacts.TryGetValue(to, out Contact? contact))
+                {
+                    contacts[to] = contact = ProbeContact(actor, to);
+                    Watch(to);
+                }
+                if (contact != Contact.Ground) continue;
+
+                float crossingY = Math.Min(fromFeet.Y, to.Y) - 4f;
+                bool clear = true;
+                foreach (bool ok in ChunkedDashCorridorClear(actor, fromFeet, new(fromFeet.X, crossingY)))
+                {
+                    yield return null;
+                    if (!ok) { clear = false; break; }
+                }
+                if (!clear) continue;
+                foreach (bool ok in ChunkedDashCorridorClear(actor, new(fromFeet.X, crossingY), new(to.X, crossingY)))
+                {
+                    yield return null;
+                    if (!ok) { clear = false; break; }
+                }
+                if (!clear) continue;
+                foreach (bool ok in ChunkedDashCorridorClear(actor, new(to.X, crossingY), to))
+                {
+                    yield return null;
+                    if (!ok) { clear = false; break; }
+                }
+                if (!clear) continue;
+
+                if (CanDash(demo, actor, capabilities, fromFeet, to, skipCorridorSweep: true))
+                    yield return new Step(to, Motion.Dash);
+            }
+        }
+
+        private static Vector2? FindDashLandingAtX(Player actor, float x, float baseY)
+        {
+            foreach (float dy in DashLandingYOffsets)
+            {
+                Vector2 candidate = new(x, baseY + dy);
+                if (Standable(actor, candidate) && LiquidAtFeet(actor, candidate) == null)
+                    return candidate;
+            }
+            return null;
+        }
+
+        private static IEnumerable<bool> ChunkedDashCorridorClear(Player actor, Vector2 a, Vector2 b)
+        {
+            int samples = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(a, b) / 8f));
+            for (int i = 0; i <= samples; i++)
+            {
+                if (!NativeDash.CorridorPointSafe(actor, Vector2.Lerp(a, b, i / (float)samples)))
+                {
+                    yield return false;
+                    yield break;
+                }
+                if (i > 0 && i % 16 == 0)
+                    yield return true;
+            }
+            yield return true;
+        }
     }
 
     private static Point Region(Vector2 feet) => new((int)feet.X / 64, (int)feet.Y / 64);
@@ -627,6 +750,9 @@ internal sealed partial class TerrainRoute
     private static readonly int[] TrackStrides = [6, 14, 24];
     private static readonly int[] TrackVerticalPreferences = [0, -1, 1];
     private static readonly int[] NearbyColumns = [0, -16, 16, -32, 32];
+    private static readonly float[] DashForwardRatios = [1.0f, 0.75f, 0.5f, 0.35f];
+    private static readonly float[] DashReverseRatios = [0.75f, 0.45f];
+    private static readonly float[] DashLandingYOffsets = [0f, -16f, 16f, -32f, 32f, 48f];
 
     private static Point[] MakeLandingOffsets()
     {

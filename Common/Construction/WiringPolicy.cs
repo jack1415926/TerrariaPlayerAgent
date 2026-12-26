@@ -6,6 +6,33 @@ namespace TerrariaPlayerAgent.Common;
 
 internal enum WireColor { None = 0, Red = 1, Blue = 2, Green = 3, Yellow = 4, Any = 5 }
 
+internal enum CircuitInspectionStatus
+{
+    CompleteSafe,
+    HazardFound,
+    Incomplete,
+    Invalidated
+}
+
+internal enum WireConnectivityStatus
+{
+    Connected,
+    Disconnected,
+    Incomplete,
+    Invalidated
+}
+
+internal enum MechanismTriggerDecision
+{
+    AllowTrigger,
+    ContinueInspection,
+    RestartInspection,
+    RequireConfirmation,
+    DenyCombatRestriction,
+    DenyIncompleteLogistics,
+    DenyInvalidated
+}
+
 internal enum WiringAction
 {
     Query,
@@ -417,4 +444,43 @@ internal static class WiringPolicy
     internal static bool RequiresHazardAuthorization(bool hasTraps, bool hasExplosives, bool hasTeleporters,
         bool hasPumps, bool hasUnknownModDevices) =>
         hasTraps || hasExplosives || hasTeleporters || hasPumps || hasUnknownModDevices;
+
+    // Pure decision matrix coupling circuit inspection completeness, discovered risks, and mode permissions.
+    // Never equates budget exhaustion with safety, and never allows Logistics/HoldFire to trigger unverified circuits.
+    internal static MechanismTriggerDecision EvaluateMechanismTrigger(
+        CircuitInspectionStatus status,
+        bool isComplete,
+        bool hasCombatHazard,
+        bool hasHazardous,
+        bool allowHazardous,
+        bool allowCombat,
+        bool canContinueInspection)
+    {
+        if (status == CircuitInspectionStatus.Invalidated)
+            return canContinueInspection
+                ? MechanismTriggerDecision.RestartInspection
+                : MechanismTriggerDecision.DenyInvalidated;
+
+        // Traps and explosives are always hard-denied in Logistics / HoldFire mode, even if discovered mid-scan.
+        if (hasCombatHazard && !allowCombat)
+            return MechanismTriggerDecision.DenyCombatRestriction;
+
+        // Any known hazardous device without explicit authorization requires confirmation immediately.
+        if (hasHazardous && !allowHazardous)
+            return MechanismTriggerDecision.RequireConfirmation;
+
+        // Inspection incomplete: never treat unchecked wire branches as confirmed safe.
+        if (!isComplete || status == CircuitInspectionStatus.Incomplete)
+        {
+            if (canContinueInspection)
+                return MechanismTriggerDecision.ContinueInspection;
+            if (!allowCombat)
+                return MechanismTriggerDecision.DenyIncompleteLogistics;
+            return allowHazardous
+                ? MechanismTriggerDecision.AllowTrigger
+                : MechanismTriggerDecision.RequireConfirmation;
+        }
+
+        return MechanismTriggerDecision.AllowTrigger;
+    }
 }

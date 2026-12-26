@@ -123,5 +123,43 @@ internal static class EngineeringChecks
         // Questions must never trigger write actions
         r.Check("question does not trigger wiring write", WiringPolicy.TryParseWiring("要不要把红线拆掉？", "要不要把红线拆掉") == null);
         r.Check("question does not trigger engineering write", EngineeringPolicy.TryParse("可以修一条地狱直通车吗？", "可以修一条地狱直通车吗") == null);
+
+        // 18.1P-B: Mechanism trigger decision matrix (completeness, hazards, invalidation, Logistics vs Combat)
+        r.Check("18.1P complete safe allows trigger in combat",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.CompleteSafe, true, false, false, false, true, false)
+            == MechanismTriggerDecision.AllowTrigger);
+        r.Check("18.1P complete safe allows trigger in logistics",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.CompleteSafe, true, false, false, false, false, false)
+            == MechanismTriggerDecision.AllowTrigger);
+        r.Check("18.1P incomplete continues when incremental supported (combat)",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Incomplete, false, false, false, false, true, true)
+            == MechanismTriggerDecision.ContinueInspection);
+        r.Check("18.1P incomplete continues when incremental supported (logistics)",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Incomplete, false, false, false, true, false, true)
+            == MechanismTriggerDecision.ContinueInspection);
+        r.Check("18.1P incomplete denied in logistics single-shot even with allowHazardous",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Incomplete, false, false, false, true, false, false)
+            == MechanismTriggerDecision.DenyIncompleteLogistics);
+        r.Check("18.1P incomplete requires confirmation in combat single-shot without auth",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Incomplete, false, false, false, false, true, false)
+            == MechanismTriggerDecision.RequireConfirmation);
+        r.Check("18.1P incomplete allowed in combat single-shot when explicitly authorized",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Incomplete, false, false, false, true, true, false)
+            == MechanismTriggerDecision.AllowTrigger);
+        r.Check("18.1P combat hazard hard-denied in logistics even mid-scan with allowHazardous",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.HazardFound, false, true, true, true, false, true)
+            == MechanismTriggerDecision.DenyCombatRestriction);
+        r.Check("18.1P non-combat hazard mid-scan with allowHazardous in logistics must continue checking for traps",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.HazardFound, false, false, true, true, false, true)
+            == MechanismTriggerDecision.ContinueInspection);
+        r.Check("18.1P non-combat hazard complete with allowHazardous allowed in logistics",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.HazardFound, true, false, true, true, false, false)
+            == MechanismTriggerDecision.AllowTrigger);
+        r.Check("18.1P invalidated restarts when incremental supported",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Invalidated, false, false, false, false, true, true)
+            == MechanismTriggerDecision.RestartInspection);
+        r.Check("18.1P invalidated denied when single-shot",
+            WiringPolicy.EvaluateMechanismTrigger(CircuitInspectionStatus.Invalidated, false, false, false, true, true, false)
+            == MechanismTriggerDecision.DenyInvalidated);
     }
 }

@@ -179,15 +179,22 @@ internal sealed class CombatRisk
                 var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
                 var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
                 bool combatAllowed = demo.Role.AllowCombat && !tasks.HoldFire;
-                if (dashSys != null && dashSys.CanDashSafely(actor, side, demo.ActorGeneration, combatAllowed))
+                if (dashSys != null)
                 {
-                    float dashReach = Math.Clamp(dashSys.EstimateReach(actor, demo.ActorGeneration), 64f, 160f);
-                    Vector2 dashGoal = feet + new Vector2(side * dashReach, 0);
-                    if (demo.CanTargetRouteX(actor, dashGoal.X) &&
-                        (grounded && TerrainRoute.CanWalkStraight(actor, feet, side * dashReach) ||
-                        !Collision.SolidCollision(feet + new Vector2(side * 16 - actor.width / 2f, -actor.height), actor.width, actor.height - 2)))
-                        Offer(dashGoal, new Vector2(side * Math.Min(dashReach, dashSys.EstimateSpeed(actor, demo.ActorGeneration) * 7f), 0),
-                            2.5f, dashDirection: side);
+                    var dashCap = dashSys.EvaluateCapability(actor, demo.ActorGeneration);
+                    float dashReach = Math.Max(48f, dashCap.EstimatedReach);
+                    Vector2 rawDashGoal = feet + new Vector2(side * dashReach, 0);
+                    Vector2 dashGoal = grounded ? rawDashGoal : LocalTerrain.GroundNear(rawDashGoal);
+                    if (demo.CanTargetRouteX(actor, dashGoal.X))
+                    {
+                        var safety = dashSys.AssessDashSafety(actor, feet, dashGoal, side, demo.ActorGeneration, combatAllowed);
+                        if (safety.IsSafe)
+                        {
+                            float horizonTravel = Math.Min(dashReach,
+                                dashCap.EstimatedSpeed * Math.Min(Horizon, Math.Max(6, dashCap.EstimatedActiveTicks)));
+                            Offer(dashGoal, new Vector2(side * horizonTravel, 0), 2.5f, dashDirection: side);
+                        }
+                    }
                 }
             }
         }

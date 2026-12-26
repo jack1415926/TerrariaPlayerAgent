@@ -15,6 +15,13 @@ namespace TerrariaPlayerAgent.Common;
 internal static class NativeWiring
 {
     internal const int MaxCircuitTraceCells = 2048;
+    internal const int DefaultSliceBudget = 256;
+    internal const int DefaultVerifySliceBudget = 512;
+
+    private static readonly Point[] OrthoDirs = [new(1, 0), new(-1, 0), new(0, 1), new(0, -1)];
+    private static long topologyVersion;
+
+    internal static void NotifyTopologyChanged() => topologyVersion++;
 
     internal readonly record struct CircuitReport(
         int WireTiles,
@@ -26,12 +33,461 @@ internal static class NativeWiring
         List<Point> Teleporters,
         List<Point> Traps,
         List<Point> Explosives,
-        List<Point> UnknownModDevices)
+        List<Point> UnknownModDevices,
+        CircuitInspectionStatus Status = CircuitInspectionStatus.CompleteSafe,
+        bool IsComplete = true,
+        bool IsInvalidated = false,
+        int PendingFrontierCount = 0,
+        string? InvalidationReason = null)
     {
         internal bool HasHazardous => WiringPolicy.RequiresHazardAuthorization(
             Traps.Count > 0, Explosives.Count > 0, Teleporters.Count > 0,
             Pumps.Count > 0, UnknownModDevices.Count > 0);
         internal bool HasCombatHazard => Traps.Count > 0 || Explosives.Count > 0;
+        internal bool ConfirmedSafe => Status == CircuitInspectionStatus.CompleteSafe && IsComplete && !IsInvalidated && !HasHazardous;
+        internal bool ConfirmedNoCombatHazard => IsComplete && !IsInvalidated && !HasCombatHazard;
+        internal bool HasUnknownRegion => !IsComplete || IsInvalidated;
+    }
+
+    internal readonly record struct WireConnectivityResult(
+        WireConnectivityStatus Status,
+        int VisitedTiles,
+        int PendingFrontier,
+        WireColor? MatchedColor = null,
+        string? InvalidationReason = null)
+    {
+        internal bool IsConnected => Status == WireConnectivityStatus.Connected;
+        internal bool IsConfirmedDisconnected => Status == WireConnectivityStatus.Disconnected;
+        internal bool IsIncomplete => Status == WireConnectivityStatus.Incomplete;
+        internal bool IsInvalidated => Status == WireConnectivityStatus.Invalidated;
+    }
+
+    private readonly record struct WatchedWireCell(Point Tile, ulong Stamp, ushort NeighborMask);
+
+    private static ulong WireTileStamp(Point p)
+    {
+        if (!WorldGen.InWorld(p.X, p.Y, 2)) return 0ul;
+        Tile t = Main.tile[p.X, p.Y];
+        ulong s = t.HasTile ? 1ul + t.TileType : 0ul;
+        if (t.HasActuator) s |= 1ul << 20;
+        if (t.RedWire) s |= 1ul << 21;
+        if (t.BlueWire) s |= 1ul << 22;
+        if (t.GreenWire) s |= 1ul << 23;
+        if (t.YellowWire) s |= 1ul << 24;
+        return s;
+    }
+
+    private static ushort NeighborWireMask(Point p)
+    {
+        ushort mask = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            Point n = new(p.X + OrthoDirs[i].X, p.Y + OrthoDirs[i].Y);
+            if (!WorldGen.InWorld(n.X, n.Y, 2)) continue;
+            Tile t = Main.tile[n.X, n.Y];
+            int bits = (t.RedWire ? 1 : 0) | (t.BlueWire ? 2 : 0) | (t.GreenWire ? 4 : 0) | (t.YellowWire ? 8 : 0);
+            mask |= (ushort)(bits << (i * 4));
+        }
+        return mask;
+    }
+
+    private static bool CellChanged(WatchedWireCell w) =>
+        WireTileStamp(w.Tile) != w.Stamp || NeighborWireMask(w.Tile) != w.NeighborMask;
+
+    // Stateful, resumable, cancellable incremental BFS circuit inspector.
+    // Preserves per-frame compute budgets while supporting arbitrarily large circuits, loops,
+    // branches, 4 wire colors, and live modification invalidation.
+    internal sealed class CircuitInspector
+    {
+        private readonly Point start;
+        private readonly Rectangle originFootprint;
+        private readonly List<WireColor> colors = [];
+        private readonly HashSet<Point> visitedTiles = [];
+        private readonly HashSet<(Point, WireColor)> visitedState = [];
+        private readonly Queue<(Point, WireColor)> queue = [];
+        private readonly List<WatchedWireCell> originWatch = [];
+        private readonly List<WatchedWireCell> watchedNodes = [];
+        private readonly List<Point> lights = [];
+        private readonly List<Point> doors = [];
+        private readonly List<Point> actuators = [];
+        private readonly List<Point> pumps = [];
+        private readonly List<Point> teleporters = [];
+        private readonly List<Point> traps = [];
+        private readonly List<Point> explosives = [];
+        private readonly List<Point> unknownMods = [];
+        private readonly long startTopologyVersion;
+        private int rollingCheckCursor;
+        private int verifyCursor;
+        private bool verifiedComplete;
+        private bool invalidated;
+        private string? invalidationReason;
+        private bool paused;
+        private bool cancelled;
+
+        internal Point Start => start;
+        internal bool IsPaused => paused;
+        internal bool IsCancelled => cancelled;
+        internal bool IsComplete => verifiedComplete && !invalidated && !cancelled;
+        internal bool IsInvalidated => invalidated;
+        internal int VisitedTileCount => visitedTiles.Count;
+        internal int PendingFrontierCount => queue.Count;
+        internal int RemainingVerifyCount => Math.Max(0, watchedNodes.Count - verifyCursor);
+
+        internal CircuitInspector(Point start, WireColor? filter = null)
+        {
+            this.start = start;
+            startTopologyVersion = topologyVersion;
+            originFootprint = WorldConstruction.ExistingFootprint(start);
+
+            WireColor[] checkColors = filter is WireColor c and (WireColor.Red or WireColor.Blue or WireColor.Green or WireColor.Yellow)
+                ? [c]
+                : [WireColor.Red, WireColor.Blue, WireColor.Green, WireColor.Yellow];
+
+            foreach (Point pt in WorldConstruction.Cells(originFootprint))
+                originWatch.Add(new WatchedWireCell(pt, WireTileStamp(pt), NeighborWireMask(pt)));
+
+            foreach (WireColor wc in checkColors)
+            {
+                if (WorldConstruction.Cells(originFootprint).Any(pt => HasWire(pt, wc)))
+                    colors.Add(wc);
+            }
+
+            foreach (Point pt in WorldConstruction.Cells(originFootprint))
+            foreach (WireColor wc in colors)
+            {
+                if (HasWire(pt, wc) && visitedState.Add((pt, wc)))
+                    queue.Enqueue((pt, wc));
+            }
+        }
+
+        internal void Pause() => paused = true;
+        internal void Resume() => paused = false;
+        internal void Cancel()
+        {
+            cancelled = true;
+            queue.Clear();
+        }
+
+        internal CircuitReport Step(int stateBudget = DefaultSliceBudget, int verifyBudget = DefaultVerifySliceBudget)
+        {
+            if (cancelled)
+                return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, "电路检查已取消");
+            if (invalidated)
+                return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, invalidationReason);
+            if (paused)
+                return CurrentReport();
+
+            if (!CheckLiveIntegrity(rollingLimit: 64))
+                return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, invalidationReason);
+
+            int budget = Math.Max(1, stateBudget);
+            int processed = 0;
+            while (queue.Count > 0 && processed < budget)
+            {
+                var (cur, wc) = queue.Dequeue();
+                processed++;
+                if (visitedTiles.Add(cur))
+                {
+                    watchedNodes.Add(new WatchedWireCell(cur, WireTileStamp(cur), NeighborWireMask(cur)));
+                    Tile t = Main.tile[cur.X, cur.Y];
+                    if (t.HasActuator) actuators.Add(cur);
+                    if (t.HasTile)
+                    {
+                        ushort type = t.TileType;
+                        if (IsLightDevice(type)) lights.Add(cur);
+                        else if (IsDoorLikeDevice(type)) doors.Add(cur);
+                        else if (IsPumpDevice(type)) pumps.Add(cur);
+                        else if (type == TileID.Teleporter) teleporters.Add(cur);
+                        else if (IsTrapDevice(type)) traps.Add(cur);
+                        else if (IsExplosiveDevice(type)) explosives.Add(cur);
+                        else if (type >= TileID.Count && !originFootprint.Contains(cur) &&
+                            TileLoader.GetTile(type) != null)
+                            unknownMods.Add(cur);
+                    }
+                }
+                foreach (Point d in OrthoDirs)
+                {
+                    Point next = new(cur.X + d.X, cur.Y + d.Y);
+                    if (!WorldGen.InWorld(next.X, next.Y, 2)) continue;
+                    if (HasWire(next, wc) && visitedState.Add((next, wc)))
+                        queue.Enqueue((next, wc));
+                }
+            }
+
+            // Once BFS frontier empties, run budgeted full consistency verification before confirming CompleteSafe.
+            if (queue.Count == 0 && !verifiedComplete)
+            {
+                int vBudget = Math.Max(1, verifyBudget);
+                int checkedCount = 0;
+                while (verifyCursor < watchedNodes.Count && checkedCount < vBudget)
+                {
+                    if (CellChanged(watchedNodes[verifyCursor]))
+                    {
+                        MarkInvalidated($"已扫描图格 ({watchedNodes[verifyCursor].Tile.X},{watchedNodes[verifyCursor].Tile.Y}) 的线路或装置状态已变化");
+                        return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, invalidationReason);
+                    }
+                    verifyCursor++;
+                    checkedCount++;
+                }
+                if (verifyCursor >= watchedNodes.Count)
+                {
+                    if (!CheckOriginUnchanged())
+                        return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, invalidationReason);
+                    verifiedComplete = true;
+                }
+            }
+
+            return CurrentReport();
+        }
+
+        // Full synchronous snapshot check right before native mechanism triggering.
+        internal bool ValidateSnapshot()
+        {
+            if (cancelled || invalidated) return false;
+            if (topologyVersion != startTopologyVersion)
+            {
+                MarkInvalidated("检测到电路拓扑变更");
+                return false;
+            }
+            if (!CheckOriginUnchanged()) return false;
+            foreach (WatchedWireCell w in watchedNodes)
+            {
+                if (CellChanged(w))
+                {
+                    MarkInvalidated($"图格 ({w.Tile.X},{w.Tile.Y}) 线路或装置已修改");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        internal CircuitReport CurrentReport()
+        {
+            if (invalidated || cancelled)
+                return BuildReport(CircuitInspectionStatus.Invalidated, isComplete: false, invalidationReason ?? "电路检查已失效或取消");
+            bool hasHazard = WiringPolicy.RequiresHazardAuthorization(
+                traps.Count > 0, explosives.Count > 0, teleporters.Count > 0,
+                pumps.Count > 0, unknownMods.Count > 0);
+            if (!verifiedComplete)
+                return BuildReport(hasHazard ? CircuitInspectionStatus.HazardFound : CircuitInspectionStatus.Incomplete,
+                    isComplete: false, null);
+            return BuildReport(hasHazard ? CircuitInspectionStatus.HazardFound : CircuitInspectionStatus.CompleteSafe,
+                isComplete: true, null);
+        }
+
+        private bool CheckLiveIntegrity(int rollingLimit)
+        {
+            if (topologyVersion != startTopologyVersion)
+            {
+                MarkInvalidated("检查期间发生电路布线或拆线变更");
+                return false;
+            }
+            if (!CheckOriginUnchanged()) return false;
+            int checks = Math.Min(rollingLimit, watchedNodes.Count);
+            for (int i = 0; i < checks; i++)
+            {
+                if (rollingCheckCursor >= watchedNodes.Count) rollingCheckCursor = 0;
+                WatchedWireCell w = watchedNodes[rollingCheckCursor++];
+                if (CellChanged(w))
+                {
+                    MarkInvalidated($"检查期间电路在 ({w.Tile.X},{w.Tile.Y}) 发生修改");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool CheckOriginUnchanged()
+        {
+            foreach (WatchedWireCell w in originWatch)
+            {
+                if (CellChanged(w))
+                {
+                    MarkInvalidated($"触发起点 ({w.Tile.X},{w.Tile.Y}) 的机关或线路已变化");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void MarkInvalidated(string reason)
+        {
+            invalidated = true;
+            invalidationReason = reason;
+            verifiedComplete = false;
+            queue.Clear();
+        }
+
+        private CircuitReport BuildReport(CircuitInspectionStatus status, bool isComplete, string? reason) =>
+            new(visitedTiles.Count, colors.ToArray(),
+                [.. lights], [.. doors], [.. actuators], [.. pumps],
+                [.. teleporters], [.. traps], [.. explosives], [.. unknownMods],
+                Status: status, IsComplete: isComplete,
+                IsInvalidated: status == CircuitInspectionStatus.Invalidated,
+                PendingFrontierCount: queue.Count + (queue.Count == 0 && !isComplete ? RemainingVerifyCount : 0),
+                InvalidationReason: reason);
+    }
+
+    // Stateful, resumable wire connectivity checker that never reports budget exhaustion as "disconnected".
+    internal sealed class WireConnectivitySession
+    {
+        private readonly Rectangle footA;
+        private readonly Rectangle footB;
+        private readonly HashSet<Point> visitedTiles = [];
+        private readonly HashSet<(Point, WireColor)> visitedState = [];
+        private readonly Queue<(Point, WireColor)> queue = [];
+        private readonly List<WatchedWireCell> originWatch = [];
+        private readonly List<WatchedWireCell> watchedNodes = [];
+        private readonly long startTopologyVersion;
+        private int rollingCheckCursor;
+        private int verifyCursor;
+        private bool connected;
+        private WireColor? matchedColor;
+        private bool verifiedDisconnected;
+        private bool invalidated;
+        private string? invalidationReason;
+        private bool paused;
+        private bool cancelled;
+
+        internal bool IsPaused => paused;
+        internal bool IsCancelled => cancelled;
+        internal int VisitedTileCount => visitedTiles.Count;
+        internal int PendingFrontierCount => queue.Count;
+
+        internal WireConnectivitySession(Point a, Point b, WireColor? color = null)
+        {
+            startTopologyVersion = topologyVersion;
+            footA = WorldConstruction.ExistingFootprint(a);
+            footB = WorldConstruction.ExistingFootprint(b);
+
+            WireColor[] checkColors = color is WireColor c and (WireColor.Red or WireColor.Blue or WireColor.Green or WireColor.Yellow)
+                ? [c]
+                : [WireColor.Red, WireColor.Blue, WireColor.Green, WireColor.Yellow];
+
+            foreach (Point pt in WorldConstruction.Cells(footA))
+                originWatch.Add(new WatchedWireCell(pt, WireTileStamp(pt), NeighborWireMask(pt)));
+
+            foreach (Point pt in WorldConstruction.Cells(footA))
+            foreach (WireColor wc in checkColors)
+            {
+                if (HasWire(pt, wc) && visitedState.Add((pt, wc)))
+                    queue.Enqueue((pt, wc));
+            }
+        }
+
+        internal void Pause() => paused = true;
+        internal void Resume() => paused = false;
+        internal void Cancel() { cancelled = true; queue.Clear(); }
+
+        internal WireConnectivityResult Step(int stateBudget = DefaultSliceBudget, int verifyBudget = DefaultVerifySliceBudget)
+        {
+            if (cancelled)
+                return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, "连通性检查已取消");
+            if (invalidated)
+                return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, invalidationReason);
+            if (connected)
+                return new(WireConnectivityStatus.Connected, visitedTiles.Count, 0, matchedColor);
+            if (verifiedDisconnected)
+                return new(WireConnectivityStatus.Disconnected, visitedTiles.Count, 0);
+            if (paused)
+                return new(WireConnectivityStatus.Incomplete, visitedTiles.Count, queue.Count);
+
+            if (!CheckLiveIntegrity(64))
+                return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, invalidationReason);
+
+            int budget = Math.Max(1, stateBudget);
+            int processed = 0;
+            while (queue.Count > 0 && processed < budget)
+            {
+                var (cur, wc) = queue.Dequeue();
+                processed++;
+                if (visitedTiles.Add(cur))
+                    watchedNodes.Add(new WatchedWireCell(cur, WireTileStamp(cur), NeighborWireMask(cur)));
+                if (footB.Contains(cur))
+                {
+                    if (!CheckOriginUnchanged())
+                        return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, invalidationReason);
+                    connected = true;
+                    matchedColor = wc;
+                    queue.Clear();
+                    return new(WireConnectivityStatus.Connected, visitedTiles.Count, 0, wc);
+                }
+                foreach (Point d in OrthoDirs)
+                {
+                    Point next = new(cur.X + d.X, cur.Y + d.Y);
+                    if (WorldGen.InWorld(next.X, next.Y, 2) && HasWire(next, wc) && visitedState.Add((next, wc)))
+                        queue.Enqueue((next, wc));
+                }
+            }
+
+            if (queue.Count == 0)
+            {
+                int vBudget = Math.Max(1, verifyBudget);
+                int checkedCount = 0;
+                while (verifyCursor < watchedNodes.Count && checkedCount < vBudget)
+                {
+                    if (CellChanged(watchedNodes[verifyCursor]))
+                    {
+                        MarkInvalidated($"连通性检查期间 ({watchedNodes[verifyCursor].Tile.X},{watchedNodes[verifyCursor].Tile.Y}) 发生线路修改");
+                        return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, invalidationReason);
+                    }
+                    verifyCursor++;
+                    checkedCount++;
+                }
+                if (verifyCursor >= watchedNodes.Count)
+                {
+                    if (!CheckOriginUnchanged())
+                        return new(WireConnectivityStatus.Invalidated, visitedTiles.Count, 0, null, invalidationReason);
+                    verifiedDisconnected = true;
+                    return new(WireConnectivityStatus.Disconnected, visitedTiles.Count, 0);
+                }
+                return new(WireConnectivityStatus.Incomplete, visitedTiles.Count, watchedNodes.Count - verifyCursor);
+            }
+
+            return new(WireConnectivityStatus.Incomplete, visitedTiles.Count, queue.Count);
+        }
+
+        private bool CheckLiveIntegrity(int rollingLimit)
+        {
+            if (topologyVersion != startTopologyVersion)
+            {
+                MarkInvalidated("连通性检查期间发生电路变更");
+                return false;
+            }
+            if (!CheckOriginUnchanged()) return false;
+            int checks = Math.Min(rollingLimit, watchedNodes.Count);
+            for (int i = 0; i < checks; i++)
+            {
+                if (rollingCheckCursor >= watchedNodes.Count) rollingCheckCursor = 0;
+                WatchedWireCell w = watchedNodes[rollingCheckCursor++];
+                if (CellChanged(w))
+                {
+                    MarkInvalidated($"连通性检查期间 ({w.Tile.X},{w.Tile.Y}) 状态变更");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool CheckOriginUnchanged()
+        {
+            foreach (WatchedWireCell w in originWatch)
+            {
+                if (CellChanged(w))
+                {
+                    MarkInvalidated($"起点 ({w.Tile.X},{w.Tile.Y}) 线路状态变更");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void MarkInvalidated(string reason)
+        {
+            invalidated = true;
+            invalidationReason = reason;
+            queue.Clear();
+        }
     }
 
     internal readonly record struct WireActionResult(
@@ -216,6 +672,7 @@ internal static class NativeWiring
             return new("failed", "原生布线调用未产生电线变化");
 
         if (--wireItem.stack <= 0) wireItem.TurnToAir();
+        NotifyTopologyChanged();
         NetMessage.SendTileSquare(-1, p.X, p.Y, 1);
         return new("succeeded", $"已放置{WiringPolicy.ColorName(color)}", Changed: true, WireConsumed: 1);
     }
@@ -256,6 +713,7 @@ internal static class NativeWiring
         if (!removed)
             return new("failed", "原生拆线调用未移除目标电线");
 
+        NotifyTopologyChanged();
         NetMessage.SendTileSquare(-1, p.X, p.Y, 1);
         return new("succeeded", $"已拆除{WiringPolicy.ColorName(color)}", Changed: true);
     }
@@ -285,6 +743,7 @@ internal static class NativeWiring
         if (!placed || !HasActuator(p))
             return new("failed", "原生制动器放置未生效");
         if (--item.stack <= 0) item.TurnToAir();
+        NotifyTopologyChanged();
         NetMessage.SendTileSquare(-1, p.X, p.Y, 1);
         return new("succeeded", "已放置制动器", Changed: true, ActuatorConsumed: 1);
     }
@@ -306,6 +765,7 @@ internal static class NativeWiring
         bool removed = WorldGen.KillActuator(p.X, p.Y);
         if (!removed || HasActuator(p))
             return new("failed", "原生制动器拆除未生效");
+        NotifyTopologyChanged();
         NetMessage.SendTileSquare(-1, p.X, p.Y, 1);
         return new("succeeded", "已拆除制动器", Changed: true);
     }
@@ -361,129 +821,79 @@ internal static class NativeWiring
     internal static bool IsPumpDevice(ushort type) =>
         type is TileID.InletPump or TileID.OutletPump;
 
-    // Traces actual connected native wires starting at start (bounded BFS) to discover real connected devices.
-    internal static CircuitReport InspectCircuit(Point start, WireColor? filter = null)
+    // Single-shot bounded inspection sharing the exact same CircuitInspector engine.
+    // Explicitly reports Incomplete when maxCells is reached with frontier remaining — never assumes safe.
+    internal static CircuitReport InspectCircuit(Point start, WireColor? filter = null, int maxCells = MaxCircuitTraceCells)
     {
-        var lights = new List<Point>();
-        var doors = new List<Point>();
-        var actuators = new List<Point>();
-        var pumps = new List<Point>();
-        var teleporters = new List<Point>();
-        var traps = new List<Point>();
-        var explosives = new List<Point>();
-        var unknownMods = new List<Point>();
-
-        var colors = new List<WireColor>();
-        WireColor[] checkColors = filter is WireColor c and (WireColor.Red or WireColor.Blue or WireColor.Green or WireColor.Yellow)
-            ? [c]
-            : [WireColor.Red, WireColor.Blue, WireColor.Green, WireColor.Yellow];
-
-        Rectangle originFootprint = WorldConstruction.ExistingFootprint(start);
-        foreach (WireColor wc in checkColors)
-        {
-            if (WorldConstruction.Cells(originFootprint).Any(pt => HasWire(pt, wc)))
-                colors.Add(wc);
-        }
-        if (colors.Count == 0)
-            return new(0, [], lights, doors, actuators, pumps, teleporters, traps, explosives, unknownMods);
-
-        var visitedTiles = new HashSet<Point>();
-        var visitedState = new HashSet<(Point, WireColor)>();
-        var queue = new Queue<(Point, WireColor)>();
-
-        foreach (Point pt in WorldConstruction.Cells(originFootprint))
-        foreach (WireColor wc in colors)
-        {
-            if (HasWire(pt, wc) && visitedState.Add((pt, wc)))
-                queue.Enqueue((pt, wc));
-        }
-
-        Point[] dirs = [new(1, 0), new(-1, 0), new(0, 1), new(0, -1)];
-        while (queue.Count > 0 && visitedTiles.Count < MaxCircuitTraceCells)
-        {
-            var (cur, wc) = queue.Dequeue();
-            if (visitedTiles.Add(cur))
-            {
-                Tile t = Main.tile[cur.X, cur.Y];
-                if (t.HasActuator) actuators.Add(cur);
-                if (t.HasTile)
-                {
-                    ushort type = t.TileType;
-                    if (IsLightDevice(type)) lights.Add(cur);
-                    else if (IsDoorLikeDevice(type)) doors.Add(cur);
-                    else if (IsPumpDevice(type)) pumps.Add(cur);
-                    else if (type == TileID.Teleporter) teleporters.Add(cur);
-                    else if (IsTrapDevice(type)) traps.Add(cur);
-                    else if (IsExplosiveDevice(type)) explosives.Add(cur);
-                    else if (type >= TileID.Count && !originFootprint.Contains(cur) &&
-                        TileLoader.GetTile(type) != null)
-                        unknownMods.Add(cur);
-                }
-            }
-            foreach (Point d in dirs)
-            {
-                Point next = new(cur.X + d.X, cur.Y + d.Y);
-                if (!WorldGen.InWorld(next.X, next.Y, 2)) continue;
-                if (HasWire(next, wc) && visitedState.Add((next, wc)))
-                    queue.Enqueue((next, wc));
-            }
-        }
-
-        return new(visitedTiles.Count, colors.ToArray(), lights, doors, actuators, pumps, teleporters, traps, explosives, unknownMods);
+        var inspector = new CircuitInspector(start, filter);
+        return inspector.Step(stateBudget: Math.Max(1, maxCells), verifyBudget: int.MaxValue);
     }
 
-    internal static bool AreConnectedByWire(Point a, Point b, WireColor? color = null)
+    // Single-shot bounded connectivity check sharing WireConnectivitySession.
+    // Never reports budget exhaustion as Disconnected.
+    internal static WireConnectivityResult AreConnectedByWire(Point a, Point b, WireColor? color = null, int maxCells = MaxCircuitTraceCells)
     {
-        Rectangle footA = WorldConstruction.ExistingFootprint(a);
-        Rectangle footB = WorldConstruction.ExistingFootprint(b);
-        WireColor[] checkColors = color is WireColor c and (WireColor.Red or WireColor.Blue or WireColor.Green or WireColor.Yellow)
-            ? [c]
-            : [WireColor.Red, WireColor.Blue, WireColor.Green, WireColor.Yellow];
-
-        foreach (WireColor wc in checkColors)
-        {
-            var visited = new HashSet<Point>();
-            var queue = new Queue<Point>();
-            foreach (Point pt in WorldConstruction.Cells(footA))
-                if (HasWire(pt, wc) && visited.Add(pt)) queue.Enqueue(pt);
-            if (queue.Count == 0) continue;
-
-            Point[] dirs = [new(1, 0), new(-1, 0), new(0, 1), new(0, -1)];
-            while (queue.Count > 0 && visited.Count < MaxCircuitTraceCells)
-            {
-                Point cur = queue.Dequeue();
-                if (footB.Contains(cur)) return true;
-                foreach (Point d in dirs)
-                {
-                    Point next = new(cur.X + d.X, cur.Y + d.Y);
-                    if (WorldGen.InWorld(next.X, next.Y, 2) && HasWire(next, wc) && visited.Add(next))
-                        queue.Enqueue(next);
-                }
-            }
-        }
-        return false;
+        var session = new WireConnectivitySession(a, b, color);
+        return session.Step(stateBudget: Math.Max(1, maxCells), verifyBudget: int.MaxValue);
     }
 
-    internal static WireActionResult TriggerMechanism(Player actor, Point p, bool allowHazardous, bool allowCombat, Func<bool> owns)
+    internal static string DescribeHazards(CircuitReport circuit)
+    {
+        var hazards = new List<string>();
+        if (circuit.Traps.Count > 0) hazards.Add($"陷阱×{circuit.Traps.Count}");
+        if (circuit.Explosives.Count > 0) hazards.Add($"炸药×{circuit.Explosives.Count}");
+        if (circuit.Teleporters.Count > 0) hazards.Add($"传送装置×{circuit.Teleporters.Count}");
+        if (circuit.Pumps.Count > 0) hazards.Add($"水泵×{circuit.Pumps.Count}");
+        if (circuit.UnknownModDevices.Count > 0) hazards.Add($"第三方模组机关×{circuit.UnknownModDevices.Count}");
+        return string.Join("、", hazards);
+    }
+
+    internal static WireActionResult TriggerMechanism(Player actor, Point p, bool allowHazardous, bool allowCombat,
+        Func<bool> owns, CircuitReport? preVerifiedReport = null, CircuitInspector? preVerifiedInspector = null)
     {
         if (!WorldGen.InWorld(p.X, p.Y, 3) || !IsTriggerableMechanism(p))
             return new("failed", "目标位置没有可触发的开关、拉杆、压力板或机关触发器");
         if (!actor.IsInTileInteractionRange(p.X, p.Y, TileReachCheckSettings.Simple))
             return new("failed", "目标超出原生交互距离");
 
-        CircuitReport circuit = InspectCircuit(p);
-        if (circuit.HasCombatHazard && !allowCombat)
-            return new("failed", "当前角色处于禁攻或后勤模式，不允许触发连接陷阱或炸药的电路");
-        if (circuit.HasHazardous && !allowHazardous)
+        CircuitReport circuit;
+        if (preVerifiedInspector != null)
         {
-            var hazards = new List<string>();
-            if (circuit.Traps.Count > 0) hazards.Add($"陷阱×{circuit.Traps.Count}");
-            if (circuit.Explosives.Count > 0) hazards.Add($"炸药×{circuit.Explosives.Count}");
-            if (circuit.Teleporters.Count > 0) hazards.Add($"传送装置×{circuit.Teleporters.Count}");
-            if (circuit.Pumps.Count > 0) hazards.Add($"水泵×{circuit.Pumps.Count}");
-            if (circuit.UnknownModDevices.Count > 0) hazards.Add($"第三方模组机关×{circuit.UnknownModDevices.Count}");
-            return new("failed", $"该电路连接了带明显副作用的装置（{string.Join("、", hazards)}），请在指令中明确授权触发（如追加「授权触发」或「启动机关」）");
+            if (preVerifiedInspector.Start != p || !preVerifiedInspector.ValidateSnapshot())
+                return new("failed", "电路状态已发生变化，原有检测结果已失效，请重新检查后再触发");
+            circuit = preVerifiedInspector.CurrentReport();
         }
+        else if (preVerifiedReport is { } pre)
+        {
+            circuit = pre;
+        }
+        else
+        {
+            circuit = InspectCircuit(p);
+        }
+
+        MechanismTriggerDecision decision = WiringPolicy.EvaluateMechanismTrigger(
+            circuit.Status, circuit.IsComplete, circuit.HasCombatHazard, circuit.HasHazardous,
+            allowHazardous, allowCombat, canContinueInspection: false);
+
+        switch (decision)
+        {
+            case MechanismTriggerDecision.DenyCombatRestriction:
+                return new("failed", "当前角色处于禁攻或后勤模式，不允许触发连接陷阱或炸药的电路");
+            case MechanismTriggerDecision.DenyIncompleteLogistics:
+                return new("failed", $"该电路规模较大（已查 {circuit.WireTiles} 格，仍有 {circuit.PendingFrontierCount} 处未检查），检查尚未完成；后勤或禁攻模式下不能将未检查完的电路视为安全电路");
+            case MechanismTriggerDecision.DenyInvalidated:
+                return new("failed", $"电路检查结果已失效（{circuit.InvalidationReason ?? "电路状态已变化"}），请重新检查");
+            case MechanismTriggerDecision.RequireConfirmation:
+                if (circuit.HasHazardous)
+                    return new("failed", $"该电路连接了带明显副作用的装置（{DescribeHazards(circuit)}），请在指令中明确授权触发（如追加「授权触发」或「启动机关」）");
+                return new("failed", $"该电路检查尚未完成（已查 {circuit.WireTiles} 格，仍有 {circuit.PendingFrontierCount} 处待查），风险未知；请通过增量检查完成扫描或在确认安全后明确授权触发");
+            case MechanismTriggerDecision.AllowTrigger:
+                break;
+            default:
+                return new("failed", "电路检查尚未完成，无法确认触发安全性");
+        }
+
         if (!owns()) return new("cancelled", "触发机关前授权已失效");
 
         // Snapshot connected cells & actor position before triggering real native Wiring.HitSwitchAndSync.
@@ -527,9 +937,10 @@ internal static class NativeWiring
             ModContent.GetInstance<DemoPlayerSystem>()?.Stop();
         }
         bool anyChange = changedCount > 0 || teleported || circuit.WireTiles > 0;
-        string summary = teleported ? "已触发电路并完成原生传送" :
-            changedCount > 0 ? $"已通过原生电路触发，确认 {changedCount} 处图格/装置状态变化" :
-            circuit.WireTiles > 0 ? "已按原生机制触发开关并激活相连电路" : "已切换开关状态（未连接电线）";
+        string incompleteNote = !circuit.IsComplete ? "（在明确授权下触发了未完全扫描电路）" : "";
+        string summary = teleported ? $"已触发电路并完成原生传送{incompleteNote}" :
+            changedCount > 0 ? $"已通过原生电路触发，确认 {changedCount} 处图格/装置状态变化{incompleteNote}" :
+            circuit.WireTiles > 0 ? $"已按原生机制触发开关并激活相连电路{incompleteNote}" : "已切换开关状态（未连接电线）";
         return new(anyChange ? "succeeded" : "failed", summary, Changed: anyChange, AffectedDevices: changedCount, Teleported: teleported);
     }
 

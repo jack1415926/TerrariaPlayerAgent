@@ -6,8 +6,21 @@
 
 ## 本轮交付状态
 
-- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1、18AB 及 **18CD（原生电路、机关、液体交互与复杂工程施工）** 均已完成离线编译与程序集回归。当前工作树 `BuildMod=false` 编译 0 警告、0 错误；纯 C# `Unit.SelfCheck`（10 套件）**4,468 项**通过；实际游戏程序集 `Gameplay.SelfCheck` **1,115 项**全部通过（含 18CD 新增 60 项）。 [18CD 证据](#18cd-电路液体与复杂工程施工回归) · [18AB 证据](#18ab-特殊移动能力与-boss事件触发回归) · [MP1 证据](#mp1-多人联机架构与兼容性回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
+- `e2afe89` 是原档集中联机和 Steam 普通启动的实测基线。其后的十六批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1、18AB、18CD 及 **18.1P（冲刺能力解耦与电路检查完整性修正）** 均已完成离线编译与程序集回归。当前工作树 `BuildMod=false` 编译 0 警告、0 错误；纯 C# `Unit.SelfCheck`（10 套件）**4,480 项**通过；实际游戏程序集 `Gameplay.SelfCheck` **1,146 项**全部通过（含 18.1P 新增 31 项）。 [18.1P 证据](#181p-冲刺能力解耦与电路检查完整性回归) · [18CD 证据](#18cd-电路液体与复杂工程施工回归) · [18AB 证据](#18ab-特殊移动能力与-boss事件触发回归) · [MP1 证据](#mp1-多人联机架构与兼容性回归) · [定向复验](acceptance-checklist.md#当前候选包定向复验)
 - 环境反应气泡因现场触发和检查不便，本轮暂缓验收。历史记录保留，后续从可重复触发的单个事件着手优化。Magic Storage 的 Host & Play 专项继续后移。雨天 AI 跟随在干地离线对照未复现，留待实机再次出现时取证。
+
+## 18.1P 冲刺能力解耦与电路检查完整性回归
+
+2026-12-26，基于本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 安装程序集与 Debug DLL。见 [18.1P 技术设计](technical-design.md#181p-冲刺能力解耦与电路检查完整性)。按本批要求未生成正式 `.tmod` 发布包与 SHA-256。
+
+- **编译与自动化检查**：
+  - `dotnet build TerrariaPlayerAgent.csproj --no-restore -p:TmlInstallPath=F:\SteamLibrary\steamapps\common\tModLoader -p:BuildMod=false --nologo`：**0 警告、0 错误**。
+  - 纯 C# `Unit.SelfCheck`（Release，10 套件）：**4,480 项全部通过**（`engineering` 套件由 39 项增至 **51 项**，新增 12 项覆盖 `WiringPolicy.EvaluateMechanismTrigger` 全部完检/未完检/发现风险/失效/战斗与后勤模式权限分支）。
+  - 实际游戏程序集 `Gameplay.SelfCheck`（Release）：**1,146 项全部通过**（全部 1,115 项历史回归无退化 + **18.1P 新增 31 项**）：
+    - **18.1P-A 冲刺解耦与安全（11 项）**：高跑速未采样冲刺估算突破旧 224px 上限（`reach=1254.2, safety=1881.4`）；真实双击触发分趾袜原生 `DashMovement` 实测位移 `384.5px`，采样能力无截断（`reach=384.3 > 320, safety=430.5`）；`TerrainRoute` 跨越 304px 峡谷生成超过旧 240px 上限及 256px 初始搜索窗的长距离 `Motion.Dash` 候选；穿戴速度饰品（赫尔墨斯靴）立即失效旧冲刺采样缓存；路径实墙返回 `BlockedByObstacle`、3 格深坑落点返回 `UnsafeLanding`、后勤模式下克苏鲁护盾对旧 224/240px 上限之外（280px）的敌怪返回 `BlockedByRestrictedNpc`；未知第三方 `dashType=9` 显式标记 `UnverifiedMod`/`UncertainMechanism` 且不默认安全；被截断的检测范围显式返回 `UncertainUnverifiedRange`；高位移冲刺面对完全封闭不可达目标的连续搜索在预算内有界结束（`Blocked, nodes=6, work=5317`）。
+    - **18.1P-B 电路风险检测完整性（20 项）**：小型安全电路返回 `CompleteSafe`/`ConfirmedSafe=true` 并原生切换火把；构建 2,729 格蛇形红线大电路（超过旧 2,048 上限）并在远端放置飞镖陷阱：单次 2,048 预算 `InspectCircuit` 显式返回 `Incomplete`、`AreConnectedByWire` 显式返回 `Incomplete`（不返回虚假不连通）、单次 `TriggerMechanism` 在后勤（即使带 `allowHazardous`）与战斗未授权下均拒触；`WiringAndLiquidOrder` 跨帧增量遍历发现 2,728 格外的飞镖陷阱并在战斗未授权与后勤（即使 `allow-hazard`）均拒触；`CircuitInspector` 暂停零消耗保持前沿、恢复接续、取消干净退出，且在检测中剪断已访电线或向已访电线邻格新增分支均触发 `Invalidated`；移除陷阱改放火把后，增量 `WireConnectivitySession` 在 11 个切片内确认 2,729 格 `Connected`，后勤模式 `wire trigger` 完检全部 2,729 格后通过原生 `Wiring.HitSwitchAndSync` 切换远端火把（`frameX=66`）；4×4 红线闭环 + 分支 + 交叉蓝线验证精确去重（14 格、1 火把、0 跨色泄漏）及双色共开关独立通道探测。
+- **验证边界与剩余限制**：
+  - 未运行完整游戏物理主循环（`Main.DoUpdate`）、未进行真实双端 Host & Play 实机联机、未接入真实第三方内容 Mod（如 Calamity/Fargo）的自定义冲刺运行时钩子（如绕过 `Player.DashMovement` 完全在 `ModPlayer.PreUpdateMovement` 中直接改写速度的特殊冲刺当前仍以不确定/未采样边界处理）、未调用真实 LLM API、未生成正式 `.tmod` 发布包。相关真机验收并入 18AB/18CD 定向复验。
 
 ## 18CD 电路、液体与复杂工程施工回归
 

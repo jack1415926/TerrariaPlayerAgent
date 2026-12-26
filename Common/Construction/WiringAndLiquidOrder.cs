@@ -43,11 +43,23 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
     private int pondTargetTiles;
     private Point? pondAnchor;
     private bool testedAfterConnect;
+    private NativeWiring.CircuitInspector? circuitInspector;
+    private Point? inspectedSwitch;
+    private int inspectionRestarts;
+    private NativeWiring.WireConnectivitySession? connectivitySession;
+    private int connectivityRestarts;
+    private bool connectivityVerified;
+    private const int MaxInvalidationRestarts = 3;
 
     internal override string Kind => wiringReq != null ? "wiring" : "liquid";
-    internal override string Activity => wiringReq != null
-        ? $"电路施工 {stepIndex}/{Math.Max(1, wirePlan.Count)}（已变 {changedCount}，耗线 {wiresUsed}）"
-        : $"液体作业（已操作 {liquidOps} 次）";
+    internal override string Activity =>
+        circuitInspector is { IsComplete: false } ci
+            ? $"增量检查电路风险（已查 {ci.VisitedTileCount} 格，待查 {ci.PendingFrontierCount}）"
+            : connectivitySession != null && !connectivityVerified
+                ? $"增量验证线路连通性（已查 {connectivitySession.VisitedTileCount} 格，待查 {connectivitySession.PendingFrontierCount}）"
+                : wiringReq != null
+                    ? $"电路施工 {stepIndex}/{Math.Max(1, wirePlan.Count)}（已变 {changedCount}，耗线 {wiresUsed}）"
+                    : $"液体作业（已操作 {liquidOps} 次）";
     internal override string TimeoutReason => wiringReq != null ? "电路与机关作业超时" : "液体作业超时";
 
     private WiringAndLiquidOrder(string id, Player actor, WiringRequest? wiring, LiquidRequest? liquid, bool allowCombat, ulong budget)
@@ -264,21 +276,22 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 }
                 if (target == null || !NativeWiring.IsTriggerableMechanism(target.Value))
                 { reason = "未找到可触发的开关、拉杆或压力板，请先用施工魔杖标记。"; return null; }
-                // Pre-check hazard & combat permissions upfront before walking over!
-                var circuit = NativeWiring.InspectCircuit(target.Value);
-                if (circuit.HasCombatHazard && !allowCombat)
+                // Run an initial bounded inspection slice upfront: small circuits settle immediately,
+                // while large circuits attach the live CircuitInspector and continue incrementally across frames.
+                var inspector = new NativeWiring.CircuitInspector(target.Value);
+                var circuit = inspector.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
+                var preDecision = WiringPolicy.EvaluateMechanismTrigger(
+                    circuit.Status, circuit.IsComplete, circuit.HasCombatHazard, circuit.HasHazardous,
+                    req.AllowHazardous, allowCombat, canContinueInspection: true);
+                if (preDecision == MechanismTriggerDecision.DenyCombatRestriction)
                 { reason = "当前处于后勤助手或禁攻状态，不允许触发连接陷阱或炸药的电路。"; return null; }
-                if (circuit.HasHazardous && !req.AllowHazardous)
+                if (preDecision == MechanismTriggerDecision.RequireConfirmation)
                 {
-                    var hazards = new List<string>();
-                    if (circuit.Traps.Count > 0) hazards.Add($"陷阱×{circuit.Traps.Count}");
-                    if (circuit.Explosives.Count > 0) hazards.Add($"炸药×{circuit.Explosives.Count}");
-                    if (circuit.Teleporters.Count > 0) hazards.Add($"传送装置×{circuit.Teleporters.Count}");
-                    if (circuit.Pumps.Count > 0) hazards.Add($"水泵×{circuit.Pumps.Count}");
-                    if (circuit.UnknownModDevices.Count > 0) hazards.Add($"第三方模组机关×{circuit.UnknownModDevices.Count}");
-                    reason = $"该电路连接了带明显副作用的装置（{string.Join("、", hazards)}），请在指令中明确授权触发（例如「授权触发」或「启动传送」）。";
+                    reason = $"该电路连接了带明显副作用的装置（{NativeWiring.DescribeHazards(circuit)}），请在指令中明确授权触发（例如「授权触发」或「启动传送」）。";
                     return null;
                 }
+                order.circuitInspector = inspector;
+                order.inspectedSwitch = target.Value;
                 order.wirePlan.Add(target.Value);
                 return order;
             }
@@ -401,8 +414,14 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                     if (pump != null) sw = NativeWiring.FindNearbyDevice(pump.Value, "switch");
                 }
                 if (sw == null) { reason = "附近未找到连接水泵的开关或拉杆，请用施工魔杖标记水泵开关。"; return null; }
-                var circuit = NativeWiring.InspectCircuit(sw.Value);
-                if (circuit.Pumps.Count == 0) { reason = "该开关未通过真实电线连接到水泵。"; return null; }
+                var inspector = new NativeWiring.CircuitInspector(sw.Value);
+                var circuit = inspector.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
+                if (circuit.HasCombatHazard && !allowCombat)
+                { reason = "当前处于后勤助手或禁攻状态，不允许触发连接陷阱或炸药的水泵电路。"; return null; }
+                if (circuit.IsComplete && circuit.Pumps.Count == 0)
+                { reason = "该开关未通过真实电线连接到水泵。"; return null; }
+                order.circuitInspector = inspector;
+                order.inspectedSwitch = sw.Value;
                 order.liquidTargets.Add(sw.Value);
                 return order;
             }
@@ -514,6 +533,44 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             if (req.Action != WiringAction.TriggerMechanism && tool == null)
                 return new(changedCount > 0 ? "partial" : "failed", "missing_tool", "缺少所需的布线工具或制动器", changedCount > 0);
 
+            if (req.Action == WiringAction.TriggerMechanism)
+            {
+                if (AdvanceCircuitInspection(pt, req.AllowHazardous, out WorldWorkResult? inspectDone, out var verifiedInspector))
+                    return inspectDone;
+                if (verifiedInspector == null) return null; // still incrementally inspecting this frame
+
+                if (!Actor.IsInTileInteractionRange(pt.X, pt.Y, TileReachCheckSettings.Simple))
+                {
+                    if (Approach(demo, pt)) return null;
+                    return new(changedCount > 0 ? "partial" : "failed", "unreachable", $"无法到达合法布线/操作站位 ({pt.X},{pt.Y})", changedCount > 0);
+                }
+                demo.Stop();
+                Actor.direction = pt.X * 16 + 8 >= Actor.Center.X ? 1 : -1;
+                if (!verifiedInspector.ValidateSnapshot())
+                {
+                    if (++inspectionRestarts <= MaxInvalidationRestarts)
+                    {
+                        circuitInspector = new NativeWiring.CircuitInspector(pt);
+                        inspectedSwitch = pt;
+                        receipts.Add(new { step = "circuit_recheck", pt.X, pt.Y, restart = inspectionRestarts });
+                        return null;
+                    }
+                    return new("failed", "circuit_invalidated", "触发前电路状态再次变化，原检测结果已失效，已安全中止");
+                }
+                var trigRes = NativeWiring.TriggerMechanism(Actor, pt, req.AllowHazardous, allowCombat, owns,
+                    preVerifiedInspector: verifiedInspector);
+                receipts.Add(new { pt.X, pt.Y, action = req.Action.ToString(), trigRes.Status, trigRes.Reason, trigRes.Changed, trigRes.AffectedDevices });
+                if (trigRes.Status != "succeeded")
+                    return new(changedCount > 0 ? "partial" : trigRes.Status, "wiring_step_failed", $"{pt} {trigRes.Reason}", changedCount > 0);
+                if (trigRes.Changed) changedCount++;
+                stepIndex++;
+                circuitInspector = null;
+                inspectedSwitch = null;
+                ResetRoute();
+                nextActionTick = Main.GameUpdateCount + 4;
+                return null;
+            }
+
             bool inReach = tool != null
                 ? NativeWiring.InWireReach(Actor, tool, pt)
                 : Actor.IsInTileInteractionRange(pt.X, pt.Y, TileReachCheckSettings.Simple);
@@ -535,7 +592,6 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 WiringAction.PlaceActuator => NativeWiring.PlaceActuator(Actor, pt, toolSlot, owns),
                 WiringAction.RemoveActuator => NativeWiring.RemoveActuator(Actor, pt, toolSlot, owns),
                 WiringAction.ToggleActuator => NativeWiring.ToggleActuator(Actor, pt, toolSlot, owns),
-                WiringAction.TriggerMechanism => NativeWiring.TriggerMechanism(Actor, pt, req.AllowHazardous, allowCombat, owns),
                 _ => new("failed", "unsupported")
             };
 
@@ -552,26 +608,61 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             return null;
         }
 
-        // Verify connectivity for connect actions
+        // Verify connectivity incrementally for connect actions (never treat incomplete budget as disconnected).
         if (req.Action is WiringAction.ConnectPoints or WiringAction.ConnectDeviceToSwitch or WiringAction.ConnectDoorWithSwitch &&
-            wirePlan.Count >= 2)
+            wirePlan.Count >= 2 && !connectivityVerified)
         {
-            if (!NativeWiring.AreConnectedByWire(wirePlan[0], wirePlan[^1], req.Color))
-                return new("partial", "connection_unverified", "电线已铺设但未确认两端实际连通", changedCount > 0);
+            connectivitySession ??= new NativeWiring.WireConnectivitySession(wirePlan[0], wirePlan[^1], req.Color);
+            var conn = connectivitySession.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
+            if (conn.IsIncomplete) return null;
+            if (conn.IsInvalidated)
+            {
+                if (++connectivityRestarts <= MaxInvalidationRestarts)
+                {
+                    connectivitySession = new NativeWiring.WireConnectivitySession(wirePlan[0], wirePlan[^1], req.Color);
+                    return null;
+                }
+                return new("partial", "connection_invalidated", "连通性检查期间电路持续变化，无法确认两端连通状态", changedCount > 0);
+            }
+            if (!conn.IsConnected)
+                return new("partial", "connection_unverified", "电线已铺设但确认两端并未连通", changedCount > 0);
+            connectivityVerified = true;
+            connectivitySession = null;
         }
 
-        // Optional authorized test trigger after wiring
+        // Optional authorized test trigger after wiring (uses incremental inspection first).
         if (triggerAfterConnect is Point triggerPt && !testedAfterConnect)
         {
+            if (AdvanceCircuitInspection(triggerPt, req.AllowHazardous, out WorldWorkResult? inspectDone, out var verifiedInspector))
+            {
+                if (inspectDone != null)
+                    return new("partial", "test_blocked", $"已完成布线连通；测试未执行：{inspectDone.Description}", true);
+                return null;
+            }
+            if (verifiedInspector == null) return null;
+
             if (!Actor.IsInTileInteractionRange(triggerPt.X, triggerPt.Y, TileReachCheckSettings.Simple))
             {
                 if (Approach(demo, triggerPt)) return null;
                 return new("partial", "test_unreachable", "已完成布线连通，但无法靠近开关进行测试", true);
             }
             demo.Stop();
-            var trigRes = NativeWiring.TriggerMechanism(Actor, triggerPt, req.AllowHazardous, allowCombat, owns);
+            if (!verifiedInspector.ValidateSnapshot())
+            {
+                if (++inspectionRestarts <= MaxInvalidationRestarts)
+                {
+                    circuitInspector = new NativeWiring.CircuitInspector(triggerPt);
+                    inspectedSwitch = triggerPt;
+                    return null;
+                }
+                return new("partial", "test_blocked", "已完成布线连通；测试前电路状态发生变化，原检测结果已失效", true);
+            }
+            var trigRes = NativeWiring.TriggerMechanism(Actor, triggerPt, req.AllowHazardous, allowCombat, owns,
+                preVerifiedInspector: verifiedInspector);
             receipts.Add(new { step = "test_trigger", triggerPt.X, triggerPt.Y, trigRes.Status, trigRes.Reason, trigRes.AffectedDevices });
             testedAfterConnect = true;
+            circuitInspector = null;
+            inspectedSwitch = null;
             if (trigRes.Status != "succeeded")
                 return new("partial", "test_blocked", $"已完成布线连通；测试未执行：{trigRes.Reason}", true);
             return new("succeeded", "wired_and_tested", $"已完成布线连通（耗线 {wiresUsed}）并验证原生触发：{trigRes.Reason}", true);
@@ -618,18 +709,39 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             return null;
         }
 
-        // Pump operation via real switch trigger
+        // Pump operation via real switch trigger (with incremental circuit inspection for large networks).
         if (req.Action == LiquidAction.OperatePump)
         {
             Point sw = liquidTargets[0];
+            if (AdvanceCircuitInspection(sw, allowHazardous: true, out WorldWorkResult? inspectDone, out var verifiedInspector))
+                return inspectDone;
+            if (verifiedInspector == null) return null;
+
+            var report = verifiedInspector.CurrentReport();
+            if (report.Pumps.Count == 0)
+                return new("failed", "no_connected_pump", "完整检查后确认该开关未通过真实电线连接到水泵");
+
             if (!Actor.IsInTileInteractionRange(sw.X, sw.Y, TileReachCheckSettings.Simple))
             {
                 if (Approach(demo, sw)) return null;
                 return new("failed", "unreachable", "无法靠近水泵开关");
             }
             demo.Stop();
-            var trig = NativeWiring.TriggerMechanism(Actor, sw, allowHazardous: true, allowCombat, owns);
+            if (!verifiedInspector.ValidateSnapshot())
+            {
+                if (++inspectionRestarts <= MaxInvalidationRestarts)
+                {
+                    circuitInspector = new NativeWiring.CircuitInspector(sw);
+                    inspectedSwitch = sw;
+                    return null;
+                }
+                return new("failed", "circuit_invalidated", "触发水泵前电路状态持续变化，原检测结果已失效");
+            }
+            var trig = NativeWiring.TriggerMechanism(Actor, sw, allowHazardous: true, allowCombat, owns,
+                preVerifiedInspector: verifiedInspector);
             receipts.Add(new { step = "pump_trigger", sw.X, sw.Y, trig.Status, trig.Reason, trig.AffectedDevices });
+            circuitInspector = null;
+            inspectedSwitch = null;
             if (trig.Status != "succeeded") return new(trig.Status, "pump_failed", trig.Reason, false);
             liquidOps++;
             return new("succeeded", "pump_operated", $"已通过原生水泵电路执行液体转移（{trig.Reason}）", true);
@@ -759,6 +871,68 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             _ => $"已通过原生容器放出液体（{liquidOps} 次）"
         };
         return new("succeeded", "liquid_complete", summary, liquidOps > 0 || changedCount > 0);
+    }
+
+    // Advances the incremental circuit inspector for a switch target.
+    // Returns true if the order should terminate immediately with terminalResult;
+    // returns false with verifiedInspector == null if inspection is still in progress (yield tick);
+    // returns false with verifiedInspector != null when inspection passed and triggering is authorized.
+    private bool AdvanceCircuitInspection(Point sw, bool allowHazardous,
+        out WorldWorkResult? terminalResult, out NativeWiring.CircuitInspector? verifiedInspector)
+    {
+        terminalResult = null;
+        verifiedInspector = null;
+
+        if (circuitInspector == null || inspectedSwitch != sw)
+        {
+            circuitInspector = new NativeWiring.CircuitInspector(sw);
+            inspectedSwitch = sw;
+        }
+
+        NativeWiring.CircuitReport report = circuitInspector.IsComplete
+            ? circuitInspector.CurrentReport()
+            : circuitInspector.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
+
+        var decision = WiringPolicy.EvaluateMechanismTrigger(
+            report.Status, report.IsComplete, report.HasCombatHazard, report.HasHazardous,
+            allowHazardous, allowCombat, canContinueInspection: true);
+
+        switch (decision)
+        {
+            case MechanismTriggerDecision.ContinueInspection:
+                return false;
+            case MechanismTriggerDecision.RestartInspection:
+                if (++inspectionRestarts <= MaxInvalidationRestarts)
+                {
+                    receipts.Add(new { step = "circuit_invalidated_restart", sw.X, sw.Y, reason = report.InvalidationReason, restart = inspectionRestarts });
+                    circuitInspector = new NativeWiring.CircuitInspector(sw);
+                    inspectedSwitch = sw;
+                    return false;
+                }
+                terminalResult = new("failed", "circuit_invalidated",
+                    $"检查期间电路持续被修改（{report.InvalidationReason ?? "拓扑变化"}），原结果已失效，已安全中止");
+                return true;
+            case MechanismTriggerDecision.DenyCombatRestriction:
+                terminalResult = new("failed", "logistics_combat_hazard",
+                    "当前角色处于禁攻或后勤模式，不允许触发连接陷阱或炸药的电路");
+                return true;
+            case MechanismTriggerDecision.DenyIncompleteLogistics:
+                terminalResult = new("failed", "incomplete_circuit_logistics",
+                    "电路检查尚未完成，后勤或禁攻模式下禁止将其视为安全电路");
+                return true;
+            case MechanismTriggerDecision.RequireConfirmation:
+                terminalResult = new("failed", "hazard_confirmation_required",
+                    report.HasHazardous
+                        ? $"该电路连接了带明显副作用的装置（{NativeWiring.DescribeHazards(report)}），请在指令中明确授权触发（例如「授权触发」或「启动机关」）"
+                        : "电路风险检查尚未完成，请在确认安全后明确授权触发");
+                return true;
+            case MechanismTriggerDecision.AllowTrigger:
+                verifiedInspector = circuitInspector;
+                return false;
+            default:
+                terminalResult = new("failed", "circuit_invalidated", "电路检测结果无效，已中止触发");
+                return true;
+        }
     }
 
     private bool Approach(DemoPlayerSystem demo, Point target)
