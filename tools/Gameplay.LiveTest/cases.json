@@ -304,5 +304,212 @@
     "entry": "goal",
     "setup": "pond",
     "limit": 1500
+  },
+  {
+    "id": "take",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "箱减八，包增八",
+    "entry": "goal",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "take-msg",
+    "suite": "storage",
+    "command": "从补给箱取八个木材",
+    "expect": "确认后箱减八包增八",
+    "entry": "message",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "grant",
+    "suite": "storage",
+    "command": "授权从补给箱取最多十个木材",
+    "expect": "真实共享额度 10，不扣料",
+    "entry": "goal",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "grant-msg",
+    "suite": "storage",
+    "command": "授权从补给箱取最多十个木材",
+    "expect": "真实共享额度 10，不扣料",
+    "entry": "message",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "sort",
+    "suite": "storage",
+    "command": "整理仓库",
+    "expect": "同类木材合堆，物品守恒",
+    "entry": "goal",
+    "setup": "sort",
+    "limit": 360
+  },
+  {
+    "id": "expand",
+    "suite": "storage",
+    "command": "整理仓库 扩容",
+    "expect": "新增一箱并分装，剑镐各八不丢失",
+    "entry": "goal",
+    "setup": "expand",
+    "limit": 360
+  },
+  {
+    "id": "expand-msg",
+    "suite": "storage",
+    "command": "整理仓库 扩容",
+    "expect": "新增一箱并分装，剑镐各八不丢失",
+    "entry": "message",
+    "setup": "expand",
+    "limit": 360
+  },
+  {
+    "id": "sword",
+    "suite": "crafting",
+    "command": "批量制作 木剑，只用备料",
+    "expect": "耗木 7，得剑 1",
+    "entry": "goal",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "multi",
+    "suite": "crafting",
+    "command": "批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱，余料归还",
+    "expect": "两箱共耗木17，交付剑弓各1",
+    "entry": "goal",
+    "setup": "multi",
+    "limit": 600
+  },
+  {
+    "id": "armor",
+    "suite": "crafting",
+    "command": "批量制作 木头盔、木胸甲、木护腿，自己装备",
+    "expect": "成品进入三件护甲槽",
+    "entry": "goal",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "house",
+    "suite": "construction",
+    "command": "在选区里建木屋，取料 工料箱，允许制作",
+    "expect": "12×7 取料施工并通过原生住房检查",
+    "entry": "goal",
+    "setup": "house",
+    "limit": 2400
+  },
+  {
+    "id": "multi-msg",
+    "suite": "crafting",
+    "command": "批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱，余料归还",
+    "expect": "两箱共耗木17，交付剑弓各1",
+    "entry": "message",
+    "setup": "multi",
+    "limit": 600
+  },
+  {
+    "id": "armor-msg",
+    "suite": "crafting",
+    "command": "批量制作 木头盔、木胸甲、木护腿，自己装备",
+    "expect": "成品进入三件护甲槽",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "house-msg",
+    "suite": "construction",
+    "command": "在选区里建木屋，取料 工料箱，允许制作",
+    "expect": "12×7 取料施工并通过原生住房检查",
+    "entry": "message",
+    "setup": "house",
+    "limit": 2400
+  },
+  {
+    "id": "source",
+    "suite": "crafting",
+    "command": "帮我制作一套木甲",
+    "expect": "澄清后答随便并实际制成",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "source-any",
+    "suite": "crafting",
+    "command": "帮我制作一套木甲",
+    "expect": "澄清后答都可以并实际制成",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "handoff-msg",
+    "suite": "crafting",
+    "command": "批量制作 木弓、木箭*50，只用备料，交给我",
+    "expect": "实际交付木弓及箭50",
+    "entry": "message",
+    "setup": "bench",
+    "limit": 360
+  },
+  {
+    "id": "block",
+    "suite": "construction",
+    "command": "build place {x} {y} 9",
+    "expect": "目标新增木块且木材减一",
+    "entry": "goal",
+    "setup": "block",
+    "limit": 360
+  },
+  {
+    "id": "bridge",
+    "suite": "construction",
+    "command": "在选区里搭平台",
+    "expect": "框选 9 格平台，逐格耗材",
+    "entry": "message",
+    "setup": "bridge",
+    "limit": 360
+  },
+  {
+    "id": "wire",
+    "suite": "wiring",
+    "command": "wire connect red {x} {y} {end} {y}",
+    "expect": "连续四格红线，扣四根线",
+    "entry": "goal",
+    "setup": "wire",
+    "limit": 360
+  },
+  {
+    "id": "scoop",
+    "suite": "liquid",
+    "command": "liquid scoop water {x} {y}",
+    "expect": "水格清空，空桶变水桶",
+    "entry": "goal",
+    "setup": "water",
+    "limit": 360
+  },
+  {
+    "id": "shimmer",
+    "suite": "liquid",
+    "command": "liquid scoop shimmer {x} {y}",
+    "expect": "普通桶拒绝吸取微光",
+    "entry": "goal",
+    "setup": "shimmer",
+    "limit": 360
+  },
+  {
+    "id": "bridge-goal",
+    "suite": "construction",
+    "command": "在选区里搭平台",
+    "expect": "框选 9 格平台并扣料",
+    "entry": "goal",
+    "setup": "bridge",
+    "limit": 360
   }
 ]

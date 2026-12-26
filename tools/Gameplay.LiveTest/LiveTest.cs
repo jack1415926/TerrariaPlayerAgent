@@ -65,7 +65,14 @@ public sealed partial class LiveTest : ModSystem
     {
         if (current is not { } run) return;
         run.Log("received", new { text, automatic });
-        if (text == run.Case.command && automatic == (run.Case.entry == "message")) run.received = true;
+        bool matches = text == run.Command;
+        if (!automatic && run.Case.setup is "house" or "bridge" &&
+            ConstructionArea.TryReadSelectionAction(run.Command,out var action))
+        {
+            Rectangle area = run.Case.setup=="house" ? new(run.TargetX,run.TargetY-6,12,7) : new(run.TargetX,run.TargetY,9,1);
+            matches = text==ConstructionArea.SelectionCommand(area,action);
+        }
+        if (matches && automatic == (run.Case.entry == "message")) run.received = true;
     }
 
     internal static void Combat(object entry)
@@ -103,6 +110,13 @@ public sealed partial class LiveTest : ModSystem
         File.WriteAllText(PathOf("done"), "");
     }
 
+    private sealed class Caller : CommandCaller
+    {
+        public CommandType CommandType => CommandType.Chat;
+        public Player Player => Main.LocalPlayer;
+        public void Reply(string text,Color color) => Main.NewText(text,color);
+    }
+
     private void Client()
     {
         if (!Main.LocalPlayer.active || Main.gameMenu) return;
@@ -113,15 +127,20 @@ public sealed partial class LiveTest : ModSystem
         try { cmd = File.ReadAllLines(request); }
         catch (IOException) { return; } // transient sharing violation, retry on a later tick
         serial++;
+        if (cmd.Length>2 && cmd[2] is "bridge" or "house") SelectArea(cmd[2],int.Parse(cmd[3]),int.Parse(cmd[4]));
         if (cmd[0] == "action") Probe.Request(cmd[1]);
         else if (cmd[0] == "message") Probe.RequestCompanionMessage(cmd[1]);
-        else Probe.RequestGoal(cmd[1]);
+        else
+        {
+            string input="/tpamp goal "+cmd[1];
+            ModContent.GetInstance<Commands.MultiplayerProbeCommand>().Action(new Caller(),input,input.Split(' ')[1..]);
+        }
     }
 
     private void Send(string entry, string command)
     {
         Log("send", new { entry, command });
-        File.WriteAllLines(PathOf("next"), [entry, command]);
+        File.WriteAllLines(PathOf("next"), [entry, command, command==Command?Case.setup:"",TargetX.ToString(),TargetY.ToString()]);
         File.Move(PathOf("next"), PathOf($"request-{++serial}"));
     }
 
@@ -130,6 +149,8 @@ public sealed partial class LiveTest : ModSystem
 
     private void Prepare(Player p)
     {
+        foreach(int slot in boxes) Main.chest[slot]=null!;
+        boxes.Clear();
         for (int x = X-16; x <= X+90; x++)
         for (int y = Y-12; y <= Y+11; y++)
         {
@@ -150,6 +171,8 @@ public sealed partial class LiveTest : ModSystem
         if (Id == "melee") p.inventory[0] = new Item(ItemID.IronBroadsword);
         Equipment(p);
         PreparePhysics(p);
+        try { PrepareWorld(p); }
+        catch (InvalidOperationException ex) { Finish("BLOCKED",ex.Message); return; }
         received = false;
         stopped = moving = damage = 0;
         phase = "settle";
@@ -162,7 +185,7 @@ public sealed partial class LiveTest : ModSystem
         p.ConsumedLifeCrystals, p.ConsumedLifeFruit, p.selectedItem, mount=p.mount.Type, mounted=p.mount.Active,
         bag=p.inventory.Select((i,s)=>new { s,i.type,i.stack }).Where(i=>i.stack>0).ToArray(),
         hidden=(byte)p.hideMisc, intent=Tasks.LiveIntent, gear=p.miscEquips.Select(i=>i.type).ToArray(), Tasks.CurrentGoalId, Tasks.Activity, Tasks.CompanionMovement,
-        Demo.MovementBlockedReason, Demo.StopRevision, physics=Physics,p.potionDelay,description=Tasks.DescribeActivity(),enemyLife=enemy?.life, enemyX=enemy?.Center.X, damage
+        Demo.MovementBlockedReason, Demo.StopRevision, world=WorldSample(),armor=p.armor.Take(3).Select(i=>i.type).ToArray(),physics=Physics,p.potionDelay,activityWithHistory=Tasks.DescribeActivity(),enemyLife=enemy?.life, enemyX=enemy?.Center.X, damage
     };
 
     private void Server()
@@ -205,7 +228,7 @@ public sealed partial class LiveTest : ModSystem
             start = p.Center.X;
             revision = Demo.StopRevision;
             Log("before",Sample(p));
-            Send(Case.entry,Case.command);
+            Send(Case.entry,Command);
             phase = "delivery";
             age = 0;
             return;
@@ -219,7 +242,7 @@ public sealed partial class LiveTest : ModSystem
         if (age % 15 == 0) Log("sample",Sample(p));
         float dx = p.Center.X-start;
         if (p.velocity.X > .1f) moving++;
-        if (ObservePhysics(p) || Interaction(p)) return;
+        if (ObservePhysics(p) || Interaction(p) || ObserveWorld(p)) return;
         switch (Id)
         {
             case "flat" when dx >= 320 && moving >= 60: Pass(); return;
@@ -254,7 +277,7 @@ public sealed partial class LiveTest : ModSystem
     {
         object? after = Demo.Actor is { } p ? Sample(p) : null;
         Log("result",new { status,reason,after });
-        File.WriteAllText(PathOf(Id+".json"),JsonSerializer.Serialize(new {status,reason,phase,age,replies,after,moving,accepted,confirmed,outcome,skill}));
+        File.WriteAllText(PathOf(Id+".json"),JsonSerializer.Serialize(new {status,reason,phase,age,replies,after,moving,accepted,confirmed,outcome,skill,receipt=ReferenceEquals(priorReceipt,Tasks.LiveReceipt)?null:Tasks.LiveReceipt}));
 
         if (++index == tests.Length) { Done(); return; }
         phase="join";
