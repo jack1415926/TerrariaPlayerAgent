@@ -23,6 +23,23 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run.select(self.args)
 
+    def test_online_requires_separate_opt_in(self):
+        self.assertFalse(any(t['suite']=='model' for t in run.select(self.args)))
+        self.args.allow_online = False
+        self.args.suite = 'model'
+        cases = run.select(self.args)
+        with self.assertRaises(ValueError):
+            run.model_enabled(self.args, cases)
+        self.args.allow_online = True
+        with patch.dict(run.os.environ, {}, clear=True):
+            with self.assertRaises(ValueError):
+                run.model_enabled(self.args, cases)
+        with patch.dict(run.os.environ, TPA_API_KEY='dummy'):
+            self.assertTrue(run.model_enabled(self.args, cases))
+            self.args.suite = 'all'
+            with self.assertRaises(ValueError):
+                run.model_enabled(self.args, cases)
+
     def test_retry(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'BASE', Path(tmp)):
             folder = Path(tmp) / 'run'

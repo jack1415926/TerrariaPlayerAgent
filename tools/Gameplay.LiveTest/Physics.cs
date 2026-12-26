@@ -14,86 +14,86 @@ public sealed partial class LiveTest
 
     private void PreparePhysics(Player p)
     {
-        stalls=turns=sign=shots=0;
-        peak=distance=0;
-        lastX=p.Center.X;
-        wet=bite=airborne=lostMount=projectileHit=false;
-        p.potionDelay=0;
+        stalls = turns = sign = shots = 0;
+        peak = distance = 0;
+        lastX = p.Center.X;
+        wet = bite = airborne = lostMount = projectileHit = false;
+        p.potionDelay = 0;
         p.ClearBuff(BuffID.PotionSickness);
-        if (Id=="potion") { p.statLife=60; p.inventory[0]=new Item(ItemID.LesserHealingPotion); }
-        if (Id=="step")
-            for (int i=6;i<10;i++) Main.tile[X+i,Y-1].ResetToType(TileID.Stone);
-        if (Id=="ranged")
+        if (Id == "potion") { p.statLife = 60; p.inventory[0] = new Item(ItemID.LesserHealingPotion); }
+        if (Id == "step")
+            for (int i = 6; i < 10; i++) Main.tile[X + i, Y - 1].ResetToType(TileID.Stone);
+        if (Id == "ranged")
         {
-            p.inventory[0]=new Item(ItemID.WoodenBow);
-            p.inventory[54]=new Item(ItemID.WoodenArrow,40);
+            p.inventory[0] = new Item(ItemID.WoodenBow);
+            p.inventory[54] = new Item(ItemID.WoodenArrow, 40);
         }
-        if (Case.suite!="fishing") return;
-        for (int x=X+4;x<X+24;x++)
-        for (int y=Y;y<Y+10;y++)
-        {
-            var tile=Main.tile[x,y];
-            tile.ClearEverything();
-            tile.LiquidType=LiquidID.Water;
-            tile.LiquidAmount=255;
-        }
-        p.inventory[0]=new Item(ItemID.GoldenFishingRod);
-        if (Id!="fish-no-bait") p.inventory[54]=new Item(Id=="fish-protect"?ItemID.TruffleWorm:ItemID.MasterBait,20);
+        if (Case.suite != "fishing") return;
+        for (int x = X + 4; x < X + 24; x++)
+            for (int y = Y; y < Y + 10; y++)
+            {
+                var tile = Main.tile[x, y];
+                tile.ClearEverything();
+                tile.LiquidType = LiquidID.Water;
+                tile.LiquidAmount = 255;
+            }
+        p.inventory[0] = new Item(ItemID.GoldenFishingRod);
+        if (Id != "fish-no-bait") p.inventory[54] = new Item(Id == "fish-protect" ? ItemID.TruffleWorm : ItemID.MasterBait, 20);
     }
 
     private bool ObservePhysics(Player p)
     {
-        float vx=p.velocity.X;
-        int now=Math.Abs(vx)<.05f ? 0 : Math.Sign(vx);
-        if (now==0) stalls++;
-        else { if (sign!=0 && sign!=now) turns++; sign=now; }
-        distance+=Math.Abs(p.Center.X-lastX);
-        lastX=p.Center.X;
-        peak=Math.Max(peak,Math.Abs(vx));
+        float vx = p.velocity.X;
+        int now = Math.Abs(vx) < .05f ? 0 : Math.Sign(vx);
+        if (now == 0) stalls++;
+        else { if (sign != 0 && sign != now) turns++; sign = now; }
+        distance += Math.Abs(p.Center.X - lastX);
+        lastX = p.Center.X;
+        peak = Math.Max(peak, Math.Abs(vx));
         airborne |= !LocalTerrain.Grounded(p);
-        lostMount |= Case.setup=="slime" && !p.mount.Active;
-        if (Id is "walk-speed" or "mount-slime-movement" or "step" && age>=175)
+        lostMount |= Case.setup == "slime" && !p.mount.Active;
+        if (Id is "walk-speed" or "mount-slime-movement" or "step" && age >= 175)
         {
-            if (Id=="mount-slime-movement" && (lostMount || peak<2.99f))
-                Finish("FAIL","Mount lost or peak below walking reference");
-            else if (p.Center.X-start<320 || moving<90 || !LocalTerrain.Grounded(p))
-                Finish("FAIL","Insufficient sustained travel or no landing");
+            if (Id == "mount-slime-movement" && (lostMount || peak < 2.99f))
+                Finish("FAIL", "Mount lost or peak below walking reference");
+            else if (p.Center.X - start < 320 || moving < 90 || !LocalTerrain.Grounded(p))
+                Finish("FAIL", "Insufficient sustained travel or no landing");
             else Pass();
             return true;
         }
-        if (Id=="potion" && p.statLife>=95 && p.potionDelay>0 && Count(p,ItemID.LesserHealingPotion)==0)
+        if (Id == "potion" && p.statLife >= 95 && p.potionDelay > 0 && Count(p, ItemID.LesserHealingPotion) == 0)
         { Pass(); return true; }
-        if (Id=="ranged" && damage>0 && projectileHit && enemy!.life<initialLife)
+        if (Id == "ranged" && accepted == true && damage > 0 && projectileHit && enemy!.life < initialLife)
         { Pass(); return true; }
-        if (Case.suite!="fishing") return false;
-        bool active=false;
+        if (Case.suite != "fishing") return false;
+        bool active = false;
         foreach (Projectile b in Main.ActiveProjectiles)
         {
-            if (b.owner!=p.whoAmI || !b.bobber) continue;
-            active=true;
-            if (b.wet && !wet) Log("wet",new { b.identity,b.type });
+            if (b.owner != p.whoAmI || !b.bobber) continue;
+            active = true;
+            if (b.wet && !wet) Log("wet", new { b.identity, b.type });
             wet |= b.wet;
-            if (b.ai[0]==0 && b.ai[1]<0 && b.localAI[1]!=0 && !bite)
-            { bite=true; Log("bite",new { b.identity,b.type }); }
+            if (b.ai[0] == 0 && b.ai[1] < 0 && b.localAI[1] != 0 && !bite)
+            { bite = true; Log("bite", new { b.identity, b.type }); }
         }
         if (active) shots++;
-        if (Id is "fish-no-bait" or "fish-protect" && age>=60)
+        if (Id is "fish-no-bait" or "fish-protect" && age >= 60)
         {
-            if (accepted==false && shots==0 && (Id=="fish-no-bait"?replies.Contains("鱼饵"):
-                replies.Contains("松露虫") && Count(p,ItemID.TruffleWorm)==20)) Pass();
-            else Finish("FAIL","Expected refusal without bait consumption");
+            if (accepted == false && shots == 0 && (Id == "fish-no-bait" ? replies.Contains("鱼饵") :
+                replies.Contains("松露虫") && Count(p, ItemID.TruffleWorm) == 20)) Pass();
+            else Finish("FAIL", "Expected refusal without bait consumption");
             return true;
         }
-        if (Id=="fish-stop" && wet)
+        if (Id == "fish-stop" && wet)
         {
-            if (stopped==0) { stopped=age; revision=Demo.StopRevision; Send("action","stop"); }
-            if (age>stopped+30 && active) { Finish("FAIL","Bobber remained after stop"); return true; }
-            if (age>=stopped+90 && Demo.StopRevision>revision && Tasks.CurrentGoalId==null) { Pass(); return true; }
+            if (stopped == 0) { stopped = age; revision = Demo.StopRevision; Send("action", "stop"); }
+            if (age > stopped + 30 && active) { Finish("FAIL", "Bobber remained after stop"); return true; }
+            if (age >= stopped + 90 && Demo.StopRevision > revision && Tasks.CurrentGoalId == null) { Pass(); return true; }
         }
-        if (Id=="fish-catch" && wet && bite && !active && p.inventory.Skip(1).Take(49).Any(i=>!i.IsAir) &&
-            Tasks.CurrentGoalId==null && Tasks.DescribeActivity().Contains("渔获")) { Pass(); return true; }
-        if (age>=Case.limit && wet && !bite && Id=="fish-catch")
-        { Finish("INCONCLUSIVE","No bite observed"); return true; }
+        if (Id == "fish-catch" && wet && bite && !active && p.inventory.Skip(1).Take(49).Any(i => !i.IsAir) &&
+            Tasks.CurrentGoalId == null && Tasks.DescribeActivity().Contains("渔获")) { Pass(); return true; }
+        if (age >= Case.limit && wet && !bite && Id == "fish-catch")
+        { Finish("INCONCLUSIVE", "No bite observed"); return true; }
         return false;
     }
 }

@@ -35,11 +35,25 @@ def select(args):
     field = 'id' if args.case else 'suite'
     names = set((args.case or args.suite).split(','))
     if not args.case and names == {'all'}:
-        return catalog
+        return [c for c in catalog if c["suite"] != "model"]
     unknown = names - {c[field] for c in catalog}
     if unknown:
         raise ValueError(unknown)
-    return [c for c in catalog if c[field] in names]
+    selected = {c['id'] for c in catalog if c[field] in names}
+    for case in reversed(catalog):
+        if case['id'] in selected and case.get('requires'):
+            selected.add(case['requires'])
+    return [c for c in catalog if c['id'] in selected]
+
+
+def model_enabled(args, cases):
+    if not any(t['suite']=='model' for t in cases):
+        return False
+    if args.suite != 'model' or not args.allow_online or any(t['suite']!='model' for t in cases):
+        raise ValueError('Model calls require explicit -Suite model -AllowOnline')
+    if not os.environ.get('TPA_API_KEY'):
+        raise ValueError('Model suite requires a server API key in TPA_API_KEY')
+    return True
 
 
 def exit_code(results):
@@ -49,6 +63,7 @@ def exit_code(results):
 
 
 def run(args, cases):
+    online = model_enabled(args, cases)
     start = datetime.now()
     folder = BASE / (start.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
     folder.mkdir(parents=True)
@@ -63,17 +78,22 @@ def run(args, cases):
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
     processes = []
-    report = dict(start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
+    report = dict(online=online, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
                   commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
 
     def launch(name, profile, *options):
         cmd = [tml / 'dotnet/dotnet.exe', 'tModLoader.dll', '-tmlsavedirectory', profile,
                '-port', port, '-lang', '7', '-tpatest', *options]
+        child_env = env.copy()
+        if name == 'server' and online:
+            for key in ('TPA_API_KEY','TPA_API_BASE_URL','TPA_MODEL'):
+                if key in os.environ:
+                    child_env[key] = os.environ[key]
         info = sp.STARTUPINFO()
         info.dwFlags |= sp.STARTF_USESHOWWINDOW
         info.wShowWindow = sp.SW_HIDE
         with (folder / (name + '.log')).open('wb') as log:
-            processes.append(sp.Popen(cmd, cwd=tml, env=env, stdout=log, stderr=sp.STDOUT, stdin=sp.PIPE,
+            processes.append(sp.Popen(cmd, cwd=tml, env=child_env, stdout=log, stderr=sp.STDOUT, stdin=sp.PIPE,
                                       startupinfo=info, creationflags=sp.CREATE_NO_WINDOW))
 
     phase, state, reason = 'build', 'ERROR', 'Missing result'
@@ -102,6 +122,8 @@ def run(args, cases):
         (client / 'config.json').write_text(json.dumps(dict(Language='zh-Hans', Fullscreen=False, DisplayWidth=800,
             DisplayHeight=600, UseRazerRGB=False, UseCorsairRGB=False, UseLogitechRGB=False, UseSteelSeriesRGB=False, LastLaunchedVersion=279, LastLaunchedTModLoaderVersion="2026.10.3.1", VolumeMusic=0, VolumeSound=0, VolumeAmbient=0, AutoSave=False)))
         (folder / 'cases.json').write_text(json.dumps(cases), 'utf8')
+        (server / 'TPA').mkdir(exist_ok=True)
+        (server / 'TPA/llm.json').write_text(json.dumps(dict(enabled=online)))
         phase = 'startup'
         launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
                '-ip', '127.0.0.1', '-maxplayers', '2')
@@ -124,6 +146,8 @@ def run(args, cases):
             reason = (folder / 'error.txt').read_text('utf8')
     except KeyboardInterrupt:
         state, reason = 'SKIP', 'Stopped'
+    except FileNotFoundError as exc:
+        state, reason = 'BLOCKED', str(exc)
     except Exception as exc:
         reason = str(exc)
     finally:
@@ -159,17 +183,22 @@ def run(args, cases):
             r['input'] = next((e['data']['text'] for e in trace if e['kind']=='received'), None)
             r['ticks'] = trace[-1]['tick'] - trace[0]['tick']
             r['before'] = next((e['data'] for e in trace if e['kind'] == 'before'), None)
+    if (folder / 'ready').exists():
+        report['terraria'] = (folder / 'ready').read_text('utf8')
     for side in ('server', 'client'):
         log = folder / (side+'.log')
         if log.exists():
-            report[side] = next((s for s in log.read_text('utf8', errors='replace').splitlines() if 'Starting tModLoader' in s), None)
+            report[side] = next((s for s in log.read_text('utf8', errors='replace').splitlines() if 'Starting tModLoader' in s or '泰拉瑞亚服务器' in s), None)
     report['summary'] = {s: sum(r['status'] == s for r in results) for s in sorted({r['status'] for r in results})}
     report.update(results=results, seconds=round((datetime.now()-start).total_seconds(), 2))
     (folder / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), 'utf8')
-    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, offline', str(report['summary']), '']
+    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
+    lines.extend([f"Build {report['commit']} · {report['os']} · {args.world} / {args.player}",
+                  'Evidence: [events](events.jsonl) · [report](report.json)', ''])
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
-        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 -Case {r['id']}")
+        retry = '-Suite model -AllowOnline' if r['suite']=='model' else '-Case '+r['id']
+        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 {retry}")
         if r.get('after'):
             a = r['after']
             lines.append(f"  - {r.get('ticks')} ticks · ({a['tileX']:.1f}, {a['tileY']:.1f}) · {a['Activity']} · HP {a['life']}/{a['max']}")
@@ -186,6 +215,7 @@ if __name__ == '__main__':
         parser.add_argument('--'+opt)
     parser.add_argument('--tml', type=Path, required=True)
     parser.add_argument('--timeout', type=int, required=True)
+    parser.add_argument('--allow-online', action='store_true')
     parser.add_argument('--retry', action='store_true')
     parser.add_argument('--report', action='store_true')
     args = parser.parse_args()

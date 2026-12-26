@@ -511,5 +511,185 @@
     "entry": "goal",
     "setup": "bridge",
     "limit": 360
+  },
+  {
+    "id": "mention",
+    "suite": "control",
+    "command": "向右走三秒",
+    "expect": "@队友 实际右移",
+    "entry": "mention",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "private",
+    "suite": "control",
+    "command": "向右走三秒",
+    "expect": "私聊实际右移",
+    "entry": "private",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "replace",
+    "suite": "control",
+    "command": "向右走三秒",
+    "expect": "途中换向，旧任务不恢复",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "clarify",
+    "suite": "control",
+    "command": "取八个木材",
+    "expect": "澄清箱名后只取八个",
+    "entry": "message",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "social",
+    "suite": "control",
+    "command": "从补给箱取八个木材",
+    "expect": "闲聊保留提议，确认后取八个",
+    "entry": "message",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "stale",
+    "suite": "control",
+    "command": "在选区里铺满木材",
+    "expect": "变更选区后确认拒绝且不扣料",
+    "entry": "message",
+    "setup": "stale",
+    "limit": 360
+  },
+  {
+    "id": "box-change",
+    "suite": "fault",
+    "command": "从补给箱取八个木材",
+    "expect": "确认前移走木材，不得复制或扣其他物品",
+    "entry": "message",
+    "setup": "box",
+    "limit": 360
+  },
+  {
+    "id": "death",
+    "suite": "fault",
+    "command": "向右走三秒",
+    "expect": "测试死亡重生，旧动作不恢复",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "mine",
+    "suite": "harvest",
+    "command": "挖1块铁矿石，区域 {x} {y} {x} {y}",
+    "expect": "矿格消失，任务归因并收铁矿 1",
+    "entry": "goal",
+    "setup": "mine",
+    "limit": 600
+  },
+  {
+    "id": "crate",
+    "suite": "container",
+    "command": "把背包里的三个木匣打开",
+    "expect": "消耗三匣并获得物品",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "favorite",
+    "suite": "container",
+    "command": "打开一个木匣",
+    "expect": "保护收藏木匣",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "shop",
+    "suite": "shop",
+    "command": "去商人那里买5个火把",
+    "expect": "购入五支，货币减少并找零",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "recall",
+    "suite": "teleport",
+    "command": "use 2350",
+    "expect": "饮用回忆药水回出生点",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "restore",
+    "suite": "profile",
+    "command": "use 29",
+    "expect": "服内收起恢复后成长保留且控制代次更新",
+    "entry": "goal",
+    "setup": "crystal",
+    "limit": 360
+  },
+  {
+    "id": "bridge-cancel",
+    "suite": "fault",
+    "command": "在选区里搭平台",
+    "expect": "部分施工时停止，已放平台与余料守恒",
+    "entry": "goal",
+    "setup": "bridge",
+    "limit": 540
+  },
+  {
+    "id": "day-eye",
+    "suite": "boss",
+    "command": "帮我召唤克苏鲁之眼",
+    "expect": "白天拒绝不消耗",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "cancel-eye",
+    "suite": "boss",
+    "command": "等到晚上再召唤克苏鲁之眼",
+    "expect": "等待时取消，入夜不召唤",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "night-eye",
+    "suite": "boss",
+    "command": "帮我召唤克苏鲁之眼",
+    "expect": "消耗一枚并生成眼球 Boss",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "goblins",
+    "suite": "event",
+    "command": "召唤哥布林入侵",
+    "expect": "旗帜消耗一次且入侵人数大于零",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "model-take",
+    "suite": "model",
+    "command": "从补给箱里给你自己拿出八块木头备用",
+    "expect": "在线意图提议，经确认后补给箱扣八且背包增八",
+    "entry": "message",
+    "setup": "box",
+    "limit": 2200
   }
 ]
