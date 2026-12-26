@@ -70,12 +70,13 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 
 使用 Windows、PowerShell 7、Python 3.10+ 标准库、Git、项目 .NET SDK 和可运行 tModLoader 的图形会话。脚本拉起一个专服和一个本机客户端，不使用系统键鼠。客户端可能显示窗口或占用显卡。脚本管理自己的进程，不关闭其他游戏。tML 的安装日志由游戏共享，请避免并行启动同一安装。
 
+下列命令按需选用，不要逐行全部执行。遵守[验证与交付](../AGENTS.md#验证与交付)的去重规则。比较历史结果时，直接用 `-Baseline` 读取已有报告，无需重跑基线。
+
 ```powershell
 ./scripts/live-test.ps1 -List
 ./scripts/live-test.ps1 -Case follow-flat,slime-equipped,slime-follow,slime-moving
 ./scripts/live-test.ps1 -Suite storage,crafting
-./scripts/live-test.ps1 -Suite all
-./scripts/live-test.ps1 -Suite all -Reverse -Baseline 20261226-115110-cec95680
+./scripts/live-test.ps1 -Suite all -Baseline 20261227-035401-8fe8dc60
 ./scripts/live-test.ps1 -NewOnly -Baseline 20261226-115110-cec95680
 ./scripts/live-test.ps1 -Suite dialogue,sync
 ./scripts/live-test.ps1 -Suite protocol
@@ -89,7 +90,8 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 
 **选集与开销**
 
-- 默认 `all` 只跑离线玩法，保留首版场景。`-Case` 优先于套件。`-Reverse` 调换独立用例顺序，退服重启始终在末尾。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择，验证已有模块的变更用对应套件。
+- 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite`。`-Case` 优先于套件。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
+- `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
 - `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
 
