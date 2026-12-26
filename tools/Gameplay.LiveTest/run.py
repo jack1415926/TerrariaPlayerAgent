@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess as sp
@@ -60,6 +61,30 @@ def exit_code(results):
     if not results or any(r['status'] == 'ERROR' for r in results):
         return 2
     return int(any(r['status'] != 'PASS' for r in results))
+
+
+def diagnostic_frames(tml, folder, side):
+    # tML writes a shared install log. Only read the current session and keep
+    # exception types and mod source locations, never request bodies or config.
+    path = tml / 'tModLoader-Logs' / (side + '.log')
+    try:
+        lines = path.read_text('utf8', errors='replace').splitlines()
+    except OSError:
+        return []
+    if not any('Launch Parameters:' in s and str(folder) in s for s in lines[:20]):
+        return []
+    frames = []
+    for i, line in enumerate(lines):
+        match = re.match(r'([\w.]+Exception):', line)
+        if not match:
+            continue
+        for frame in lines[i+1:i+10]:
+            if not frame.startswith('   at '):
+                break
+            if frame.startswith('   at TerrariaPlayerAgent.'):
+                frames.append(dict(exception=match[1], frame=frame.strip()))
+                break
+    return frames
 
 
 def run(args, cases):
@@ -185,7 +210,9 @@ def run(args, cases):
             r['before'] = next((e['data'] for e in trace if e['kind'] == 'before'), None)
     if (folder / 'ready').exists():
         report['terraria'] = (folder / 'ready').read_text('utf8')
+    report['diagnostics'] = {}
     for side in ('server', 'client'):
+        report['diagnostics'][side] = diagnostic_frames(tml, folder, side)
         log = folder / (side+'.log')
         if log.exists():
             report[side] = next((s for s in log.read_text('utf8', errors='replace').splitlines() if 'Starting tModLoader' in s or '泰拉瑞亚服务器' in s), None)
@@ -195,6 +222,9 @@ def run(args, cases):
     lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
     lines.extend([f"Build {report['commit']} · {report['os']} · {args.world} / {args.player}",
                   'Evidence: [events](events.jsonl) · [report](report.json)', ''])
+    for side, frames in report['diagnostics'].items():
+        for frame in frames:
+            lines.append(f"- {side} {frame['exception']} · {frame['frame']}")
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
         retry = '-Suite model -AllowOnline' if r['suite']=='model' else '-Case '+r['id']

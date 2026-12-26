@@ -40,6 +40,16 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run.model_enabled(self.args, cases)
 
+    def test_diagnostics_ignore_foreign_launch_and_exception_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / 'tModLoader-Logs' / 'server.log'
+            log.parent.mkdir()
+            log.write_text('Launch Parameters: run-1\nSystem.Exception: private\n   at TerrariaPlayerAgent.Example.Run()')
+            self.assertFalse(run.diagnostic_frames(root, Path('run-2'), 'server'))
+            frames = run.diagnostic_frames(root, Path('run-1'), 'server')
+            self.assertEqual(frames, [dict(exception='System.Exception', frame='at TerrariaPlayerAgent.Example.Run()')])
+
     def test_retry(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'BASE', Path(tmp)):
             folder = Path(tmp) / 'run'
