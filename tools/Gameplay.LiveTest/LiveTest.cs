@@ -16,7 +16,7 @@ public sealed partial class LiveTest : ModSystem
     private static LiveTest? current;
     private string root = "";
     private Test[] tests = [];
-    private int index, ticks, age, stopped, moving, damage;
+    private int serial, index, ticks, age, stopped, moving, damage;
     private long revision;
     private float start, stopX;
     private bool received;
@@ -104,9 +104,12 @@ public sealed partial class LiveTest : ModSystem
     {
         if (!Main.LocalPlayer.active || Main.gameMenu) return;
         if (++ticks == 45) Probe.Request("spawn");
-        if (ticks % 2 != 0 || !File.Exists(PathOf("request"))) return;
-        string[] cmd = File.ReadAllLines(PathOf("request"));
-        File.Delete(PathOf("request"));
+        string request = PathOf($"request-{serial+1}");
+        if (ticks % 2 != 0 || !File.Exists(request)) return;
+        string[] cmd;
+        try { cmd = File.ReadAllLines(request); }
+        catch (IOException) { return; } // transient sharing violation, retry on a later tick
+        serial++;
         if (cmd[0] == "action") Probe.Request(cmd[1]);
         else if (cmd[0] == "message") Probe.RequestCompanionMessage(cmd[1]);
         else Probe.RequestGoal(cmd[1]);
@@ -116,7 +119,7 @@ public sealed partial class LiveTest : ModSystem
     {
         Log("send", new { entry, command });
         File.WriteAllLines(PathOf("next"), [entry, command]);
-        File.Move(PathOf("next"), PathOf("request"));
+        File.Move(PathOf("next"), PathOf($"request-{++serial}"));
     }
 
     private int X => Main.spawnTileX;
@@ -142,6 +145,7 @@ public sealed partial class LiveTest : ModSystem
         if (Id is "life" or "life-id") p.inventory[0] = new Item(ItemID.LifeCrystal);
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);
         if (Id == "melee") p.inventory[0] = new Item(ItemID.IronBroadsword);
+        Equipment(p);
         received = false;
         stopped = moving = damage = 0;
         phase = "settle";
@@ -153,7 +157,7 @@ public sealed partial class LiveTest : ModSystem
         p.direction, p.jump, grounded=LocalTerrain.Grounded(p), life=p.statLife, max=p.statLifeMax, mana=p.statMana,
         p.ConsumedLifeCrystals, p.ConsumedLifeFruit, p.selectedItem, mount=p.mount.Type, mounted=p.mount.Active,
         bag=p.inventory.Select((i,s)=>new { s,i.type,i.stack }).Where(i=>i.stack>0).ToArray(),
-        gear=p.miscEquips.Select(i=>i.type).ToArray(), Tasks.CurrentGoalId, Tasks.Activity, Tasks.CompanionMovement,
+        hidden=(byte)p.hideMisc, intent=Tasks.LiveIntent, gear=p.miscEquips.Select(i=>i.type).ToArray(), Tasks.CurrentGoalId, Tasks.Activity, Tasks.CompanionMovement,
         Demo.MovementBlockedReason, Demo.StopRevision, enemyLife=enemy?.life, enemyX=enemy?.Center.X, damage
     };
 
@@ -185,7 +189,7 @@ public sealed partial class LiveTest : ModSystem
         if (phase == "settle")
         {
             if (age < 15) return;
-            if (!LocalTerrain.Grounded(p) || p.dead) { Finish("BLOCKED","Invalid start"); return; }
+            if (!LocalTerrain.Grounded(p) || p.dead || Case.setup=="slime" && !p.mount.Active) { Finish("BLOCKED","Invalid start"); return; }
             if (Id == "melee")
             {
                 int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"),(X+6)*16,Y*16,NPCID.BlueSlime);
@@ -211,10 +215,11 @@ public sealed partial class LiveTest : ModSystem
         if (age % 15 == 0) Log("sample",Sample(p));
         float dx = p.Center.X-start;
         if (p.velocity.X > .1f) moving++;
+        if (Interaction(p)) return;
         switch (Id)
         {
             case "flat" when dx >= 320 && moving >= 60: Pass(); return;
-            case "life" or "life-id" when p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && p.inventory.All(i=>i.type!=ItemID.LifeCrystal): Pass(); return;
+            case "life" or "life-id" or "life-msg" when p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && p.inventory.All(i=>i.type!=ItemID.LifeCrystal): Pass(); return;
             case "fruit" when age >= 60:
                 if (replies.Contains("生命果需要") && p.ConsumedLifeFruit == 0 && p.inventory[0].type == ItemID.LifeFruit && p.inventory[0].stack == 1) Pass();
                 else Finish("FAIL","Expected prerequisite rejection and unchanged fruit");
@@ -245,7 +250,7 @@ public sealed partial class LiveTest : ModSystem
     {
         object? after = Demo.Actor is { } p ? Sample(p) : null;
         Log("result",new { status,reason,after });
-        File.WriteAllText(PathOf(Id+".json"),JsonSerializer.Serialize(new {status,reason,phase,age,replies,after,moving}));
+        File.WriteAllText(PathOf(Id+".json"),JsonSerializer.Serialize(new {status,reason,phase,age,replies,after,moving,accepted,confirmed,outcome,skill}));
 
         if (++index == tests.Length) { Done(); return; }
         phase="join";

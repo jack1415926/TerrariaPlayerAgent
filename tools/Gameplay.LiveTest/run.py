@@ -42,6 +42,12 @@ def select(args):
     return [c for c in catalog if c[field] in names]
 
 
+def exit_code(results):
+    if not results or any(r['status'] == 'ERROR' for r in results):
+        return 2
+    return int(any(r['status'] != 'PASS' for r in results))
+
+
 def run(args, cases):
     start = datetime.now()
     folder = BASE / (start.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
@@ -130,12 +136,25 @@ def run(args, cases):
         path = folder / (case['id']+'.json')
         result = dict(status=state, reason=reason, phase=phase)
         if path.exists():
-            result = read(path)
+            try:
+                result = read(path)
+                if result['status'] not in ('PASS', 'FAIL', 'ERROR', 'SKIP', 'TIMEOUT', 'BLOCKED', 'INCONCLUSIVE'):
+                    raise ValueError('Invalid result status')
+            except (KeyError, ValueError, TypeError) as exc:
+                result = dict(status='ERROR', reason=str(exc), phase='report')
         results.append(dict(case, **result))
     events = folder / 'events.jsonl'
-    traces = [json.loads(line) for line in events.read_text('utf8').splitlines()] if events.exists() else []
+    traces = []
+    if events.exists():
+        for line in events.read_text('utf8', errors='replace').splitlines():
+            try:
+                traces.append(json.loads(line))
+            except ValueError:
+                report['truncated'] = True
     for r in results:
         trace = [e for e in traces if e['id'] == r['id']]
+        if r['status'] == 'PASS' and not any(e['kind'] == 'result' and e['data']['status'] == 'PASS' for e in trace):
+            r.update(status='ERROR', reason='No matching event evidence', phase='report')
         if trace:
             r['ticks'] = trace[-1]['tick'] - trace[0]['tick']
             r['before'] = next((e['data'] for e in trace if e['kind'] == 'before'), None)
@@ -153,7 +172,7 @@ def run(args, cases):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     (folder / 'report.md').write_text('\n'.join(lines), 'utf8')
     print('\n'.join(lines))
-    return 2 if any(r['status'] == 'ERROR' for r in results) else int(any(r['status'] != 'PASS' for r in results))
+    return exit_code(results)
 
 
 if __name__ == '__main__':

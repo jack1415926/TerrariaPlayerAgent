@@ -52,5 +52,176 @@
     "entry": "goal",
     "setup": "flat",
     "limit": 360
+  },
+  {
+    "id": "life-msg",
+    "suite": "language",
+    "command": "使用生命水晶",
+    "expect": "消耗 1，生命上限 +20",
+    "entry": "message",
+    "setup": "crystal",
+    "limit": 120
+  },
+  {
+    "id": "gear",
+    "suite": "gear",
+    "command": "查看整备",
+    "expect": "生命、防御和功能装备",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "gear-msg",
+    "suite": "language",
+    "command": "查看整备",
+    "expect": "生命、防御和功能装备",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "hook",
+    "suite": "gear",
+    "command": "装备抓钩",
+    "expect": "抓钩由背包转入槽 4",
+    "entry": "goal",
+    "setup": "hook",
+    "limit": 120
+  },
+  {
+    "id": "hook-msg",
+    "suite": "language",
+    "command": "装备抓钩",
+    "expect": "抓钩由背包转入槽 4",
+    "entry": "message",
+    "setup": "hook",
+    "limit": 120
+  },
+  {
+    "id": "unhook",
+    "suite": "gear",
+    "command": "卸下抓钩",
+    "expect": "槽 4 物品回包",
+    "entry": "goal",
+    "setup": "hook-on",
+    "limit": 120
+  },
+  {
+    "id": "unhook-msg",
+    "suite": "language",
+    "command": "卸下抓钩",
+    "expect": "槽 4 物品回包",
+    "entry": "message",
+    "setup": "hook-on",
+    "limit": 120
+  },
+  {
+    "id": "pet",
+    "suite": "gear",
+    "command": "装备宠物",
+    "expect": "吞噬怪骨头转入槽 0",
+    "entry": "goal",
+    "setup": "pet",
+    "limit": 120
+  },
+  {
+    "id": "pet-msg",
+    "suite": "language",
+    "command": "装备宠物",
+    "expect": "吞噬怪骨头转入槽 0",
+    "entry": "message",
+    "setup": "pet",
+    "limit": 120
+  },
+  {
+    "id": "light-off",
+    "suite": "gear",
+    "command": "解除照明宠物",
+    "expect": "仙灵铃铛保留并隐藏",
+    "entry": "goal",
+    "setup": "light",
+    "limit": 120
+  },
+  {
+    "id": "light-off-msg",
+    "suite": "language",
+    "command": "解除照明宠物",
+    "expect": "仙灵铃铛保留并隐藏",
+    "entry": "message",
+    "setup": "light",
+    "limit": 120
+  },
+  {
+    "id": "dismount",
+    "suite": "gear",
+    "command": "解除坐骑",
+    "expect": "退出粘鞍骑乘，保留坐骑",
+    "entry": "goal",
+    "setup": "slime",
+    "limit": 120
+  },
+  {
+    "id": "dismount-msg",
+    "suite": "language",
+    "command": "解除坐骑",
+    "expect": "退出粘鞍骑乘，保留坐骑",
+    "entry": "message",
+    "setup": "slime",
+    "limit": 120
+  },
+  {
+    "id": "facilities",
+    "suite": "gear",
+    "command": "已知设施",
+    "expect": "返回设施记录",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "facilities-msg",
+    "suite": "language",
+    "command": "已知设施",
+    "expect": "返回设施记录",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "memory",
+    "suite": "gear",
+    "command": "记忆库存 木材",
+    "expect": "返回历史库存或明确无记录",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "memory-msg",
+    "suite": "language",
+    "command": "记忆库存 木材",
+    "expect": "返回历史库存或明确无记录",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "recipe",
+    "suite": "gear",
+    "command": "查询永夜刃配方",
+    "expect": "返回材料和配方",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 120
+  },
+  {
+    "id": "recipe-msg",
+    "suite": "language",
+    "command": "查询永夜刃配方",
+    "expect": "返回材料和配方",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 120
   }
 ]

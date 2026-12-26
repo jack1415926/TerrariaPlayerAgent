@@ -389,6 +389,9 @@ public sealed class MultiplayerProbe : ModSystem
                 return;
             }
             bool accepted = tasks.QueueGoalWithSelection(sender, text, selection, out string message);
+#if TPA_LIVE
+            LiveTest.Accepted(accepted);
+#endif
             Mod.Logger.Info($"[TPA-MP] goal sender={sender}, accepted={accepted}, reply={message}");
             SendReply(sender, message);
             return;

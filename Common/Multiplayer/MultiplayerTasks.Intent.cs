@@ -226,6 +226,9 @@ public sealed partial class MultiplayerTasks
             !round.TryGetInt32(out int index) || index != intent.Round)
             return SkillDenied(request, "stale_intent", "口语请求已变化。");
         string state = IntentText(root, "outcome");
+#if TPA_LIVE
+        LiveTest.Intent(state, IntentText(root, "skill"));
+#endif
         string reply;
         if (state == "propose" &&
             Array.Find(IntentSkills, s => s.Id == IntentText(root, "skill")) is { } skill &&
