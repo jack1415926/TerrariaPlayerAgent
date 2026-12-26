@@ -1,2 +1,4 @@
-Single-player technical demo: an independent Player controlled with /tpa commands.
-Movement prototype only. Combat, persistence and multiplayer are not supported yet.
+An independent, server-authoritative AI player teammate for Terraria / tModLoader multiplayer (Host & Play and Dedicated Server).
+Follows native Terraria rules for movement, combat, gathering, fishing, crafting, storage, building, wiring, liquids, NPC shops, and persistence, with offline local commands and an optional built-in OpenAI-compatible LLM runtime.
+
+Terraria / tModLoader 多人联机独立 AI 队友模组（支持 Host & Play 与独立专用服务器）。严格遵循原版移动、战斗、采集、钓鱼、制作、仓储、施工、电路、液体、商店与存档规则，离线可直接响应本地口令，支持内置 OpenAI 兼容模型直连与战斗/后勤角色定位切换。
