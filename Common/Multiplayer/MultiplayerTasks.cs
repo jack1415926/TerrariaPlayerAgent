@@ -1208,9 +1208,6 @@ public sealed partial class MultiplayerTasks : ModSystem
                 woodReceipt is { } wood && wood.Goal.id == id && ReceiptScopeValid(wood.Goal, wood.Until) ||
                 craftReceipt is { } craft && craft.Goal.id == id && ReceiptScopeValid(craft.Goal, craft.Until)))
                 return true;
-            // The acceptance driver also observes late cancellation receipts after replacement.
-            if (!ack && status == "interrupted")
-                ModContent.GetInstance<MultiplayerGoalAcceptance>().Observe(id, false, status);
             return false;
         }
         if (goal.Intent != null || goal.hostSession.Length == 0 || !HostValid(goal) ||
@@ -1270,7 +1267,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
 
         if (id == unreadGoal?.id) unreadGoal = null;
-        ModContent.GetInstance<MultiplayerGoalAcceptance>().Observe(id, ack, status);
         if (!ack) receivedResult = (id, goal.Lease);
         if (!ack || status is "rejected" or "stale")
         {
@@ -1307,13 +1303,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         unreadGoal is { Intent: null } unread && unread.hostSession == host &&
         (pendingModel is { } pending && unread.id == pending.goal.id ? MatchesPending(pending) : Matches(unread) && HostValid(unread))
             ? unread : null;
-
-    internal bool CanStartAcceptance(Request request) =>
-        activeGoal == null && pendingModel == null && !companion.HasOrder &&
-        !ModContent.GetInstance<MultiplayerGoalAcceptance>().Running &&
-        Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
-        Probe.ControllerValid && request.controllerToken == Probe.ControllerToken && request.worldSession == WorldId &&
-        request.actorGeneration == Demo.ActorGeneration && request.expectedStopRevision == Demo.StopRevision;
 
     internal object ExecuteAction(Request request, string command)
     {

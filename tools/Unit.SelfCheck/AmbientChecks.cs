@@ -42,21 +42,34 @@ internal static class AmbientChecks
         var globalSeen = new HashSet<string>(StringComparer.Ordinal);
         int totalLines = 0;
         string[] forbiddenTerms = ["眼球", "滚石", "火枪手", "丢黑球", "气球史莱姆", "孢子怪"];
+        var thinPools = new List<string>();
+        var emptyLines = new List<string>();
+        var duplicateLines = new List<string>();
+        var longLines = new List<string>();
+        var forbiddenHits = new List<string>();
+
         foreach (AmbientEvent evt in Enum.GetValues<AmbientEvent>())
         {
             if (evt == AmbientEvent.None) continue;
             IReadOnlyList<string> lines = AmbientDialogue.LinesFor(evt);
-            r.Check($"pool rich (>=6 lines) for {evt} (got {lines.Count})", lines.Count >= 6);
+            if (lines.Count < 6) thinPools.Add($"{evt}({lines.Count})");
             totalLines += lines.Count;
             foreach (string line in lines)
             {
-                r.Check($"non-empty line in {evt}", !string.IsNullOrWhiteSpace(line));
-                r.Check($"globally unique line in {evt}: {line}", globalSeen.Add(line));
-                r.Check($"concise length (<=46) in {evt}: {line}", line.Length <= 46);
+                if (string.IsNullOrWhiteSpace(line)) emptyLines.Add(evt.ToString());
+                if (!globalSeen.Add(line)) duplicateLines.Add($"{evt}:{line}");
+                if (line.Length > 46) longLines.Add($"{evt}({line.Length}):{line}");
                 foreach (string bad in forbiddenTerms)
-                    r.Check($"no '{bad}' in {evt}", !line.Contains(bad, StringComparison.Ordinal));
+                    if (line.Contains(bad, StringComparison.Ordinal))
+                        forbiddenHits.Add($"{evt}:'{bad}' in {line}");
             }
         }
+
+        r.Check($"all pools rich (>=6 lines) [{string.Join(", ", thinPools)}]", thinPools.Count == 0);
+        r.Check($"all lines non-empty [{string.Join(", ", emptyLines)}]", emptyLines.Count == 0);
+        r.Check($"all lines globally unique [{string.Join(", ", duplicateLines)}]", duplicateLines.Count == 0);
+        r.Check($"all lines concise (<=46 chars) [{string.Join(", ", longLines)}]", longLines.Count == 0);
+        r.Check($"no forbidden terms across all pools [{string.Join(", ", forbiddenHits)}]", forbiddenHits.Count == 0);
         r.Check($"total handcrafted lines >= 430 (got {totalLines})", totalLines >= 430);
     }
 

@@ -25,7 +25,6 @@ public sealed class MultiplayerAgentBridge : ModSystem
     private DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     private MultiplayerTasks Tasks => ModContent.GetInstance<MultiplayerTasks>();
-    internal string AcceptanceDirectory => directory;
 
     public override void OnModLoad()
     {
@@ -233,11 +232,6 @@ public sealed class MultiplayerAgentBridge : ModSystem
             bool ack = command == "goal-ack";
             bool accepted = Tasks.ReportGoal(request.goalId!, Text(root, "status"), Text(root, ack ? "reason" : "summary"), ack);
             return new { id, ok = true, accepted, recorded = !ack && Tasks.AlreadyReported(request.goalId!) };
-        }
-        if (command == "test-goals" && Tasks.CanStartAcceptance(request))
-        {
-            string testId = ModContent.GetInstance<MultiplayerGoalAcceptance>().Start();
-            return new { id, ok = true, accepted = true, reply = "Acceptance started", testId };
         }
         return Tasks.ExecuteAction(request, command);
     }

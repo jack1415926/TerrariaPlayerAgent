@@ -8,34 +8,47 @@
 
 ### 按改动选测试
 
+日常新功能与单点修复**默认只跑改动直接命中的定向套件**，不跑无关模块全量；仅改动公共底座（主循环、协议、权限、存档、移动核心）或准备正式发 `.tmod` 包前执行全量回归。
+
 | 改动范围 | 推荐起点与必跑检查 |
 | --- | --- |
 | 纯文档 | 检查内部链接、标题锚点、示例命令、口径一致性及 `git diff` |
 | 启动脚本（`scripts/*.ps1`） | PowerShell 语法解析与受影响的启动参数组合验证 |
-| 纯 C# 策略/解析/协议模块 | `Unit.SelfCheck` 对应 `--suite <名称>` → 全量 10 套件 |
-| C# 原生钩子/世界/战斗/移动逻辑 | `dotnet build -p:BuildMod=false` + `Gameplay.SelfCheck`（实际 `tModLoader.dll` 程序集） |
-| Magic Storage 适配 | `Gameplay.SelfCheck` + `tools/Storage.SelfCheck/run.ps1`（需安装 0.7.0.11 + SerousCommonLib 1.0.7） |
-| 外部 Python 宿主 / 命名管道 | `agent/test_run.py` + `agent/test_pipe_transport.py`（跨进程命名管道需 Windows 沙箱外运行） |
-| 正式发包或联机改动 | `scripts/build.ps1` 生成 `.tmod` 并记录 SHA-256，双端同包按下方清单实测 |
+| 纯 C# 策略/解析/协议模块 | `Unit.SelfCheck -- --suite <对应套件>`（不动其他模块时不补全量） |
+| C# 领域游戏逻辑（战斗/钓鱼/电路/移动等） | `dotnet build -p:BuildMod=false` + `Gameplay.SelfCheck -- --suite <受影响套件[,...]>` |
+| 公共底座重构（主循环/协议/权限/存档/移动核心） | `dotnet build -p:BuildMod=false` + `Unit.SelfCheck` 全量 + `Gameplay.SelfCheck` 全量 |
+| Magic Storage 适配 | `Gameplay.SelfCheck -- --suite storage` + `tools/Storage.SelfCheck/run.ps1`（需安装 0.7.0.11 + SerousCommonLib 1.0.7） |
+| 外部 Python 宿主 / 命名管道 | `agent/test_run.py`（可指定测试类/方法）+ 改管道时补跑 `agent/test_pipe_transport.py`（跨进程命名管道需 Windows 沙箱外运行） |
+| 正式发包或联机大版本验收 | `Unit.SelfCheck` 全量 + `Gameplay.SelfCheck` 全量 + `scripts/build.ps1` 生成 `.tmod` 并记录 SHA-256，双端同包按下方清单实测 |
 
 ### 常用离线命令
 
-1. **编译检查与实际游戏程序集回归**（在内存中构造角色、世界与协议请求，不读写正式存档）：
+1. **编译检查与实际游戏程序集回归（共 18 个独立领域套件）**（在内存中构造角色、世界与协议请求，不读写正式存档）：
 
 ```powershell
 $env:TML_PATH = 'F:\SteamLibrary\steamapps\common\tModLoader'
 dotnet build TerrariaPlayerAgent.csproj -p:BuildMod=false
 if ($LASTEXITCODE) { throw 'Build failed' }
+
+# 查看全部套件名
+dotnet run --project tools/Gameplay.SelfCheck -c Release -- --list
+# 日常开发定向单跑或逗号多选（未改测试代码时可加 --no-build）
+dotnet run --project tools/Gameplay.SelfCheck -c Release -- --suite fishing
+dotnet run --project tools/Gameplay.SelfCheck -c Release -- --suite mobility,engineering
+# 改公共底座或发包前全量回归
 dotnet run --project tools/Gameplay.SelfCheck -c Release
 if ($LASTEXITCODE) { throw 'Gameplay checks failed' }
 ```
 
+可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`storage`、`survival`、`navigation`、`pickup-harvest`、`combat`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`summon`、`engineering`。
+
 2. **纯 C# 零游戏依赖自检（共 10 个套件）**：
 
 ```powershell
-dotnet run --project tools/Unit.SelfCheck -c Release
-# 定向单跑：ambient / display / inventory / policy / agent / appearance / role / fishing / summon / engineering
+# 日常开发定向单跑：ambient / display / inventory / policy / agent / appearance / role / fishing / summon / engineering
 dotnet run --project tools/Unit.SelfCheck -c Release -- --suite engineering
+# 改公共策略或发包前全量
+dotnet run --project tools/Unit.SelfCheck -c Release
 ```
 
 3. **Python 兼容宿主与 Windows 跨进程命名管道检查**：

@@ -11,8 +11,8 @@
 - **实机基线**：`e2afe89`（2026-12-21）已完成单真人 Host & Play 集中联机验收（同档恢复、面板操作、停止换令、普通拾取、近战、仓储搬运、指定箱交付、足料木屋、回城、粘鞍、暗影珠）、Steam 普通启动与内置 C# 模型聊天实测。
 - **离线主干状态（至 18.1P）**：`e2afe89` 之后的 16 批集中修复、第十四批、14.1P、第十五批（15A/15B/15C）、15.1P、15.2P、16ABC、16DE、17AB、17C、MP1、18AB、18CD 与 **18.1P** 均已完成编译与离线回归：
   - `dotnet build TerrariaPlayerAgent.csproj -p:BuildMod=false`：**0 警告、0 错误**（Terraria 1.4.4.9 / tModLoader 2026.10.3.1）。
-  - 纯 C# `Unit.SelfCheck`（Release，10 套件）：**4,480 项全部通过**。
-  - 实际游戏程序集 `Gameplay.SelfCheck`（Release）：**1,146 项全部通过**。
+  - 纯 C# `Unit.SelfCheck`（Release，10 套件）：**475 项全部通过**（`ambient` 台词池校验已按维度汇总，原循环逐条计数为 4,480 项，覆盖规则不变）。
+  - 实际游戏程序集 `Gameplay.SelfCheck`（Release，18 个独立领域套件）：**1,146 项全部通过**。
 - **尚未执行项（统一待后续双端实测）**：16DE 起未生成新的正式 `.tmod` 发布包（最近已打包记录为 16ABC）；14–18.1P 及 MP1 尚未在真实完整游戏物理主循环（`Main.DoUpdate`）、多端 Host & Play / 独立专用服务器、第三方大型内容 Mod 或真实在线 LLM API 下完成统一实机回归。
 - **暂缓项**：环境反应气泡（待优化单事件可复现性）、Magic Storage Host & Play 联机专项（已有隔离专服 B 组 82 项加载验证）、雨天跟随顿挫（干地离线对照未复现，待现场再现取证）。
 
