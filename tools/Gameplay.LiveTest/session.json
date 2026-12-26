@@ -1,0 +1,11 @@
+[
+  {
+    "id": "disk-reload",
+    "suite": "profile",
+    "command": "use 29",
+    "setup": "disk",
+    "entry": "goal",
+    "limit": 240,
+    "expect": "真实存盘退服，重启后角色、设施记忆和世界配对一致"
+  }
+]

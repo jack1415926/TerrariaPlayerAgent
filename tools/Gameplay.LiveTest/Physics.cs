@@ -10,7 +10,7 @@ public sealed partial class LiveTest
     private int stalls, turns, sign, shots;
     private float peak, distance, lastX;
     private bool wet, bite, airborne, lostMount, projectileHit;
-    private object Physics => new { stalls, turns, shots, peak, distance, wet, bite, airborne, lostMount, projectileHit };
+    private object Physics => new { stalls, turns, shots, peak, distance, wet, bite, airborne, lostMount, projectileHit, motion = MotionTrace, battle = BattleTrace };
 
     private void PreparePhysics(Player p)
     {
@@ -28,6 +28,8 @@ public sealed partial class LiveTest
             p.inventory[0] = new Item(ItemID.WoodenBow);
             p.inventory[54] = new Item(ItemID.WoodenArrow, 40);
         }
+        PrepareMotion(p);
+        PrepareBattle(p);
         if (Case.suite != "fishing") return;
         for (int x = X + 4; x < X + 24; x++)
             for (int y = Y; y < Y + 10; y++)
@@ -41,6 +43,22 @@ public sealed partial class LiveTest
         if (Id != "fish-no-bait") p.inventory[54] = new Item(Id == "fish-protect" ? ItemID.TruffleWorm : ItemID.MasterBait, 20);
     }
 
+    private bool FishingCancelled()
+    {
+        if (Tasks.LiveReceipt is not { } receipt || ReferenceEquals(receipt, priorReceipt)) return false;
+        var state = System.Text.Json.JsonSerializer.SerializeToElement(receipt);
+        return state.GetProperty("id").GetString() == boundGoal && boundGoal != null &&
+            state.GetProperty("acceptedTick").GetUInt64() >= inputTick && state.GetProperty("status").GetString() == "cancelled";
+    }
+
+    private bool FishingSettled(Player p)
+    {
+        if (!Receipt("goal_reached", out var evidence) || evidence.GetProperty("successfulCatches").GetInt32() < 1) return false;
+        var catches = evidence.GetProperty("catches").EnumerateArray().Where(c => c.GetProperty("Received").GetInt32() > 0)
+            .GroupBy(c => c.GetProperty("Type").GetInt32()).ToArray();
+        return catches.Length > 0 && catches.All(group => Count(p, group.Key) == group.Sum(c => c.GetProperty("Received").GetInt32()));
+    }
+
     private bool ObservePhysics(Player p)
     {
         float vx = p.velocity.X;
@@ -52,19 +70,20 @@ public sealed partial class LiveTest
         peak = Math.Max(peak, Math.Abs(vx));
         airborne |= !LocalTerrain.Grounded(p);
         lostMount |= Case.setup == "slime" && !p.mount.Active;
-        if (Id is "walk-speed" or "mount-slime-movement" or "step" && age >= 175)
+        if (ObserveMotion(p) || ObserveBattle(p)) return true;
+        if (Id is "flat" or "walk-speed" or "mount-slime-movement" or "step" && age >= 175)
         {
-            if (Id == "mount-slime-movement" && (lostMount || peak < 2.99f))
+            if (discontinuity || accepted != true || rightPresses < 60) Finish("INCONCLUSIVE", "Movement input or continuity not observed");
+            else if (Id == "mount-slime-movement" && (lostMount || peak < 2.99f || p.mount.Type != MountID.Slime))
                 Finish("FAIL", "Mount lost or peak below walking reference");
             else if (p.Center.X - start < 320 || moving < 90 || !LocalTerrain.Grounded(p))
                 Finish("FAIL", "Insufficient sustained travel or no landing");
             else Pass();
             return true;
         }
-        if (Id == "potion" && p.statLife >= 95 && p.potionDelay > 0 && Count(p, ItemID.LesserHealingPotion) == 0)
+        if (Id == "potion" && accepted == true && p.statLife >= 95 && p.potionDelay > 0 && Count(p, ItemID.LesserHealingPotion) == 0)
         { Pass(); return true; }
-        if (Id == "ranged" && accepted == true && damage > 0 && projectileHit && enemy!.life < initialLife)
-        { Pass(); return true; }
+
         if (Case.suite != "fishing") return false;
         bool active = false;
         foreach (Projectile b in Main.ActiveProjectiles)
@@ -84,14 +103,14 @@ public sealed partial class LiveTest
             else Finish("FAIL", "Expected refusal without bait consumption");
             return true;
         }
-        if (Id == "fish-stop" && wet)
+        if ((Id == "fish-stop" && wet || Id == "fish-defense" && workResumed) && accepted == true)
         {
             if (stopped == 0) { stopped = age; revision = Demo.StopRevision; Send("action", "stop"); }
             if (age > stopped + 30 && active) { Finish("FAIL", "Bobber remained after stop"); return true; }
-            if (age >= stopped + 90 && Demo.StopRevision > revision && Tasks.CurrentGoalId == null) { Pass(); return true; }
+            if (age >= stopped + 90 && Demo.StopRevision > revision && Tasks.CurrentGoalId == null && FishingCancelled()) { Pass(); return true; }
         }
         if (Id == "fish-catch" && wet && bite && !active && p.inventory.Skip(1).Take(49).Any(i => !i.IsAir) &&
-            Tasks.CurrentGoalId == null && Tasks.DescribeActivity().Contains("渔获")) { Pass(); return true; }
+            Tasks.CurrentGoalId == null && accepted == true && FishingSettled(p)) { Pass(); return true; }
         if (age >= Case.limit && wet && !bite && Id == "fish-catch")
         { Finish("INCONCLUSIVE", "No bite observed"); return true; }
         return false;

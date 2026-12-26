@@ -115,9 +115,9 @@ public sealed partial class LiveTest
             case "mine":
                 ok = !Main.tile[TargetX, TargetY].HasTile && Count(p, ItemID.IronOre) == 1 &&
                     Tasks.CurrentGoalId == null && replies.Contains("已收集 1/1 铁矿石"); break;
-            case "crate": ok = Count(p, ItemID.WoodenCrate) == 0 && p.inventory.Any(i => !i.IsAir) && Tasks.CurrentGoalId == null; break;
+            case "crate": ok = Count(p, ItemID.WoodenCrate) == 0 && ContainerSettled(p) && Tasks.CurrentGoalId == null; break;
             case "favorite": ok = accepted == false && replies.Contains("收藏") && p.inventory[0].favorited && Count(p, ItemID.WoodenCrate) == 1; break;
-            case "shop": ok = Count(p, ItemID.Torch) == 5 && Coins(p) is > 0 and < 10000 && Tasks.CurrentGoalId == null; break;
+            case "shop": ok = Count(p, ItemID.Torch) == 5 && PurchaseSettled(p) && Coins(p) is > 0 and < 10000 && Tasks.CurrentGoalId == null; break;
             case "recall": ok = Count(p, ItemID.RecallPotion) == 0 && Math.Abs(p.Center.X / 16 - X) < 10 && Math.Abs(p.Bottom.Y / 16 - Main.spawnTileY) < 10; break;
             case "day-eye": ok = accepted == false && replies.Contains("白天") && !Eye && Count(p, ItemID.SuspiciousLookingEye) == 2; break;
             case "cancel-eye":
@@ -127,8 +127,8 @@ public sealed partial class LiveTest
                 { Main.dayTime = false; Main.time = 1000; Log("night", age); }
                 ok = age > 150 && interrupted && !Main.dayTime && !Eye && Count(p, ItemID.SuspiciousLookingEye) == 2 && Tasks.CurrentGoalId == null;
                 break;
-            case "night-eye": ok = Eye && Count(p, ItemID.SuspiciousLookingEye) == 1; break;
-            case "goblins": ok = Main.invasionType == 1 && Main.invasionSize > 0 && Count(p, ItemID.GoblinBattleStandard) == 1; break;
+            case "night-eye": ok = Receipt("boss_spawned", out _) && Eye && Count(p, ItemID.SuspiciousLookingEye) == 1; break;
+            case "goblins": ok = Receipt("event_started", out _) && Main.invasionType == 1 && Main.invasionSize > 0 && Count(p, ItemID.GoblinBattleStandard) == 1; break;
         }
         if (!ok || age < 12) return false;
         Pass();

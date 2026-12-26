@@ -40,15 +40,17 @@ public sealed partial class LiveTest : ModSystem
         if (!Path.GetFullPath(Path.Combine(dir, expected)).Equals(Path.GetFullPath(Main.SavePath), StringComparison.OrdinalIgnoreCase)) return;
         root = dir;
         tests = JsonSerializer.Deserialize<Test[]>(File.ReadAllText(PathOf("cases.json")))!;
+        if (!Main.dedServ) client = this;
+        if (suffix != "") index = Array.FindIndex(tests, t => t.id == "disk-reload");
         if (Main.dedServ)
         {
             current = this;
-            File.WriteAllText(PathOf("ready"), Main.versionNumber);
+            File.WriteAllText(PathOf("ready" + suffix), Main.versionNumber);
         }
     }
 
-    public override void OnWorldUnload() { current = null; root = ""; }
-    public override void Unload() => current = null;
+    public override void OnWorldUnload() { current = client = null; root = ""; }
+    public override void Unload() => current = client = null;
 
     private void Log(string kind, object data) =>
         File.AppendAllText(PathOf("events.jsonl"), JsonSerializer.Serialize(new
@@ -64,14 +66,17 @@ public sealed partial class LiveTest : ModSystem
     internal static void Reply(string text)
     {
         if (current is not { } run) return;
+        run.NoteWorkGoal();
+        run.boundGoal ??= Tasks.CurrentGoalId;
         run.replies += text + "\n";
         run.Log("reply", text);
     }
 
-    internal static void Received(string text, bool automatic)
+    internal static void Received(long sequence, string text, bool automatic, int sender, IntentSelection selection)
     {
         if (current is not { } run) return;
-        run.Log("received", new { text, automatic });
+        if (!Probe.CanControl(sender)) return;
+        run.Log("received", new { sequence, text, automatic, selection.Area, selection.Mark });
         bool matches = text == run.Command;
         if (!automatic && run.Case.setup is "house" or "bridge" &&
             ConstructionArea.TryReadSelectionAction(run.Command, out var action))
@@ -79,7 +84,12 @@ public sealed partial class LiveTest : ModSystem
             Rectangle area = run.Case.setup == "house" ? new(run.TargetX, run.TargetY - 6, 12, 7) : new(run.TargetX, run.TargetY, 9, 1);
             matches = text == ConstructionArea.SelectionCommand(area, action);
         }
-        if (matches && automatic == (run.Case.entry != "goal")) run.received = true;
+        if (matches && automatic == (run.Case.entry != "goal"))
+        {
+            run.NoteWorkRequest();
+            if (!run.received) run.inputTick = Main.GameUpdateCount;
+            run.received = true;
+        }
     }
 
     internal static void Combat(object entry)
@@ -87,12 +97,7 @@ public sealed partial class LiveTest : ModSystem
         if (current is not { } run) return;
         run.Log("combat", entry);
         var hit = JsonSerializer.SerializeToElement(entry);
-        if (run.received && run.enemy is { } target && hit.TryGetProperty("npc", out var n) && n.GetInt32() == target.whoAmI &&
-            hit.GetProperty("kind").GetString() is "item-hit" or "projectile-hit")
-        {
-            run.damage += hit.GetProperty("damage").GetInt32();
-            run.projectileHit |= hit.GetProperty("kind").GetString() == "projectile-hit";
-        }
+        run.BattleEvent(hit);
     }
 
     public override void PostUpdateEverything()
@@ -128,13 +133,19 @@ public sealed partial class LiveTest : ModSystem
     {
         if (!Main.LocalPlayer.active || Main.gameMenu) return;
         if (++ticks == 45) Probe.Request("spawn");
-        string request = PathOf($"request-{serial + 1}");
+        Mirror();
+        string request = PathOf($"request{suffix}-{serial + 1}");
         if (ticks % 2 != 0 || !File.Exists(request)) return;
         string[] cmd;
         try { cmd = File.ReadAllLines(request); }
         catch (IOException) { return; } // transient sharing violation, retry on a later tick
         serial++;
+        clientCase = cmd[5];
+        ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1] });
+        if (cmd[0] == "action" && cmd[1] == "stop")
+            Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().OnEnterWorld();
         if (cmd.Length > 2 && cmd[2] is "bridge" or "house" or "stale" or "changed") SelectArea(cmd[2], int.Parse(cmd[3]), int.Parse(cmd[4]));
+        if (cmd[0] == "runner") { ControlRunner(cmd[1]); return; }
         if (cmd[0] == "action") Probe.Request(cmd[1]);
         else if (cmd[0] is "mention" or "private")
         {
@@ -153,9 +164,9 @@ public sealed partial class LiveTest : ModSystem
 
     private void Send(string entry, string command)
     {
-        Log("send", new { entry, command });
-        File.WriteAllLines(PathOf("next"), [entry, command, command == Command ? Case.setup : Id == "stale" && command == "确认" ? "changed" : "", TargetX.ToString(), TargetY.ToString()]);
-        File.Move(PathOf("next"), PathOf($"request-{++serial}"));
+        Log("send", new { serial = serial + 1, entry, command });
+        File.WriteAllLines(PathOf("next"), [entry, command, command == Command ? Case.setup : Id == "stale" && command == "确认" ? "changed" : "", TargetX.ToString(), TargetY.ToString(), Id]);
+        File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
 
     private int X => Main.spawnTileX;
@@ -163,10 +174,11 @@ public sealed partial class LiveTest : ModSystem
 
     private void Prepare(Player p)
     {
+        ResetFixture(p);
         foreach (int slot in boxes) Main.chest[slot] = null!;
         boxes.Clear();
-        for (int x = X - 16; x <= X + 90; x++)
-            for (int y = Y - 12; y <= Y + 11; y++)
+        for (int x = X - 25; x <= X + 110; x++)
+            for (int y = Y - 30; y <= Y + 20; y++)
             {
                 var t = Main.tile[x, y];
                 t.ClearEverything();
@@ -183,12 +195,24 @@ public sealed partial class LiveTest : ModSystem
         if (Id is "life" or "life-id") p.inventory[0] = new Item(ItemID.LifeCrystal);
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);
         if (Id == "melee") p.inventory[0] = new Item(ItemID.IronBroadsword);
+        if (Id == "disk-reload")
+        {
+            p.inventory[0] = new Item(ItemID.LifeCrystal);
+            p.inventory[1] = new Item(ItemID.Wood, 17);
+            p.armor[0] = new Item(ItemID.WoodHelmet);
+            p.miscEquips[4] = new Item(ItemID.GrapplingHook);
+            p.ConsumedManaCrystals = 1;
+            if (!WorldGen.PlaceObject(X + 3, Y - 1, TileID.WorkBenches, mute: true))
+            { Finish("BLOCKED", "Station unavailable"); return; }
+            FacilityMemory.Current.Survey(p);
+        }
         Equipment(p);
         PreparePhysics(p);
         try { PrepareWorld(p); PrepareRecovery(p); }
         catch (InvalidOperationException ex) { Finish("BLOCKED", ex.Message); return; }
         received = false;
         stopped = moving = damage = 0;
+        stopX = 0;
         phase = "settle";
         age = 0;
     }
@@ -234,6 +258,7 @@ public sealed partial class LiveTest : ModSystem
 
     private void Server()
     {
+        if (phase == "shutdown") return;
         if (phase == "join" && Case.requires is { } prerequisite && !passed.Contains(prerequisite))
         { Finish("SKIP", "Requires " + prerequisite); return; }
         if (++age > 1200 && phase == "join") { Finish("BLOCKED", "No authenticated controller"); return; }
@@ -261,6 +286,19 @@ public sealed partial class LiveTest : ModSystem
             return;
         }
         if (!MultiplayerProbe.IsLocalHostClient(Probe.ControllerSlot)) throw new InvalidOperationException("Local client required");
+        if (suffix != "" && Id == "disk-reload")
+        {
+            if (age < 90) return;
+            phase = "reload";
+            inputTick = ulong.Parse(File.ReadAllText(PathOf("restart")));
+            Log("reloaded", ProfileState(p));
+            if (File.ReadAllText(PathOf("checkpoint.json")) == JsonSerializer.Serialize(ProfileState(p)) &&
+               p.statLifeMax == 120 && p.statManaMax == 40 && Tasks.LatestGoalId == null && Tasks.LiveIntent == "none" &&
+               Main.tile[X + 3, Y - 1].HasTile && Main.tile[X + 3, Y - 1].TileType == TileID.WorkBenches)
+                Pass();
+            else Finish("FAIL", "Profile or world changed after reboot");
+            return;
+        }
         if (phase == "join")
         {
             Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
@@ -275,20 +313,14 @@ public sealed partial class LiveTest : ModSystem
         if (phase == "reset")
         {
             if (age > 180) { Finish("BLOCKED", "Stop not acknowledged"); return; }
-            if (Demo.StopRevision > revision && age >= 45 && p.itemAnimation == 0) Prepare(p);
+            if (Demo.StopRevision > revision && age >= 15 && p.itemAnimation == 0 && p.itemTime == 0) Prepare(p);
             return;
         }
         if (phase == "settle")
         {
-            if (age < 15) return;
+            if (age < 10) return;
             if (!LocalTerrain.Grounded(p) || p.dead || Case.setup == "slime" && !p.mount.Active) { Finish("BLOCKED", "Invalid start"); return; }
-            if (Id is "melee" or "ranged")
-            {
-                int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (X + (Id == "ranged" ? 14 : 6)) * 16, Y * 16, NPCID.BlueSlime);
-                if (slot >= Main.maxNPCs) { Finish("BLOCKED", "No NPC slot"); return; }
-                enemy = Main.npc[slot];
-                initialLife = enemy.life;
-            }
+            if (!PhysicsReady(p)) return;
             replies = "";
             start = p.Center.X;
             revision = Demo.StopRevision;
@@ -304,6 +336,8 @@ public sealed partial class LiveTest : ModSystem
             return;
         }
         phase = "execution";
+        Stage(p);
+        if (Restart(p)) return;
         if (age % 15 == 0) Log("sample", Sample(p));
         float dx = p.Center.X - start;
         if (p.velocity.X > .1f) moving++;
@@ -314,13 +348,11 @@ public sealed partial class LiveTest : ModSystem
                 phase = "remove";
                 Send("action", "remove");
                 return;
-            case "flat" when dx >= 320 && moving >= 60: Pass(); return;
             case "life" or "life-id" or "life-msg" when p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && p.inventory.All(i => i.type != ItemID.LifeCrystal): Pass(); return;
             case "fruit" when age >= 60:
                 if (replies.Contains("生命果需要") && p.ConsumedLifeFruit == 0 && p.inventory[0].type == ItemID.LifeFruit && p.inventory[0].stack == 1) Pass();
                 else Finish("FAIL", "Expected prerequisite rejection and unchanged fruit");
                 return;
-            case "melee" when accepted == true && !projectileHit && damage > 0 && enemy!.life < initialLife: Pass(); return;
             case "cancel":
                 if (stopped == 0 && dx > 70 && moving > 15)
                 {
@@ -330,7 +362,7 @@ public sealed partial class LiveTest : ModSystem
                 }
                 if (stopped > 0 && Demo.StopRevision > revision)
                 {
-                    if (age == stopped + 30) stopX = p.Center.X;
+                    if (age >= stopped + 30 && stopX == 0) stopX = p.Center.X;
                     if (age > stopped + 30 && (Math.Abs(p.Center.X - stopX) > 2 || Math.Abs(p.velocity.X) > .1f))
                     { Finish("FAIL", "Movement resumed"); return; }
                     if (age >= stopped + 135 && dx < 240) { Pass(); return; }
@@ -347,11 +379,13 @@ public sealed partial class LiveTest : ModSystem
         object? after = Demo.Actor is { } p ? Sample(p) : null;
         if (status == "PASS") passed.Add(Id);
         Log("result", new { status, reason, after });
-        File.WriteAllText(PathOf(Id + ".json"), JsonSerializer.Serialize(new { status, reason, phase, age, replies, after, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
+        File.WriteAllText(PathOf(Id + ".pending"), JsonSerializer.Serialize(new { status, reason, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
+        File.Move(PathOf(Id + ".pending"), PathOf(Id + ".json"));
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;
+        EndPhysics();
         if (++index == tests.Length) { Done(); return; }
         phase = "join";
         age = 0;

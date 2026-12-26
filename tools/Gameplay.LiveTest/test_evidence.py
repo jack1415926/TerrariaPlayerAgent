@@ -1,0 +1,68 @@
+"""Synthetic mutations of evidence only. These never count as product results."""
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import evidence
+import run
+
+
+class EvidenceGate(unittest.TestCase):
+    def setUp(self):
+        self.after=dict(x=400, vx=0, StopRevision=2, CurrentGoalId=None, bag=[], max=120, damage=8)
+        before=dict(x=0, enemyLife=25, StopRevision=1, bag=[dict(type=29,stack=1)], max=100)
+        packet=dict(sequence=5, text='test',automatic=False)
+        self.trace=[dict(kind='before',tick=1,data=before),
+                    dict(kind='received',tick=3,data=packet),
+                    dict(kind='result',tick=80,data=dict(status='PASS',after=self.after))]
+        self.client=[dict(kind='dispatch',data=dict(entry='goal')),dict(kind='sent',data=packet)]
+        self.case=dict(entry='goal',moving=70,inputTick=3,status='PASS',after=self.after)
+
+    def verdict(self,case):
+        result=dict(self.case,id=case)
+        evidence.validate(result,self.trace,self.client)
+        return result['status']
+
+    def test_no_travel(self):
+        self.assertEqual(self.verdict('flat'),'PASS')
+        self.after['x']=1
+        self.assertEqual(self.verdict('flat'),'ERROR')
+
+    def test_damage_without_hit(self):
+        self.assertEqual(self.verdict('ranged'),'ERROR')
+
+    def test_unconsumed(self):
+        self.assertEqual(self.verdict('life-id'),'PASS')
+        self.after['bag']=[dict(type=29,stack=1)]
+        self.assertEqual(self.verdict('life-id'),'ERROR')
+
+    def test_duplicate_or_missing(self):
+        self.trace.append(self.trace[-1])
+        self.assertEqual(self.verdict('flat'),'ERROR')
+        self.trace.pop()
+        self.client.pop()
+        self.assertEqual(self.verdict('flat'),'ERROR')
+
+    def test_stale_and_waiting(self):
+        self.case['receipt']=dict(acceptedTick=2,status='succeeded')
+        self.assertEqual(self.verdict('take'),'ERROR')
+        self.case['receipt']['acceptedTick']=3
+        self.assertEqual(self.verdict('take'),'PASS')
+        self.after['CurrentGoalId']='waiting'
+        self.assertEqual(self.verdict('take'),'ERROR')
+
+    def test_stop_drift(self):
+        self.after['vx']=1
+        self.assertEqual(self.verdict('cancel'),'ERROR')
+
+    def test_truncated_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'e.jsonl'
+            evidence.atomic(path,'{"time":"x","id":"a","kind":"before","tick":1,"data":{}}\n{')
+            self.assertEqual([e and e['kind'] for e in evidence.records(path)],['before',None])
+
+    def test_duplicate_selected_before_any_launch(self):
+        rows=run.catalog_rows()
+        self.assertEqual(len(rows),len(set(c['id'] for c in rows)))
+        self.assertTrue(all(c['limit']>0 for c in rows))

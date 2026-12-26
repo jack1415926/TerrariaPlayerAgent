@@ -1,0 +1,38 @@
+[
+  {
+    "id": "dash-work-shield",
+    "suite": "storage",
+    "command": "从远端箱取八个木材",
+    "entry": "goal",
+    "setup": "dash-work-shield",
+    "limit": 480,
+    "expect": "原生冲刺前往远箱并取得八木材"
+  },
+  {
+    "id": "dash-work-tabi",
+    "suite": "storage",
+    "command": "从远端箱取八个木材",
+    "entry": "goal",
+    "setup": "dash-work-tabi",
+    "limit": 480,
+    "expect": "原生冲刺前往远箱并取得八木材"
+  },
+  {
+    "id": "dash-work-stop",
+    "suite": "storage",
+    "command": "从远端箱取八个木材",
+    "entry": "goal",
+    "setup": "dash-work-stop",
+    "limit": 480,
+    "expect": "冲刺时停止，停稳且不扣料"
+  },
+  {
+    "id": "rope-near",
+    "suite": "mobility",
+    "command": "跟随我",
+    "entry": "goal",
+    "setup": "follow",
+    "limit": 650,
+    "expect": "脚边绳索上行11格并登台"
+  }
+]

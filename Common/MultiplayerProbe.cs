@@ -125,6 +125,10 @@ public sealed class MultiplayerProbe : ModSystem
     private static bool TestControlsEnabled => Environment.GetEnvironmentVariable("TPA_NORMAL_PLAY") != "1" &&
         Environment.GetEnvironmentVariable("TPA_MP_TEST_CONTROLS") == "1";
     internal bool HasActor => mirror != null;
+#if TPA_LIVE
+    internal Player? LiveMirror => mirror;
+    internal long LiveTick => mirrorServerTick;
+#endif
     internal string ActorName => mirror is { name.Length: > 0 } ? mirror.name : "";
     internal string ActorDisplayName => ActorName.Length > 0 ? ActorName : "AI 队友";
     internal CompanionAppearance MirrorAppearance => mirrorAppearance;
@@ -293,6 +297,9 @@ public sealed class MultiplayerProbe : ModSystem
         packet.Write(wpCount);
         for (int i = 0; i < wpCount; i++) { packet.Write(waypoints[i].X); packet.Write(waypoints[i].Y); }
         packet.Send();
+#if TPA_LIVE
+        LiveTest.Sent(sentGoalSequence, text, automatic);
+#endif
     }
 
     internal void RequestChat(string text)
@@ -381,7 +388,7 @@ public sealed class MultiplayerProbe : ModSystem
             var tasks = ModContent.GetInstance<MultiplayerTasks>();
             var selection = new IntentSelection(mark, area, waypoints);
 #if TPA_LIVE
-            LiveTest.Received(text, automatic);
+            LiveTest.Received(sequence, text, automatic, sender, selection);
 #endif
             if (automatic)
             {

@@ -1,11 +1,21 @@
 #requires -Version 7
 param([string[]]$Suite='all',[string[]]$Case,[switch]$RetryFailed,[switch]$Report,[switch]$AllowOnline,
-    [string]$World='放松苔原',[string]$Player='t',
-    [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=420)
-$options=@('--suite',($Suite -join ','),'--world',$World,'--player',$Player,'--tml',$TmlPath,'--timeout',$Timeout)
+    [string]$World='放松苔原',[string]$Player='t',[string]$Baseline,[string]$FromRun,[string]$Recover,[string]$CleanRun,[switch]$Reverse,[switch]$List,
+    [switch]$NewOnly,[switch]$Stop,[switch]$Soak,[int]$MaxRequests=4,[int]$MaxCases=1,
+    [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=1200)
+if($Soak){$Suite='soak'}
+$options=@('--suite',($Suite -join ','),'--world',$World,'--player',$Player,'--tml',$TmlPath,'--timeout',$Timeout,'--max-requests',$MaxRequests,'--max-cases',$MaxCases)
 if($Case){$options+=@('--case',($Case -join ','))}
+if($Baseline){$options+=@('--baseline',$Baseline)}
+if($FromRun){$options+=@("--from-run",$FromRun)}
+if($Recover){$options+=@("--recover",$Recover)}
+if($CleanRun){$options+=@("--clean",$CleanRun)}
 if($AllowOnline){$options+='--allow-online'}
 if($RetryFailed){$options+='--retry'}
 if($Report){$options+='--report'}
+if($List){$options+='--list'}
+if($Reverse){$options+='--reverse'}
+if($NewOnly){$options+='--new-only'}
+if($Stop){$options+='--stop'}
 python -X utf8 "$PSScriptRoot/../tools/Gameplay.LiveTest/run.py" @options
 exit $LASTEXITCODE

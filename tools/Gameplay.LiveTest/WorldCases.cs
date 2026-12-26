@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -24,7 +25,9 @@ public sealed partial class LiveTest
     private int TargetX => X + 3;
     private int TargetY => Y - 1;
     private string Command => Case.command.Replace("{x}", TargetX.ToString()).Replace("{y}", TargetY.ToString())
-        .Replace("{end}", (TargetX + 3).ToString());
+        .Replace("{end}", (TargetX + 3).ToString()).Replace("{floor}", Y.ToString())
+        .Replace("{top}", (TargetY - 5).ToString()).Replace("{above}", (TargetY - 1).ToString())
+        .Replace("{trackEnd}", (TargetX + 5).ToString()).Replace("{ramp}", (TargetY - 2).ToString());
 
     private void Box(int offset, string name, int wood)
     {
@@ -38,7 +41,7 @@ public sealed partial class LiveTest
 
     private void PrepareWorld(Player p)
     {
-        priorReceipt = Tasks.LiveReceipt;
+        ResetWorkEvidence();
         answered = false;
         priorArrows = Dropped(ItemID.WoodenArrow);
         priorBows = Dropped(ItemID.WoodenBow);
@@ -87,6 +90,7 @@ public sealed partial class LiveTest
                 t.LiquidAmount = 255;
                 break;
         }
+        PrepareWorkFixtures(p);
     }
 
     private static void SelectArea(string setup, int x, int y)
@@ -108,7 +112,7 @@ public sealed partial class LiveTest
                                       select Main.tile[x, y];
     private object? WorldSample()
     {
-        if (Case.suite is not ("model" or "control" or "fault" or "harvest" or "storage" or "crafting" or "construction" or "wiring" or "liquid")) return null;
+        if (Case.suite is not ("model" or "control" or "fault" or "harvest" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return null;
         var tile = Main.tile[TargetX, TargetY];
         return new
         {
@@ -118,6 +122,7 @@ public sealed partial class LiveTest
             tile.TileType,
             tile.LiquidAmount,
             tile.LiquidType,
+            work = WorkSnapshot(),
             wires = Site.Count(t => t.RedWire),
             blocks = Site.Count(t => t.HasTile),
             walls = Site.Count(t => t.WallType != WallID.None),
@@ -134,7 +139,9 @@ public sealed partial class LiveTest
 
     private bool ObserveWorld(Player p)
     {
-        if (Case.suite is not ("model" or "storage" or "crafting" or "construction" or "wiring" or "liquid")) return false;
+        if (Case.suite is not ("model" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return false;
+        NoteWorkGoal();
+        if (AdvanceWorkScenario(p)) return true;
         if (Case.setup == "bench" && Id.StartsWith("source") && !answered && Tasks.LiveIntent == "clarification")
         {
             answered = true;
@@ -145,33 +152,70 @@ public sealed partial class LiveTest
             foreach (var b in WorldChest.Nearby(p))
                 if (!boxes.Contains(b.Index) && b.Tile.Y == TargetY - 1) boxes.Add(b.Index);
         if (age < 15 || Tasks.CurrentGoalId != null) return false;
+        if (Id.StartsWith("dash-work") && !sawDash && age > 45 && Stock(0, ItemID.Wood) == 12 && Count(p, ItemID.Wood) == 8)
+        { Finish("INCONCLUSIVE", "Chest reached without dash"); return true; }
+        if (Id == "dash-work-stop" && stopped > 0)
+        {
+            if (age < stopped + 60) return true;
+            if (Demo.StopRevision > revision && Math.Abs(p.velocity.X) < .05f && Count(p, ItemID.Wood) == 0 && Stock(0, ItemID.Wood) == 20 &&
+                Field(WorkReceipt(), "status") == "cancelled") Pass();
+            else Finish("FAIL", "Dash cancellation did not preserve stock or stop input");
+            return true;
+        }
         Tile tile = Main.tile[TargetX, TargetY];
         int wood = Count(p, ItemID.Wood);
+        var proof = WorkReceipt();
+        string? status = Field(proof, "status");
+        string? code = Field(proof, "reasonCode");
+        JsonElement evidence = proof.TryGetProperty("evidence", out var ev) ? ev : EmptyProof;
         bool success = Case.setup switch
         {
             "box" when Id == "model-take" => confirmed && outcome == "propose" && skill == "take_chest" && wood == 8 && Stock(0, ItemID.Wood) == 12,
             "box" when Id.StartsWith("grant") => Tasks.LiveGrant(Main.chest[boxes[0]]) && Stock(0, ItemID.Wood) == 20 && wood == 0,
-            "box" => wood == 8 && Stock(0, ItemID.Wood) == 12 && (Case.entry == "goal" || confirmed),
-            "expand" => boxes.Count == 2 && Count(p, ItemID.Chest) == 0 && Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.WoodenSword)) == 8 &&
+            "box" => ChestTransfer(evidence) && wood == 8 && Stock(0, ItemID.Wood) == 12 && (Case.entry == "goal" || confirmed),
+            "expand" => Number(evidence, "built") == 1 && boxes.Count == 2 && Count(p, ItemID.Chest) == 0 && Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.WoodenSword)) == 8 &&
                 Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.CopperPickaxe)) == 8 && boxes.All(i => Main.chest[i].item.Count(t => !t.IsAir) == 8),
-            "sort" => (Stock(0, ItemID.Wood), Stock(1, ItemID.Wood)) is (0, 20) or (20, 0) && wood == 0,
-            "bench" when Id == "sword" => Count(p, ItemID.WoodenSword) == 1 && wood == 93,
-            "bench" when Id == "handoff-msg" => Dropped(ItemID.WoodenBow) - priorBows == 1 &&
-                Dropped(ItemID.WoodenArrow) - priorArrows == 50 && wood < 100 && replies.Contains("丢出待拾取"),
+            "sort" => Number(evidence, "moved") > 0 && Count(p, ItemID.Chest) == 2 && (Stock(0, ItemID.Wood), Stock(1, ItemID.Wood)) is (0, 20) or (20, 0) && wood == 0,
+            "bench" when Id == "sword" => Number(evidence, "made") == 1 && Count(p, ItemID.WoodenSword) == 1 && wood == 93 && Count(p, ItemID.StoneBlock) == 10,
+            "bench" when Id == "handoff-msg" => Handoff(p, evidence),
             "bench" => new[] { ItemID.WoodHelmet, ItemID.WoodBreastplate, ItemID.WoodGreaves }.Select((type, i) =>
-                p.armor[i].type == type || Id.StartsWith("source") && Count(p, type) == 1).All(v => v) && wood < 100,
+                p.armor[i].type == type || Id.StartsWith("source") && Count(p, type) == 1).All(v => v) && wood == 25 && Number(evidence, "made") == 3 &&
+                (Id.StartsWith("source") || Number(evidence, "equipped") == 3),
             "multi" => Stock(2, ItemID.WoodenSword) == 1 && Stock(2, ItemID.WoodenBow) == 1 && wood == 0 &&
-                Stock(0, ItemID.Wood) + Stock(1, ItemID.Wood) == 2,
+                Stock(0, ItemID.Wood) + Stock(1, ItemID.Wood) == 2 && Stock(2, ItemID.Wood) == 0 &&
+                Count(p, ItemID.WoodenSword) == 0 && Count(p, ItemID.WoodenBow) == 0 && Number(evidence, "deposited") == 2 && Number(evidence, "made") == 2,
             "block" => tile.HasTile && tile.TileType == TileID.WoodBlock && wood == 4,
-            "house" => Stock(0, ItemID.Wood) < 300 && Site.Any(t => t.WallType != WallID.None) && replies.Contains("原生住房检查通过"),
-            "bridge" => Site.Count(t => t.HasTile && t.TileType == TileID.Platforms) == 9 && Count(p, ItemID.WoodPlatform) == 0,
-            "wire" => Enumerable.Range(TargetX, 4).All(x => Main.tile[x, TargetY].RedWire) && Count(p, ItemID.Wire) == 6,
-            "water" => tile.LiquidAmount == 0 && Count(p, ItemID.WaterBucket) == 1 && Count(p, ItemID.EmptyBucket) == 0,
+            "house" => Stock(0, ItemID.Wood) == 236 && Stock(0, ItemID.Torch) == 9 && wood == 0 &&
+                Count(p, ItemID.WoodWall) == 2 && Housing(evidence, code, 7),
+            "bridge" => Number(evidence, "used") == 9 && Platforms() == 9 && Count(p, ItemID.WoodPlatform) == 0,
+            "wire" => Enumerable.Range(TargetX, 4).All(x => Main.tile[x, TargetY].RedWire) && Count(p, ItemID.Wire) == 6 && Number(evidence, "wiresUsed") == 4,
+            "water" => Number(evidence, "liquidOps") == 1 && tile.LiquidAmount == 0 && Count(p, ItemID.WaterBucket) == 1 && Count(p, ItemID.EmptyBucket) == 0,
             "shimmer" => accepted == false && tile.LiquidAmount == 255 && Count(p, ItemID.EmptyBucket) == 1 && replies.Contains("终极吸收绵"),
-            _ => false
+            _ => CheckWorkFixtures(p, status, code, evidence)
         };
-        if (success) { Pass(); return true; }
+        bool refusal = Id is "shimmer" or "lava" or "spill" or "wire-trap" or "house-lack" or "take-duplicate";
+        bool noWrite = refusal || Id.StartsWith("grant");
+        bool domainRefusal = Id is "take-full" or "take-protected" or "craft-lack" or "craft-stop"
+            or "tunnel-wire" or "tunnel-box" or "tunnel-hard" or "shaft-lava" or "track-lack" or "wire-large" or "wire-change";
+        bool valid = Id == "tunnel-box" && status == "succeeded" && code == "tunnel_complete" ? true : noWrite ? status == null && (!refusal || accepted == false)
+            : domainRefusal ? status is "failed" or "partial" or "cancelled"
+            : Id == "handoff-msg" ? status == "partial" && code == "handoff_pending"
+            : status == "succeeded" && proof.TryGetProperty("committed", out var commit) && commit.ValueKind == JsonValueKind.True;
+        if (success && valid && (Case.entry != "goal" || accepted == !refusal))
+        {
+            if (Id == "handoff-msg" && !ControllerReceived())
+            {
+                if (age < Case.limit - 1) return false;
+                Finish("INCONCLUSIVE", "Confirmed drop, no player inventory receipt");
+            }
+            else Pass();
+            return true;
+        }
+        if (status == "unknown") { Finish("INCONCLUSIVE", "Native outcome unknown"); return true; }
         if (age > 60 && accepted == false) { Finish("FAIL", "Goal rejected"); return true; }
+        if (age > 90 && !noWrite && proof.ValueKind == JsonValueKind.Object && status == null && accepted == true)
+        { Finish("INCONCLUSIVE", "Missing or stale work receipt"); return true; }
+        if (Id == "handoff-msg" && status == "partial" && code == "handoff_pending" && age < Case.limit - 1) return false;
         if (age > 90 && Tasks.LiveIntent == "none" && (accepted == true || confirmed))
         { Finish("FAIL", "Terminal state without expected transaction"); return true; }
         return false;

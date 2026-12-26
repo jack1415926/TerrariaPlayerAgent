@@ -974,6 +974,10 @@ public sealed class DemoPlayerSystem : ModSystem
         updatesPerTick = lastUpdates, totalUpdates
     };
 
+#if TPA_LIVE
+    internal object? LiveRoute => ObserveRoute();
+    internal int LiveSearches => routeSearches;
+#endif
     private object? ObserveRoute()
     {
         if (lastRoute is not { } r) return null;
