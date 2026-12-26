@@ -55,7 +55,9 @@ public sealed partial class MultiplayerTasks
 
         if (request.IsQuery)
         {
-            message = FishingInspector.DescribeStatus(actor);
+            message = request.IsAnglerQuest
+                ? FishingInspector.DescribeAnglerQuest(actor)
+                : FishingInspector.DescribeStatus(actor);
             return true;
         }
 
@@ -88,10 +90,31 @@ public sealed partial class MultiplayerTasks
             return false;
         }
 
-        // 2. Resolve specific target item if requested (e.g., "木匣", "鲈鱼", mod fish).
+        // 2. Resolve specific target item if requested (e.g., "木匣", "鲈鱼", mod fish, or today's angler quest fish).
         int targetItemType = 0;
         string? resolvedTargetName = null;
-        if (request.Mode == FishingGoalMode.SpecificItem)
+        if (request.IsAnglerQuest)
+        {
+            var quest = FishingInspector.InspectAnglerQuest(actor);
+            if (!quest.HasAngler)
+            {
+                message = "[TPA] 无法钓取任务鱼：当前世界还没有渔夫 NPC。";
+                return false;
+            }
+            if (quest.Finished)
+            {
+                message = $"[TPA] 无法钓取任务鱼：今日渔夫任务（{quest.ItemName}）已完成，需等到明天凌晨 4:30 刷新。";
+                return false;
+            }
+            if (quest.ItemType <= ItemID.None)
+            {
+                message = "[TPA] 无法钓取任务鱼：当前未读取到今日渔夫任务目标。";
+                return false;
+            }
+            targetItemType = quest.ItemType;
+            resolvedTargetName = quest.ItemName;
+        }
+        else if (request.Mode == FishingGoalMode.SpecificItem)
         {
             string rawName = request.TargetItemName ?? "";
             int[] resolved = CraftingRequest.ResolveItem(rawName);

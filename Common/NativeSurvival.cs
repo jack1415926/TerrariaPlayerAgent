@@ -369,8 +369,9 @@ internal sealed class SurvivalUse(Player actor, int slot, bool ordered, Func<boo
                 confirmed || used != 0 || Returned.HasValue ? "partial" : "failed";
             Result = new { status = outcome, type, slot, used, mount, moved = Returned,
                 x = actor.Center.X, y = actor.Center.Y };
+            string movedState = Returned == true ? "已确认" : Returned == false ? "未确认" : "未知";
             Reply = outcome == "succeeded" ? $"已确认 {name} 的{kind}，消耗 {used}" :
-                $"{name} 未完整确认，消耗 {used}，原生{kind} {Returned}";
+                $"{name} 未完整确认，消耗 {used}，原生{kind}{movedState}";
             return;
         }
         int lifeGain = actor.statLife - life, manaGain = actor.statMana - mana;

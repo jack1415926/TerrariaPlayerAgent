@@ -12,6 +12,25 @@ internal static class FishingChecks
         r.Check("fish query: 查看钓鱼能力", FishingPolicy.IsFishingQuery("查看钓鱼能力"));
         r.Check("fish query: unrelated", !FishingPolicy.IsFishingQuery("查看背包"));
 
+        // 1b. Angler quest query & order parsing
+        r.Check("angler query: 渔夫任务", FishingPolicy.IsAnglerQuestQuery("渔夫任务") && FishingPolicy.IsFishingQuery("渔夫任务"));
+        r.Check("angler query: 今天渔夫要什么鱼", FishingPolicy.IsAnglerQuestQuery("今天渔夫要什么鱼？"));
+        r.Check("angler query: 今日任务鱼", FishingPolicy.IsAnglerQuestQuery("今日任务鱼"));
+        r.Check("angler query: 渔夫任务完成了吗", FishingPolicy.IsAnglerQuestQuery("渔夫任务完成了吗？"));
+        var questQueryReq = FishingPolicy.TryParse("今天渔夫要什么鱼？", "今天渔夫要什么鱼", out _);
+        r.Check("angler query tryParse returns IsQuery+IsAnglerQuest", questQueryReq is { IsQuery: true, IsAnglerQuest: true });
+
+        var questOrder = FishingPolicy.TryParse("帮我钓今天的任务鱼。", "帮我钓今天的任务鱼", out _);
+        r.Check("angler order: 帮我钓今天的任务鱼", questOrder is { Mode: FishingGoalMode.SpecificItem, TargetCount: 1, IsQuery: false, IsAnglerQuest: true });
+
+        var questOrderHand = FishingPolicy.TryParse("去钓渔夫任务鱼，钓完交给我", "去钓渔夫任务鱼，钓完交给我", out _);
+        r.Check("angler order with handoff", questOrderHand is { Mode: FishingGoalMode.SpecificItem, TargetCount: 1, IsAnglerQuest: true, PostAction: FishingPostAction.HandToController });
+
+        var questCmd = FishingPolicy.TryParse("fish quest return", "fish quest return", out _);
+        r.Check("angler structured cmd: fish quest return", questCmd is { Mode: FishingGoalMode.SpecificItem, TargetCount: 1, IsAnglerQuest: true, PostAction: FishingPostAction.ReturnToController });
+
+        r.Check("angler question does not start write order", FishingPolicy.TryParse("能帮我钓今天的任务鱼吗？", "能帮我钓今天的任务鱼吗", out _) == null);
+
         // 2. Natural language parsing
         var reqHere = FishingPolicy.TryParse("在这里钓鱼。", "在这里钓鱼", out _);
         r.Check("nl: 在这里钓鱼 parsed", reqHere is { Mode: FishingGoalMode.Continuous, Anchor: FishingAreaAnchor.NearController, IsQuery: false });

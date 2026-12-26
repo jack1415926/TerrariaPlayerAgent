@@ -561,7 +561,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                     preVerifiedInspector: verifiedInspector);
                 receipts.Add(new { pt.X, pt.Y, action = req.Action.ToString(), trigRes.Status, trigRes.Reason, trigRes.Changed, trigRes.AffectedDevices });
                 if (trigRes.Status != "succeeded")
-                    return new(changedCount > 0 ? "partial" : trigRes.Status, "wiring_step_failed", $"{pt} {trigRes.Reason}", changedCount > 0);
+                    return new(changedCount > 0 ? "partial" : trigRes.Status, "wiring_step_failed", $"({pt.X}, {pt.Y}) {trigRes.Reason}", changedCount > 0);
                 if (trigRes.Changed) changedCount++;
                 stepIndex++;
                 circuitInspector = null;
@@ -592,12 +592,12 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 WiringAction.PlaceActuator => NativeWiring.PlaceActuator(Actor, pt, toolSlot, owns),
                 WiringAction.RemoveActuator => NativeWiring.RemoveActuator(Actor, pt, toolSlot, owns),
                 WiringAction.ToggleActuator => NativeWiring.ToggleActuator(Actor, pt, toolSlot, owns),
-                _ => new("failed", "unsupported")
+                _ => new("failed", "不支持的电路操作")
             };
 
             receipts.Add(new { pt.X, pt.Y, action = req.Action.ToString(), res.Status, res.Reason, res.Changed, res.WireConsumed, res.ActuatorConsumed });
             if (res.Status != "succeeded")
-                return new(changedCount > 0 ? "partial" : res.Status, "wiring_step_failed", $"{pt} {res.Reason}", changedCount > 0);
+                return new(changedCount > 0 ? "partial" : res.Status, "wiring_step_failed", $"({pt.X}, {pt.Y}) {res.Reason}", changedCount > 0);
 
             if (res.Changed) changedCount++;
             wiresUsed += res.WireConsumed;
@@ -852,7 +852,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             var res = NativeLiquid.ExecuteNativeBucket(Actor, pt, toolSlot, pouring, owns);
             receipts.Add(new { pt.X, pt.Y, pouring, res.Status, res.Reason, res.DeltaLiquid, res.CreatedMergeTile });
             if (res.Status != "succeeded")
-                return new(liquidOps > 0 ? "partial" : res.Status, "liquid_step_failed", $"{pt} {res.Reason}", liquidOps > 0);
+                return new(liquidOps > 0 ? "partial" : res.Status, "liquid_step_failed", $"({pt.X}, {pt.Y}) {res.Reason}", liquidOps > 0);
 
             liquidOps++;
             stepIndex++;

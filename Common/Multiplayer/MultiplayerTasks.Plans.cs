@@ -492,11 +492,12 @@ public sealed partial class MultiplayerTasks
     {
         plan.Status = status == "failed" && plan.Committed ? "partial" : status;
         plan.ReasonCode = code;
+        string cleanDesc = CleanBody(description);
         plan.Reason = description;
         planReceipt = new(goal, plan.Snapshot(goal.id, false), Environment.TickCount64 + 90_000);
-        Remember(description);
+        Remember(cleanDesc);
         if (Probe.ControllerValid && goal.controllerToken == Probe.ControllerToken)
-            Probe.NotifyController($"[TPA {goal.id[..6]}] {description}");
+            Probe.NotifyController($"[TPA {goal.id[..6]}] {cleanDesc}");
         Mod.Logger.Info($"[TPA-MP] Plan {JsonSerializer.Serialize(planReceipt.Evidence)}");
     }
 }

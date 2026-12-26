@@ -429,7 +429,16 @@ internal static class WorldConstruction
             default: return OperateDoor(actor, request, area);
         }
         Sync(area);
-        return ok ? new("succeeded", $"已确认 {request.Action}", true) :
+        string actionName = request.Action switch
+        {
+            ConstructionAction.Sit => "就座",
+            ConstructionAction.Sleep => "入睡",
+            ConstructionAction.Pound => "锤击塑形",
+            ConstructionAction.Switch => "切换开关",
+            ConstructionAction.Trapdoor => "操作活板门",
+            _ => "设施交互"
+        };
+        return ok ? new("succeeded", $"已确认{actionName}", true) :
             new("failed", "未确认所请求的设施或形态变化");
     }
 

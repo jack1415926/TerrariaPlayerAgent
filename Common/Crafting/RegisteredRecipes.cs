@@ -321,8 +321,8 @@ internal static partial class RegisteredRecipes
         return null;
     }
 
-    private static string? StationName(int tile) => tile == TileID.WorkBenches ? "工作台" :
-        tile >= 0 && tile < TileLoader.TileCount ? TileID.Search.GetName(tile) : null;
+    private static string? StationName(int tile) =>
+        tile >= 0 && tile < TileLoader.TileCount ? FacilityMemory.StationLabel(tile) : null;
 
     internal static bool RefreshStations(Player actor)
     {

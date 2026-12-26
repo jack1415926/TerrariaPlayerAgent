@@ -82,9 +82,12 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal static bool ActionsEnabled => Enabled && Environment.GetEnvironmentVariable("TPA_MP_AGENT") != "0";
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
+    private static string CleanBody(string message) => CompanionSpeech.StripTpaPrefix(message);
+    private static string CleanSentence(string message) => CleanBody(message).TrimEnd('。');
+
     private void Remember(string message)
     {
-        lastResult = message;
+        lastResult = CleanSentence(message);
         lastResultController = Probe.ControllerToken;
     }
 
@@ -135,8 +138,8 @@ public sealed partial class MultiplayerTasks : ModSystem
                             actorDied ? "actor_dead" : "authorization_lost");
                         Demo.RequestStop();
                     }
-                    if (!reportedByTask) Probe.NotifyController(sameIdentity ? "目标已取消：宿主已离线、租约失效或任务超时。" :
-                        "目标已取消：AI、控制者或世界已变化。");
+                    if (!reportedByTask) Probe.NotifyController(sameIdentity ? "[TPA] 目标已取消：宿主已离线、租约失效或任务超时。" :
+                        "[TPA] 目标已取消：AI、控制者或世界已变化。");
                 }
             }
         }
@@ -264,11 +267,11 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal bool QueueGoalWithSelection(int sender, string text, IntentSelection selection, out string message, bool automatic = false)
     {
-        message = "Goal entry requires play.ps1 -MultiplayerAgent.";
+        message = "[TPA] 多人队友指令需要在多人联机服务端中启用后使用。";
         if (!ActionsEnabled || Main.netMode != NetmodeID.Server) return false;
-        message = "Only the current AI controller can submit a goal.";
+        message = "[TPA] 只有当前 AI 控制者可以下达目标。";
         if (!Probe.CanControl(sender)) return false;
-        message = "Prepare a living AI and a goal of 1-500 characters.";
+        message = "[TPA] 请确保 AI 队友存活，并输入 1–500 字的目标。";
         text = text.Trim();
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
@@ -285,6 +288,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             !SummonPolicy.IsSummonQuery(normalized) &&
             !WiringPolicy.IsWiringQuery(normalized) &&
             !WiringPolicy.IsLiquidQuery(normalized) &&
+            CompanionWorldQuery.Classify(normalized) == WorldSituationQueryKind.None &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -330,6 +334,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         {
             message = pickupAnswer;
             return pickedOption;
+        }
+        if (CompanionWorldQuery.Classify(normalized) is var worldQuery && worldQuery != WorldSituationQueryKind.None)
+        {
+            message = ModContent.GetInstance<AmbientReactions>().DescribeWorldSituation(actor, worldQuery);
+            return true;
         }
         if (QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool ambiguousFishing) is bool acceptedFishing)
         {
@@ -752,7 +761,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                     specified = type;
                 else if (MultiplayerAttackPolicy.ResolveGoalWeapon(text, ItemID.WoodenSword) == 0)
                 {
-                    message = "请指定一件受支持武器，例如「用 #物品ID 攻击蓝史莱姆一次」。";
+                    message = "[TPA] 请指定一件受支持武器，例如「用铁阔剑攻击蓝史莱姆一次」或「用 #物品ID 攻击蓝史莱姆一次」。";
                     return false;
                 }
             }
@@ -765,7 +774,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             if (wantsDummy && wantsSlime)
             {
-                message = "每个战斗目标只能指定一个傀儡或一只蓝史莱姆。";
+                message = "[TPA] 每个战斗目标只能指定一个傀儡或一只蓝史莱姆。";
                 return false;
             }
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
@@ -857,7 +866,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private bool TryModelHost(out string host, out string message)
     {
-        message = "[TPA] 外部模型宿主离线。请启动 run-agent.ps1 -HostMode；本地跟随、拾取、采集和制作仍可使用。";
+        message = "[TPA] 未连接模型服务。请在 llm.json 配置 apiKey（输入 /tpamp llm 查看路径），或启动外部模型宿主；本地离线口令仍可正常使用。";
         return TryHost(out host);
     }
 
@@ -1095,8 +1104,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         }
         if (outcome == "cancelled" || activeGoal?.woodAmount == null)
             ClearGoal();
-        Remember($"已收集 {collection.Progress}。{reason}。");
-        Probe.NotifyController($"[TPA] {lastResult}");
+        Remember($"已收集 {collection.Progress}。{CleanSentence(reason)}");
+        Probe.NotifyController($"[TPA] {lastResult}。");
     }
 
     private void EndCraftAndEquip(string status, string reason)
@@ -1124,9 +1133,10 @@ public sealed partial class MultiplayerTasks : ModSystem
                 ReceiptUntil = Environment.TickCount64 + 90_000
             };
         if (!Probe.ControllerValid || goal.controllerToken != Probe.ControllerToken) return;
-        Remember(result.Description);
-        Probe.NotifyController(result.Status == "cancelled" ? $"[TPA] 拾取取消：{result.Description}。" :
-            $"[TPA] {result.Description}");
+        string desc = CleanSentence(result.Description);
+        Remember(desc);
+        Probe.NotifyController(result.Status == "cancelled" ? $"[TPA] 拾取取消：{desc}。" :
+            $"[TPA] {desc}。");
     }
 
     internal void CancelGoal(string reason = "目标已替换或取消", string reasonCode = "cancelled")
@@ -1277,6 +1287,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 ClearGoal();
             }
         }
+        detail = CleanBody(detail);
         if (detail.Length > 500) detail = detail[..500];
         string message = ack && status == "accepted" ? "宿主已接单，正在处理。" :
             ack ? $"目标未执行。{detail}" : status switch

@@ -72,8 +72,31 @@ public sealed class FacilityMemory : ModSystem
 
     internal static string StationLabel(int type) => type switch
     {
-        TileID.WorkBenches => "工作台", TileID.Furnaces => "熔炉", TileID.Anvils => "铁砧",
-        TileID.Tables => "桌子", TileID.Chairs => "椅子", TileID.Bottles => "放置的瓶子",
+        TileID.WorkBenches => "工作台",
+        TileID.Furnaces => "熔炉",
+        TileID.Anvils => "铁砧/铅砧",
+        TileID.MythrilAnvil => "秘银/山铜砧",
+        TileID.AdamantiteForge => "精金/钛金熔炉",
+        TileID.Hellforge => "地狱熔炉",
+        TileID.HeavyWorkBench => "重型工作台",
+        TileID.TinkerersWorkbench => "工匠作坊",
+        TileID.Sawmill => "锯木机",
+        TileID.Loom => "织布机",
+        TileID.Tables => "桌子",
+        TileID.Chairs => "椅子",
+        TileID.Bottles => "放置的瓶子",
+        TileID.AlchemyTable => "炼药桌",
+        TileID.DemonAltar => "恶魔/猩红祭坛",
+        TileID.CookingPots => "烹饪锅",
+        TileID.Kegs => "酒桶",
+        TileID.ImbuingStation => "灌注站",
+        TileID.DyeVat => "染缸",
+        TileID.CrystalBall => "水晶球",
+        TileID.Autohammer => "自动锤炼机",
+        TileID.LunarCraftingStation => "远古操纵机",
+        TileID.Bookcases => "书架",
+        TileID.Sinks => "水槽",
+        TileID.Campfire => "篝火",
         _ => TileID.Search.GetName(type) ?? $"设施 #{type}"
     };
 

@@ -12,13 +12,13 @@ public sealed class MultiplayerProbeCommand : ModCommand
     public override string Command => "tpamp";
     public override CommandType Type => CommandType.Chat;
     public override string Usage => "/tpamp spawn [new] | status | llm [reload] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
-    public override string Description => "Experimental multiplayer player probe.";
+    public override string Description => "多人联机 AI 队友指令（生成/恢复、状态、模型配置、目标、聊天与控制）。";
 
     public override void Action(CommandCaller caller, string input, string[] args)
     {
         if (Main.netMode != NetmodeID.MultiplayerClient)
         {
-            caller.Reply("Use this probe in a multiplayer test world.");
+            caller.Reply("[TPA] /tpamp 仅在多人联机世界（Host & Play 或独立专服）中可用。");
             return;
         }
         string action = args.Length > 0 ? args[0].ToLowerInvariant() : "";
@@ -31,7 +31,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
         {
             string text = string.Join(" ", args, 1, args.Length - 1).Trim();
             int limit = action == "chat" ? 300 : 500;
-            if (text.Length < 1 || text.Length > limit) { caller.Reply($"Text must contain 1-{limit} characters."); return; }
+            if (text.Length < 1 || text.Length > limit) { caller.Reply($"[TPA] 内容长度须在 1–{limit} 字之间。"); return; }
             var probe = ModContent.GetInstance<MultiplayerProbe>();
             if (action == "chat") probe.RequestChat(text);
             else
@@ -39,13 +39,13 @@ public sealed class MultiplayerProbeCommand : ModCommand
                 var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
                 if (ConstructionArea.TryReadSelectionAction(text, out string selectionAction))
                 {
-                    if (selection.Area is not { } area) { caller.Reply("先用施工魔杖点击两个对角，锁定选区。"); return; }
+                    if (selection.Area is not { } area) { caller.Reply("[TPA] 请先用施工魔杖点击两个对角，锁定选区。"); return; }
                     text = ConstructionArea.SelectionCommand(area, selectionAction);
                 }
                 if (text.Contains("标记处", StringComparison.Ordinal))
                 {
                     if (selection.Mark is not { } mark || !Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>()))
-                    { caller.Reply("先用施工魔杖点选并标记目标。"); return; }
+                    { caller.Reply("[TPA] 请先用施工魔杖点选并标记目标。"); return; }
                     text = text.Replace("标记处", $" {mark.X} {mark.Y} ", StringComparison.Ordinal);
                 }
                 probe.RequestGoal(text);
@@ -69,7 +69,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
                 ModContent.GetInstance<MultiplayerProbe>().Request("llm_reload");
                 return;
             }
-            caller.Reply("Usage: /tpamp llm [reload]");
+            caller.Reply("[TPA] 用法：/tpamp llm [reload]");
             return;
         }
         if (action == "equip")
@@ -79,7 +79,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
                 ModContent.GetInstance<MultiplayerProbe>().Request($"equip_{args[1]}");
                 return;
             }
-            caller.Reply("Use /tpamp equip iron/wood (isolated test fixture only).");
+            caller.Reply("[TPA] 用法：/tpamp equip iron|wood（仅限隔离测试环境）。");
             return;
         }
         if (action == "attack")

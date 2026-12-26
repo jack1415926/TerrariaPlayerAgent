@@ -506,5 +506,127 @@ internal sealed partial class GameplayFixture
         Check(WoodTotal() == before && replacement.item.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == 11 &&
             Goal("查看背包", out var backpack) is true && !backpack.Contains("宝箱"),
             "explicit repeat authorizes a fresh transfer and backpack commands are unaffected");
+
+        // --- Offline companion routing expansion (Modules A & B) ---
+        {
+            // Ensure LifeCrystal vs LifeCrystalBoulder duplicate display name narrows cleanly to carried LifeCrystal.
+            ContentSamples.ItemsByType.TryAdd(ItemID.LifeCrystal, new Item(ItemID.LifeCrystal));
+            ContentSamples.ItemsByType.TryAdd(ItemID.LifeCrystalBoulder, new Item(ItemID.LifeCrystalBoulder));
+            ContentSamples.ItemsByType.TryAdd(ItemID.GrapplingHook, new Item(ItemID.GrapplingHook));
+            ContentSamples.ItemsByType.TryAdd(ItemID.MagicMirror, new Item(ItemID.MagicMirror));
+            ContentSamples.ItemsByType.TryAdd(ItemID.LesserHealingPotion, new Item(ItemID.LesserHealingPotion));
+            Terraria.Main.projHook[ProjectileID.Hook] = true;
+
+            Item[] savedInv = actor.inventory.Select(i => i.Clone()).ToArray();
+            Item savedHook = actor.miscEquips[4].Clone();
+            int savedLife = actor.statLife, savedMax = actor.statLifeMax, savedMax2 = actor.statLifeMax2;
+            bool savedDay = Terraria.Main.dayTime;
+            double savedTime = Terraria.Main.time;
+            int savedInvasion = Terraria.Main.invasionType;
+            int savedInvProg = Terraria.Main.invasionProgress;
+            int savedInvMax = Terraria.Main.invasionProgressMax;
+            bool savedHard = Terraria.Main.hardMode;
+
+            // 1. Offline read-only queries (gear, facilities, memory, recipe, world situation, angler quest)
+            Check(Speak14P("查看整备").Contains("功能装备"), "offline message routes gear status query");
+            Check(Speak14P("已知设施").Contains("已知设施") || Speak14P("已知设施").Contains("暂无已知设施"),
+                "offline message routes facility memory query");
+            Check(Speak14P("记忆库存 木材").Contains("历史快照") || Speak14P("记忆库存 木材").Contains("没有这个物品的历史库存记录"),
+                "offline message routes stock memory query");
+            Check(Speak14P("查询木剑配方").Contains("木剑") || Speak14P("查询木剑配方").Contains("已注册配方"),
+                "offline message routes recipe query");
+
+            Terraria.Main.dayTime = true;
+            Terraria.Main.time = 21600;
+            Terraria.Main.invasionType = 1;
+            Terraria.Main.invasionProgress = 40;
+            Terraria.Main.invasionProgressMax = 100;
+            Terraria.Main.hardMode = true;
+            Check(Speak14P("现在几点了？").Contains("10:30"), "offline message answers world time query");
+            Check(Speak14P("现在什么天气？").Contains("当前天气"), "offline message answers weather query");
+            string evtReply = Speak14P("哥布林打到多少了？");
+            Check(evtReply.Contains("哥布林") && evtReply.Contains("40%"), "offline message answers invasion progress query");
+            Check(Speak14P("我们在什么群系？").Contains("当前位置"), "offline message answers location query");
+            Check(Speak14P("附近有什么发现？").Contains("视野内发现"), "offline message answers nearby discovery query");
+            Check(Speak14P("今天渔夫要什么鱼？").Contains("渔夫"), "offline message answers angler quest query");
+
+            // 2. LifeCrystal duplicate-name narrowing & equipment / quick heal / safe recall
+            for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+            actor.statLife = 50;
+            actor.statLifeMax = actor.statLifeMax2 = 100;
+            actor.potionDelay = 0;
+            actor.itemTime = actor.itemAnimation = actor.reuseDelay = 0;
+            actor.inventory[0] = new Item(ItemID.LifeCrystal);
+            actor.inventory[1] = new Item(ItemID.GrapplingHook);
+            actor.inventory[2] = new Item(ItemID.LesserHealingPotion) { stack = 2 };
+            actor.inventory[3] = new Item(ItemID.MagicMirror);
+            actor.miscEquips[4] = new Item();
+
+            string crystalQuestion = Speak14P("使用生命水晶？");
+            Check(!crystalQuestion.Contains("正在使用") && Property(tasks, "CurrentGoalId") == null &&
+                actor.inventory[0].type == ItemID.LifeCrystal,
+                "question form of consumable does not execute write");
+            string crystalReply = Speak14P("使用生命水晶");
+            Check(crystalReply.Contains("正在使用"), "offline message resolves LifeCrystal uniquely despite LifeCrystalBoulder collision");
+            Order("停止");
+            actor.itemTime = actor.itemAnimation = actor.reuseDelay = 0;
+
+            Check(Speak14P("装备抓钩").Contains("抓钩槽现为") && actor.miscEquips[4].type == ItemID.GrapplingHook,
+                "offline message equips grappling hook");
+            Check(Speak14P("卸下抓钩").Contains("抓钩槽现为空") && actor.miscEquips[4].IsAir,
+                "offline message unequips grappling hook");
+            Check(Speak14P("喝血药").Contains("正在使用"), "offline quick heal picks available healing potion");
+            Order("停止");
+            actor.itemTime = actor.itemAnimation = actor.reuseDelay = 0;
+            Check(Speak14P("回家").Contains("正在使用"), "offline safe recall uses available magic mirror");
+            Order("停止");
+            actor.itemTime = actor.itemAnimation = actor.reuseDelay = 0;
+
+            // 3. Shared grant, warehouse expand offer, batch craft offer, armor source clarification
+            string grantReply = Speak14P("授权从补给箱取最多十个木材");
+            Check(grantReply.Contains("已授权") && grantReply.Contains("10"), "offline message handles shared chest grant");
+            Check(Speak14P("共享授权").Contains("补给箱"), "offline message lists shared grants");
+            Check(Speak14P("撤销共享授权").Contains("已撤销"), "offline message revokes shared grants");
+
+            Terraria.Main.chest[1] = null!;
+            Check(Speak14P("整理仓库 扩容").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
+                "offline warehouse expand creates local confirmation offer");
+            Speak14P("算了");
+
+            actor.inventory[0] = new Item(ItemID.Wood) { stack = 80 };
+            bench.HasTile = true;
+            Check(Speak14P("批量制作 木剑，只用备料").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
+                "offline batch craft creates local confirmation offer");
+            string batchToken = OfferToken14P();
+            Check(Speak14P("确认", batchToken).Contains("已接"), "confirming offline batch craft starts native CraftBatchOrder");
+            Order("停止");
+
+            string clarifyArmor = Speak14P("帮我制作一套木甲");
+            Check(clarifyArmor.Contains("材料来源") && Property(tasks, "CurrentGoalId") == null,
+                "unsourced armor set asks local source clarification");
+            string afterAny = Speak14P("随便");
+            Check(afterAny.Contains("已接") && Property(tasks, "CurrentGoalId") != null,
+                "answering '随便' resolves source and starts native CraftBatchOrder");
+            Order("停止");
+
+            // 4. Colloquial combat stance aliases
+            Check(Speak14P("别打了").Contains("不再") || Speak14P("别打了").Contains("禁攻"), "colloquial cease-fire alias sets hold fire");
+            Check(Speak14P("可以打了").Contains("恢复主动自卫"), "colloquial allow-fire alias releases hold fire");
+
+            // Restore fixture state
+            Terraria.Main.chest[1] = locked;
+            Array.Copy(savedInv, actor.inventory, savedInv.Length);
+            actor.miscEquips[4] = savedHook;
+            actor.statLife = savedLife;
+            actor.statLifeMax = savedMax;
+            actor.statLifeMax2 = savedMax2;
+            Terraria.Main.dayTime = savedDay;
+            Terraria.Main.time = savedTime;
+            Terraria.Main.invasionType = savedInvasion;
+            Terraria.Main.invasionProgress = savedInvProg;
+            Terraria.Main.invasionProgressMax = savedInvMax;
+            Terraria.Main.hardMode = savedHard;
+            Order("停止");
+        }
     }
 }

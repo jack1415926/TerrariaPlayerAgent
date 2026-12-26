@@ -131,10 +131,10 @@ internal static class NativeLiquid
         void AddIf(int id, string label) { int c = Count(id); if (c > 0) items.Add($"{label}×{c}"); }
         AddIf(ItemID.EmptyBucket, "空桶");
         AddIf(ItemID.WaterBucket, "水桶");
-        AddIf(ItemID.LavaBucket, "岩浆桶");
+        AddIf(ItemID.LavaBucket, "熔岩桶");
         AddIf(ItemID.HoneyBucket, "蜂蜜桶");
         AddIf(ItemID.BottomlessBucket, "无底水桶");
-        AddIf(ItemID.BottomlessLavaBucket, "无底岩浆桶");
+        AddIf(ItemID.BottomlessLavaBucket, "无底熔岩桶");
         AddIf(ItemID.BottomlessHoneyBucket, "无底蜂蜜桶");
         AddIf(ItemID.BottomlessShimmerBucket, "无底微光桶");
         AddIf(ItemID.SuperAbsorbantSponge, "超级吸收绵");
@@ -233,7 +233,7 @@ internal static class NativeLiquid
     internal static LiquidActionResult ExecuteNativeBucket(Player actor, Point target, int toolSlot, bool pouring, Func<bool> owns)
     {
         if (NativeUseBuckets == null)
-            return new("failed", "当前版本缺少原生 Player.ItemCheck_UseBuckets 入口");
+            return new("failed", "当前游戏版本缺少原生液体桶操作入口");
         if (!WorldGen.InWorld(target.X, target.Y, 3) || !CanTargetLiquidCell(target))
             return new("failed", "目标格被实心方块阻挡或越界");
         if (toolSlot < 0 || toolSlot >= WorldChest.InventorySlots || !WorldChest.Available(actor.inventory[toolSlot]))
@@ -308,7 +308,18 @@ internal static class NativeLiquid
             return new("failed", "原生液体工具未产生实际液体变化（请检查工具类型与液体是否匹配）");
 
         string verb = pouring ? "已通过原生容器注入液体" : "已通过原生容器吸取/装取液体";
-        if (merged) verb += $"并原生生成了 {TileID.Search.GetName(tileAfter.TileType)}";
+        if (merged)
+        {
+            string mergedName = tileAfter.TileType switch
+            {
+                TileID.Obsidian => "黑曜石",
+                TileID.HoneyBlock => "蜂蜜块",
+                TileID.CrispyHoneyBlock => "松脆蜂蜜块",
+                TileID.ShimmerBlock => "以太块",
+                _ => TileID.Search.GetName(tileAfter.TileType) ?? $"方块 #{tileAfter.TileType}"
+            };
+            verb += $"并原生生成了{mergedName}";
+        }
         return new("succeeded", verb, Changed: true, DeltaLiquid: delta, CreatedMergeTile: merged,
             ResultingItemType: actor.inventory[toolSlot].type);
     }

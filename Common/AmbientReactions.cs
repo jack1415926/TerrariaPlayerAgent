@@ -63,7 +63,7 @@ public sealed class AmbientReactions : ModSystem
         }
     }
 
-    internal void TriggerMilestone(AmbientEvent evt)
+    internal void TriggerMilestone(AmbientEvent evt, string? catchLabel = null)
     {
         if (Main.netMode != NetmodeID.Server || !MultiplayerTasks.ActionsEnabled || !Probe.ControllerValid ||
             Demo.Actor is not { active: true } actor || !NativeCombat.IsAuthoritativeActor(actor))
@@ -71,8 +71,48 @@ public sealed class AmbientReactions : ModSystem
 
         EnsureBound();
         AmbientSnapshot snap = Capture(actor, includeHighlights: false);
+        if (!string.IsNullOrWhiteSpace(catchLabel))
+            snap = snap with { CatchLabel = catchLabel };
         if (engine.TryTriggerMilestone(evt, snap, Environment.TickCount64, out AmbientSpeech speech))
             Probe.SendSpeech(speech.Channel, speech.Text, speech.MirrorToChat, speech.ShowBubble);
+    }
+
+    internal string DescribeWorldSituation(Player actor, WorldSituationQueryKind kind)
+    {
+        AmbientSnapshot ambient = Capture(actor, includeHighlights: kind == WorldSituationQueryKind.Nearby);
+        var pillars = new List<string>(4);
+        if (NPC.TowerActiveSolar) pillars.Add("日耀柱");
+        if (NPC.TowerActiveVortex) pillars.Add("星旋柱");
+        if (NPC.TowerActiveNebula) pillars.Add("星云柱");
+        if (NPC.TowerActiveStardust) pillars.Add("星尘柱");
+
+        int friendlyNpcs = 0;
+        if (kind == WorldSituationQueryKind.Nearby)
+        {
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (npc.active && npc.friendly && !npc.CountsAsACritter &&
+                    Vector2.DistanceSquared(npc.Center, actor.Center) <= 560f * 560f &&
+                    Collision.CanHitLine(actor.Center, 1, 1, npc.Center, 1, 1))
+                    friendlyNpcs++;
+            }
+        }
+
+        Point tile = actor.Center.ToTileCoordinates();
+        var situation = new WorldSituationSnapshot
+        {
+            Ambient = ambient,
+            GameTime = Main.time,
+            InvasionProgress = Main.invasionProgress,
+            InvasionProgressMax = Main.invasionProgressMax,
+            RemainingPillars = pillars.Count,
+            PillarNames = string.Join("、", pillars),
+            TileX = tile.X,
+            TileY = tile.Y,
+            FriendlyNpcCount = friendlyNpcs
+        };
+        return CompanionWorldQuery.Format(kind, situation);
     }
 
     internal object? BuildChatContext()
@@ -182,6 +222,8 @@ public sealed class AmbientReactions : ModSystem
         }
 
         string highlights = includeHighlights ? ScanHighlightsText(actor, depth, biome) : cachedHighlights;
+        var anglerQuest = FishingInspector.InspectAnglerQuest(actor);
+        bool lunarPillars = NPC.TowerActiveSolar || NPC.TowerActiveVortex || NPC.TowerActiveNebula || NPC.TowerActiveStardust;
 
         return new AmbientSnapshot
         {
@@ -197,6 +239,11 @@ public sealed class AmbientReactions : ModSystem
             PumpkinMoon = Main.pumpkinMoon,
             FrostMoon = Main.snowMoon,
             InvasionType = Main.invasionType,
+            PartyActive = BirthdayParty.PartyIsUp,
+            OldOnesArmy = DD2Event.Ongoing,
+            LunarPillarsActive = lunarPillars,
+            Hardmode = Main.hardMode,
+            LogisticsMode = !Demo.Role.AllowCombat,
             BossActive = bossActive,
             BossName = bossName,
             Biome = biome,
@@ -221,7 +268,9 @@ public sealed class AmbientReactions : ModSystem
             PlayerDrowning = playerDrowning,
             PlayerDebuff = playerDebuff,
             PlayerDistancePx = playerDistancePx,
-            NearbyHighlights = highlights
+            NearbyHighlights = highlights,
+            AnglerQuestAvailable = anglerQuest.HasAngler && !anglerQuest.Finished && anglerQuest.ItemType > ItemID.None,
+            AnglerQuestName = anglerQuest.ItemName
         };
     }
 
@@ -379,7 +428,7 @@ public sealed class AmbientReactions : ModSystem
             case NPCID.GolferRescue: evt = AmbientEvent.FoundBoundNpc; label = "被困的高尔夫球手"; return true;
             case NPCID.TravellingMerchant: evt = AmbientEvent.FoundTravelingMerchant; label = "旅商"; return true;
             case NPCID.SkeletonMerchant: evt = AmbientEvent.FoundTravelingMerchant; label = "骷髅商人"; return true;
-            case NPCID.LostGirl: evt = AmbientEvent.FoundRareCreature; label = "迷失女孩（小心是宁芙伪装！）"; return true;
+            case NPCID.LostGirl: evt = AmbientEvent.FoundRareCreature; label = "伪装成迷失女孩的宁芙"; return true;
             case NPCID.Nymph: evt = AmbientEvent.FoundRareCreature; label = "宁芙"; return true;
             case NPCID.Pinky: evt = AmbientEvent.FoundRareCreature; label = "粉史莱姆"; return true;
             case NPCID.DungeonSlime: evt = AmbientEvent.FoundRareCreature; label = "地牢史莱姆"; return true;
@@ -421,14 +470,19 @@ public sealed class AmbientReactions : ModSystem
                 11 => "冰冻箱",
                 12 => "生命木箱",
                 13 => "天域箱",
-                14 => "蛛丝箱",
+                15 => "蛛丝箱",
                 16 => "丛林蜥蜴箱",
                 17 => "水中箱",
-                23 => "丛林生物群系箱",
-                24 => "腐化生物群系箱",
-                25 => "猩红生物群系箱",
-                26 => "神圣生物群系箱",
-                27 => "冰雪生物群系箱",
+                18 => "丛林生物群系箱",
+                19 => "腐化生物群系箱",
+                20 => "猩红生物群系箱",
+                21 => "神圣生物群系箱",
+                22 => "冰雪生物群系箱",
+                23 => "上锁的丛林生物群系箱",
+                24 => "上锁的腐化生物群系箱",
+                25 => "上锁的猩红生物群系箱",
+                26 => "上锁的神圣生物群系箱",
+                27 => "上锁的冰雪生物群系箱",
                 _ => ""
             };
             return label.Length > 0;
@@ -437,8 +491,9 @@ public sealed class AmbientReactions : ModSystem
         {
             label = style switch
             {
-                10 => "沙岩箱",
-                13 => "沙漠生物群系箱",
+                10 => "沙岩宝箱",
+                12 => "沙漠生物群系箱",
+                13 => "上锁的沙漠生物群系箱",
                 _ => ""
             };
             return label.Length > 0;
@@ -456,9 +511,11 @@ public sealed class AmbientReactions : ModSystem
 
     private static string DetectHarmfulDebuff(Player player)
     {
-        if (player.HasBuff(BuffID.OnFire) || player.HasBuff(BuffID.OnFire3)) return "着火";
-        if (player.HasBuff(BuffID.CursedInferno)) return "咒火";
-        if (player.HasBuff(BuffID.Frostburn) || player.HasBuff(BuffID.Frostburn2)) return "霜冻";
+        if (player.HasBuff(BuffID.OnFire3)) return "狱火";
+        if (player.HasBuff(BuffID.OnFire)) return "着火";
+        if (player.HasBuff(BuffID.CursedInferno)) return "诅咒地狱";
+        if (player.HasBuff(BuffID.Frostburn2)) return "冻伤";
+        if (player.HasBuff(BuffID.Frostburn)) return "霜冻";
         if (player.HasBuff(BuffID.Venom)) return "酸性毒液";
         if (player.HasBuff(BuffID.Poisoned)) return "中毒";
         if (player.HasBuff(BuffID.Bleeding)) return "流血";

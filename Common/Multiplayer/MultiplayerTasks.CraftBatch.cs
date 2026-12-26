@@ -143,8 +143,9 @@ public sealed partial class MultiplayerTasks
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-            Remember(result.Description);
-            Probe.NotifyController($"[TPA] {result.Description}");
+            string desc = CleanSentence(result.Description);
+            Remember(desc);
+            Probe.NotifyController($"[TPA] {desc}。");
             if (result.Status != "succeeded") return;
             if (order.HasBoxDelivery)
                 Probe.SendSpeech(SpeechChannel.Companion, result.Description, mirrorToChat: false, showBubble: true);
@@ -153,6 +154,6 @@ public sealed partial class MultiplayerTasks
         });
         MagicNetwork? bound = sourceNetwork ?? destinationNetwork;
         return $"[TPA] 已接 {targets.Length} 项制作，使用 AI 可用背包物资及 {sources.Length} 个授权箱，不主动采集。" +
-            (bound == null ? "" : $" 绑定魔法存储核心 {bound.Core}");
+            (bound == null ? "" : $" 绑定魔法存储核心 ({bound.Core.X}, {bound.Core.Y})");
     }
 }

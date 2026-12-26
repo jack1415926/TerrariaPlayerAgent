@@ -1,12 +1,14 @@
 Mods: {
 	TerrariaPlayerAgent: {
-		// DemoDescription: Independent player movement prototype
-		// Keybinds.AI控制面板.DisplayName: A I控制面板
+		Keybinds: {
+			AI控制面板.DisplayName: AI 控制面板
+			切换队友聊天.DisplayName: 切换队友聊天
+		}
 
 		Items: {
 			ConstructionWand: {
 				DisplayName: 施工魔杖
-				Tooltip: 左键标记一格或选区的一角。右键切换单点与选区。
+				Tooltip: 左键标记单格、选区对角或路径点。右键循环切换单点、选区与起止点模式。
 			}
 		}
 	}

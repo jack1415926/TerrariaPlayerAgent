@@ -91,7 +91,7 @@ public sealed partial class MultiplayerTasks
         Point? bench = null;
         if (replenish)
         {
-            message = "[TPA] 可说「补给 木箭 30」或「补给 次级治疗药水 3」，数量是希望达到的库存。";
+            message = "[TPA] 可说「补给 木箭 30」或「补给 弱效治疗药水 3」，数量是希望达到的库存。";
             int split = normalized.LastIndexOf(' ');
             int start = normalized.IndexOf(' ') + 1;
             if (split <= start || !int.TryParse(normalized[(split + 1)..], out count) ||
@@ -277,9 +277,10 @@ public sealed partial class MultiplayerTasks
         if (ReferenceEquals(task.Actor, Demo.Actor) && NativeCombat.IsAuthoritativeActor(task.Actor)) Demo.Stop();
         Mod.Logger.Info($"[TPA-MP] AutonomousCraft {JsonSerializer.Serialize(lastAutonomous)}");
         if (goal?.controllerToken != Probe.ControllerToken || !Probe.ControllerValid) return;
-        string progress = task.HasProgress && status != "succeeded" ? "已完成的入包与施工保留。" : "";
-        Remember($"{reason}。{progress}");
-        Probe.NotifyController($"[TPA] {lastResult}");
+        string cleanReason = CleanSentence(reason);
+        string progress = task.HasProgress && status != "succeeded" ? "已完成的入包与施工保留" : "";
+        Remember(progress.Length > 0 ? $"{cleanReason}。{progress}" : cleanReason);
+        Probe.NotifyController($"[TPA] {lastResult}。");
         if (status == "succeeded")
             Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()?.TriggerMilestone(AmbientEvent.CraftingDone);
     }

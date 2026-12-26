@@ -250,6 +250,66 @@ internal static class FishingInspector
         return null;
     }
 
+    internal readonly record struct AnglerQuestInfo(
+        bool HasAngler,
+        bool Finished,
+        int QuestIndex,
+        int ItemType,
+        string ItemName,
+        bool ActorHasQuestFish,
+        string LocationHint);
+
+    internal static AnglerQuestInfo InspectAnglerQuest(Player actor)
+    {
+        bool hasAngler = NPC.AnyNPCs(NPCID.Angler);
+        bool finished = Main.anglerQuestFinished;
+        int idx = Main.anglerQuest;
+        int itemType = Main.anglerQuestItemNetIDs != null && idx >= 0 && idx < Main.anglerQuestItemNetIDs.Length
+            ? Main.anglerQuestItemNetIDs[idx]
+            : ItemID.None;
+        string itemName = itemType > ItemID.None ? Lang.GetItemNameValue(itemType) : "";
+        if (string.IsNullOrWhiteSpace(itemName) && itemType > ItemID.None)
+            itemName = CraftingRequest.ChineseName(itemType);
+        bool hasItem = itemType > ItemID.None && actor.HasItem(itemType);
+        return new AnglerQuestInfo(hasAngler, finished, idx, itemType, itemName, hasItem, AnglerQuestLocationHint(itemType));
+    }
+
+    internal static string DescribeAnglerQuest(Player actor)
+    {
+        AnglerQuestInfo info = InspectAnglerQuest(actor);
+        if (!info.HasAngler)
+            return "[TPA] 当前世界还没有渔夫 NPC（可先去海边寻找昏迷的渔夫），暂时没有每日钓鱼任务。";
+        if (info.ItemType <= ItemID.None)
+            return "[TPA] 当前未读取到今日渔夫任务鱼。";
+        if (info.Finished)
+            return $"[TPA] 今日渔夫任务（{info.ItemName}）已完成，需等到明天凌晨 4:30 刷新新任务。";
+
+        string loc = string.IsNullOrEmpty(info.LocationHint) ? "" : $"，钓取位置：{info.LocationHint}";
+        string bag = info.ActorHasQuestFish
+            ? "；AI 背包里已经有一条了（原版规则下持有同类任务鱼时不能再钓出，可拿去交任务）"
+            : "；尚未完成，可以说「帮我钓今天的任务鱼」让我去钓（交任务由玩家亲自完成）";
+        return $"[TPA] 今日渔夫任务鱼：{info.ItemName}{loc}{bag}。";
+    }
+
+    private static string AnglerQuestLocationHint(int itemType) => itemType switch
+    {
+        ItemID.Batfish or ItemID.Bonefish or ItemID.Dirtfish or ItemID.DynamiteFish or ItemID.Jewelfish or ItemID.Spiderfish => "地下/洞穴",
+        ItemID.BumblebeeTuna => "蜂蜜池",
+        ItemID.Bunnyfish or ItemID.ZombieFish or ItemID.Slimefish or ItemID.FallenStarfish or ItemID.TheFishofCthulu or ItemID.Harpyfish => "地表/森林",
+        ItemID.CapnTunabeard or ItemID.Clownfish => "海洋",
+        ItemID.Catfish or ItemID.Derpfish or ItemID.Mudfish or ItemID.TropicalBarracuda => "丛林",
+        ItemID.Cloudfish or ItemID.Wyverntail or ItemID.Angelfish => "天空/空岛",
+        ItemID.Cursedfish or ItemID.EaterofPlankton or ItemID.InfectedScabbardfish => "腐化之地",
+        ItemID.BloodyManowar or ItemID.Ichorfish => "猩红之地",
+        ItemID.Fishron or ItemID.MutantFlinxfin or ItemID.Pengfish or ItemID.TundraTrout => "雪原/冰原",
+        ItemID.MirageFish or ItemID.Pixiefish or ItemID.UnicornFish => "神圣之地",
+        ItemID.AmanitaFungifin => "发光蘑菇群落",
+        ItemID.DemonicHellfish or ItemID.GuideVoodooFish or ItemID.Hungerfish => "地狱/洞穴",
+        ItemID.Fishotron => "洞穴/地下",
+        ItemID.ScarabFish or ItemID.ScorpioFish => "沙漠/绿洲",
+        _ => "按任务鱼对应群系水域"
+    };
+
     internal static string DescribeStatus(Player actor)
     {
         var profile = Inspect(actor);
@@ -284,8 +344,13 @@ internal static class FishingInspector
         string summary = $"[TPA] 钓鱼状态：鱼竿={rodText}；鱼饵={baitText}；有效渔力={profile.EffectivePower}%（环境倍率 {profile.PowerMultiplier:F2}×）；" +
             $"支持液体={(liquids.Count > 0 ? string.Join("/", liquids) : "无")}；" +
             $"特性={(abilities.Count > 0 ? string.Join("、", abilities) : "无")}；{spotText}。";
+        AnglerQuestInfo quest = InspectAnglerQuest(actor);
+        if (quest.HasAngler && quest.ItemType > ItemID.None)
+            summary += quest.Finished
+                ? $" 今日渔夫任务（{quest.ItemName}）已完成。"
+                : $" 今日渔夫任务鱼：{quest.ItemName}（{quest.LocationHint}）。";
         if (profile.BlockingReason != null)
-            summary += $"限制：{profile.BlockingReason}。";
+            summary += $" 限制：{profile.BlockingReason}。";
         return summary;
     }
 }

@@ -52,7 +52,7 @@ public sealed partial class MultiplayerTasks
     {
         if (text.StartsWith("panel item ", StringComparison.Ordinal))
             return QueuePanelItem(text, sender, actor, out message);
-        message = "[TPA] 可说「使用次级治疗药水」「穿戴木胸甲」「卸下装备槽 1」或「查看整备」。";
+        message = "[TPA] 可说「使用弱效治疗药水」「穿戴木胸甲」「卸下装备槽 1」或「查看整备」。";
         if (text is "查看整备" or "查看装备" or "查看弹药" or "gear status")
         {
             message = DescribeSurvival(actor);
@@ -213,8 +213,26 @@ public sealed partial class MultiplayerTasks
                 int misc = Array.IndexOf(SurvivalEquipment.MiscNames, value);
                 if (!use && misc >= 0) return ChangeMisc(actor, misc, UniqueMisc(actor, misc), out message);
                 int[] types = CraftingRequest.ResolveItem(value);
-                source = types.Length == 1 ? Array.FindIndex(actor.inventory, 0, 50,
-                    item => item.type == types[0] && WorldChest.Available(item)) : -1;
+                if (types.Length == 1)
+                {
+                    source = Array.FindIndex(actor.inventory, 0, 50,
+                        item => item.type == types[0] && WorldChest.Available(item));
+                }
+                else if (types.Length > 1)
+                {
+                    // Narrow vanilla/mod duplicate display names (e.g. LifeCrystal vs LifeCrystalBoulder)
+                    // strictly to distinct available item types actually carried in ordinary inventory.
+                    int[] inBagTypes = types.Where(t => Enumerable.Range(0, 50).Any(i =>
+                        actor.inventory[i].type == t && WorldChest.Available(actor.inventory[i]))).ToArray();
+                    source = inBagTypes.Length == 1
+                        ? Array.FindIndex(actor.inventory, 0, 50,
+                            item => item.type == inBagTypes[0] && WorldChest.Available(item))
+                        : -1;
+                }
+                else
+                {
+                    source = -1;
+                }
             }
         }
         if (source is < 0 or >= 50 || !WorldChest.Available(actor.inventory[source]))
@@ -585,9 +603,10 @@ public sealed partial class MultiplayerTasks
             .Where(i => !i.IsAir && i.ammo > 0).GroupBy(i => i.type)
             .Select(g => $"{g.First().Name}×{g.Sum(i => i.stack)}"));
         var chosen = actor.HeldItem.useAmmo > 0 ? actor.ChooseAmmo(actor.HeldItem) : null;
+        string heldName = actor.HeldItem.IsAir ? "空手" : actor.HeldItem.AffixName();
         return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}，魔力 {actor.statMana}/{actor.statManaMax2}，防御 {(int)actor.statDefense}。" +
-            $"功能装备 {(misc.Length == 0 ? "空" : misc)}，骑乘 {actor.mount.Active}。手持 {actor.HeldItem.AffixName()}。装备 { (wear.Length == 0 ? "空" : wear) }。可选装备 { (candidates.Length == 0 ? "无" : candidates) }。" +
-            $"弹药 { (ammo.Length == 0 ? "无" : ammo) }。原生优先弹药 {chosen?.Name ?? "无"}。";
+            $"功能装备 {(misc.Length == 0 ? "空" : misc)}，骑乘 {(actor.mount.Active ? "是" : "否")}。手持 {heldName}。装备 {(wear.Length == 0 ? "空" : wear)}。可选装备 {(candidates.Length == 0 ? "无" : candidates)}。" +
+            $"弹药 {(ammo.Length == 0 ? "无" : ammo)}。原生优先弹药 {chosen?.Name ?? "无"}。";
     }
 
     private static object? SurvivalState(Player? actor) => actor == null ? null : new

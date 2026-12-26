@@ -43,7 +43,17 @@ internal sealed class WarehouseOrder(string id, Player actor, List<WorldChest> b
     internal (int Remaining, int Duration) Animation => build?.DisplayAnimation ?? default;
     internal override string Kind => "warehouse";
     internal override string TimeoutReason => "仓库整理达到总时限";
-    internal override string Activity => $"仓库 · {craft?.Activity ?? build?.Activity ?? visit?.Activity ?? phase.ToString()} · " +
+    private string PhaseLabel() => phase switch
+    {
+        Phase.Inspect => "盘点箱子",
+        Phase.Deposit => "存入背包物资",
+        Phase.Plan => "规划分区",
+        Phase.Expand => "扩容建箱",
+        Phase.Move => "搬运整理",
+        Phase.Finish => "收尾核对",
+        _ => "整理中"
+    };
+    internal override string Activity => $"仓库 · {craft?.Activity ?? build?.Activity ?? visit?.Activity ?? PhaseLabel()} · " +
         $"已查 {seen.Count}/{boxes.Count} 箱，已搬 {moved} 堆，新增 {built} 箱";
     private bool Changed => deposited + moved + renamed + tidied + built + made > 0 || Carrying || craftProgress || craft?.HasProgress == true;
     internal override object Evidence(WorldWorkResult result) => new

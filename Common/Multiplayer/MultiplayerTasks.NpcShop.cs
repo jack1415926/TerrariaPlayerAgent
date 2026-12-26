@@ -205,8 +205,9 @@ public sealed partial class MultiplayerTasks
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-            Remember(result.Description);
-            Probe.NotifyController($"[TPA] {result.Description}。");
+            string desc = CleanSentence(result.Description);
+            Remember(desc);
+            Probe.NotifyController($"[TPA] {desc}。");
         });
         return $"[TPA {goal.id[..6]}] {order.Activity}。";
     }

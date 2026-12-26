@@ -92,7 +92,7 @@ internal sealed class MagicStorageOrder(Player actor, MagicNetwork network, stri
         .Select(e => (e.slot, e.item.Clone())));
     private int transferred;
     internal override string Kind => "magic_storage";
-    internal override string Activity => $"魔法存储 {network.Core} · {action}，已转移 {transferred}";
+    internal override string Activity => $"魔法存储 ({network.Core.X}, {network.Core.Y}) · {action}，已转移 {transferred}";
     internal override string TimeoutReason => "魔法存储访问超时";
     internal override void ResetRoute() => network.Reset();
     internal override object Evidence(WorldWorkResult result) => new { action, type, requested, transferred, core = network.Core.ToString(), receipts = network.Receipts };
@@ -119,7 +119,7 @@ internal sealed class MagicStorageOrder(Player actor, MagicNetwork network, stri
             string preview = group.HasValue || action == "材料" ? "。可用 " +
                 string.Join("、", available.GroupBy(i => i.type).OrderByDescending(g => g.Sum(i => (long)i.stack)).Take(8)
                     .Select(g => $"{g.First().Name}×{g.Sum(i => (long)i.stack)}")) : "";
-            return new("succeeded", "observed", $"核心 {network.Core}，共 {total} 件，可用 {usable}，受保护或属性冲突 {total - usable}，可用单元空槽 {free}{preview}");
+            return new("succeeded", "observed", $"核心 ({network.Core.X}, {network.Core.Y})，共 {total} 件，可用 {usable}，受保护或属性冲突 {total - usable}，可用单元空槽 {free}{preview}");
         }
         int moved;
         string? error;

@@ -275,7 +275,7 @@ internal sealed partial class GameplayFixture
             guestSock.Packets.Clear();
             SendProbeRequest(1, "spawn");
             Check((int)Property(probe, "ControllerSlot")! == 0 &&
-                  ReadReplyPackets(guestSock.Packets).Any(r => r.Contains("Only the player who spawned")),
+                  ReadReplyPackets(guestSock.Packets).Any(r => r.Contains("只有当前控制者")),
                 "MP1.4 Dedicated Server prevents second remote player from hijacking active AI");
 
             // --- MP1.4b: Virtual slot claimed by incoming real player -> AI yields without clobbering human ---

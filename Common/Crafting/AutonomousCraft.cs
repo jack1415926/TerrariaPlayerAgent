@@ -40,8 +40,16 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
     internal ulong Deadline => deadline;
     internal bool Expired => Main.GameUpdateCount >= deadline;
     internal bool HasProgress => committed.Count != 0;
+    private string StepLabel() => step?.Action switch
+    {
+        CraftPlan.Kind.Take => "取料",
+        CraftPlan.Kind.Wood => "采集木材",
+        CraftPlan.Kind.Craft => "制作",
+        CraftPlan.Kind.DeployBench => "放置工作台",
+        _ => "规划"
+    };
     internal string Activity => $"{(replenish ? "整备补给" : "自主制作")} {Lang.GetItemNameValue(type)}×{count} · " +
-        (gathering ? "采集木材" : refresh ? "复查共享箱" : step?.Action.ToString() ?? "规划");
+        (gathering ? "采集木材" : refresh ? "复查共享箱" : StepLabel());
 
     internal void RecordHarvest(WoodCollection.Result result)
     {

@@ -74,11 +74,12 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             summary = result.Status == "succeeded"
                 ? delivery + (returned > 0 ? $"，另归还余料 {returned} 件。" : "。")
                 : $"{delivery}。{summary}";
+        string baseDesc = CompanionSpeech.StripTpaPrefix(result.Description).TrimEnd('。');
         return result with
         {
             Status = result.Status == "failed" && changed ? "partial" : result.Status,
             Committed = result.Committed == null ? null : changed,
-            Description = $"{result.Description}。{summary}"
+            Description = baseDesc.Length > 0 ? $"{baseDesc}。{summary}" : summary
         };
     }
 

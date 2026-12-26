@@ -123,7 +123,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         {
             var cell = WorldConstruction.Read(r.Target);
             if ((r.Action == ConstructionAction.PlaceWall ? cell.Wall != 0 : cell.Present) && !Matches(r))
-                return $"模板位置 {r.Target} 有其他材料，未授权拆除";
+                return $"模板位置 ({r.Target.X}, {r.Target.Y}) 有其他材料，未授权拆除";
         }
         return null;
     }
@@ -249,7 +249,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
                 return null;
             }
             Current = ConstructionOrder.Prepare(id, Actor, request, NextEdit, out string? error);
-            if (Current == null) return new("failed", "blocked", $"{request.Target} {error}");
+            if (Current == null) return new("failed", "blocked", $"({request.Target.X}, {request.Target.Y}) {error}");
             Current.BindChild(Guid.NewGuid().ToString("N"), id, Deadline);
         }
         if (Current.Advance(demo, owns) is not { } edit) return null;
@@ -258,7 +258,7 @@ internal sealed class ConstructionBatch : WorldWorkOrder
         used += edit.Used;
         if (edit.Changed) changed++;
         Current = null;
-        if (edit.Status != "succeeded") return new(edit.Status, "edit_incomplete", $"{request.Target} {edit.Reason}",
+        if (edit.Status != "succeeded") return new(edit.Status, "edit_incomplete", $"({request.Target.X}, {request.Target.Y}) {edit.Reason}",
             edit.Status == "unknown" ? null : edit.Changed);
         index++;
         deferred = 0;

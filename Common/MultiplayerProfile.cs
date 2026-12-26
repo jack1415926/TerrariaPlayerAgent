@@ -21,22 +21,22 @@ public sealed class MultiplayerProfile : ModSystem
     {
         RestoredRole = CompanionRoleConfig.Default;
         if (MultiplayerTestEquipPolicy.Enabled)
-            return checkpoint != null || create ? "Use a separate test world for equipment fixtures." :
+            return checkpoint != null || create ? "[TPA] 装备测试夹具请使用单独的隔离测试世界。" :
                 Initialize(actor);
         if (problem != null) return problem;
         if (Main.netMode != NetmodeID.Server || owner == null || !owner.active ||
             owner.whoAmI < 0 || owner.whoAmI >= Main.maxPlayers)
-            return "AI world profiles require an active multiplayer server player.";
+            return "[TPA] AI 世界档案需要在活跃的多人联机服务端中由在线玩家使用。";
         if (checkpoint == null && actorId == Guid.Empty)
         {
-            if (!create) return "尚无队友档案，请点击「新建」或输入 /tpamp spawn new。";
+            if (!create) return "[TPA] 尚无队友档案，请点击「新建」或输入 /tpamp spawn new。";
             string? failure = Initialize(actor);
             if (failure != null) return failure;
             actorId = Guid.NewGuid();
         }
         else
         {
-            if (create) return "已有队友档案，请点击「恢复」或输入 /tpamp spawn。";
+            if (create) return "[TPA] 已有队友档案，请点击「恢复」或输入 /tpamp spawn。";
             try
             {
                 TagCompound saved = checkpoint ?? throw new InvalidOperationException("Missing checkpoint.");
@@ -48,7 +48,7 @@ public sealed class MultiplayerProfile : ModSystem
             }
             catch (Exception ex)
             {
-                problem = "AI profile could not be restored. Check the world and mod-world backup pair.";
+                problem = "[TPA] 无法恢复 AI 队友档案，请核对成对的世界存档（.wld / .twld）备份。";
                 Mod.Logger.Error($"[TPA-MP] Profile restore refused: {ex}");
                 return problem;
             }
@@ -66,7 +66,7 @@ public sealed class MultiplayerProfile : ModSystem
     {
         if (StartingInventory.TryApply(actor) is not { } failure) return null;
         Mod.Logger.Error($"[TPA] starting inventory failed; AI not spawned: {failure}");
-        return $"Spawn failed: starting inventory initialization failed ({failure.GetType().Name}).";
+        return $"[TPA] 生成失败：初始背包初始化异常（{failure.GetType().Name}）。";
     }
 
     internal void Capture(Player? actor)
@@ -102,7 +102,7 @@ public sealed class MultiplayerProfile : ModSystem
         }
         catch (Exception ex)
         {
-            problem = "AI profile could not be captured. Check the server log.";
+            problem = "[TPA] 保存 AI 队友档案失败，请查看服务端日志。";
             Mod.Logger.Error($"[TPA-MP] Profile capture failed: {ex}");
         }
     }
@@ -205,7 +205,7 @@ public sealed class MultiplayerProfile : ModSystem
             }
         }
         catch (Exception ex) { Mod.Logger.Error($"[TPA-MP] Invalid profile: {ex}"); }
-        problem = "AI profile does not match this world save. Restore matching .wld and .twld backups.";
+        problem = "[TPA] AI 队友档案与当前世界存档不匹配，请恢复成对的 .wld 与 .twld 备份。";
         Mod.Logger.Warn($"[TPA-MP] {problem}");
     }
 

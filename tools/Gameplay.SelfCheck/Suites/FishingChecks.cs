@@ -438,6 +438,42 @@ internal sealed partial class GameplayFixture
             Check(Property(tasks, "CurrentGoalId") == null && logWorkJson.Contains("\"status\":\"succeeded\""),
                 "17C Logistics AI resumed and completed native fishing catch after danger cleared");
 
+            // --- 17C.H: Angler daily quest query & one-step quest fish order ---
+            BuildFishingArena(12, 10, LiquidID.Water);
+            ClearActorBag();
+            Field(demo, "<Role>k__BackingField", roleCombat);
+            actor.inventory[0].SetDefaults(ItemID.GoldenFishingRod);
+            actor.inventory[54].SetDefaults(ItemID.MasterBait);
+            actor.inventory[54].stack = 10;
+            Terraria.Main.anglerQuestItemNetIDs = new int[] { ItemID.Batfish };
+            Terraria.Main.anglerQuest = 0;
+            Terraria.Main.anglerQuestFinished = false;
+
+            // Without Angler NPC in world: query explains missing NPC, order refuses cleanly
+            for (int i = 0; i < Terraria.Main.maxNPCs; i++) Terraria.Main.npc[i] = new NPC { whoAmI = i };
+            Check(TryFishGoal("今天渔夫要什么鱼？", out string noAnglerQuery) && noAnglerQuery.Contains("还没有渔夫"),
+                "17C angler quest query reports missing Angler NPC");
+            Check(!TryFishGoal("帮我钓今天的任务鱼", out string noAnglerOrder) && noAnglerOrder.Contains("还没有渔夫"),
+                "17C angler quest fishing order refuses cleanly without Angler NPC");
+
+            // With Angler NPC present: query reports today's quest fish + location hint; order starts FishingOrder for Batfish
+            Terraria.Main.npc[0] = new NPC { whoAmI = 0, active = true, type = NPCID.Angler };
+            Check(TryFishGoal("今天渔夫要什么鱼？", out string activeQuestQuery) &&
+                  activeQuestQuery.Contains("地下/洞穴") && activeQuestQuery.Contains("帮我钓今天的任务鱼"),
+                "17C angler quest query reports today's quest fish and location hint");
+            Check(TryFishGoal("帮我钓今天的任务鱼", out string questOrderStart) && Property(tasks, "CurrentGoalId") != null,
+                "17C angler quest fishing order resolves today's quest fish and starts FishingOrder");
+            Order("停止");
+
+            // Finished today: query reports done & order refuses cleanly
+            Terraria.Main.anglerQuestFinished = true;
+            Check(TryFishGoal("渔夫任务完成了吗？", out string doneQuestQuery) && doneQuestQuery.Contains("已完成"),
+                "17C angler quest query reports finished status");
+            Check(!TryFishGoal("帮我钓今天的任务鱼", out string doneQuestOrder) && doneQuestOrder.Contains("已完成"),
+                "17C angler quest fishing order refuses cleanly when today's quest is already finished");
+            Terraria.Main.anglerQuestFinished = false;
+            Terraria.Main.npc[0] = new NPC { whoAmI = 0 };
+
             // Restore Combat role cleanly
             Field(demo, "<Role>k__BackingField", roleCombat);
             Order("停止");

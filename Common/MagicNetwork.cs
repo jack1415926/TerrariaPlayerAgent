@@ -53,11 +53,11 @@ internal sealed partial class MagicNetwork
         out string message, bool list = false)
     {
         network = null;
-        message = "未启用 Magic Storage";
+        message = "[TPA] 未启用魔法存储（Magic Storage）模组。";
         if (!ModLoader.TryGetMod("MagicStorage", out var mod)) return false;
         if (mod.Version != new Version(0, 7, 0, 11))
         {
-            message = $"未验证的 Magic Storage 版本 {mod.Version}，需要 0.7.0.11";
+            message = $"[TPA] 未验证的魔法存储版本 {mod.Version}，当前仅支持 0.7.0.11。";
             return false;
         }
         var origin = actor.Center.ToTileCoordinates();
@@ -77,17 +77,17 @@ internal sealed partial class MagicNetwork
             labels.Add($"{kind}({x},{y})→核心 {center.Position.X} {center.Position.Y}");
             if (core == null || center.Position.ToPoint() == core) found.Add((entry, center));
         }
-        message = labels.Count == 0 ? "附近没有可见的魔法存储设施" : string.Join("；", labels.Take(16));
+        message = labels.Count == 0 ? "[TPA] 附近没有可见的魔法存储设施。" : "[TPA] " + string.Join("；", labels.Take(16));
         if (list) return true;
         if (found.Select(f => f.Core).Distinct().Count() != 1)
         {
-            message += "。请用「核心 X Y」指定唯一网络";
+            message = message.TrimEnd('。') + "。请用「核心 X Y」指定唯一网络。";
             return false;
         }
         var pair = found.OrderByDescending(p => crafting && p.Access.Name == "TECraftingAccess")
             .ThenBy(p => Vector2.DistanceSquared(actor.Center, p.Access.Position.ToWorldCoordinates())).First();
         var selected = new MagicNetwork(actor, owner, pair.Access, pair.Core);
-        if (selected.Invalid() is string reason) { message = reason; return false; }
+        if (selected.Invalid() is string reason) { message = $"[TPA] {reason}。"; return false; }
         network = selected;
         return true;
     }

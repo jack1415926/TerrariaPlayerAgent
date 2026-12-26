@@ -41,7 +41,8 @@ internal sealed record FishingRequest(
     FishingPostAction PostAction,
     string? DepositChestName,
     string? PreferredRodName,
-    bool IsQuery = false)
+    bool IsQuery = false,
+    bool IsAnglerQuest = false)
 {
     internal const int MaxTargetCount = 200;
 
@@ -189,7 +190,26 @@ internal static class FishingPolicy
         @"(?:用|使用)(?<rod>[^，,；;。！？!?]*?(?:鱼竿|钓竿|钓杆))",
         RegexOptions.CultureInvariant);
 
-    internal static bool IsFishingQuery(string normalized) => QueryPattern.IsMatch(normalized.Trim());
+    private static readonly Regex AnglerQuestQueryPattern = new(
+        @"^(?:(?:请|帮我)\s*)?(?:查看|检查|查询|查一下|看看|问问)?(?:今天(?:的)?|今日)?(?:渔夫(?:今天|今日)?(?:的)?(?:任务(?:鱼)?|要什么(?:鱼)?|需要什么(?:鱼)?|任务是什么|任务完成了?(?:吗|么)?)|任务鱼(?:是什么|钓了吗|完成了?(?:吗|么)?)?)(?:[？?])?$",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex AnglerQuestFishOrderPattern = new(
+        @"(?:钓|钓取|钓一条|钓1条|钓个|钓上|钓到).*(?:渔夫任务鱼|今日任务鱼|今天的任务鱼|任务鱼|渔夫(?:今天|今日)?(?:要的)?(?:任务)?鱼)",
+        RegexOptions.CultureInvariant);
+
+    internal static bool IsAnglerQuestQuery(string normalized)
+    {
+        string t = normalized.Trim();
+        if (t.Length == 0) return false;
+        if (t.Equals("fish quest status", StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("angler quest", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return AnglerQuestQueryPattern.IsMatch(t);
+    }
+
+    internal static bool IsFishingQuery(string normalized) =>
+        QueryPattern.IsMatch(normalized.Trim()) || IsAnglerQuestQuery(normalized);
 
     // Returns null if unrelated to fishing; returns FishingRequest if recognized (including query).
     internal static FishingRequest? TryParse(string original, string normalized, out string? error)
@@ -198,7 +218,11 @@ internal static class FishingPolicy
         string trimmed = normalized.Trim();
         if (trimmed.Length == 0) return null;
 
-        if (IsFishingQuery(trimmed))
+        if (IsAnglerQuestQuery(trimmed))
+            return new FishingRequest(FishingGoalMode.SpecificItem, 1, null, FishingAreaAnchor.NearbyActor, null,
+                false, FishingPostAction.None, null, null, IsQuery: true, IsAnglerQuest: true);
+
+        if (QueryPattern.IsMatch(trimmed))
             return new FishingRequest(FishingGoalMode.Continuous, 0, null, FishingAreaAnchor.NearbyActor, null,
                 false, FishingPostAction.None, null, null, IsQuery: true);
 
@@ -206,7 +230,8 @@ internal static class FishingPolicy
             return ParseStructuredCommand(cmd.Groups["args"].Value.Trim(), out error);
 
         // Quick filter for Chinese natural language fishing requests.
-        bool hasFishingVerb = trimmed.Contains("钓鱼") || trimmed.Contains("钓取") ||
+        bool isQuestFishOrder = AnglerQuestFishOrderPattern.IsMatch(trimmed);
+        bool hasFishingVerb = isQuestFishOrder || trimmed.Contains("钓鱼") || trimmed.Contains("钓取") ||
             trimmed.Contains("钓上") || trimmed.Contains("钓到") ||
             Regex.IsMatch(trimmed, $@"钓\s*(?:{WoodCollectionPolicy.QuantityPattern})");
         if (!hasFishingVerb) return null;
@@ -299,6 +324,12 @@ internal static class FishingPolicy
         }
         coreClause = DepositChestPattern.Replace(coreClause, "").Trim();
 
+        if (isQuestFishOrder)
+        {
+            return new FishingRequest(FishingGoalMode.SpecificItem, 1, "今日任务鱼", anchor, tileTarget,
+                stopWhenFull, postAction, depositChest, preferredRod, IsQuery: false, IsAnglerQuest: true);
+        }
+
         if (!explicitContinuous && CountedFishPattern.Match(coreClause) is { Success: true } counted)
         {
             int parsed = WoodCollectionPolicy.ParseQuantity(counted.Groups["count"].Value);
@@ -373,11 +404,19 @@ internal static class FishingPolicy
         FishingPostAction postAction = FishingPostAction.None;
         string? chest = null;
 
+        bool isQuest = false;
+
         for (int i = 0; i < parts.Length; i++)
         {
             string token = parts[i].ToLowerInvariant();
             switch (token)
             {
+                case "quest":
+                    mode = FishingGoalMode.SpecificItem;
+                    count = 1;
+                    targetItem = "今日任务鱼";
+                    isQuest = true;
+                    break;
                 case "once":
                     mode = FishingGoalMode.AnyCatch;
                     count = 1;
@@ -438,7 +477,8 @@ internal static class FishingPolicy
             error = $"单次钓鱼目标数量须在 1–{FishingRequest.MaxTargetCount} 之间。";
             return null;
         }
-        return new FishingRequest(mode, count, targetItem, anchor, tileTarget, stopWhenFull, postAction, chest, null);
+        return new FishingRequest(mode, count, targetItem, anchor, tileTarget, stopWhenFull, postAction, chest, null,
+            IsQuery: false, IsAnglerQuest: isQuest);
     }
 
     private static string CleanTargetPhrase(string raw)

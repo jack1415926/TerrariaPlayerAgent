@@ -270,6 +270,9 @@ internal sealed class FishingOrder : WorldWorkOrder
         bool isJunk = FishingInspector.IsJunkItem(sample);
         progress.RecordCatch(itemType, name, received, overflow, isFish, isCrate, isJunk, countCatchEvent: !countedEvent);
         countedEvent = true;
+        if (isCrate || sample.questItem)
+            Terraria.ModLoader.ModContent.GetInstance<AmbientReactions>()
+                ?.TriggerMilestone(AmbientEvent.FishingRareCatch, name);
     }
 
     private static int CountNewGroundOverflow(

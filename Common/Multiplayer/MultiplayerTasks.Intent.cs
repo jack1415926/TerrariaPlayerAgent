@@ -27,6 +27,7 @@ public sealed partial class MultiplayerTasks
         internal bool Automatic { get; } = automatic;
         internal PendingModel? PreviousPending { get; init; }
         internal (int Type, int Quantity)? LocalTake { get; set; }
+        internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
         internal bool Claimed { get; set; }
@@ -90,6 +91,7 @@ public sealed partial class MultiplayerTasks
             (FindSpokenChest(waiting, normalized).Length > 0 || System.Text.RegularExpressions.Regex.IsMatch(normalized,
                 $@"^(?:就|拿|取|要)?\s*(?:{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份|瓶|件|把|支|根|枚|颗)?$") ||
                 normalized is "用我的背包" or "用你的背包" or "用背包里的" ||
+                waiting.LocalCraftBase != null && IsLocalCraftSourceAnswer(normalized) ||
                 normalized.Length <= 24 && CraftingRequest.ResolveItem(normalized).Length == 1);
         if (!confirm && !supplement && !relative && !shortAnswer) return null;
         if (pendingModel is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
@@ -108,6 +110,7 @@ public sealed partial class MultiplayerTasks
         if (!intent.WaitingForAnswer || intent.Round >= IntentMaxAnswers || answer.Length == 0 ||
             MultiplayerLocalGoals.BlocksWrite(answer, MultiplayerLocalGoals.Normalize(answer))) return false;
         if (intent.LocalTake != null) return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
+        if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(pending, intent, sender, actor, answer, out reply);
         intent.Answers.Add(answer);
         intent.Claimed = false;
         intent.WaitingForAnswer = false;
@@ -264,8 +267,9 @@ public sealed partial class MultiplayerTasks
         else
         {
             RestoreOrClearPending(intent);
-            reply = state == "no_action" ? "这句话没有明确可执行的目标。聊天可用 /tpamp chat。" :
-                "暂时无法理解这条目标，请明确指定操作、对象和数量。";
+            reply = state == "no_action"
+                ? (intent.Automatic ? "这句话没有明确可执行的目标，可以继续聊天，或直接说明操作、对象和数量。" : "这句话没有明确可执行的目标，聊天可使用队友聊天或 /tpamp chat。")
+                : "暂时无法理解这条目标，请明确指定操作、对象和数量。";
         }
         Probe.NotifyController(reply.StartsWith("[TPA]", StringComparison.Ordinal) ? reply : $"[TPA] {reply}");
         return new { request.id, ok = true, accepted = true };
@@ -279,8 +283,9 @@ public sealed partial class MultiplayerTasks
             return "本次澄清已到上限，未执行。请重新下达完整目标。";
         }
         intent.WaitingForAnswer = true;
-        return intent.Automatic ? $"{question} 直接回复即可，也可以说「算了」。" :
-            $"{question} 请用目标入口回复「补充 …」，或用「取消任务」结束。";
+        string q = question.EndsWith('？') || question.EndsWith('。') ? question : question + "。";
+        return intent.Automatic ? $"{q}直接回复即可，也可以说「算了」。" :
+            $"{q}请用目标入口回复「补充 …」，或用「取消任务」结束。";
     }
 
     private static string IntentQuestion(string reason, IntentRun intent) => reason switch

@@ -1,12 +1,14 @@
 Mods: {
 	TerrariaPlayerAgent: {
-		DemoDescription: Independent player movement prototype
-		Keybinds.AI控制面板.DisplayName: A I控制面板
+		Keybinds: {
+			AI控制面板.DisplayName: AI Control Panel
+			切换队友聊天.DisplayName: Toggle Companion Chat
+		}
 
 		Items: {
 			ConstructionWand: {
 				DisplayName: Construction Wand
-				Tooltip: Left click to mark a tile or corner. Right click to switch between one tile and an area.
+				Tooltip: Left click to mark a tile, area corner, or waypoint. Right click to cycle between Single Tile, Area, and Endpoints modes.
 			}
 		}
 	}

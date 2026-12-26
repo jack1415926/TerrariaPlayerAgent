@@ -390,7 +390,18 @@ public sealed partial class MultiplayerTasks
                     AllowHazardous: allowHazard, PlaceSwitch: wAct == WiringAction.ConnectDoorWithSwitch,
                     ExplicitColor: colRaw.Length > 0);
                 bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
-                return new($"执行原生电路操作 {act}（{WiringPolicy.ColorName(wc)}）", () =>
+                string wActLabel = wAct.Value switch
+                {
+                    WiringAction.PlaceWire => "铺设电线",
+                    WiringAction.RemoveWire => "拆除电线",
+                    WiringAction.ConnectPoints => "连接电线",
+                    WiringAction.PlaceActuator => "放置致动器",
+                    WiringAction.RemoveActuator => "拆除致动器",
+                    WiringAction.TriggerMechanism => "触发机关",
+                    WiringAction.ConnectDoorWithSwitch => "连接门与开关",
+                    _ => "电路作业"
+                };
+                return new($"执行原生电路操作：{wActLabel}（{WiringPolicy.ColorName(wc)}）", () =>
                 {
                     bool ok = QueueWiringAndLiquid(goal.text, goal.text, sender, actor, intent.Selection, out string reply) == true;
                     if (!ok)
@@ -432,7 +443,19 @@ public sealed partial class MultiplayerTasks
                 bool allowRisk = Number("allow_risk") == 1;
                 var req = new LiquidRequest(lAct.Value, lk, AllowRisk: allowRisk);
                 bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
-                return new($"执行原生液体操作 {act}（{WiringPolicy.LiquidName(lk)}）", () =>
+                string lActLabel = lAct.Value switch
+                {
+                    LiquidAction.Scoop => "舀取液体",
+                    LiquidAction.Pour => "倾倒液体",
+                    LiquidAction.FillArea => "填充区域液体",
+                    LiquidAction.DrainArea => "排干区域液体",
+                    LiquidAction.Transfer => "转移液体",
+                    LiquidAction.OperatePump => "操作泵抽液",
+                    LiquidAction.BuildBasinAndFill => "筑池注液",
+                    LiquidAction.TopUpFishingPond => "补水扩池",
+                    _ => "液体作业"
+                };
+                return new($"执行原生液体操作：{lActLabel}（{WiringPolicy.LiquidName(lk)}）", () =>
                 {
                     Goal g = CreateGoal(goal.text, "");
                     var order = WiringAndLiquidOrder.PrepareLiquid(g.id, actor, req, intent.Selection,
@@ -461,7 +484,7 @@ public sealed partial class MultiplayerTasks
                     "cleanup" => EngineeringKind.CleanupTempFacilities,
                     _ => null
                 };
-                if (ek == null) { failure = "请明确工程类型（tunnel/passage/shaft/hellevator/track/cleanup）。"; return null; }
+                if (ek == null) { failure = "请明确工程类型（水平隧道/平整通道/竖井/地狱直通车/矿车轨道/清理临时设施）。"; return null; }
                 string dirRaw = IntentText(args, "direction").ToLowerInvariant();
                 int dir = dirRaw == "left" ? -1 : dirRaw == "right" ? 1 : 0;
                 int len = Number("length");
@@ -473,7 +496,17 @@ public sealed partial class MultiplayerTasks
                 var spec = new EngineeringSpec(ek.Value, Direction: dir, Length: len, Width: w > 0 ? w : 3,
                     Height: h > 0 ? h : 3, Depth: d, AllowTempFacilities: allowTemp, CleanupTempAfter: cleanupTemp);
                 bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
-                return new($"执行工程施工 {kindRaw}", () =>
+                string engLabel = ek.Value switch
+                {
+                    EngineeringKind.HorizontalTunnel => "水平隧道",
+                    EngineeringKind.FlatPassage => "平整通道",
+                    EngineeringKind.VerticalShaft => "竖井",
+                    EngineeringKind.Hellevator => "地狱直通车",
+                    EngineeringKind.MinecartTrack => "矿车轨道",
+                    EngineeringKind.CleanupTempFacilities => "清理临时设施",
+                    _ => "工程施工"
+                };
+                return new($"执行工程施工：{engLabel}", () =>
                 {
                     Goal g = CreateGoal(goal.text, "");
                     var order = EngineeringOrder.Prepare(g.id, Probe.ControllerToken ?? "", actor, spec,

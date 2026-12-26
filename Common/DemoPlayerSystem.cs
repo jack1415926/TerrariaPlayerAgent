@@ -124,7 +124,9 @@ public sealed class DemoPlayerSystem : ModSystem
         CompanionRoleConfig? customRole = null)
     {
         if (Actor != null)
-            return "Demo already exists. Use /tpa status or /tpa remove.";
+            return Main.netMode == NetmodeID.Server
+                ? "[TPA] AI 队友已存在，可使用 /tpamp status 查看状态或点击「收起」。"
+                : "Demo already exists. Use /tpa status or /tpa remove.";
 
         int slot = -1;
         if (Main.netMode == NetmodeID.Server)
@@ -136,11 +138,11 @@ public sealed class DemoPlayerSystem : ModSystem
         else slot = Array.FindIndex(Main.player, 0, Main.maxPlayers,
             p => !p.active && !ReferenceEquals(p, owner));
         if (slot < 0)
-            return "No free player slot.";
+            return Main.netMode == NetmodeID.Server ? "[TPA] 当前没有空闲玩家槽位。" : "No free player slot.";
 
         Vector2? spawn = FindSpawn(owner);
         if (spawn == null)
-            return "No clear space nearby. Move to open ground and try again.";
+            return Main.netMode == NetmodeID.Server ? "[TPA] 附近缺少开阔落脚点，请移到空地再试。" : "No clear space nearby. Move to open ground and try again.";
 
         var actor = new Player
         {
@@ -181,7 +183,9 @@ public sealed class DemoPlayerSystem : ModSystem
         hitCount = hurtCount = deathCount = respawnCount = 0;
         Mod.Logger.Info($"[TPA] Spawn slot={slot}, name={actor.name}, role={Role.ModeKey}, allowCombat={Role.AllowCombat}, " +
             $"difficultyScaling={Role.CountInDifficultyScaling}, human={owner.whoAmI}, position={actor.position}");
-        return $"Spawned {actor.name} ({Role.DisplayName}) in player slot {slot}. Use /tpa status.";
+        return Main.netMode == NetmodeID.Server
+            ? $"[TPA] 已生成队友「{actor.name}」（{Role.DisplayName}，槽位 {slot}）。可用控制面板或 /tpamp status 查看状态。"
+            : $"Spawned {actor.name} ({Role.DisplayName}) in player slot {slot}. Use /tpa status.";
     }
 
     internal bool ApplyAppearance(CompanionAppearance appearance)
@@ -1006,7 +1010,16 @@ public sealed class DemoPlayerSystem : ModSystem
     internal string Status(Player owner)
     {
         if (Actor == null)
-            return "No demo. Use /tpa spawn.";
+            return Main.netMode == NetmodeID.Server
+                ? "[TPA] 当前没有活跃的 AI 队友，请点击「新建」/「恢复」或输入 /tpamp spawn。"
+                : "No demo. Use /tpa spawn.";
+        if (Main.netMode == NetmodeID.Server)
+        {
+            string held = Actor.HeldItem.IsAir ? "空手" : Actor.HeldItem.AffixName();
+            string lifeState = Actor.dead ? $"已死亡（重生倒计时 {Actor.respawnTimer} tick）" : $"生命 {Actor.statLife}/{Actor.statLifeMax2}";
+            string scaling = Role.CountInDifficultyScaling ? "计入多人缩放" : "不计入多人缩放";
+            return $"[TPA] 队友「{Actor.name}」· {Role.DisplayName}（{scaling}）· 槽位 {Actor.whoAmI} · {lifeState} · 手持 {held} · 位置 ({Actor.position.X:F0}, {Actor.position.Y:F0})。";
+        }
         return $"AI name={Actor.name}, role={Role.DisplayName}({Role.ModeKey},combat={Role.AllowCombat},scaling={Role.CountInDifficultyScaling}), " +
             $"slot={Actor.whoAmI}, human={owner.whoAmI}, sameObject={ReferenceEquals(Actor, owner)}; " +
             $"pos=({Actor.position.X:F1},{Actor.position.Y:F1}), velocity=({Actor.velocity.X:F2},{Actor.velocity.Y:F2}); " +

@@ -302,7 +302,7 @@ public sealed class NativeSummon : ModSystem
             // For vanilla items, continue below to give a specific human-readable reason;
             // for ModItems, CanUseItem returning false is the authoritative condition failure.
             if (item.ModItem != null)
-                return new(false, true, $"{desc.DisplayName} 当前未满足模组原生 CanUseItem 使用条件", "等待模组召唤条件满足");
+                return new(false, true, $"{desc.DisplayName} 当前未满足该模组物品的使用条件", "等待模组召唤条件满足");
         }
 
         // Disabled mech summon variant in Zenith/getfixedboi seed.

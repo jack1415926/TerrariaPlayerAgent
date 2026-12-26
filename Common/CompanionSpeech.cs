@@ -81,17 +81,33 @@ public sealed class CompanionSpeech : ModSystem
                 ? actorName : "队友";
             (string prefix, Color color) = channel switch
             {
-                SpeechChannel.Alert => ($"[{speaker}预警] ", new Color(246, 178, 92)),
+                SpeechChannel.Alert => ($"[{speaker} 预警] ", new Color(246, 178, 92)),
                 SpeechChannel.Companion => ($"[{speaker}] ", new Color(164, 219, 255)),
+                SpeechChannel.Player => ("[你] ", new Color(138, 224, 168)),
                 _ => ($"[{speaker}] ", new Color(214, 224, 238))
             };
             Main.NewText(prefix + text, color);
         }
     }
 
+    internal static string StripTpaPrefix(string reply)
+    {
+        string text = reply.Trim();
+        if (text.StartsWith("[TPA] ", StringComparison.Ordinal))
+            return text[6..].Trim();
+        if (text.StartsWith("[TPA ", StringComparison.Ordinal))
+        {
+            int close = text.IndexOf(']');
+            if (close is > 5 and <= 16)
+                return text[(close + 1)..].Trim();
+        }
+        return text;
+    }
+
     internal void ReceiveReply(string reply)
     {
-        string text = reply.StartsWith("[TPA] ", StringComparison.Ordinal) ? reply[6..] : reply;
+        string text = StripTpaPrefix(reply);
+        if (text.Length == 0) return;
         if (history.Count > 0 && history[^1] is { Channel: SpeechChannel.Companion } last &&
             last.Text == text && Environment.TickCount64 - last.ReceivedAtMs < 250) return;
         Receive(SpeechChannel.Companion, text, false, false);
@@ -143,15 +159,16 @@ public sealed class CompanionSpeech : ModSystem
         const float padX = 10f, padY = 6f;
         int boxW = (int)Math.Ceiling(contentWidth + padX * 2f);
         int boxH = (int)Math.Ceiling(lines.Count * lineHeight + padY * 2f);
-        int x = (int)Math.Round(screen.X - boxW * 0.5f);
-        int y = (int)Math.Round(screen.Y - boxH - 18f);
-        x = Math.Clamp(x, 8, Math.Max(8, Main.screenWidth - boxW - 8));
-        y = Math.Clamp(y, 8, Math.Max(8, Main.screenHeight - boxH - 16));
+        int rawY = (int)Math.Round(screen.Y - boxH - 18f);
+        int x = Math.Clamp((int)Math.Round(screen.X - boxW * 0.5f), 8, Math.Max(8, Main.screenWidth - boxW - 8));
+        int y = Math.Clamp(rawY, 8, Math.Max(8, Main.screenHeight - boxH - 16));
+        bool drawTail = rawY >= 8;
 
         (Color fill, Color border, Color textColor) = bubbleChannel switch
         {
             SpeechChannel.Alert => (new Color(44, 24, 24, 232), new Color(230, 148, 76), new Color(255, 234, 206)),
             SpeechChannel.Companion => (new Color(22, 32, 48, 235), new Color(214, 180, 108), new Color(242, 246, 252)),
+            SpeechChannel.Player => (new Color(20, 38, 30, 232), new Color(110, 198, 142), new Color(224, 246, 232)),
             _ => (new Color(20, 27, 40, 226), new Color(118, 148, 186), new Color(230, 238, 248))
         };
 
@@ -164,14 +181,17 @@ public sealed class CompanionSpeech : ModSystem
         sb.Draw(pixel, rect, fill * alpha);
         DrawBorder(sb, pixel, rect, border * alpha);
 
-        int tailX = Math.Clamp((int)Math.Round(screen.X), x + 10, x + boxW - 10);
-        sb.Draw(pixel, new Rectangle(tailX - 4, y + boxH, 9, 2), fill * alpha);
-        sb.Draw(pixel, new Rectangle(tailX - 2, y + boxH + 2, 5, 2), fill * alpha);
-        sb.Draw(pixel, new Rectangle(tailX - 5, y + boxH, 1, 2), border * alpha);
-        sb.Draw(pixel, new Rectangle(tailX + 5, y + boxH, 1, 2), border * alpha);
-        sb.Draw(pixel, new Rectangle(tailX - 3, y + boxH + 2, 1, 2), border * alpha);
-        sb.Draw(pixel, new Rectangle(tailX + 3, y + boxH + 2, 1, 2), border * alpha);
-        sb.Draw(pixel, new Rectangle(tailX - 2, y + boxH + 4, 5, 1), border * alpha);
+        if (drawTail)
+        {
+            int tailX = Math.Clamp((int)Math.Round(screen.X), x + 10, x + boxW - 10);
+            sb.Draw(pixel, new Rectangle(tailX - 4, y + boxH, 9, 2), fill * alpha);
+            sb.Draw(pixel, new Rectangle(tailX - 2, y + boxH + 2, 5, 2), fill * alpha);
+            sb.Draw(pixel, new Rectangle(tailX - 5, y + boxH, 1, 2), border * alpha);
+            sb.Draw(pixel, new Rectangle(tailX + 5, y + boxH, 1, 2), border * alpha);
+            sb.Draw(pixel, new Rectangle(tailX - 3, y + boxH + 2, 1, 2), border * alpha);
+            sb.Draw(pixel, new Rectangle(tailX + 3, y + boxH + 2, 1, 2), border * alpha);
+            sb.Draw(pixel, new Rectangle(tailX - 2, y + boxH + 4, 5, 1), border * alpha);
+        }
 
         float textY = y + padY;
         foreach (string line in lines)
@@ -192,29 +212,49 @@ public sealed class CompanionSpeech : ModSystem
         sb.Draw(pixel, new Rectangle(rect.Right - 1, rect.Y, 1, rect.Height), color);
     }
 
-    internal static List<string> WrapText(DynamicSpriteFont font, string text, float maxWidth, float scale)
+    internal static List<string> WrapText(DynamicSpriteFont font, string text, float maxWidth, float scale, int maxLines = 4)
     {
         var result = new List<string>();
         if (string.IsNullOrEmpty(text)) return result;
 
-        int start = 0;
-        while (start < text.Length)
+        string[] paragraphs = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        bool truncated = false;
+        for (int p = 0; p < paragraphs.Length && !truncated; p++)
         {
-            int end = start;
-            while (end < text.Length)
+            string para = paragraphs[p];
+            if (para.Length == 0) continue;
+
+            int start = 0;
+            while (start < para.Length)
             {
-                string slice = text.Substring(start, end - start + 1);
-                if (font.MeasureString(slice).X * scale > maxWidth && end > start)
+                int end = start;
+                while (end < para.Length)
+                {
+                    int next = end + (char.IsHighSurrogate(para[end]) && end + 1 < para.Length ? 2 : 1);
+                    string slice = para.Substring(start, next - start);
+                    if (font.MeasureString(slice).X * scale > maxWidth && end > start)
+                        break;
+                    end = next;
+                }
+                if (end == start)
+                    end += char.IsHighSurrogate(para[start]) && start + 1 < para.Length ? 2 : 1;
+
+                result.Add(para.Substring(start, end - start));
+                start = end;
+
+                bool hasMore = start < para.Length || p + 1 < paragraphs.Length;
+                if (maxLines > 0 && result.Count >= maxLines && hasMore)
+                {
+                    string last = result[^1];
+                    while (last.Length > 0 && font.MeasureString(last + "…").X * scale > maxWidth)
+                    {
+                        int drop = last.Length >= 2 && char.IsLowSurrogate(last[^1]) ? 2 : 1;
+                        last = last[..^drop];
+                    }
+                    result[^1] = last + "…";
+                    truncated = true;
                     break;
-                end++;
-            }
-            result.Add(text.Substring(start, Math.Max(1, end - start)));
-            start = Math.Max(start + 1, end);
-            if (result.Count >= 4 && start < text.Length)
-            {
-                string last = result[^1];
-                result[^1] = last.Length > 1 ? last[..^1] + "…" : "…";
-                break;
+                }
             }
         }
         return result;

@@ -23,6 +23,7 @@ internal static class AmbientChecks
         DiscoveriesAndLogisticsMilestones(r);
         LinePickerAvoidsConsecutiveRepeats(r);
         ContextSummaryIncludesWorldAndRecentLines(r);
+        ExtendedEventsAnglerAndWorldQueries(r);
     }
 
     private static AmbientSnapshot Base(
@@ -344,5 +345,123 @@ internal static class AmbientChecks
         string undergroundSummary = engine.BuildContextSummary(Base(day: false, rain: true, biome: AmbientBiome.Dungeon, depth: AmbientDepth.Underground));
         r.Check("underground summary omits surface rain", !undergroundSummary.Contains("下雨", StringComparison.Ordinal));
         r.Check("underground summary has dungeon", undergroundSummary.Contains("地下洞穴/地牢", StringComparison.Ordinal));
+    }
+
+    private static void ExtendedEventsAnglerAndWorldQueries(CheckRunner r)
+    {
+        var engine = new AmbientReactionEngine(seed: 31);
+        long t = 10_000;
+        var baseline = Base() with { AnglerQuestAvailable = true, AnglerQuestName = "蝙蝠鱼" };
+        r.Check("baseline with existing angler quest stays quiet", !engine.Evaluate(baseline, t, out _));
+
+        // Hardmode unlocked alert
+        t += 10_000;
+        r.Check("hardmode unlocked alerts", engine.Evaluate(baseline with { Hardmode = true }, t, out var hm));
+        r.Check("hardmode event+alert", hm.Event == AmbientEvent.HardmodeUnlocked && hm.Channel == SpeechChannel.Alert);
+
+        // Old One's Army start & end
+        t += 10_000;
+        r.Check("old ones army alerts", engine.Evaluate(baseline with { Hardmode = true, OldOnesArmy = true }, t, out var ooa));
+        r.Check("ooa event", ooa.Event == AmbientEvent.OldOnesArmy && ooa.Channel == SpeechChannel.Alert);
+
+        t += 30_000;
+        r.Check("ooa end emits EventEnded", engine.Evaluate(baseline with { Hardmode = true, OldOnesArmy = false }, t, out var ooaEnd));
+        r.Check("ooa end formatted", ooaEnd.Event == AmbientEvent.EventEnded && ooaEnd.Text.Contains("旧日军团", StringComparison.Ordinal));
+
+        // Lunar pillars start & end
+        t += 30_000;
+        r.Check("lunar pillars alerts", engine.Evaluate(baseline with { Hardmode = true, LunarPillarsActive = true }, t, out var pillars));
+        r.Check("lunar pillars event", pillars.Event == AmbientEvent.LunarPillars && pillars.Channel == SpeechChannel.Alert);
+
+        t += 30_000;
+        r.Check("lunar pillars end does NOT emit relaxing EventEnded", !engine.Evaluate(baseline with { Hardmode = true, LunarPillarsActive = false }, t, out _));
+
+        // Logistics mode never emits aggressive combat lines on BloodMoon / OldOnesArmy / LunarPillars
+        var logEngine = new AmbientReactionEngine(seed: 32);
+        logEngine.Evaluate(Base() with { LogisticsMode = true }, 10_000, out _);
+        for (int i = 0; i < 12; i++)
+        {
+            long ts = 100_000 + i * 200_000L;
+            logEngine.Evaluate(Base() with { LogisticsMode = true, BloodMoon = false }, ts, out _);
+            if (logEngine.Evaluate(Base() with { LogisticsMode = true, BloodMoon = true }, ts + 1000, out var lbm))
+            {
+                r.Check($"logistics bloodmoon line #{i} non-aggressive",
+                    !lbm.Text.Contains("抄家伙", StringComparison.Ordinal) && !lbm.Text.Contains("跟它们拼了", StringComparison.Ordinal));
+            }
+        }
+
+        // Party start
+        t += 30_000;
+        r.Check("birthday party ambient", engine.Evaluate(baseline with { Hardmode = true, PartyActive = true }, t, out var party));
+        r.Check("party event+ambient", party.Event == AmbientEvent.BirthdayParty && party.Channel == SpeechChannel.Ambient);
+
+        // Angler quest refresh (quest name changes)
+        t += 30_000;
+        r.Check("angler quest refresh emits", engine.Evaluate(baseline with { Hardmode = true, PartyActive = true, AnglerQuestName = "泥鱼" }, t, out var quest));
+        r.Check("angler quest formatted", quest.Event == AmbientEvent.AnglerQuestRefreshed && quest.Text.Contains("泥鱼", StringComparison.Ordinal));
+
+        // Fishing rare catch milestone
+        t += 30_000;
+        r.Check("fishing rare catch milestone", engine.TryTriggerMilestone(AmbientEvent.FishingRareCatch, baseline with { CatchLabel = "金匣" }, t, out var catchSpeech));
+        r.Check("fishing rare catch formatted", catchSpeech.Event == AmbientEvent.FishingRareCatch && catchSpeech.Text.Contains("金匣", StringComparison.Ordinal));
+
+        // Context summary includes new world states & angler quest
+        string richSummary = engine.BuildContextSummary(baseline with
+        {
+            Hardmode = true,
+            PartyActive = true,
+            OldOnesArmy = true,
+            LunarPillarsActive = true,
+            AnglerQuestAvailable = true,
+            AnglerQuestName = "泥鱼"
+        });
+        r.Check("rich summary includes hardmode/party/ooa/pillars/angler",
+            richSummary.Contains("困难模式", StringComparison.Ordinal) &&
+            richSummary.Contains("派对", StringComparison.Ordinal) &&
+            richSummary.Contains("旧日军团", StringComparison.Ordinal) &&
+            richSummary.Contains("天界柱事件", StringComparison.Ordinal) &&
+            richSummary.Contains("泥鱼", StringComparison.Ordinal));
+
+        // CompanionWorldQuery classification & non-hijack
+        r.Check("world query: time", CompanionWorldQuery.Classify("现在几点了？") == WorldSituationQueryKind.Time);
+        r.Check("world query: weather", CompanionWorldQuery.Classify("外面下雨了吗？") == WorldSituationQueryKind.Weather);
+        r.Check("world query: events", CompanionWorldQuery.Classify("哥布林打到多少了？") == WorldSituationQueryKind.Events);
+        r.Check("world query: pillars", CompanionWorldQuery.Classify("四柱还剩几个") == WorldSituationQueryKind.Events);
+        r.Check("world query: location", CompanionWorldQuery.Classify("我们在什么群系？") == WorldSituationQueryKind.Location);
+        r.Check("world query: nearby", CompanionWorldQuery.Classify("附近有什么发现") == WorldSituationQueryKind.Nearby);
+        r.Check("world query: nearby uppercase NPC", CompanionWorldQuery.Classify("附近有被困NPC？") == WorldSituationQueryKind.Nearby);
+        r.Check("summary includes frost legion (InvasionType==2)", engine.BuildContextSummary(Base() with { InvasionType = 2 }).Contains("雪人军团", StringComparison.Ordinal));
+        r.Check("world query no hijack chests", CompanionWorldQuery.Classify("附近有什么宝箱") == WorldSituationQueryKind.None);
+        r.Check("world query no hijack npcs", CompanionWorldQuery.Classify("附近有哪些npc") == WorldSituationQueryKind.None);
+        r.Check("world query no hijack action", CompanionWorldQuery.Classify("打开木匣") == WorldSituationQueryKind.None);
+
+        var worldSnap = new WorldSituationSnapshot
+        {
+            Ambient = Base(day: true, rain: true, biome: AmbientBiome.Jungle, depth: AmbientDepth.Surface, hostiles: 3) with
+            {
+                InvasionType = 1,
+                Hardmode = true,
+                LunarPillarsActive = true,
+                NearbyHighlights = "生命水晶"
+            },
+            GameTime = 21600, // 04:30 + 6h = 10:30
+            InvasionProgress = 45,
+            InvasionProgressMax = 100,
+            RemainingPillars = 2,
+            PillarNames = "日耀柱、星旋柱",
+            TileX = 123,
+            TileY = 456,
+            FriendlyNpcCount = 2
+        };
+        string timeReply = CompanionWorldQuery.Format(WorldSituationQueryKind.Time, worldSnap);
+        string weatherReply = CompanionWorldQuery.Format(WorldSituationQueryKind.Weather, worldSnap);
+        string eventsReply = CompanionWorldQuery.Format(WorldSituationQueryKind.Events, worldSnap);
+        string locReply = CompanionWorldQuery.Format(WorldSituationQueryKind.Location, worldSnap);
+        string nearReply = CompanionWorldQuery.Format(WorldSituationQueryKind.Nearby, worldSnap);
+        r.Check("time format has 10:30", timeReply.Contains("白天 10:30", StringComparison.Ordinal));
+        r.Check("weather format has rain bonus", weatherReply.Contains("下雨", StringComparison.Ordinal) && weatherReply.Contains("渔力加成", StringComparison.Ordinal));
+        r.Check("events format has goblin % and pillars", eventsReply.Contains("45%", StringComparison.Ordinal) && eventsReply.Contains("日耀柱、星旋柱", StringComparison.Ordinal) && eventsReply.Contains("困难模式", StringComparison.Ordinal));
+        r.Check("location format has biome+coords", locReply.Contains("丛林", StringComparison.Ordinal) && locReply.Contains("(123, 456)", StringComparison.Ordinal));
+        r.Check("nearby format has highlights+npcs", nearReply.Contains("生命水晶", StringComparison.Ordinal) && nearReply.Contains("2 位", StringComparison.Ordinal));
     }
 }

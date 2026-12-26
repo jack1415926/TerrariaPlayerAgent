@@ -67,8 +67,9 @@ public sealed partial class MultiplayerTasks
         StartWorldWork(goal, capture, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-            Remember(result.Description);
-            Probe.NotifyController($"[TPA] {result.Description}。");
+            string desc = CleanSentence(result.Description);
+            Remember(desc);
+            Probe.NotifyController($"[TPA] {desc}。");
         });
         Mod.Logger.Info($"[TPA-Capture] goal={goal.id}, npc={target.type}, slot={target.whoAmI}, item={target.catchItem}, distance={MathF.Sqrt(actor.DistanceSQ(target.Center)):F1}px");
         message = $"[TPA] 已接收捕捉目标 {target.FullName}。";

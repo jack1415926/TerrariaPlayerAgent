@@ -1014,7 +1014,7 @@ internal sealed class CompanionAppearanceModal : UIState
         {
             if (Probe.HasActor)
             {
-                SetStatus("AI 队友已存在，请改为角色设置。", isError: true);
+                SetStatus("AI 队友已存在，请从控制面板点击「角色设置」进行编辑。", isError: true);
                 return;
             }
             Probe.RequestCreateCustom(validated, selectedRole);

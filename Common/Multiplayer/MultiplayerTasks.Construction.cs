@@ -18,7 +18,7 @@ public sealed partial class MultiplayerTasks
         if (!CanOrderChest(sender, actor) || text.Contains('?') || text.Contains('？') ||
             !ConstructionArea.TryParse(normalized, out Rectangle area, out string task)) return false;
         if (building != null && activeGoal is { } current && current.text == text && Matches(current))
-        { message = building.Activity; return true; }
+        { message = $"[TPA] {building.Activity}。"; return true; }
         string[] clauses = task.Split(['，', ','], StringSplitOptions.TrimEntries);
         WorldChest[] boxes = [];
         MagicNetwork? network = null;

@@ -771,7 +771,8 @@ public sealed class MultiplayerControlPanel : ModSystem
                 sb.Draw(px, new Rectangle(r.X + 10, r.Y + 10, 7, 7), dot);
 
                 DynamicSpriteFont font = FontAssets.MouseText.Value;
-                Utils.DrawBorderStringFourWay(sb, font, "队友 · O", r.X + 24, r.Y + 5,
+                string keyLabel = ToggleKey?.GetAssignedKeys().FirstOrDefault() is { Length: > 0 } k ? k : "O";
+                Utils.DrawBorderStringFourWay(sb, font, $"队友 · {keyLabel}", r.X + 24, r.Y + 5,
                     new Color(236, 240, 248), new Color(12, 16, 24), Vector2.Zero, 0.78f);
 
                 if (unread)
@@ -1048,7 +1049,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 if (entries.Count == 0)
                 {
                     List<string> emptyLines = CompanionSpeech.WrapText(font,
-                        "还没有对话或环境记录。用 /tpamp chat 和我聊聊，或一起到处转转。", r.Width - 28, 0.76f);
+                        "还没有对话或环境记录。可在下方直接输入消息，按 P 键切换队友聊天，或 @队友 对话。", r.Width - 28, 0.76f, maxLines: 0);
                     float ey = r.Y + 92;
                     foreach (string line in emptyLines)
                     {
@@ -1079,7 +1080,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                         _ => ("环境", new Color(158, 180, 212), new Color(210, 222, 238))
                     };
 
-                    List<string> lines = CompanionSpeech.WrapText(font, e.Text, r.Width - 24, textScale);
+                    List<string> lines = CompanionSpeech.WrapText(font, e.Text, r.Width - 24, textScale, maxLines: 0);
                     float blockHeight = 18f + lines.Count * lineH + 8f;
                     if (y + blockHeight > bottomLimit && i > scrollIndex) break;
 

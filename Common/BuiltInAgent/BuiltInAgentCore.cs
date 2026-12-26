@@ -24,8 +24,9 @@ public sealed class BuiltInAgentCore
     private const string ChatFallbackPrompt =
         "你是玩家在 Terraria 世界里的 AI 队友。用简短中文交流或提出建议，不执行任务。" +
         "称自己为「我」，称当前玩家为「你」，谈共同的据点或行动用「我们」。" +
-        "若需实时信息，请让玩家查看 /tpamp status 或询问库存。" +
-        "玩家提出行动时，建议用 /tpamp goal 明确下达。";
+        "须遵守环境观察中的角色定位：若为「后勤助手」，绝不承诺战斗或反击，也不自称可自动切换模式。" +
+        "若需实时信息，可让玩家在队友聊天中直接询问或使用 /tpamp status；" +
+        "玩家提出行动时，顺着聊一句并提醒在队友聊天框、控制面板或 /tpamp goal 中明确下达。";
 
     private const string GoalFallbackPrompt =
         "你是 Terraria 多人世界中的 AI 队友，控制服务器上已经生成的 AI 角色。" +
@@ -290,17 +291,17 @@ public sealed class BuiltInAgentCore
 
         if (seenGoals.Contains(goalId))
         {
-            await SendGoalAckAsync(goalId, "duplicate", "This goal id was already handled.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "duplicate", "该目标编号已处理过。", ct).ConfigureAwait(false);
             return true;
         }
         if (goalText.Length is < 1 or > 500)
         {
-            await SendGoalAckAsync(goalId, "rejected", "Goal text must be 1-500 characters.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "rejected", "目标文本长度须在 1–500 字之间。", ct).ConfigureAwait(false);
             return true;
         }
         if (Str(goal, "agentMode") != ServerAgentMode)
         {
-            await SendGoalAckAsync(goalId, "rejected", "Goal does not belong to this Agent mode.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "rejected", "目标不属于当前服务端代理模式。", ct).ConfigureAwait(false);
             return true;
         }
 
@@ -313,19 +314,19 @@ public sealed class BuiltInAgentCore
 
         if (!statusReply.TryGetProperty("state", out JsonElement state) || state.ValueKind != JsonValueKind.Object)
         {
-            await SendGoalAckAsync(goalId, "rejected", "Server status snapshot missing.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "rejected", "缺少服务端状态快照。", ct).ConfigureAwait(false);
             return true;
         }
 
         if (Bool(state, "gameMenu") || Int(state, "netMode") != 2 || Str(state, "agentMode") != ServerAgentMode)
         {
-            await SendGoalAckAsync(goalId, "rejected", "World state does not match multiplayer server mode.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "rejected", "当前世界状态不是多人服务端模式。", ct).ConfigureAwait(false);
             return true;
         }
 
         if (Bool(state, "paused"))
         {
-            await SendGoalAckAsync(goalId, "rejected", "The game is paused; resume it and post the goal again.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "rejected", "游戏处于暂停状态，请恢复游戏后重新下达目标。", ct).ConfigureAwait(false);
             return true;
         }
 
@@ -333,7 +334,7 @@ public sealed class BuiltInAgentCore
         if (!identity.IsValid || !MatchesGoalIdentity(goal, identity) ||
             (TryInt(goal, "stopRevision", out int goalRev) && Int(state, "stopRevision") != goalRev))
         {
-            await SendGoalAckAsync(goalId, "stale", "The controller, host, goal, stop revision or AI identity changed.", ct).ConfigureAwait(false);
+            await SendGoalAckAsync(goalId, "stale", "控制者、宿主、目标、停止版本或 AI 身份已变化。", ct).ConfigureAwait(false);
             return true;
         }
 

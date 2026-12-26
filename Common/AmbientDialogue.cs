@@ -101,7 +101,14 @@ public enum AmbientEvent : byte
     FoundBoundNpc,
     FoundTravelingMerchant,
     FoundRareCreature,
-    FoundTreasureChest
+    FoundTreasureChest,
+    BirthdayParty,
+    OldOnesArmy,
+    LunarPillars,
+    HardmodeUnlocked,
+    EventEnded,
+    AnglerQuestRefreshed,
+    FishingRareCatch
 }
 
 public readonly struct AmbientSnapshot
@@ -118,6 +125,11 @@ public readonly struct AmbientSnapshot
     public bool PumpkinMoon { get; init; }
     public bool FrostMoon { get; init; }
     public int InvasionType { get; init; }
+    public bool PartyActive { get; init; }
+    public bool OldOnesArmy { get; init; }
+    public bool LunarPillarsActive { get; init; }
+    public bool Hardmode { get; init; }
+    public bool LogisticsMode { get; init; }
     public bool BossActive { get; init; }
     public string BossName { get; init; }
     public AmbientBiome Biome { get; init; }
@@ -150,6 +162,12 @@ public readonly struct AmbientSnapshot
     // Local visible discovery summary (for LLM chat context & dynamic formatting)
     public string DiscoveryLabel { get; init; }
     public string NearbyHighlights { get; init; }
+
+    // Event lifecycle, angler quest & fishing milestone context
+    public string EndedEventName { get; init; }
+    public bool AnglerQuestAvailable { get; init; }
+    public string AnglerQuestName { get; init; }
+    public string CatchLabel { get; init; }
 }
 
 public readonly record struct AmbientSpeech(
@@ -170,7 +188,7 @@ public static class AmbientDialogue
                 "太阳出来了，视野亮堂多了，可以放心出门干活。",
                 "熬过一晚上了，外面总算清静下来。",
                 "天蒙蒙亮了，今天打算先探图、挖矿还是盖房？",
-                "大白天赶路踏实多了，顺手把昨晚没捡的落星看看还在不在。",
+                "大白天赶路踏实多了，趁视野好赶紧把地表活儿干完。",
                 "早上好，外头的夜班怪都散场了。",
                 "天一亮安全感直接拉满，咱这就出发？",
                 "太阳升起来了，趁白天多攒点木材和矿石吧。",
@@ -178,7 +196,7 @@ public static class AmbientDialogue
             ],
             [AmbientEvent.Nightfall] =
             [
-                "天黑了，出门带好火把，希望向导今晚别手贱去开门。",
+                "天黑了，出门带好火把，希望向导今晚别乱开门。",
                 "太阳下山了，僵尸和恶魔眼马上就该出来晃悠了。",
                 "天擦黑了，咱是接着摸黑干，还是先回屋避避风头？",
                 "入夜了，待会儿天上会掉坠落之星，路上顺手多捡几颗。",
@@ -194,17 +212,17 @@ public static class AmbientDialogue
                 "这雨下得视野有点糊，不过听着雨声还挺解压的。",
                 "下起雨来了，幸好泰拉瑞亚里淋雨不会感冒掉血。",
                 "雨天路倒是不滑，就是飞鱼总爱贴脸蹭一下。",
-                "又下雨了，记得顺手看看水边有没有雨衣僵尸掉雨衣。",
+                "又下雨了，等入夜后地表还会刷雨衣僵尸呢。",
                 "雨落下来了，地表看着挺有氛围，就是刷怪稍微烦人点。",
                 "这雨一时半会儿停不了，要不趁现在下洞挖会儿矿？",
-                "下雨天钓鱼其实有渔力加成，以后闲了可以来试试。"
+                "下雨天钓鱼有渔力加成，正好适合去水边甩几竿。"
             ],
             [AmbientEvent.Thunderstorm] =
             [
                 "外面打雷了，还好这游戏里站树底下不会被劈。",
                 "雷暴天来了，这闪电劈得天一闪一闪的。",
                 "风大雨大的，雷声听着怪唬人，出门留神飞鱼和愤怒蒲公英。",
-                "这雷暴下得真猛，狂风吹得赶路都带点阻力。",
+                "这雷暴下得真猛，电闪雷鸣加上雨幕视野糊得很。",
                 "电闪雷鸣的，看着像要出大事，其实也就怪稍微多点。",
                 "外面雷雨交加，咱干脆先在屋檐下缓两秒？",
                 "打雷配大风，今天的天气存在感可太强了。",
@@ -212,7 +230,7 @@ public static class AmbientDialogue
             ],
             [AmbientEvent.Sandstorm] =
             [
-                "起沙尘暴了，这风沙糊得脸都睁不开，走慢点。",
+                "起沙尘暴了，这风沙糊得眼都睁不开，走慢点。",
                 "沙尘暴来了，逆风走感觉跟原地踏步似的。",
                 "沙漠刮大风了，小心里面的愤怒翻滚怪趁乱扑过来。",
                 "黄沙漫天的，走位会受风向影响，打怪别靠太近。",
@@ -228,14 +246,14 @@ public static class AmbientDialogue
                 "这风吹得蒲公英满天飞，小心别惹到愤怒蒲公英。",
                 "大风天草地上经常能碰到风筝和小动物，看着挺热闹。",
                 "今天风速够大，气球挂着史莱姆在天上晃来晃去的。",
-                "顺风跑起来还挺轻快，逆风就有点费劲了。",
+                "风把草和树叶吹得呼呼响，天上风筝飘得老高。",
                 "树叶被吹得哗哗响，这种天气逛地图倒挺舒服。",
                 "大风天来了，天上飘过气球怪的时候顺手打下来还能拿点东西。"
             ],
             [AmbientEvent.LanternNight] =
             [
                 "灯笼夜来了，天上飘满孔明灯还挺好看的。",
-                "今晚是灯笼夜，运气有加成，去摸两下怪或者开箱都不亏。",
+                "今晚是灯笼夜，运气有加成，刷怪和钓鱼掉率都更友好。",
                 "满天都是灯笼，打完硬仗之后看这个还挺治愈。",
                 "灯笼升起来了，难得今晚既浪漫又能加点掉率。",
                 "抬头看看，整个夜空都在飘灯笼，截张图都好看。",
@@ -487,7 +505,7 @@ public static class AmbientDialogue
             [AmbientEvent.BiomeDungeon] =
             [
                 "到地牢了！要是还没打败骷髅王，千万别往深处冲，地牢守卫一巴掌就秒人。",
-                "进地牢了，里面全是尖刺、水蜡烛和暗影箱，走路一定慢点。",
+                "进地牢了，里面全是尖刺、水蜡烛和上锁金箱，走路一定慢点。",
                 "地牢里头骷髅法师和诅咒骷髅头会穿墙丢弹幕，注意听声躲避。",
                 "地牢的墙砖很结实，里面有不少金箱和好东西，记得带金钥匙。",
                 "踏进地牢了，小心脚下的尖刺和隐藏的破裂地牢砖，一踩就塌。",
@@ -548,7 +566,7 @@ public static class AmbientDialogue
                 "小心巫毒恶魔！没准备好的话千万别手滑把向导巫毒娃娃掉岩浆里。",
                 "到地底最深处了，黑曜石建筑里有不少暗影箱，带暗影钥匙能开。",
                 "地狱里的熔岩史莱姆死后会爆出一小滩岩浆，打完别立刻贴上去捡东西。",
-                "这儿满屏火光，挖狱石记得喝黑曜石皮药水，不然矿石会冒岩浆。",
+                "这儿满屏火光，挖狱石会冒岩浆，记得先喝黑曜石皮药水。",
                 "进地狱层了，骨蛇会钻地冲出来，听见挖土声就准备跳开。",
                 "终于下到地狱了，空气看着都滚烫，站位一定离岩浆远点。"
             ],
@@ -580,7 +598,7 @@ public static class AmbientDialogue
                 "好险，总算把血线抬上来了。",
                 "回满一口气，刚才那波真是刀尖上跳舞。",
                 "血条安全了，可以接着干活或者接着打。",
-                "稳住了稳住了，差点以为要回出生点报道了。",
+                "稳住了稳住了，差点以为要回出生点报到了。",
                 "药水和回血起效了，现在状态好多了。"
             ],
             [AmbientEvent.Respawned] =
@@ -588,7 +606,7 @@ public static class AmbientDialogue
                 "复活了，我刚才是不是又给地图贡献了一块墓碑？",
                 "回来了，装备都在，刚才那波属实大意了。",
                 "缓过来了，走，把场子找回来。",
-                "重新报道，下次一定注意走位，不贪刀了。",
+                "重新报到，下次一定注意走位，不贪刀了。",
                 "从出生点爬回来了，刚才那下伤害属实没料到。",
                 "又是一条好汉！等我归队，咱们接着来。",
                 "复活完毕，希望我刚才掉的钱没被怪顺走太多。",
@@ -721,7 +739,7 @@ public static class AmbientDialogue
             [
                 "身上挂了个{actorDebuff}，一直在掉血有点烦人。",
                 "中{actorDebuff}了，我先稳着点等这状态过去。",
-                "嘶，这{actorDebuff}扣血挺疼，希望别再挨下一下。",
+                "嘶，这{actorDebuff}看着挺麻烦，希望别再挨下一下。",
                 "沾上{actorDebuff}了，我留神着自己血条呢。",
                 "这波不小心吃了个{actorDebuff}，稍微缓两秒。",
                 "状态栏挂着{actorDebuff}，先避开怪等它消掉。"
@@ -746,39 +764,102 @@ public static class AmbientDialogue
             ],
             [AmbientEvent.FoundBoundNpc] =
             [
-                "附近看到{discovery}了！快过去右键点一下解救他。",
+                "附近看到{discovery}了！快过去右键点一下解救对方。",
                 "别走太快，旁边角落里有个{discovery}，救下来就能入住了。",
                 "撞见{discovery}啦！这可是重要 NPC，千万别错过。",
-                "那边躺着一个{discovery}，先清清周围怪再去帮他松绑。",
-                "好家伙，终于碰上{discovery}了，赶紧过去搭把手。",
+                "那边有个{discovery}，留意周围敌怪再去搭把手。",
+                "好家伙，终于碰上{discovery}了，赶紧过去看看。",
                 "视野里有{discovery}，快去救一下，免得走远刷新没了。"
             ],
             [AmbientEvent.FoundTravelingMerchant] =
             [
-                "{discovery}就在附近！快去逛逛他今天带了什么稀罕货。",
+                "{discovery}就在附近！快去逛逛他带了什么稀罕货。",
                 "碰到{discovery}了，趁他还没走，赶紧看看货架。",
-                "那边有{discovery}，说不定今天刷出好用的饰品或材料。",
-                "{discovery}来串门啦，荷包准备好了吗，过去瞅两眼？",
-                "视野里看见{discovery}了，错过这波下次刷新不知道得等啥时候。",
+                "那边有{discovery}，说不定能挑到好用的饰品或材料。",
+                "偶遇{discovery}啦，荷包准备好了吗，过去瞅两眼？",
+                "视野里看见{discovery}了，错过了下次不知道得等啥时候。",
                 "快去看一眼{discovery}，偶尔能淘到超实用的好东西。"
             ],
             [AmbientEvent.FoundRareCreature] =
             [
                 "附近出现稀有目标：{discovery}！快留意一下！",
-                "快看那边，刷出一只{discovery}，平时可不多见！",
+                "快看那边，刷出了{discovery}，平时可不多见！",
                 "运气爆棚，视野里碰到{discovery}了！",
-                "别错过了，旁边有只{discovery}，抓还是打你拿主意。",
+                "别错过了，旁边出现了{discovery}，怎么处理你拿主意。",
                 "少见啊，这儿竟然刷了{discovery}，走远可就刷没了！",
-                "注意附近，刚瞄到一只{discovery}！"
+                "注意附近，刚瞄到了{discovery}！"
             ],
             [AmbientEvent.FoundTreasureChest] =
             [
-                "那边发现一个{discovery}！打开前先瞄一眼脚下有没有压力板和炸药。",
-                "附近瞅见一只{discovery}，过去开箱摸奖吧！",
-                "视野里有{discovery}！记得先确认不是死人宝箱再开。",
+                "那边发现一个{discovery}！开箱前先瞄一眼脚下有没有陷阱。",
+                "附近瞅见一个{discovery}，过去看看里面有什么吧！",
+                "视野里有{discovery}！开箱前先留意周围压力板和炸药。",
                 "探图收获来了，旁边藏着一个{discovery}，顺手搜刮一下。",
-                "看见一只{discovery}，拆空之后连箱子也能顺手撬回家用。",
-                "前面有个{discovery}，看看今天手气能不能开出好饰品。"
+                "看见一个{discovery}，里面说不定装着好用的饰品。",
+                "前面有个{discovery}，看看今天手气能不能开出好东西。"
+            ],
+            [AmbientEvent.BirthdayParty] =
+            [
+                "村里开派对啦！到处都在飘气球，顺手去派对女孩那儿逛逛吧。",
+                "今天是派对日，连 NPC 都戴上派对帽了，气氛真热闹。",
+                "派对开始咯，可以找派对女孩领个蛋糕块加点挖矿速度。",
+                "难得大家一起开派对，今天就当放个假，顺便蹭点增益。",
+                "气球和彩带满天飞，家里难得这么喜庆。",
+                "派对开起来了，干活累了正好回来凑个热闹。"
+            ],
+            [AmbientEvent.OldOnesArmy] =
+            [
+                "旧日军团开启了！守好永恒水晶，别让怪贴到水晶座旁边！",
+                "旧日军团涌过来了，炮台和哨兵赶紧摆出来守两头。",
+                "传送门开了！注意护着水晶，前后两边的怪都得顾上。",
+                "旧日军团开打，清完这一波还有更硬的，注意站位别漏怪。",
+                "永恒水晶可经不起几下砸，咱们左右轮流拦着点！",
+                "异界传送门刷怪了，有哨兵法杖的话赶紧铺开防线。"
+            ],
+            [AmbientEvent.LunarPillars] =
+            [
+                "天界柱降临了！四个区域怪都极猛，咱们一座一座稳着清。",
+                "月亮事件开始了，先别乱飞，尤其是日耀柱那边地面打最稳。",
+                "天界生物已经压过来了，打完四根柱子月亮领主就该醒了。",
+                "四柱降临！每根柱子得清够小怪才能破盾，备好药水再上。",
+                "天色都变了，天界柱事件已开启，挑一根顺手的先拆吧。",
+                "月亮事件来了，记得顺手攒碎片，等会儿能合毕业武器。"
+            ],
+            [AmbientEvent.HardmodeUnlocked] =
+            [
+                "古老的光明与黑暗之魂已经释放，咱们正式进入困难模式了！",
+                "肉后世界开启了！外面怪变强了一大截，先去砸祭坛找新矿吧。",
+                "困难模式来了，神圣和邪恶蔓延会变快，家附近记得早做隔离。",
+                "血肉墙倒下了，世界进入新阶段，接下来装备和血药都得换代。",
+                "肉后开局第一件事先稳住防线，别被新刷的怪打个措手不及。",
+                "正式迈入困难模式！各种新事件和新 Boss 马上就要排队上门了。"
+            ],
+            [AmbientEvent.EventEnded] =
+            [
+                "{event}总算结束了，长舒一口气，咱们清点下战利品吧。",
+                "{event}过去咯，外头终于消停了，补补血整理下背包。",
+                "挺过{event}了！地上应该掉了一堆战利品，顺手捡一圈。",
+                "{event}收尾啦，总算能安心继续干正事了。",
+                "刚才那波{event}可真够呛，好在顺利扛下来了。",
+                "{event}结束了，检查下家里 NPC 都在不在、药水够不够。"
+            ],
+            [AmbientEvent.AnglerQuestRefreshed] =
+            [
+                "渔夫今日任务刷新啦，今天要钓的是{quest}，要我去试试吗？",
+                "新的一天到了，渔夫今天指定要{quest}。",
+                "提醒一下，今日渔夫任务鱼是{quest}，顺路的话可以钓一条。",
+                "渔夫换新单子咯，今天目标：{quest}。",
+                "今天渔夫想要{quest}，说一声「帮我钓今天的任务鱼」就行。",
+                "新任务鱼刷新为{quest}了，攒钓鱼饰品和金钓竿的好机会。"
+            ],
+            [AmbientEvent.FishingRareCatch] =
+            [
+                "哇，这竿出货了——钓上来了{catch}！",
+                "手气不错！刚收线就捞到个{catch}。",
+                "这波钓鱼值回票价，居然起了{catch}！",
+                "好家伙，鱼线一沉直接拉出个{catch}！",
+                "钓鱼佬狂喜，收获{catch}！",
+                "没白蹲水边，这竿稳稳拿到{catch}。"
             ]
         };
 
@@ -794,6 +875,9 @@ public static class AmbientDialogue
         string actorDebuff = string.IsNullOrWhiteSpace(snap.ActorDebuff) ? "负面状态" : snap.ActorDebuff.Trim();
         string playerDebuff = string.IsNullOrWhiteSpace(snap.PlayerDebuff) ? "负面状态" : snap.PlayerDebuff.Trim();
         string discovery = string.IsNullOrWhiteSpace(snap.DiscoveryLabel) ? "好东西" : snap.DiscoveryLabel.Trim();
+        string endedEvent = string.IsNullOrWhiteSpace(snap.EndedEventName) ? "事件" : snap.EndedEventName.Trim();
+        string quest = string.IsNullOrWhiteSpace(snap.AnglerQuestName) ? "任务鱼" : snap.AnglerQuestName.Trim();
+        string caught = string.IsNullOrWhiteSpace(snap.CatchLabel) ? "好东西" : snap.CatchLabel.Trim();
         return template
             .Replace("{boss}", boss, StringComparison.Ordinal)
             .Replace("{hp}", hp, StringComparison.Ordinal)
@@ -801,7 +885,10 @@ public static class AmbientDialogue
             .Replace("{actorDebuff}", actorDebuff, StringComparison.Ordinal)
             .Replace("{playerDebuff}", playerDebuff, StringComparison.Ordinal)
             .Replace("{freeSlots}", Math.Max(0, snap.FreeInventorySlots).ToString(), StringComparison.Ordinal)
-            .Replace("{discovery}", discovery, StringComparison.Ordinal);
+            .Replace("{discovery}", discovery, StringComparison.Ordinal)
+            .Replace("{event}", endedEvent, StringComparison.Ordinal)
+            .Replace("{quest}", quest, StringComparison.Ordinal)
+            .Replace("{catch}", caught, StringComparison.Ordinal);
     }
 
     public static string BiomeName(AmbientBiome biome) => biome switch
@@ -877,6 +964,7 @@ public sealed class AmbientReactionEngine
     private long lastBossKilledAtMs = long.MinValue / 4;
     private long lastAmbientAtMs = long.MinValue / 4;
     private long lastAlertAtMs = long.MinValue / 4;
+    private string lastAnnouncedQuest = "";
 
     public AmbientReactionEngine(int? seed = null)
     {
@@ -908,6 +996,7 @@ public sealed class AmbientReactionEngine
         lastBossKilledAtMs = long.MinValue / 4;
         lastAmbientAtMs = long.MinValue / 4;
         lastAlertAtMs = long.MinValue / 4;
+        lastAnnouncedQuest = "";
         lastEventAt.Clear();
         recentLines.Clear();
     }
@@ -930,6 +1019,7 @@ public sealed class AmbientReactionEngine
             playerLowHealthArmed = !snap.HasPlayer || snap.PlayerMaxLife <= 0 || snap.PlayerLife * 4 > snap.PlayerMaxLife;
             inventoryFullArmed = !snap.HasInventoryInfo || snap.FreeInventorySlots > 2;
             playerFarArmed = !snap.HasPlayer || snap.PlayerDistancePx < PlayerFarDistancePx;
+            lastAnnouncedQuest = snap.AnglerQuestAvailable ? (snap.AnglerQuestName ?? "") : "";
 
             // Only emit urgent danger if spawned straight into active Boss or critical HP.
             if (!snap.Dead && snap.BossActive)
@@ -1059,10 +1149,39 @@ public sealed class AmbientReactionEngine
             };
             if (TryEmit(invasionEvent, snap, nowMs, out speech)) return true;
         }
+        if (snap.Hardmode && !old.Hardmode)
+            if (TryEmit(AmbientEvent.HardmodeUnlocked, snap, nowMs, out speech)) return true;
+        if (snap.OldOnesArmy && !old.OldOnesArmy)
+            if (TryEmit(AmbientEvent.OldOnesArmy, snap, nowMs, out speech)) return true;
+        if (snap.LunarPillarsActive && !old.LunarPillarsActive)
+            if (TryEmit(AmbientEvent.LunarPillars, snap, nowMs, out speech)) return true;
 
         // 2. Boss despawned without a confirmed kill milestone (avoid false "we defeated it!" celebrations)
         if (!snap.BossActive && old.BossActive && nowMs - lastBossKilledAtMs > 5_000)
             if (TryEmit(AmbientEvent.BossEscaped, snap, nowMs, out speech)) return true;
+
+        // 2b. Major world event ended (relief reaction)
+        string? endedEvent = DetectEndedMajorEvent(old, snap);
+        if (endedEvent != null)
+        {
+            AmbientSnapshot endedSnap = snap with { EndedEventName = endedEvent };
+            if (TryEmit(AmbientEvent.EventEnded, endedSnap, nowMs, out speech)) return true;
+        }
+
+        // 2c. Party & daily Angler quest refresh
+        if (snap.PartyActive && !old.PartyActive)
+            if (TryEmit(AmbientEvent.BirthdayParty, snap, nowMs, out speech)) return true;
+        if (snap.AnglerQuestAvailable && !string.IsNullOrWhiteSpace(snap.AnglerQuestName))
+        {
+            bool questChanged = !string.Equals(snap.AnglerQuestName, lastAnnouncedQuest, StringComparison.Ordinal);
+            bool rearmedAtDawn = snap.DayTime && !old.DayTime && !old.AnglerQuestAvailable;
+            if ((questChanged || rearmedAtDawn) &&
+                TryEmit(AmbientEvent.AnglerQuestRefreshed, snap, nowMs, out speech))
+            {
+                lastAnnouncedQuest = snap.AnglerQuestName;
+                return true;
+            }
+        }
 
         // 3. Time & weather transitions (only when outdoors / on surface so underground actors don't comment on sky weather)
         bool skyVisible = snap.Depth is AmbientDepth.Surface or AmbientDepth.Space;
@@ -1274,11 +1393,16 @@ public sealed class AmbientReactionEngine
         if (snap.FrostMoon) sb.Append("、霜月");
         if (snap.SlimeRain) sb.Append("、史莱姆雨");
         if (snap.InvasionType == 1) sb.Append("、哥布林军队入侵");
+        else if (snap.InvasionType == 2) sb.Append("、雪人军团");
         else if (snap.InvasionType == 3) sb.Append("、海盗入侵");
         else if (snap.InvasionType == 4) sb.Append("、火星暴乱");
         else if (snap.InvasionType > 0) sb.Append("、入侵事件进行中");
+        if (snap.OldOnesArmy) sb.Append("、旧日军团");
+        if (snap.LunarPillarsActive) sb.Append("、天界柱事件");
+        if (snap.PartyActive) sb.Append("、派对");
         if (snap.BossActive)
             sb.Append($"、正在遭遇{(string.IsNullOrWhiteSpace(snap.BossName) ? "Boss" : snap.BossName)}");
+        if (snap.Hardmode) sb.Append("（困难模式）");
 
         sb.Append($"；位置：{AmbientDialogue.DepthName(snap.Depth)}/{AmbientDialogue.BiomeName(snap.Biome)}");
         if (snap.Dead) sb.Append("；我已死亡等待重生");
@@ -1300,6 +1424,8 @@ public sealed class AmbientReactionEngine
         }
         if (!string.IsNullOrWhiteSpace(snap.NearbyHighlights))
             sb.Append($"；附近可见：{snap.NearbyHighlights}");
+        if (snap.AnglerQuestAvailable && !string.IsNullOrWhiteSpace(snap.AnglerQuestName))
+            sb.Append($"；今日渔夫任务鱼：{snap.AnglerQuestName}");
         if (!string.IsNullOrWhiteSpace(snap.Activity)) sb.Append($"；当前状态：{snap.Activity}");
         if (recentLines.Count > 0)
             sb.Append($"；刚才说过：「{string.Join("」「", recentLines)}」");
@@ -1321,7 +1447,7 @@ public sealed class AmbientReactionEngine
         if (lastEventAt.TryGetValue(evt, out long prevAt) && nowMs - prevAt < eventCooldown)
             return false;
 
-        string template = PickLine(evt, pool);
+        string template = PickLine(evt, pool, snap.LogisticsMode);
         string text = AmbientDialogue.FormatLine(template, snap);
         lastEventAt[evt] = nowMs;
         if (alert) lastAlertAtMs = nowMs;
@@ -1339,7 +1465,7 @@ public sealed class AmbientReactionEngine
         return true;
     }
 
-    private string PickLine(AmbientEvent evt, IReadOnlyList<string> pool)
+    private string PickLine(AmbientEvent evt, IReadOnlyList<string> pool, bool logisticsMode)
     {
         if (pool.Count == 1) return pool[0];
         if (!recentLineIndices.TryGetValue(evt, out var history))
@@ -1347,12 +1473,18 @@ public sealed class AmbientReactionEngine
             history = new Queue<int>();
             recentLineIndices[evt] = history;
         }
-        int maxRemember = Math.Min(pool.Count - 1, Math.Max(4, pool.Count / 2));
+        bool Allowed(int idx) => !logisticsMode || !IsAggressiveCombatLine(pool[idx]);
+        int allowedCount = 0;
+        for (int i = 0; i < pool.Count; i++)
+            if (Allowed(i)) allowedCount++;
+        bool enforceFilter = logisticsMode && allowedCount > 0;
+
+        int maxRemember = Math.Min(Math.Max(1, (enforceFilter ? allowedCount : pool.Count) - 1), Math.Max(4, pool.Count / 2));
         int chosen = -1;
-        for (int attempt = 0; attempt < 16; attempt++)
+        for (int attempt = 0; attempt < 24; attempt++)
         {
             int candidate = rng.Next(pool.Count);
-            if (!history.Contains(candidate))
+            if ((!enforceFilter || Allowed(candidate)) && !history.Contains(candidate))
             {
                 chosen = candidate;
                 break;
@@ -1361,7 +1493,12 @@ public sealed class AmbientReactionEngine
         if (chosen < 0)
         {
             for (int i = 0; i < pool.Count; i++)
-                if (!history.Contains(i)) { chosen = i; break; }
+                if ((!enforceFilter || Allowed(i)) && !history.Contains(i)) { chosen = i; break; }
+        }
+        if (chosen < 0)
+        {
+            for (int i = 0; i < pool.Count; i++)
+                if (!enforceFilter || Allowed(i)) { chosen = i; break; }
         }
         if (chosen < 0) chosen = 0;
         history.Enqueue(chosen);
@@ -1369,12 +1506,48 @@ public sealed class AmbientReactionEngine
         return pool[chosen];
     }
 
+    private static bool IsAggressiveCombatLine(string line) =>
+        line.Contains("抄家伙", StringComparison.Ordinal) ||
+        line.Contains("跟它们拼了", StringComparison.Ordinal) ||
+        line.Contains("稳着清", StringComparison.Ordinal) ||
+        line.Contains("挑一根顺手的先拆", StringComparison.Ordinal) ||
+        line.Contains("左右轮流拦着点", StringComparison.Ordinal) ||
+        line.Contains("顺手打下来", StringComparison.Ordinal) ||
+        line.Contains("去刷点", StringComparison.Ordinal) ||
+        line.Contains("手里武器捏紧", StringComparison.Ordinal) ||
+        line.Contains("全力输出", StringComparison.Ordinal) ||
+        line.Contains("持续输出", StringComparison.Ordinal) ||
+        line.Contains("准备开清", StringComparison.Ordinal) ||
+        line.Contains("咱们顶上去", StringComparison.Ordinal) ||
+        line.Contains("把场子找回来", StringComparison.Ordinal);
+
     private static bool IsLowHealth(in AmbientSnapshot snap) =>
         snap.MaxLife > 0 && snap.Life > 0 && snap.Life * 4 <= snap.MaxLife;
 
     private static bool IsPlayerLowHealth(in AmbientSnapshot snap) =>
         snap.HasPlayer && !snap.PlayerDead && snap.PlayerMaxLife > 0 && snap.PlayerLife > 0 &&
         snap.PlayerLife * 4 <= snap.PlayerMaxLife;
+
+    private static string? DetectEndedMajorEvent(in AmbientSnapshot old, in AmbientSnapshot snap)
+    {
+        if (old.BloodMoon && !snap.BloodMoon) return "血月";
+        if (old.Eclipse && !snap.Eclipse) return "日食";
+        if (old.PumpkinMoon && !snap.PumpkinMoon) return "南瓜月";
+        if (old.FrostMoon && !snap.FrostMoon) return "霜月";
+        if (old.SlimeRain && !snap.SlimeRain) return "史莱姆雨";
+        if (old.OldOnesArmy && !snap.OldOnesArmy) return "旧日军团";
+        // Do not emit "things calmed down" when Lunar Pillars end: Moon Lord countdown starts immediately.
+        if (old.InvasionType > 0 && snap.InvasionType == 0)
+            return old.InvasionType switch
+            {
+                1 => "哥布林入侵",
+                2 => "雪人军团",
+                3 => "海盗入侵",
+                4 => "火星暴乱",
+                _ => "入侵事件"
+            };
+        return null;
+    }
 
     private static bool IsAlert(AmbientEvent evt) => evt is
         AmbientEvent.LowHealth or
@@ -1391,7 +1564,10 @@ public sealed class AmbientReactionEngine
         AmbientEvent.GoblinArmy or
         AmbientEvent.PirateInvasion or
         AmbientEvent.MartianMadness or
-        AmbientEvent.InvasionOther;
+        AmbientEvent.InvasionOther or
+        AmbientEvent.OldOnesArmy or
+        AmbientEvent.LunarPillars or
+        AmbientEvent.HardmodeUnlocked;
 
     private static long CooldownFor(AmbientEvent evt) => evt switch
     {
@@ -1409,7 +1585,10 @@ public sealed class AmbientReactionEngine
         AmbientEvent.BossDefeated => 45_000,
         AmbientEvent.BossEscaped => 45_000,
         AmbientEvent.Respawned => 15_000,
-        AmbientEvent.HouseBuilt or AmbientEvent.WarehouseSorted or AmbientEvent.CraftingDone => 30_000,
+        AmbientEvent.HouseBuilt or AmbientEvent.WarehouseSorted or AmbientEvent.CraftingDone or
+            AmbientEvent.FishingRareCatch => 30_000,
+        AmbientEvent.EventEnded => 45_000,
+        AmbientEvent.BirthdayParty or AmbientEvent.AnglerQuestRefreshed => WeatherTimeCooldownMs,
         AmbientEvent.RecoveredHealth => 60_000,
         AmbientEvent.TooDark => DarkCooldownMs,
         AmbientEvent.IdleCompanion => IdleCooldownMs,
@@ -1419,7 +1598,183 @@ public sealed class AmbientReactionEngine
         AmbientEvent.BloodMoon or AmbientEvent.SolarEclipse or AmbientEvent.SlimeRain or
             AmbientEvent.PumpkinMoon or AmbientEvent.FrostMoon or
             AmbientEvent.GoblinArmy or AmbientEvent.PirateInvasion or
-            AmbientEvent.MartianMadness or AmbientEvent.InvasionOther => WeatherTimeCooldownMs,
+            AmbientEvent.MartianMadness or AmbientEvent.InvasionOther or
+            AmbientEvent.OldOnesArmy or AmbientEvent.LunarPillars or
+            AmbientEvent.HardmodeUnlocked => WeatherTimeCooldownMs,
         _ => BiomeCooldownMs
     };
+}
+
+public enum WorldSituationQueryKind : byte
+{
+    None = 0,
+    Time,
+    Weather,
+    Events,
+    Location,
+    Nearby
+}
+
+public readonly struct WorldSituationSnapshot
+{
+    public AmbientSnapshot Ambient { get; init; }
+    public double GameTime { get; init; }
+    public int InvasionProgress { get; init; }
+    public int InvasionProgressMax { get; init; }
+    public int RemainingPillars { get; init; }
+    public string PillarNames { get; init; }
+    public int TileX { get; init; }
+    public int TileY { get; init; }
+    public int FriendlyNpcCount { get; init; }
+}
+
+// Pure-C# offline situational query matcher and formatter for time, weather, world events, location, and visible discoveries.
+public static class CompanionWorldQuery
+{
+    public static WorldSituationQueryKind Classify(string normalized)
+    {
+        string t = normalized.Trim().ToLowerInvariant().TrimEnd('?', '？', '!', '！', '。', '吗', '么', '呢', '呀', '啊');
+        if (t.Length == 0) return WorldSituationQueryKind.None;
+
+        if (t is "现在几点" or "现在几点了" or "几点了" or "现在什么时间" or "什么时间" or "现在是白天还是晚上" or "白天还是晚上" or
+            "天快黑了" or "快天黑了" or "还有多久天黑" or "离天黑还有多久" or "天快亮了" or "快天亮了" or
+            "还有多久天亮" or "离天亮还有多久" or "查看时间" or "时间")
+            return WorldSituationQueryKind.Time;
+
+        if (t is "现在什么天气" or "什么天气" or "天气怎么样" or "查看天气" or "天气" or
+            "外面下雨了" or "在下雨" or "下雨了" or "起沙尘暴了" or "刮大风了" or "大风天" or "今晚是灯笼夜" or "灯笼夜")
+            return WorldSituationQueryKind.Weather;
+
+        if (t is "现在有什么事件" or "当前事件" or "世界事件" or "事件状态" or "现在有事件" or
+            "入侵进度" or "入侵打到多少了" or "哥布林打到多少了" or "海盗打到多少了" or "火星打到多少了" or
+            "血月了" or "现在是血月" or "日食了" or "现在是日食" or "史莱姆雨" or "南瓜月" or "霜月" or
+            "派对开始了" or "今天有派对" or "旧日军团" or "四柱还剩几个" or "天界柱进度" or
+            "现在是困难模式" or "肉后了" or "进肉后了" or "打完肉山了" or "世界进度")
+            return WorldSituationQueryKind.Events;
+
+        if (t is "我们在哪" or "现在在哪" or "你在哪" or "你在哪里" or "我们在哪里" or
+            "我们在什么群系" or "现在在什么群系" or "这是什么群系" or "什么群系" or "什么环境" or
+            "现在在什么深度" or "当前位置" or "所在位置" or "这里是什么地方")
+            return WorldSituationQueryKind.Location;
+
+        if (t is "附近有什么发现" or "附近有什么" or "周围有什么" or "附近有生命水晶" or "附近有水晶" or
+            "附近有旅商" or "旅商来了" or "附近有稀有怪" or "附近有被困npc" or "附近有被困的npc" or
+            "看看周围" or "观察周围")
+            return WorldSituationQueryKind.Nearby;
+
+        return WorldSituationQueryKind.None;
+    }
+
+    public static string Format(WorldSituationQueryKind kind, in WorldSituationSnapshot data)
+    {
+        AmbientSnapshot a = data.Ambient;
+        return kind switch
+        {
+            WorldSituationQueryKind.Time => FormatTime(a.DayTime, data.GameTime),
+            WorldSituationQueryKind.Weather => FormatWeather(a),
+            WorldSituationQueryKind.Events => FormatEvents(data),
+            WorldSituationQueryKind.Location => FormatLocation(data),
+            WorldSituationQueryKind.Nearby => FormatNearby(data),
+            _ => ""
+        };
+    }
+
+    private static string FormatTime(bool dayTime, double gameTime)
+    {
+        double clamped = Math.Max(0, gameTime);
+        // Terraria: day starts 04:30 (54000 ticks = 15h); night starts 19:30 (32400 ticks = 9h).
+        double totalHours = dayTime ? 4.5 + clamped / 3600.0 : 19.5 + clamped / 3600.0;
+        if (totalHours >= 24.0) totalHours -= 24.0;
+        int hour = (int)Math.Floor(totalHours) % 24;
+        int minute = (int)Math.Floor((totalHours - Math.Floor(totalHours)) * 60.0) % 60;
+        double remainingTicks = Math.Max(0, (dayTime ? 54000.0 : 32400.0) - clamped);
+        int realMinutes = (int)Math.Round(remainingTicks / 3600.0);
+        string phase = dayTime ? "白天" : "夜晚";
+        string next = dayTime ? "天黑" : "天亮";
+        string remain = realMinutes <= 0 ? $"不到 1 分钟就要{next}" : $"距离{next}约 {realMinutes} 分钟";
+        return $"[TPA] 当前时间：{phase} {hour:00}:{minute:00}（{remain}）。";
+    }
+
+    private static string FormatWeather(in AmbientSnapshot a)
+    {
+        var tags = new List<string>(4);
+        if (a.Thunderstorm) tags.Add("雷暴");
+        else if (a.Raining) tags.Add("下雨");
+        if (a.Sandstorm) tags.Add("沙尘暴");
+        else if (a.Windy) tags.Add("大风天");
+        if (a.SlimeRain) tags.Add("史莱姆雨");
+        if (a.LanternNight) tags.Add("灯笼夜（幸运加成）");
+
+        string weather = tags.Count == 0 ? (a.DayTime ? "晴朗白天" : "平静夜晚") : string.Join("、", tags);
+        string extra = a.Raining || a.Thunderstorm ? "（雨天钓鱼有渔力加成）" : "";
+        string depthNote = a.Depth is AmbientDepth.Underground or AmbientDepth.Underworld
+            ? $"；当前位于{AmbientDialogue.DepthName(a.Depth)}，实际体感以地表天气为准"
+            : "";
+        return $"[TPA] 当前天气：{weather}{extra}{depthNote}。";
+    }
+
+    private static string FormatEvents(in WorldSituationSnapshot data)
+    {
+        AmbientSnapshot a = data.Ambient;
+        var active = new List<string>(6);
+        if (a.BossActive)
+            active.Add($"Boss 战（{(string.IsNullOrWhiteSpace(a.BossName) ? "Boss" : a.BossName)}）");
+        if (a.BloodMoon) active.Add("血月");
+        if (a.Eclipse) active.Add("日食");
+        if (a.PumpkinMoon) active.Add("南瓜月");
+        if (a.FrostMoon) active.Add("霜月");
+        if (a.SlimeRain) active.Add("史莱姆雨");
+        if (a.InvasionType > 0)
+        {
+            string name = a.InvasionType switch
+            {
+                1 => "哥布林军队入侵",
+                2 => "雪人军团",
+                3 => "海盗入侵",
+                4 => "火星暴乱",
+                _ => "入侵事件"
+            };
+            if (data.InvasionProgressMax > 0)
+            {
+                int pct = Math.Clamp((int)Math.Round(100.0 * data.InvasionProgress / data.InvasionProgressMax), 0, 100);
+                active.Add($"{name}（进度 {pct}%）");
+            }
+            else
+            {
+                active.Add(name);
+            }
+        }
+        if (a.OldOnesArmy) active.Add("旧日军团");
+        if (a.LunarPillarsActive)
+        {
+            string detail = !string.IsNullOrWhiteSpace(data.PillarNames)
+                ? $"剩余 {data.RemainingPillars} 座：{data.PillarNames}"
+                : $"剩余 {Math.Max(1, data.RemainingPillars)} 座";
+            active.Add($"天界柱事件（{detail}）");
+        }
+        if (a.PartyActive) active.Add("派对");
+        if (a.LanternNight) active.Add("灯笼夜");
+
+        string mode = a.Hardmode ? "困难模式（肉后）" : "困难模式前（肉前）";
+        if (active.Count == 0)
+            return $"[TPA] 当前没有正在进行的大型世界事件（世界阶段：{mode}，{(a.DayTime ? "白天" : "夜晚")}）。";
+        return $"[TPA] 当前进行中的事件：{string.Join("、", active)}（世界阶段：{mode}）。";
+    }
+
+    private static string FormatLocation(in WorldSituationSnapshot data)
+    {
+        AmbientSnapshot a = data.Ambient;
+        string dark = a.InDarkness ? "，周围偏暗" : "";
+        string threat = a.NearbyHostiles > 0 ? $"，附近有 {a.NearbyHostiles} 个敌怪" : "";
+        return $"[TPA] 当前位置：{AmbientDialogue.DepthName(a.Depth)} / {AmbientDialogue.BiomeName(a.Biome)}，图格坐标 ({data.TileX}, {data.TileY}){dark}{threat}。";
+    }
+
+    private static string FormatNearby(in WorldSituationSnapshot data)
+    {
+        AmbientSnapshot a = data.Ambient;
+        string highlights = string.IsNullOrWhiteSpace(a.NearbyHighlights) ? "暂无特别亮点" : a.NearbyHighlights;
+        string npcs = data.FriendlyNpcCount > 0 ? $"附近可见友好 NPC {data.FriendlyNpcCount} 位" : "附近暂无可见友好 NPC";
+        string hostiles = a.NearbyHostiles > 0 ? $"，附近敌怪 {a.NearbyHostiles} 个" : "，附近暂无敌怪";
+        return $"[TPA] 视野内发现：{highlights}；{npcs}{hostiles}。";
+    }
 }

@@ -82,8 +82,8 @@ public sealed class MultiplayerProbe : ModSystem
         if (Demo.Actor != null || ControllerValid)
         {
             denial = IsController(sender)
-                ? "AI 队友已存在。"
-                : $"Only the player who spawned this probe can control it.{(ControllerName.Length > 0 ? $"（当前控制者：{ControllerName}）" : "")}";
+                ? "[TPA] AI 队友已存在。"
+                : $"[TPA] 只有当前控制者可以操作这位 AI 队友。{(ControllerName.Length > 0 ? $"（当前控制者：{ControllerName}）" : "")}";
             return false;
         }
         if (IsHostAndPlayServer && !IsServerAdmin(sender))
@@ -595,15 +595,15 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (!CanControl(sender))
                 reply = controller >= 0
-                    ? "Only the player who spawned this probe can control it."
-                    : "Use /tpamp spawn first.";
+                    ? "[TPA] 只有当前控制者可以操作这位 AI 队友。"
+                    : "[TPA] 当前没有活跃的 AI 队友，请先点击「新建」/「恢复」或输入 /tpamp spawn。";
             else if (action == "remove")
             {
                 ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                 ModContent.GetInstance<MultiplayerProfile>().Capture(Demo.Actor);
-                Demo.Remove(); ResetController(); reply = "Probe removed.";
+                Demo.Remove(); ResetController(); reply = "[TPA] 已收起 AI 队友并保存档案。";
             }
-            else if (Demo.Actor == null) reply = "Use /tpamp spawn first.";
+            else if (Demo.Actor == null) reply = "[TPA] 当前没有活跃的 AI 队友，请先点击「新建」/「恢复」或输入 /tpamp spawn。";
             else if (action is "test_health" or "test_death" or "test_respawn")
             {
                 Player actor = Demo.Actor;
@@ -641,23 +641,23 @@ public sealed class MultiplayerProbe : ModSystem
             else if (action == "combat")
             {
                 combatDiagnosticTicks = 1200;
-                reply = "Combat diagnostics enabled for 20s; repeat your position-switching test, then query status.";
+                reply = "[TPA] 已开启 20 秒战斗诊断，复现动作后可查看状态。";
             }
             else if (action is "equip_iron" or "equip_wood")
             {
                 if (!MultiplayerTestEquipPolicy.Enabled)
                     reply = MultiplayerTestEquipPolicy.DisabledMessage;
                 else if (!ControllerValid || controller != sender)
-                    reply = "Only the current AI controller can equip the test weapon.";
+                    reply = "[TPA] 只有当前 AI 控制者可以切换测试武器。";
                 else if (Demo.Actor == null || Demo.Actor.dead)
-                    reply = "No living AI. Spawn one or wait for automatic respawn.";
+                    reply = "[TPA] AI 当前未存活，请先生成或等待自动重生。";
                 else if (!NativeCombat.IsAuthoritativeActor(Demo.Actor))
-                    reply = "The AI slot or identity changed; equip rejected.";
+                    reply = "[TPA] AI 槽位或身份已变化，已拒绝切换测试武器。";
                 else
                 {
                     ModContent.GetInstance<MultiplayerTasks>().CancelGoal();
                     Demo.RequestStop();
-                    reply = Demo.Equip(action == "equip_wood" ? "wood" : "iron") + " Test fixture only; not normal progression.";
+                    reply = $"[TPA] {Demo.Equip(action == "equip_wood" ? "wood" : "iron")}（仅限隔离测试环境）。";
                 }
             }
             else if (action is "attack_left" or "attack_right")
@@ -667,7 +667,7 @@ public sealed class MultiplayerProbe : ModSystem
                 else if (ModContent.GetInstance<MultiplayerTasks>().HoldFire)
                     reply = "[TPA] 当前已禁攻，请先说「允许攻击」。";
                 else if (!MultiplayerAttackPolicy.TryDirection(action, out int direction))
-                    reply = "Invalid attack direction.";
+                    reply = "[TPA] 攻击方向无效。";
                 else
                 {
                     string? invalid = MultiplayerAttackPolicy.Validate(
@@ -678,7 +678,7 @@ public sealed class MultiplayerProbe : ModSystem
                     if (invalid != null)
                         reply = invalid;
                     else if (!NativeCombat.IsSupportedServerWeapon(Demo.Actor!.HeldItem))
-                        reply = "The selected weapon does not meet the native attack conditions.";
+                        reply = "[TPA] 当前手持武器不满足原生攻击条件。";
                     else if (NativeCombat.IsWoodenBow(Demo.Actor!.HeldItem) &&
                         !NativeCombat.HasWoodenArrow(Demo.Actor, Demo.Actor.HeldItem))
                         reply = "[TPA] 木弓缺少原生优先选中的木箭。";
@@ -694,7 +694,7 @@ public sealed class MultiplayerProbe : ModSystem
                         Demo.Attack(direction, ticks);
                         Demo.RecordAttackStart(direction, ticks);
                         reply = bow ? $"[TPA] 已请求向{(direction < 0 ? "左" : "右")}射一箭。" :
-                            $"Probe attacking {(direction < 0 ? "left" : "right")} for {value}s with {Demo.Actor.HeldItem.Name}.";
+                            $"[TPA] 正在用 {Demo.Actor.HeldItem.Name} 向{(direction < 0 ? "左" : "右")}攻击 {value} 秒。";
                     }
                 }
             }
@@ -705,13 +705,15 @@ public sealed class MultiplayerProbe : ModSystem
             }
             else if (action == "team" && value is >= 0 and <= 5)
             {
-                Demo.Actor.team = value; reply = $"Probe team={value}.";
+                Demo.Actor.team = value;
+                string teamName = value switch { 1 => "红队", 2 => "绿队", 3 => "蓝队", 4 => "黄队", 5 => "粉队", _ => "无队伍" };
+                reply = $"[TPA] 已切换队友队伍：{teamName}。";
             }
             else if ((action is "left" or "right") && value is >= 1 and <= MultiplayerTasks.TimedMoveMaxSeconds)
             {
                 reply = ModContent.GetInstance<MultiplayerTasks>().StartTimedMove(action == "left", value);
             }
-            else reply = "Invalid probe command.";
+            else reply = "[TPA] 无效的队友指令。";
             SendState();
             Mod.Logger.Info($"[TPA-MP] reply sender={sender}, result={reply}");
             SendReply(sender, reply);
@@ -1078,12 +1080,12 @@ public sealed class MultiplayerProbe : ModSystem
     internal void PrintDiagnostics(CommandCaller caller)
     {
         StartDisplayDiagnostics();
-        caller.Reply($"[MP] snapshots={display.ReceivedCount} dup={display.DuplicateCount} " +
+        caller.Reply($"[TPA] 显示诊断 snapshots={display.ReceivedCount} dup={display.DuplicateCount} " +
             $"late={display.OutOfOrderCount} extrap={display.ExtrapolatedFrames} stale={display.StaleFrames} " +
             $"teleport={display.TeleportCount} correction_last={display.LastCorrection:F1} max={display.MaxCorrection:F1}");
         var recent = display.RecentCorrections;
         for (int i = Math.Max(0, recent.Count - 5); i < recent.Count; i++)
-            caller.Reply($"[MP] seq={recent[i].Sequence} tick={recent[i].ServerTick} " +
+            caller.Reply($"[TPA] seq={recent[i].Sequence} tick={recent[i].ServerTick} " +
                 $"offset={recent[i].Offset:F1} t={recent[i].Time:F2}");
     }
 

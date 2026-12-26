@@ -607,9 +607,22 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         Item tool = Actor.inventory[pickSlot];
         if (!Actor.HasEnoughPickPowerToHurtTile(cell.X, cell.Y) || NativeMining.PickDamage(Actor, tool, cell.X, cell.Y) <= 0)
         {
-            string tileName = TileID.Search.GetName(Main.tile[cell.X, cell.Y].TileType);
+            ushort tt = Main.tile[cell.X, cell.Y].TileType;
+            string tileName = tt switch
+            {
+                TileID.LihzahrdBrick => "丛林蜥蜴砖",
+                TileID.Ebonstone => "黑檀石",
+                TileID.Crimstone => "猩红石",
+                TileID.Pearlstone => "珍珠石",
+                TileID.Hellstone => "狱石",
+                TileID.BlueDungeonBrick or TileID.GreenDungeonBrick or TileID.PinkDungeonBrick => "地牢砖",
+                TileID.Demonite => "魔矿",
+                TileID.Crimtane => "猩红矿",
+                TileID.Obsidian => "黑曜石",
+                _ => TileID.Search.GetName(tt) ?? $"方块 #{tt}"
+            };
             return new(HasProgress ? "partial" : "failed", "insufficient_pick_power",
-                $"({cell.X},{cell.Y}) 的 {tileName} 硬度超出当前工具镐力（{tool.Name} 镐力 {tool.pick}），已保留已完成进度", HasProgress);
+                $"({cell.X}, {cell.Y}) 的 {tileName} 硬度超出当前工具镐力（{tool.Name} 镐力 {tool.pick}），已保留已完成进度", HasProgress);
         }
 
         if (!NativeMining.InItemRange(Actor, tool, cell.X, cell.Y))
@@ -654,7 +667,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         demo.SelectItem(itemSlot);
         var edit = WorldConstruction.Place(Actor, req, item, itemSlot, owns);
         if (edit.Status != "succeeded")
-            return new(HasProgress ? "partial" : edit.Status, "place_failed", $"{cell} {edit.Reason}", HasProgress);
+            return new(HasProgress ? "partial" : edit.Status, "place_failed", $"({cell.X}, {cell.Y}) {edit.Reason}", HasProgress);
 
         tilesPlaced++;
         stalledTicks = 0;
@@ -682,7 +695,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         demo.SelectItem(itemSlot);
         var edit = WorldConstruction.Place(Actor, req, item, itemSlot, owns);
         if (edit.Status != "succeeded")
-            return new(HasProgress ? "partial" : edit.Status, "track_place_failed", $"{cell} {edit.Reason}", HasProgress);
+            return new(HasProgress ? "partial" : edit.Status, "track_place_failed", $"({cell.X}, {cell.Y}) {edit.Reason}", HasProgress);
 
         // Apply native Minecart.FrameTrack to link slopes and neighboring tracks authentically!
         Minecart.FrameTrack(cell.X, cell.Y, pound: false);
@@ -728,7 +741,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             detail = $"原生轨道拓扑仅连通 {reached}/{trackPath.Count - 1} 步（在 ({seg?.EndTile.X ?? startPt.X},{seg?.EndTile.Y ?? startPt.Y}) 处中断）";
             return false;
         }
-        detail = $"原生 TraceTrack 连续通过 {seg.Value.Length} 步且净空合格";
+        detail = $"原生轨道连通性核验通过，连续 {seg.Value.Length} 步且净空合格";
         return true;
     }
 
@@ -819,7 +832,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         if (Main.tileFrameImportant[t.TileType] && !ResourceTiles.NaturalPlant(t.TileType) &&
             t.TileType != TileID.MinecartTrack && t.TileType != TileID.Platforms && t.TileType != TileID.Rope)
         {
-            reason = $"为受保护的设施或家具（{TileID.Search.GetName(t.TileType)}）";
+            reason = $"为受保护的设施或家具（{FacilityMemory.StationLabel(t.TileType)}）";
             return true;
         }
         if (!WorldGen.CanKillTile(p.X, p.Y)) { reason = "受原生世界规则保护不可破坏"; return true; }
