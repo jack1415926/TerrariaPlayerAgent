@@ -330,6 +330,9 @@ public sealed class MultiplayerProbe : ModSystem
 
     private void SendReply(int recipient, string text)
     {
+#if TPA_LIVE
+        LiveTest.Reply(text);
+#endif
         var packet = Mod.GetPacket(); packet.Write(ReplyKind); packet.Write(text); packet.Send(recipient);
     }
 
@@ -377,6 +380,9 @@ public sealed class MultiplayerProbe : ModSystem
             }
             var tasks = ModContent.GetInstance<MultiplayerTasks>();
             var selection = new IntentSelection(mark, area, waypoints);
+#if TPA_LIVE
+            LiveTest.Received(text, automatic);
+#endif
             if (automatic)
             {
                 tasks.QueueCompanionMessage(sender, text, selection, token);

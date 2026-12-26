@@ -530,6 +530,9 @@ public sealed class DemoPlayerSystem : ModSystem
 
     private void RecordCombat(object entry)
     {
+#if TPA_LIVE
+        LiveTest.Combat(entry);
+#endif
         if (combatEvents.Count == 64) combatEvents.RemoveAt(0);
         combatEvents.Add(entry);
         Mod.Logger.Info($"[TPA] Combat {System.Text.Json.JsonSerializer.Serialize(entry)}");

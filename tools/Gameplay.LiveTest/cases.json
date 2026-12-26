@@ -1,0 +1,56 @@
+[
+  {
+    "id": "flat",
+    "suite": "movement",
+    "command": "向右走三秒",
+    "expect": "向右实走 20 格以上",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "cancel",
+    "suite": "control",
+    "command": "向右走三秒",
+    "expect": "途中停止且不恢复",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "fruit",
+    "suite": "growth",
+    "command": "use 1291",
+    "expect": "未满生命水晶，拒绝生命果且保留",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "life",
+    "suite": "growth",
+    "command": "使用生命水晶",
+    "expect": "消耗 1，生命上限 +20",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "life-id",
+    "suite": "growth",
+    "command": "use 29",
+    "expect": "消耗 1，生命上限 +20",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  },
+  {
+    "id": "melee",
+    "suite": "combat",
+    "command": "攻击蓝史莱姆",
+    "expect": "真实近战命中并扣血",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  }
+]
