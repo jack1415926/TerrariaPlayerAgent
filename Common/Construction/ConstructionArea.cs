@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 using Terraria;
 
@@ -26,6 +27,11 @@ internal static class ConstructionArea
 
     internal static bool TryReadSelectionAction(string text, out string action)
     {
+        if (Regex.IsMatch(text, @"^(?:请)?(?:帮我)?在(?:(?:我)?(?:刚才)?(?:选|选中|框选|框好)的(?:地方|区域)|选区)(?:里|内)?(?:盖|建|建造)(?:[一1]?(?:个|间|座))?(?:基础)?木屋$"))
+        {
+            action = "建木屋";
+            return true;
+        }
         const string prefix = "在选区";
         action = "";
         if (!text.StartsWith(prefix, StringComparison.Ordinal)) return false;

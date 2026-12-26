@@ -429,6 +429,16 @@ internal sealed partial class GameplayFixture
         Terraria.Main.item[173] = previousDrop14P;
         Vector2 beforeChestChoice14P = actor.position;
         actor.position.X = 46 * 16;
+        Check(Speak14P("帮我整理一下这个宝箱").Contains("你指哪个") &&
+            Speak14P("左边那个箱子").Contains("回复「确认」") &&
+            Property(tasks, "CurrentGoalId") == null && replacement.item[0].stack == 11,
+            "single chest sorting asks for a target and still needs confirmation");
+        string sortToken = OfferToken14P();
+        Check(Speak14P("你有哪些装备？").Contains("功能装备") &&
+            Speak14P("看看你的背包") == Speak14P("查看背包") && OfferToken14P() == sortToken,
+            "spoken read-only queries preserve the selected chest and confirmation");
+        Speak14P("算了");
+        Check(Speak14P("确认", sortToken).Contains("失效"), "cancelled single chest sort cannot run");
         Check(Speak14P("帮我拿一个木材").Contains("宝箱") &&
             Speak14P("左边那个箱子。").Contains("前往") && replacement.item[0].stack == 11,
             "a local chest answer binds the choice and accepts once without a confirmation code");
@@ -563,6 +573,10 @@ internal sealed partial class GameplayFixture
             actor.miscEquips[4] = new Item();
 
             string crystalQuestion = Speak14P("使用生命水晶？");
+            Check(!Speak14P("用生命水晶？").Contains("正在使用") &&
+                !Speak14P("别把抓钩装上").Contains("抓钩槽现为") &&
+                !Speak14P("「把抓钩装上」").Contains("抓钩槽现为") && actor.miscEquips[4].IsAir,
+                "questions, negatives and quotes do not authorize use or equipment changes");
             Check(!crystalQuestion.Contains("正在使用") && Property(tasks, "CurrentGoalId") == null &&
                 actor.inventory[0].type == ItemID.LifeCrystal,
                 "question form of consumable does not execute write");
@@ -607,6 +621,15 @@ internal sealed partial class GameplayFixture
             string afterAny = Speak14P("随便");
             Check(afterAny.Contains("已接") && Property(tasks, "CurrentGoalId") != null,
                 "answering '随便' resolves source and starts native CraftBatchOrder");
+            Order("停止");
+
+            Check(Speak14P("给自己做套木甲，只用备料").Contains("回复「确认」") &&
+                Speak14P("确认", OfferToken14P()).Contains("0 个授权箱"),
+                "explicit prepared materials skip source clarification and authorize no chests");
+            Order("停止");
+            Check(Speak14P("请帮我做1套木甲").Contains("材料来源") &&
+                Speak14P("只用备料").Contains("0 个授权箱"),
+                "abbreviated armor order retains source through the batch parser");
             Order("停止");
 
             // 4. Colloquial combat stance aliases

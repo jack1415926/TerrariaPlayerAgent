@@ -27,6 +27,7 @@ public sealed partial class MultiplayerTasks
         internal bool Automatic { get; } = automatic;
         internal PendingModel? PreviousPending { get; init; }
         internal (int Type, int Quantity)? LocalTake { get; set; }
+        internal bool LocalSort { get; set; }
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
@@ -109,7 +110,8 @@ public sealed partial class MultiplayerTasks
         string answer = supplement ? text[2..].Trim() : text;
         if (!intent.WaitingForAnswer || intent.Round >= IntentMaxAnswers || answer.Length == 0 ||
             MultiplayerLocalGoals.BlocksWrite(answer, MultiplayerLocalGoals.Normalize(answer))) return false;
-        if (intent.LocalTake != null) return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
+        if (intent.LocalTake != null || intent.LocalSort)
+            return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
         if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(pending, intent, sender, actor, answer, out reply);
         intent.Answers.Add(answer);
         intent.Claimed = false;

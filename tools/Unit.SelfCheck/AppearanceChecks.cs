@@ -154,6 +154,15 @@ internal static class AppearanceChecks
 
     private static void RenameMentionRouting(CheckRunner r)
     {
+        r.Check("private and mention aliases reuse one item and equipment grammar",
+            CompanionInput.TryAddress("@星尘：请把抓钩装上", false, "星尘", out string equip) &&
+            CompanionInput.NormalizeSurvival(equip) == "装备抓钩" &&
+            CompanionInput.TryAddress("用一颗生命水晶", true, "星尘", out string use) &&
+            CompanionInput.NormalizeSurvival(use) == "使用生命水晶" &&
+            CompanionInput.NormalizeSurvival("下坐骑") == "解除坐骑" &&
+            CompanionInput.NormalizeSurvival("把坐骑收起来") == "解除坐骑");
+        foreach (string line in new[] { "我刚下坐骑", "别把抓钩装上", "「用生命水晶」", "用生命水晶？", "用2颗生命水晶" })
+            r.Check($"does not convert unrelated or unsafe expression {line}", CompanionInput.NormalizeSurvival(line) == line);
         r.Check("@renamed Chinese name with space",
             CompanionInput.TryAddress("@星尘 跟我来", false, "星尘", out string t1) && t1 == "跟我来");
         r.Check("@renamed Chinese name with full-width colon",

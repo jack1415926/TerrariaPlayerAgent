@@ -5,6 +5,32 @@ namespace TerrariaPlayerAgent.Common;
 
 internal static class CompanionInput
 {
+    private static readonly Regex InventoryQuery = new(
+        @"^(?:(?:请)?(?:让我|给我)?(?:看看|看下|看一下|查看)(?:你的?)?(?<what>装备|整备|背包)|你(?:现在)?有(?:什么|哪些)(?<what>装备)|你的?(?<what>背包|装备)(?:里|中)?有(?:什么|哪些))$");
+    private static readonly Regex Dismiss = new(
+        @"^(?:请你?)?(?:下(?<slot>坐骑)|把(?<slot>坐骑|照明宠物|宠物)收(?:起来|起|回)|收(?:起|回)(?<slot>坐骑|照明宠物|宠物))吧?$");
+    private static readonly Regex Equipment = new(
+        @"^(?:请你?)?(?:把(?<item>\p{L}+?)(?:装上|装备上|穿上|戴上)|(?:装上|穿上|戴上)(?<item>\p{L}+?))吧?$");
+    private static readonly Regex UseItem = new(
+        @"^(?:请你?)?(?:使用|用)(?:[一1](?:个|颗|瓶|份))?(?<item>\p{L}+?)吧?$");
+
+    internal static string NormalizeQuery(string text) =>
+        InventoryQuery.Match(text) is { Success: true } query
+            ? query.Groups["what"].Value == "背包" ? "查看背包" : "查看整备"
+            : text;
+
+    // Only called after the write guard and more specific travel, summon and crafting orders.
+    internal static string NormalizeSurvival(string text)
+    {
+        if (Dismiss.Match(text) is { Success: true } dismiss)
+            return "解除" + dismiss.Groups["slot"].Value;
+        if (Equipment.Match(text) is { Success: true } equip)
+            return "装备" + equip.Groups["item"].Value;
+        if (UseItem.Match(text) is { Success: true } use)
+            return "使用" + use.Groups["item"].Value;
+        return text;
+    }
+
     internal static bool TryAddress(string message, bool privateMode, string name, out string text)
     {
         text = message.Trim();

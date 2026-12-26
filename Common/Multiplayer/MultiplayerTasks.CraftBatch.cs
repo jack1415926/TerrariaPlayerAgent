@@ -10,6 +10,9 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class MultiplayerTasks
 {
+    private static readonly Regex ArmorSetOrder = new(
+        @"^(?:请(?:你)?\s*)?(?:(?:帮我|给你自己|给自己)\s*)?(?:制作|做)\s*[一1]?套\s*(?<family>[^，,；;]+?)(?:护甲|盔甲|甲)$");
+
     private CraftBatchOrder? craftBatch => worldWork?.Order as CraftBatchOrder;
 
     private bool? QueueCraftBatch(string text, string normalized, int sender, Player actor, out string message)
@@ -24,7 +27,7 @@ public sealed partial class MultiplayerTasks
         string[] clauses = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
         string head = clauses[0];
         bool list = head.StartsWith("批量制作", StringComparison.Ordinal) || head.StartsWith("craft-list ", StringComparison.Ordinal);
-        var armor = Regex.Match(head, @"^(?:请)?(?:帮我)?制作一套(.+?)(?:护甲|盔甲|甲)$");
+        var armor = ArmorSetOrder.Match(head);
         if (!list && !armor.Success && (!(clauses.Length > 1 || head.Contains('、')) ||
             !Regex.IsMatch(head, @"^(?:请)?(?:帮我)?制作"))) return null;
         if (!CanOrderChest(sender, actor) || text.Contains('?') || text.Contains('？')) return false;
@@ -36,7 +39,7 @@ public sealed partial class MultiplayerTasks
         head = Regex.Replace(head, @"^(?:请)?(?:帮我)?(?:批量制作|制作|craft-list )", "").Trim();
         if (armor.Success)
         {
-            var pieces = CraftingRequest.ArmorList(armor.Groups[1].Value);
+            var pieces = CraftingRequest.ArmorList(armor.Groups["family"].Value);
             if (pieces.Length != 3)
             {
                 message = "[TPA] 无法唯一确定三件护甲，请用「批量制作 头部名称、胸部名称、腿部名称」指定。";
