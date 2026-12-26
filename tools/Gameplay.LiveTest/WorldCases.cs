@@ -203,12 +203,16 @@ public sealed partial class LiveTest
             : domainRefusal ? status is "failed" or "partial" or "cancelled"
             : Id == "handoff-msg" ? status == "partial" && code == "handoff_pending"
             : status == "succeeded" && proof.TryGetProperty("committed", out var commit) && commit.ValueKind == JsonValueKind.True;
+        // Item removal and player slot updates travel separately. Require a stable
+        // balance across multiple client samples, even after the first receipt.
+        if (Id == "handoff-msg")
+            receivedTicks = success && valid && ControllerReceived() ? receivedTicks + 1 : 0;
         if (success && valid && (Case.entry != "goal" || accepted == !refusal))
         {
-            if (Id == "handoff-msg" && !ControllerReceived())
+            if (Id == "handoff-msg" && receivedTicks < 18)
             {
                 if (age < Case.limit - 1) return false;
-                Finish("INCONCLUSIVE", "Confirmed drop, no player inventory receipt");
+                Finish("INCONCLUSIVE", "Confirmed drop, no stable player inventory receipt");
             }
             else Pass();
             return true;

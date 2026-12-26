@@ -11,6 +11,7 @@ public sealed partial class LiveTest
     private static readonly JsonElement EmptyProof = JsonSerializer.SerializeToElement(new { });
     private ulong? workRequest;
     private string? workId;
+    private int receivedTicks;
     private int priorPlayerBows, priorPlayerArrows;
     private int resumePlaced;
     private bool resumed, topologyChanged;
@@ -21,6 +22,7 @@ public sealed partial class LiveTest
         priorReceipt = Tasks.LiveReceipt;
         workRequest = null;
         workId = null;
+        receivedTicks = 0;
         priorPlayerBows = Count(Controller, ItemID.WoodenBow);
         priorPlayerArrows = Count(Controller, ItemID.WoodenArrow);
         resumePlaced = 0;

@@ -165,6 +165,15 @@ internal static class MultiplayerInventory
             groundItem.velocity = new Vector2(direction * 4 + actor.velocity.X, -2);
             groundItem.noGrabDelay = 30;
             NetMessage.SendData(MessageID.SyncItem, number: slot);
+            // FindOwner can reserve a fresh drop for the virtual Player for 300 ticks.
+            // Only direct nearby handoffs to the recipient. Pickup remains native.
+            if (Main.netMode == NetmodeID.Server && controller.active && !controller.dead &&
+                actor.WithinRange(controller.Center, 96) && Main.player[controller.whoAmI] == controller)
+            {
+                groundItem.playerIndexTheItemIsReservedFor = controller.whoAmI;
+                groundItem.timeSinceTheItemHasBeenReservedForSomeone = 0;
+                NetMessage.SendData(MessageID.ItemOwner, number: slot);
+            }
         }
         demo.Mod.Logger.Info($"[TPA-MP] Inventory drop item={plan[0].Original.type}, count={count}, groundSlots={string.Join(",", free)}");
         return $"[TPA] 已丢出 {count} 个{plan[0].Original.Name}，请拾取。";

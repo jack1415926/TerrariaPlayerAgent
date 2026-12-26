@@ -24,6 +24,18 @@ class EvidenceGate(unittest.TestCase):
         evidence.validate(result,self.trace,self.client)
         return result['status']
 
+    def test_handoff_requires_stable_client_delta(self):
+        self.trace[-1]['time']='05'
+        self.client.append(dict(kind='inventory-before',time='01',data=dict(bows=2,arrows=3)))
+        for tick in (2,3):
+            self.client.append(dict(kind='inventory',tick=tick,time=f'0{tick}',data=dict(bows=3,arrows=53)))
+        self.assertEqual(self.verdict('handoff-msg'),'PASS')
+        for n in (3,103):
+            self.client[-1]['data']['arrows']=n
+            self.assertEqual(self.verdict('handoff-msg'),'FAIL')
+        self.client.pop()
+        self.assertEqual(self.verdict('handoff-msg'),'INCONCLUSIVE')
+
     def test_no_travel(self):
         self.assertEqual(self.verdict('flat'),'PASS')
         self.after['x']=1

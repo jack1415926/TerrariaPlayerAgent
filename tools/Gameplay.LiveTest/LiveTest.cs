@@ -156,6 +156,8 @@ public sealed partial class LiveTest : ModSystem
         catch (IOException) { return; } // transient sharing violation, retry on a later tick
         serial++;
         clientCase = cmd[5];
+        if (clientCase == "handoff-msg" && cmd[0] == "message" && cmd[1] != "确认")
+            ClientEvent("inventory-before", DeliveryInventory(Main.LocalPlayer));
         ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1] });
         if (cmd[0] == "action" && cmd[1] == "stop")
             Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().OnEnterWorld();

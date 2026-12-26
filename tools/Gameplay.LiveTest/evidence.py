@@ -111,13 +111,28 @@ def mirror_defect(r,trace,client):
     return None
 
 
+def delivery_defect(trace, client):
+    end=next(e['time'] for e in trace if e['kind']=='result')
+    starts=[e for e in client if e['kind']=='inventory-before']
+    if len(starts)!=1:
+        return 'INCONCLUSIVE','Missing unique client inventory baseline'
+    start=starts[0]
+    frames=[e for e in client if e['kind']=='inventory' and start['time']<e['time']<=end]
+    if len({e['tick'] for e in frames[-2:]})<2:
+        return 'INCONCLUSIVE','Missing client inventory samples'
+    for e in frames[-2:]:
+        if any(e['data'][key]-start['data'][key]!=n for key,n in [('bows',1),('arrows',50)]):
+            return 'FAIL','Client inventory disagrees with server delivery'
+    return None
+
+
 def validate(r, trace, client):
     if r['status']!='PASS':
         return
     try:
         problem=defect(r,trace,client)
-        if not problem and r.get('suite')=='sync':
-            sync=mirror_defect(r,trace,client)
+        if not problem and (r.get('suite')=='sync' or r['id']=='handoff-msg'):
+            sync=delivery_defect(trace,client) if r['id']=='handoff-msg' else mirror_defect(r,trace,client)
             if sync:
                 r.update(status=sync[0],phase='client-sync',reason=sync[1])
                 return

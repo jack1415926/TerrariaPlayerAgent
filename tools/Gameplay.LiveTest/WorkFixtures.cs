@@ -141,6 +141,11 @@ public sealed partial class LiveTest
             Enumerable.Range(TargetX, 88).Sum(x => Enumerable.Range(Y - 12, 24).Count(y => Main.tile[x, y].RedWire)) : 0,
         handoff = Id == "handoff-msg" && Probe.ControllerValid ? new
         {
+            inventory = DeliveryInventory(Controller),
+            ground = Main.item.Take(Main.maxItems).Select((item, slot) => (item, slot))
+                .Where(x => x.item.active && x.item.type is ItemID.WoodenBow or ItemID.WoodenArrow)
+                .Select(x => new { x.slot, x.item.type, x.item.stack, x.item.noGrabDelay,
+                    owner = x.item.playerIndexTheItemIsReservedFor, x.item.keepTime }).ToArray(),
             droppedBows = Dropped(ItemID.WoodenBow) - priorBows,
             droppedArrows = Dropped(ItemID.WoodenArrow) - priorArrows,
             playerBows = Count(Controller, ItemID.WoodenBow) - priorPlayerBows,

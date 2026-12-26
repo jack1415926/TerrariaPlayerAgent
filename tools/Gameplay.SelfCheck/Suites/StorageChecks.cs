@@ -249,6 +249,8 @@ internal sealed partial class GameplayFixture
             var handoff = Batch("帮我制作一把木剑，交给我", "partial");
             Check(handoff.GetProperty("dropped").GetInt32() == 1 && Stock(ItemID.WoodenSword) == 0 &&
                 Terraria.Main.item.Count(i => i.active && i.type == ItemID.WoodenSword) == ground + 1 &&
+                Terraria.Main.item.Any(i => i.active && i.type == ItemID.WoodenSword &&
+                    i.playerIndexTheItemIsReservedFor == owner.whoAmI && i.noGrabDelay == 30) &&
                 owner.inventory[0].stack == held, "recipient handoff confirms a physical drop without writing human inventory");
             owner.position = oldPosition;
             EmptyPack();

@@ -456,7 +456,7 @@
     "expect": "实际交付木弓及箭50",
     "entry": "message",
     "setup": "bench",
-    "limit": 360
+    "limit": 480
   },
   {
     "id": "block",

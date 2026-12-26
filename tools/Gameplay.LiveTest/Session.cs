@@ -20,6 +20,14 @@ public sealed partial class LiveTest
     private int samples;
     private string suffix => Environment.GetEnvironmentVariable("TPA_LIVE_RELOAD") == "1" ? "-reload" : "";
 
+    private static object DeliveryInventory(Player p) => new
+    {
+        bows = Count(p, ItemID.WoodenBow),
+        arrows = Count(p, ItemID.WoodenArrow),
+        slots = p.inventory.Select((i, slot) => new { slot, i.type, i.stack })
+            .Where(i => i.type is ItemID.WoodenBow or ItemID.WoodenArrow).ToArray()
+    };
+
     private void ClientEvent(string kind, object data)
     {
         if (clientCase == "") return;
@@ -39,6 +47,7 @@ public sealed partial class LiveTest
     private void Mirror()
     {
         if (clientCase == "" || ticks % (clientCase == "soak-motion" ? 120 : 6) != 0) return;
+        if (clientCase == "handoff-msg") ClientEvent("inventory", DeliveryInventory(Main.LocalPlayer));
         var p = Probe.LiveMirror;
         ClientEvent("mirror", new
         {
