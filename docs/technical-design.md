@@ -23,7 +23,7 @@ flowchart LR
 ```
 
 ### 游戏线程更新顺序与任务交接
-每 3 tick `MultiplayerAgentBridge` 在服务端游戏线程依次执行：派发宿主队列请求 → 核对控制者与角色归属 → 处理紧急治疗、避险与自卫仲裁 → 检查模型对话 → 推进当前任务。每一帧角色更新前 `DemoPlayerSystem.PreUpdatePlayers` 清除上帧按键，按「治疗/消耗品 → 路线/移动 → 跳跃/冲刺/矿车 → 挖掘/钓鱼/攻击」顺序写入本帧原生控制输入，由原生 `Player.Update` 消费。
+每 3 tick `MultiplayerAgentBridge` 在服务端游戏线程依次执行：派发宿主队列请求 → 核对控制者与角色归属 → 处理紧急治疗、避险与自卫仲裁 → 检查模型对话 → 推进当前任务。每一帧角色更新前 `DemoPlayerSystem.PreUpdatePlayers` 清除上帧按键，按「治疗/消耗品 → 路线/移动 → 跳跃/冲刺/矿车 → 挖掘/钓鱼/攻击」顺序写入本帧原生控制输入，由原生 `Player.Update` 消费。路线的方向和跳跃保持到本次决策周期结束（`TaskInterval`），冲刺、钩和上下车只触发一次。停止、换令或生存接管清除旧输入。
 
 | 事件 | 服务端权威行为 |
 | --- | --- |
@@ -82,14 +82,14 @@ flowchart LR
 - **晚加入与多端镜像修复**：原生 `NetMessage.SyncOnePlayer` 会把虚拟 AI 槽误判为离线并广播 `PlayerActive(aiSlot, 0)` 及 `PlayerDisconnect`。`MultiplayerProbe` 挂载 `On_NetMessage.SyncOnePlayer` 仅拦截权威 AI 槽位，改为向新客户端直发 `AppearanceSyncKind` 与定点 `StateKind`。客户端 `DisplaySync` 保留 12 条快照（120 ms 播放延迟、最多 150 ms 外推、0.5 s 判 stale、96 px 瞬移重置），并结合实心/坡面与穿门记录做显示防穿模。
 - **MP1 四类权限角色**：`ServerAdmin`（本机房主 `RemoteAddress.IsLocalHost()`）、`Controller`（绑定 `slot + Player + ISocket + controllerToken`）、`DelegatedOperator`（预留入口，默认关闭）、`Observer`（其他真人）。Host & Play 仅房主可建档/恢复及执行 `/tpamp llm`；独立专服由首个建档/恢复者绑定控制权，远端非管理员严禁查看 `llm.json` 路径或配置。控制者断线后 `PreUpdatePlayers` 立即撤单存盘并 `ResetController()`，重连换槽可恢复。
 - **实体与槽位复用安全**：
-  - 钓鱼浮漂通过 `On_Projectile.SetDefaults` 清理旧 `TrackedBobber`，回收前核对 `TrackedBobber`、所属 `Player`、代次、`identity` 与未占槽位；服务端群落采样使用临时 `SceneMetrics` 并在 `finally` 还原 `Main.SceneMetrics`。
+  - 钓鱼浮漂通过 `On_Projectile.SetDefaults` 清理旧 `TrackedBobber`，回收前核对 `TrackedBobber`、所属 `Player`、代次、`identity` 与未占槽位；钓鱼、召唤、回城和电路传送复用 `NativeFishing.RefreshServerBiomes`，在临时 `SceneMetrics` 上扫描和更新，并在 `finally` 恢复原对象。Terraria 1.4.4.9 / tML 2026.10.3.1 的 `Player.UpdateBiomes` 在计算纯净区前会访问专服缺失的 Stardust 滤镜。仅专服权威 AI 在原版区域更新后跳过视觉段，执行原生 `BiomeLoader.UpdateBiomes` 和 `InZonePurity`。版本升级须复核 IL 定位、群系结果和全局恢复，再核查专服日志。
   - 战斗射弹 `WeaponShot` 绑定 `Identity`，`CombatHitProbe` 在默认构造、`SetDefaults`、`OnSpawn` 轮换非空 `SpawnIdentity`；`BuiltInAgentSystem` 正确释放 `CancellationTokenRegistration`，对话上下文按 `controllerToken` 隔离。
 
 ---
 
 ## 三、移动与多模式统一寻路
 
-- **核心链路**：`DemoPlayerSystem.CaptureJumpMovement` 在权威 AI 原生起跳前采集 `NativeMotion`（换代、过帧、液体、坐骑、重力/缓落变化即失效）。平地直线跟随采用 `FollowMovement` 滞回与 `GroundNavigation` 减速刹停；穿门经 `NativePlayerInteractions` 驱动原生 `DoorOpeningHelper`。
+- **核心链路**：`DemoPlayerSystem.CaptureJumpMovement` 在权威 AI 原生起跳前采集 `NativeMotion`（换代、过帧、液体、坐骑、重力/缓落变化即失效）。返回目标以 `SettleDistance - GroundNavigation.Tolerance` 预留水平收尾距离，保持原到达判据。远距离跟随具备可用冲刺或附近轨道时进入路线比较，冲刺启动以原生负 `dashDelay` 为据，滑行结束偏离预测落点时从实际位置重规划。平地直线跟随采用 `FollowMovement` 滞回与 `GroundNavigation` 减速刹停；穿门经 `NativePlayerInteractions` 驱动原生 `DoorOpeningHelper`。
 - **增量运动图与动态扩区（`TerrainRoute`）**：
   - 初始窗口左右 256 px、上下 384 px，按边界证据可扩区最多 6 次（每次水平 +128 px、垂直 +192 px）；单帧软预算 192 工作步 / 0.75 ms，总预算 72,000 工作步 / 1,024 标签 / 180–360 tick；持续跟随按 900 次活跃更新无新 16 px 单元判 `route_no_progress`。
   - 统一融合 `Walk`、`Jump`、`Drop`、`Fall`、`Rope`（`±3` 格含崖边下抓竖井与跳抓悬垂绳）、`ExtraJump`（读取 `ExtraJumpLoader.OrderedJumps`）、`Grapple`（含地面与空中接力，适配 `QuickGrapple`/`AI_007` 与 403 轨道钩）、`Flight`（按实际 `wingTime`/`rocketTime` 与 `empressBrooch` 无限飞行、着陆制动）、`MountMove`（全量原版与 `ModMount` 坐骑及无限悬停）、`Swim`（含浅水有底支撑起跳出岸）、`Dash`、`MinecartBoard`/`Ride`/`Dismount`。
@@ -128,7 +128,7 @@ flowchart LR
   - 自动在锚点 ±32×18 格内用原生 `GetFishingPondState` 找合规水体（≥ 75 格，蜂蜜 ×1.5，排除微光与无权限岩浆），保护首位松露虫，支持持续钓鱼、遇敌回收浮漂并在安全后续钓、以及完工经 `ChestOrder` 仅存入本次渔获。
 - **通用制作与装备整备（`Common/Crafting/`）**：
   - `RegisteredRecipes` 绕过依赖 `Main.myPlayer` 与客户端鼠标槽的 `Recipe.Create()`，使用最大流预留背包/授权箱/网络材料，按 AI 自身 `AdjTiles`、液体邻接、炼药桌与受限原生/模组钩子提交事务。
-  - `CraftPlan` / `AutonomousCraft` / `CraftBatchOrder`（上限 12 项）支持递归中间件制作、多站接近、最多 16 个材料箱一次性授权、成品穿戴/入箱/地面丢出交接（记 `handoff_pending`）与余料归还。
+  - `CraftPlan` / `AutonomousCraft` / `CraftBatchOrder`（上限 12 项）支持递归中间件制作、多站接近、最多 16 个材料箱一次性授权、成品穿戴/入箱/地面丢出交接（记 `handoff_pending`）与余料归还。按配方实际落槽保留数量与物品快照，提交前复核。近距丢出后 `MultiplayerInventory.Drop` 同步 `SyncItem` 与领取人的 `ItemOwner`，避免原生就近分配给虚拟角色后等待 300 tick。保留原生拾取与合堆，不写真人背包，不因缺少领取证据重发。
 - **普通宝箱、智能仓库与 Magic Storage**：
   - `WorldChest` + `ChestOrder` 在 AI 周围 49×25 格（最多 16 箱）提供视线、距离、锁定与 `Chest.UsingChest` 占用保护，事务全在副本当场验证后原子切换。
   - `WarehouseOrder` + `WarehouseLayout` 提供确定性分类、合堆（比较前缀与去数量 `ItemIO`）、改名（同步 `MessageID.ChestName`）、材料入库与授权扩容（至多 3 箱）。
@@ -159,7 +159,7 @@ flowchart LR
 
 ## 七、外观自定义、环境反应与三入口交互
 
-- **原生角色创建复用（15.1P `CompanionAppearanceUI`）**：不挂载整页 `UICharacterCreation`（防误写 `.plr`），而是直接复用 `UICharacter`（`Main.CurrentPlayerOverride`）、`UIClothStyleButton`（10 种合法体型，排除 10/11 假人）、`UIHairStyleButton`（70 原生 + 模组发型）、`UIColoredSlider` 与原生 JSON 模板随机/粘贴。编辑过程在临时 `Player`（`whoAmI=255`）上进行，取消即释放；确认后原地 `ApplyAppearance` 保留全部进度，`appearanceRevision` 单调递增并在改名后联动面板、气泡与 `@新名称` 路由。
+- **原生角色创建复用（15.1P `CompanionAppearanceUI`）**：不挂载整页 `UICharacterCreation`（防误写 `.plr`），而是直接复用 `UICharacter`（`Main.CurrentPlayerOverride`）、`UIClothStyleButton`（10 种合法体型，排除 10/11 假人）、`UIHairStyleButton`（70 原生 + 模组发型）、`UIColoredSlider` 与原生 JSON 模板随机/粘贴。面板使用原生 IME 组合串与候选绘制，草稿只提交已选字。装备镜像合并原有 10 个护甲饰品槽和 5 个功能槽，不扩展卸下权限。编辑过程在临时 `Player`（`whoAmI=255`）上进行，只有该预览的 `ModifyDrawInfo` 使用不受世界光照影响的发色，取消即释放；确认后原地 `ApplyAppearance` 保留全部进度，`appearanceRevision` 单调递增并在改名后联动面板、气泡与 `@新名称` 路由。
 - **14.1P 三入口与确认令牌**：原生私聊/`@` 路由与面板「记录」共用 `CompanionMessageKind` 与序列去重。敏感写入提议由服务端生成一次性确认令牌私发给控制者，客户端回复「确认」或点击面板按钮时带回令牌，服务端重新校验目标、停止版本、期限与权限后消费。
 - **离线环境反应（`AmbientReactions` / `AmbientDialogue`）**：服务端只读观测 59 类情境（439 句中文台词），含昼夜/天气/群系（2.5 s 迟滞）、Boss 击杀（`AmbientBossKillObserver` 区分击杀与脱战）、入侵、双方残血/溺水/阵亡/走散、严格视线内去重发现（生命水晶/被绑 NPC/旅商/稀有怪/野外探险箱）及木屋/仓储/制作里程碑。日常反应仅发头顶气泡与面板「记录」，高优预警与在线聊天同步进入原版聊天栏。
 
