@@ -80,6 +80,7 @@ public sealed partial class MultiplayerTasks
             return "[TPA] " + DescribePendingQuestion();
         if (normalized is "你还剩多少血" or "你还有多少血" or "你剩多少血" or "你现在在做什么" or "你现在怎么样" or "状态")
             return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{DescribeActivity()}。";
+        if (normalized == "探索记忆") return FacilityMemory.Current.Exploration.Describe();
         if (TryAnswerRoleQuery(text, normalized, actor, out string roleReply))
             return roleReply;
         if (normalized is "背包" or "查看背包" or "看看背包" or "你背包里有什么" or "你的背包里有什么")
@@ -155,6 +156,7 @@ public sealed partial class MultiplayerTasks
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) && !IsOpenContainerOrder(text, normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
 
+        if (QueueExploration(text, normalized, sender, actor, out string survey) != null) return survey;
         if (Regex.IsMatch(normalized, @"^(?:请)?(?:帮我)?(?:战前准备|准备(?:今晚)?(?:打\s*(?:boss|首领)\s*(?:所需的?)?(?:装备和补给|物资)|建房(?:需要的)?(?:木材、墙壁和家具|材料)|物资))$", RegexOptions.IgnoreCase))
             return AskLocalCraftSource(actor, text, "准备", "");
 

@@ -13,6 +13,9 @@ namespace TerrariaPlayerAgent.Common;
 internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, string Name, int Quantity, bool Downward = false,
     int DepthTarget = 0, int Direction = 0, int OpeningLimit = 0, Rectangle? Region = null)
 {
+    // Only a live survey can issue this single-cell restriction. It never survives cancellation.
+    internal Point? Observed { get; init; }
+    internal bool OpeningOnly { get; init; }
     internal const int RadiusX = 24, RadiusY = 24, MaxOpening = 4;
     private static readonly Regex Request = new(
         $@"^(?:请(?:你)?\s*)?(?:帮我\s*)?(?:从这里\s*)?(?:(?<direction>向下|往下|朝下|向左|往左|左边|向右|往右|右边)\s*)?(?:收集|采集|砍伐|砍|挖掘|挖)\s*(?:(?<count>一些|{WoodCollectionPolicy.QuantityPattern})\s*(?<unit>个|块|份|层)?\s*)?(?<ore>[^，,；;。！？!?]*?)(?:[，,]\s*区域\s+(?<left>[0-9]{{1,5}})\s+(?<top>[0-9]{{1,5}})\s+(?<right>[0-9]{{1,5}})\s+(?<bottom>[0-9]{{1,5}}))?(?:[，,]\s*允许开路\s*(?<opening>{WoodCollectionPolicy.QuantityPattern})\s*块)?$");
@@ -114,7 +117,7 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
         region.Left >= Center.X - RadiusX && region.Right - 1 <= Center.X + RadiusX &&
         region.Top >= Center.Y - RadiusY && region.Bottom - 1 <= Center.Y + RadiusY;
 
-    internal bool InScope(int x, int y) => Math.Abs(x - Center.X) <= (Downward ? 1 : RadiusX) &&
+    internal bool InScope(int x, int y) => (Observed == null || Observed == new Point(x, y)) && Math.Abs(x - Center.X) <= (Downward ? 1 : RadiusX) &&
         y >= Center.Y - (Downward ? 0 : RadiusY) && y <= Center.Y + RadiusY &&
         (Direction == 0 || (x - Center.X) * Direction > 0) &&
         (Region == null || Region.Value.Contains(x, y)) &&
@@ -127,6 +130,13 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
         if (!WorldGen.InWorld(x, y, 2) || !InScope(x, y)) return false;
         Tile tile = Main.tile[x, y];
         if (!tile.HasTile || ResourceTiles.Protected(tile)) return false;
+        if (Observed != null && (tile.TileType != TileType || NativeMining.SupportsAnyPlayer(x, y))) return false;
+        if (OpeningOnly)
+        {
+            Tile above = Main.tile[x, y - 1];
+            if (tile.TileType != TileID.Dirt || tile.WallType == WallID.None || tile.IsHalfBlock || tile.Slope != SlopeType.Solid ||
+                above.HasTile && (TileID.Sets.Falling[above.TileType] || ResourceTiles.NaturalPlant(above.TileType))) return false;
+        }
         if (Tree) return ResourceTiles.TreeWood(x, y) == ItemType;
         if (ResourceTiles.PlantItem(ItemType))
         {
@@ -183,6 +193,7 @@ internal sealed record SurfaceMining(Point Center, int TileType, int ItemType, s
 
     internal string ExplainNoTarget(Point feet)
     {
+        if (Observed != null) return "观察格已变化、不可达或未确认入包";
         bool outside = false, covered = false, protectedTile = false, remaining = false;
         for (int x = feet.X - RadiusX; x <= feet.X + RadiusX; x++)
         for (int y = feet.Y - RadiusY; y <= feet.Y + RadiusY; y++)

@@ -294,6 +294,8 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
         Point? best = null, cover = null, covered = null;
         int bestDistance = int.MaxValue, coverDistance = int.MaxValue;
         int vertical = Trees ? 9 : SurfaceMining.RadiusY;
+        if (miningArea?.Observed is Point observed)
+            return !visited.Contains(observed) && ValidTarget(observed.X, observed.Y) ? (observed, null) : null;
         for (int x = feet.X - SearchRadius; x <= feet.X + SearchRadius; x++)
         for (int y = feet.Y - vertical; y <= feet.Y + vertical; y++)
         {

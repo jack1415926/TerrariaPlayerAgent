@@ -31,6 +31,7 @@ public sealed partial class MultiplayerTasks
         internal int? SelectedChest { get; set; }
         internal string[] ChestNames { get; set; } = [];
         internal string Question { get; set; } = "";
+        internal string? LocalSurvey { get; set; }
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
@@ -115,6 +116,7 @@ public sealed partial class MultiplayerTasks
         }
         if (intent.LocalTransfer != null || intent.LocalSort)
             return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
+        if (intent.LocalSurvey != null) return AnswerSurvey(intent, sender, actor, answer, out reply);
         if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(intent, sender, actor, answer, out reply);
         intent.Answers.Add(answer);
         intent.Claimed = false;

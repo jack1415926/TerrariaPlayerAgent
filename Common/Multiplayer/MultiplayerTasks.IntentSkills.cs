@@ -36,6 +36,8 @@ public sealed partial class MultiplayerTasks
         new("put_chest", "Deposit an exact item quantity into one observed ordinary chest.", [IntentChest, IntentItem, IntentCount]),
         new("sort_warehouse", "Reorganize observed chests without expansion or renaming. Specify the chest choice for a single box; omit chest only for the whole local warehouse. Specify category such as 矿石, or '全部' only if requested.", [new("category", TextLimit: 32), IntentChest with { Optional = true }]),
         new("craft_item", "Craft the exact item and quantity using AI inventory at a current station.", [IntentItem, IntentCraftCount]),
+        new("explore", "Observe visible nearby terrain and return to start. purpose: area, cave, water or ore. ore requires item. No harvesting, opening or teleport.",
+            [new("purpose", TextLimit: 5), new("radius", 8, 40), new("seconds", 15, 120), IntentItem with { Optional = true }]),
         new("prepare_supplies", "Reach stock targets, skipping existing products. Optional second item needs second_quantity. source_chest=0 means backpack only. wood_budget covers nearby pickup and chopping. destination: keep, equip (single target only), give. No purchases.",
             [IntentItem, IntentCraftCount, new("second_item", Optional: true, TextLimit: 80),
                 new("second_quantity", 1, CraftingRequest.MaxQuantity, Optional: true), new("source_chest", 0, 17),
@@ -110,6 +112,17 @@ public sealed partial class MultiplayerTasks
         string prefix = ceaseFire && skill != "hold_fire" ? "禁攻，并" : "";
         switch (skill)
         {
+            case "explore":
+            {
+                string mode = IntentText(args, "purpose");
+                var ore = mode == "ore" ? NamedOre(ItemText(), actor) : null;
+                if (mode is not ("area" or "cave" or "water" or "ore") || (mode == "ore") != (ore != null) ||
+                    mode != "ore" && ItemText().Length != 0) return null;
+                string purpose = mode switch { "area" => "探索", "cave" => "洞穴", "water" => "水域", _ => "寻找" + ItemText() };
+                var survey = new ExplorationRequest(purpose, Number("radius"), Number("seconds"), ore);
+                return new($"{purpose}，起点横纵各 {survey.Radius} 格，限 {survey.Seconds} 秒，只观察并返回起点",
+                    () => Accepted(StartExploration(goal.text, actor, survey)));
+            }
             case "move":
                 string side = IntentText(args, "side");
                 int seconds = Number("seconds");

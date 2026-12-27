@@ -178,6 +178,8 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal void Advance()
     {
         if (autonomous is { Expired: true }) EndAutonomous("failed", "达到自主制作总时限");
+        if (woodCollection != null && worldWork?.Order is ExplorationOrder { AbortMining: true })
+            EndWoodCollection("cancelled", "已到返程条件，停止本次采矿");
         AdvanceWorldWork();
         if (survivalUse != null) return;
         AdvanceAutonomous();
@@ -233,7 +235,9 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when activeGoal != null => "模型任务进行中",
                 _ => companion.Status
             };
-            if (ActivePlan is { Supplies: not null } plan)
+            if (worldWork?.Order is ExplorationOrder exploring)
+                activity = exploring.Activity + (woodCollection == null ? "" : " · " + activity);
+            else if (ActivePlan is { Supplies: not null } plan)
                 activity = $"{activeGoal!.text} · {(worldWork == null ? "核对目标" : activity)} · 木材额度余 {plan.WoodRemaining}" +
                     (plan.Index == 0 ? "" : $" · {plan.PreparationProgress}") +
                     (plan.Reason.Length == 0 ? "" : $" · {plan.Reason}");
@@ -344,6 +348,11 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         unresolved = false;
         message = "[TPA] 当前无法执行目标。";
+        if (QueueExploration(text, normalized, sender, actor, out string survey) is bool queued)
+        {
+            message = survey;
+            return queued;
+        }
         if (QueuePickupAnswer(text, normalized, actor, out string pickupAnswer) is bool pickedOption)
         {
             message = pickupAnswer;
@@ -1076,6 +1085,9 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal int? PlanWoodPickupLimit(Player player, Item item)
     {
+        if (worldWork?.Order is ExplorationOrder && woodCollection is { } mining && item.type == mining.ItemType &&
+            NativeCombat.IsAuthoritativeActor(player))
+            return OwnsHarvest ? mining.BudgetedPickupLimit(item) : 0;
         if (item.type != ItemID.Wood || activeGoal is not { Plan: not null, hostSession.Length: 0 } ||
             !NativeCombat.IsAuthoritativeActor(player)) return null;
         if (worldWork?.Order is MultiplayerPickup pickup && worldWork.Authorized() && pickup.AllowsPlanPickup(player, item))

@@ -18,6 +18,7 @@ public sealed class FacilityMemory : ModSystem
     private const int Capacity = 256;
     private readonly Dictionary<Point, Entry> entries = new();
     private readonly Dictionary<Point, Chest> liveChests = new();
+    internal ExplorationMemory Exploration { get; } = new();
     internal IEnumerable<Entry> Known => entries.Values;
     internal static FacilityMemory Current => ModContent.GetInstance<FacilityMemory>();
     private static int indexedCount = -1;
@@ -152,7 +153,7 @@ public sealed class FacilityMemory : ModSystem
         liveChests.Remove(p);
     }
 
-    internal TagCompound Save() => new() { ["version"] = 1, ["entries"] = entries.Values.Select(e =>
+    internal TagCompound Save() => new() { ["version"] = 1, ["exploration"] = Exploration.Save(), ["entries"] = entries.Values.Select(e =>
         new TagCompound { ["x"] = e.Tile.X, ["y"] = e.Tile.Y, ["type"] = e.Type,
             ["stationKey"] = TileLoader.GetTile(e.Type)?.FullName ?? "", ["style"] = e.Style,
             ["name"] = e.Name, ["found"] = e.Found, ["seen"] = e.Seen, ["stockSeen"] = e.InventorySeen,
@@ -164,6 +165,7 @@ public sealed class FacilityMemory : ModSystem
     {
         ClearWorld();
         if (data.GetInt("version") != 1) return;
+        if (data.ContainsKey("exploration")) Exploration.Restore(data.GetCompound("exploration"));
         var itemIds = ContentSamples.ItemPersistentIdsByNetIds.ToLookup(pair => pair.Value, pair => pair.Key);
         foreach (TagCompound e in data.GetList<TagCompound>("entries").Take(Capacity))
         {
@@ -189,6 +191,7 @@ public sealed class FacilityMemory : ModSystem
 
     public override void ClearWorld()
     {
+        Exploration.Clear();
         entries.Clear();
         liveChests.Clear();
     }

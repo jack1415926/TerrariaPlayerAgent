@@ -40,6 +40,7 @@ public sealed partial class MultiplayerTasks
         internal string ReasonCode { get; set; } = "";
         internal int Version { get; set; }
         internal int Index { get; set; }
+        internal ExplorationRequest? Survey { get; init; }
         internal Preparation? Supplies { get; init; }
         internal int WoodSpent { get; set; }
         internal string? SubmissionId { get; set; }
@@ -53,6 +54,7 @@ public sealed partial class MultiplayerTasks
         {
             "already_supplied" or "skip_pickup" => "已跳过",
             "shop_buy_partial" => "部分购得",
+            _ when r.skill == "explore" => "已探索返回",
             _ when r.skill == "buy_from_npc" => "已采购",
             _ when r.skill == "pickup_item" => r.status == "succeeded" ? "已拾取" : "拾取未完成",
             _ => "已核对清单"
@@ -311,7 +313,9 @@ public sealed partial class MultiplayerTasks
 
     private bool OwnsPlan(Goal goal, PlanRun plan) => ReferenceEquals(activeGoal, goal) && ReferenceEquals(goal.Plan, plan) &&
         !plan.Expired && !plan.IsClosing && Matches(goal) && HostValid(goal) &&
-        Demo.Actor is { } actor && CanOrderChest(Probe.ControllerSlot, actor) && InPlanRange(plan, actor.Center);
+        Demo.Actor is { } actor && CanOrderChest(Probe.ControllerSlot, actor) && InPlanRange(plan, actor.Center) &&
+        (plan.Survey == null || Math.Abs(actor.Center.X - plan.Origin.X) <= plan.Survey.Radius * 16 &&
+            Math.Abs(actor.Center.Y - plan.Origin.Y) <= plan.Survey.Radius * 16);
 
     private static bool InPlanRange(PlanRun plan, Vector2 point) =>
         InPlanRange(plan.Origin, point);
@@ -319,7 +323,7 @@ public sealed partial class MultiplayerTasks
     internal static bool InPlanRange(Vector2 origin, Vector2 point) =>
         Math.Abs(point.X - origin.X) <= PlanRadiusPixels && Math.Abs(point.Y - origin.Y) <= PlanRadiusPixels;
 
-    private static bool PlanAllows(PlanRun plan, string skill) => plan.Supplies == null && (skill == "collect_wood" ||
+    private static bool PlanAllows(PlanRun plan, string skill) => plan.Survey == null && plan.Supplies == null && (skill == "collect_wood" ||
         (plan.Grant.kind == "wood" ? skill == "pickup_item" : skill == "craft_item"));
 
     private void CheckPlanLifetime()
@@ -327,7 +331,10 @@ public sealed partial class MultiplayerTasks
         if (pendingModel is { } pending && pending.goal.Plan is { Expired: true })
             EndPendingPlan(pending, "failed", "deadline", "计划等待已达总期限。");
         if (activeGoal is not { Plan: { } plan } goal) return;
-        if (plan.Expired)
+        if (plan.Survey is { } survey && plan.IsWaiting && plan.HasMore && plan.NextSkill == "explore" &&
+            Main.GameUpdateCount >= plan.DeadlineTick - PlanLifetimeTicks + (ulong)survey.Seconds * 60)
+            EndActivePlan("failed", "deadline", "探索等待已达授权时限。");
+        else if (plan.Expired)
             EndActivePlan("failed", "deadline", "计划已达总期限。");
         else if (!OwnsPlan(goal, plan))
             EndActivePlan("cancelled", "authorization_lost", "计划授权已失效或角色超出许可范围。");
@@ -340,6 +347,11 @@ public sealed partial class MultiplayerTasks
             return;
         if (UnsafeForPlan(actor)) return;
 
+        if (plan.Survey is { } survey && plan.HasMore && plan.NextSkill == "explore")
+        {
+            StartSurveyStep(goal, plan, survey, actor);
+            return;
+        }
         if (plan.Supplies is { } supplies)
         {
             AdvancePreparation(goal, plan, supplies, actor);
@@ -503,7 +515,7 @@ public sealed partial class MultiplayerTasks
     {
         if (activeGoal is not { Plan: { IsClosing: false } plan } goal) return;
         plan.IsClosing = true;
-        if (plan.Supplies != null && woodCollection != null) EndWoodCollection("cancelled", description);
+        if ((plan.Supplies != null || plan.Survey != null) && woodCollection != null) EndWoodCollection("cancelled", description);
         if (worldWork is { } work && ReferenceEquals(work.Goal, goal))
             FinishWorldWork(work, new("cancelled", code, description));
         if (woodCollection != null) EndWoodCollection("cancelled", description);

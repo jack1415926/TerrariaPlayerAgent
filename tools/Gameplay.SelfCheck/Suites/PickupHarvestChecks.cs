@@ -411,6 +411,53 @@ internal sealed partial class GameplayFixture
             return (press, toolProjectile, attempts);
         }
 
+        ResetHarvest(ItemID.GoldPickaxe);
+        EnsureContentSamples(ItemID.IronOre, ItemID.IronBar, ItemID.IronHelmet, ItemID.IronChainmail, ItemID.IronGreaves);
+        ConstructionTile(103, 141, TileID.Iron);
+        ConstructionTile(104, 141, TileID.Iron);
+        Order("找铁矿，最多挖1块");
+        var surveyMining = TickHarvest(150);
+        Check(surveyMining.Press && Stock(ItemID.IronOre) == 1 && Has(104, 141, TileID.Iron) &&
+            Property(tasks, "CurrentGoalId") == null, $"observed ore uses one native pick receipt and leaves neighbor intact: {Activity()} {Stock(ItemID.IronOre)}");
+        ResetHarvest(ItemID.GoldPickaxe);
+        Check(WorldGen.PlaceObject(97, 141, TileID.Furnaces, mute: true) &&
+            WorldGen.PlaceObject(99, 141, TileID.Anvils, mute: true), "exploration fixture installs furnace and anvil");
+        actor.inventory[1] = new Item(ItemID.IronHelmet);
+        actor.inventory[2] = new Item(ItemID.IronGreaves);
+        int chainCost = Terraria.Main.recipe.Take(Recipe.numRecipes).First(r => r.createItem.type == ItemID.IronChainmail)
+            .requiredItem[0].stack;
+        actor.inventory[3] = new Item(ItemID.IronBar, chainCost - 1);
+        actor.inventory[4] = new Item(ItemID.IronOre, 2);
+        ConstructionTile(103, 141, TileID.Iron);
+        Order("帮我找铁矿并制作铁甲");
+        string OfferId()
+        {
+            var pending = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
+            return (string)Property(Property(pending, "goal")!, "id")!;
+        }
+        string explorationOffer = OfferId();
+        Check(Property(tasks, "CurrentGoalId") == null && Has(103, 141, TileID.Iron), "ore and armor await one parent consent");
+        Order("确认 " + explorationOffer[..8]);
+        TickHarvest(240);
+        Check(Stock(ItemID.IronChainmail) == 1 && Stock(ItemID.IronHelmet) == 1 && Stock(ItemID.IronGreaves) == 1 &&
+            Stock(ItemID.IronBar) == 0 && Stock(ItemID.IronOre) == 0 && Property(tasks, "CurrentGoalId") == null,
+            $"surveyed ore funds smelting and missing armor only: {Call(tasks, "DescribeActivity")}");
+        ResetHarvest(ItemID.GoldPickaxe);
+        for (int y = 137; y < 142; y++)
+        {
+            ConstructionTile(98, y, TileID.Stone);
+            ConstructionTile(102, y, TileID.Dirt);
+            var barrier = Terraria.Main.tile[102, y];
+            barrier.WallType = WallID.DirtUnsafe;
+        }
+        Order("探索附近");
+        TickHarvest(30);
+        Check(Enumerable.Range(137, 5).All(y => Has(102, y, TileID.Dirt)), "observation grant leaves the dead end intact");
+        Order("探索附近，允许开路1块");
+        Order("确认 " + OfferId()[..8]);
+        TickHarvest(160);
+        Check(Enumerable.Range(137, 5).Count(y => Has(102, y, TileID.Dirt)) == 4,
+            $"one authorized opening cannot expand into a tunnel: {Call(tasks, "DescribeActivity")}");
         ResetHarvest(ItemID.CopperPickaxe);
         Terraria.Main.tileSolid[TileID.Cobalt] = true;
         for (int x = 102; x <= 103; x++) ConstructionTile(x, 141, TileID.Cobalt);

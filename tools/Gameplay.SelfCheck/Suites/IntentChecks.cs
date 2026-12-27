@@ -351,6 +351,17 @@ internal sealed partial class GameplayFixture
         Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
 
         Order("劳驾帮我处理一下物资");
+        var explorationIntent = ClaimIntent();
+        var exploreArgs = new { purpose = "ore", item = "铁矿石", radius = 24, seconds = 60 };
+        Check(Accepted(IntentResult(explorationIntent, "propose", "explore", exploreArgs)) &&
+            Property(tasks, "CurrentGoalId") == null, "model exploration cannot acquire foreground before consent");
+        Order(ConfirmIntent(explorationIntent));
+        Step();
+        Check(Activity().Contains("寻找铁矿石"), "confirmed model survey starts local read-only exploration");
+        Order("停止");
+        Check(!Accepted(IntentResult(explorationIntent, "propose", "explore", exploreArgs)) &&
+            Property(tasks, "CurrentGoalId") == null, "late model answer cannot restore an exploration order");
+        Order("劳驾帮我处理一下物资");
         var suppliesIntent = ClaimIntent();
         var suppliesArgs = new { item = "木剑", quantity = 1, second_item = "木弓", second_quantity = 1,
             source_chest = chestChoice, wood_budget = 0, destination = "keep" };
@@ -811,6 +822,14 @@ internal sealed partial class GameplayFixture
             actor.position = chestPosition;
             Check(Swords() == swordsBefore + 1 && actor.inventory[0].stack == 73,
                 "explicit single craft commits once without confirmation: " + singleCraft);
+            Check(Speak14P("帮我找矿").Contains("哪种矿") && Speak14P("探索记忆").Contains("历史") &&
+                Speak14P("你在等什么").Contains("哪种矿") && Speak14P("改成铁矿石").Contains("已接"),
+                "survey asks once, preserves its question through memory reads and starts without extra confirmation");
+            string surveyId = (string)Property(tasks, "CurrentGoalId")!;
+            Check(Speak14P("探索附近，允许开路1块").Contains("确认") &&
+                Speak14P("取消提议", OfferToken14P()).Contains("已取消") && Equals(Property(tasks, "CurrentGoalId"), surveyId),
+                "rejecting terrain edits preserves a running observation order");
+            Order("停止");
             Check(Speak14P("帮我准备今晚打 Boss 所需的装备和补给").Contains("清单") &&
                 Speak14P("进度").Length > 0 && Speak14P("你在等什么").Contains("清单") &&
                 Speak14P("清单 #999999，只用备料").Contains("改成清单") &&

@@ -326,7 +326,7 @@ public sealed class NativeMining : ModSystem
     }
 
     // Opening a face must not remove the block under the AI or any nearby player.
-    private static bool SupportsAnyPlayer(int x, int y) => Main.player.Any(player =>
+    internal static bool SupportsAnyPlayer(int x, int y) => Main.player.Any(player =>
         player is { active: true, dead: false, ghost: false } && Math.Abs(player.Bottom.Y - y * 16) < 8 &&
         player.Right.X > x * 16 && player.Left.X < (x + 1) * 16);
 

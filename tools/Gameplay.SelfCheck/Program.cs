@@ -32,6 +32,7 @@ static int RunCli(string[] args)
         ("navigation", fx => fx.RunNavigation()),
         ("pickup-harvest", fx => fx.RunPickupHarvest()),
         ("combat", fx => fx.RunCombat()),
+        ("exploration", fx => fx.RunExploration()),
         ("plan", fx => fx.RunPlan()),
         ("display", fx => fx.RunDisplay()),
         ("shop-teleport", fx => fx.RunShopTeleport()),

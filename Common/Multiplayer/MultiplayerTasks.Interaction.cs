@@ -30,7 +30,7 @@ public sealed partial class MultiplayerTasks
         command.StartsWith("魔法存储 查询 ", StringComparison.Ordinal);
 
     private static bool IsInspection(string command) =>
-        command is "制作进度" or "施工位置" or "build where" or "查看施工进度" or "施工进度" or
+        command is "探索记忆" or "制作进度" or "施工位置" or "build where" or "查看施工进度" or "施工进度" or
             "仓库进度" or "共享授权" or "share list" or "已知设施" or "设施记忆" or
             "查看背包" or "背包" or "你背包里有什么" or "查看整备" or "查看装备" or "查看弹药" or
             "gear status" or "附近掉落物" or "chest list" or "附近有哪些宝箱" or "附近有什么宝箱" or

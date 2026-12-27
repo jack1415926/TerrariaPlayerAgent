@@ -1,4 +1,5 @@
 using System;
+using Terraria;
 using System.Text.RegularExpressions;
 
 namespace TerrariaPlayerAgent.Common;
@@ -24,8 +25,27 @@ public sealed partial class MultiplayerTasks
         return intent.WaitingForAnswer ? intent.Question : "正在核对你的请求。";
     }
 
+    private static readonly Regex SurveyAnswer = new(@"^(?:改成|改为)?(?<ore>[^，,、；;？? ]{1,12}矿(?:石)?)$");
+
+    private bool AnswerSurvey(IntentRun intent, int sender, Player actor, string answer, out string reply)
+    {
+        var match = SurveyAnswer.Match(MultiplayerLocalGoals.Normalize(answer));
+        string name = match.Groups["ore"].Value;
+        if (!match.Success || NamedOre(name, actor) == null)
+        {
+            intent.Answers.Add(answer);
+            reply = "[TPA] 未识别矿物，请回复完整名称，例如「改成铁矿石」。";
+            if (intent.Round >= IntentMaxAnswers) ClearPending();
+            return false;
+        }
+        string full = Regex.Replace(intent.LocalSurvey!, @"矿石?", name);
+        ClearPending();
+        return QueueExploration(full, full, sender, actor, out reply) == true;
+    }
+
     private static bool IsSpokenAnswer(IntentRun intent, string text)
     {
+        if (intent.LocalSurvey != null) return SurveyAnswer.IsMatch(text);
         if (intent.LocalCraftBase == "准备") return Regex.IsMatch(text, @"^(?:改成|改为)?清单\s*.+$");
         if (intent.LocalCraftBase != null) return ReadCraftSource(text) != null;
         bool chestReply = ReadChestReply(intent, text, out _, out _, out string? error);
