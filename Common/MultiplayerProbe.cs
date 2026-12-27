@@ -821,7 +821,7 @@ public sealed class MultiplayerProbe : ModSystem
                 item.SetDefaults(entry.Type);
                 if (entry.Prefix != 0) item.Prefix(entry.Prefix);
             }
-            if (mount is MountID.Bunny or MountID.Slime)
+            if (mount >= 0 && mount < MountLoader.MountCount)
             {
                 if (!mirror.mount.Active || mirror.mount.Type != mount) mirror.mount.SetMount(mount, mirror);
             }

@@ -669,8 +669,9 @@ public sealed class MultiplayerControlPanel : ModSystem
                 HeldItemWire entry = index < visibleItems.Length ? visibleItems[index] : default;
                 string label = index >= visibleItems.Length ? "" : viewingEquipment ? entry.Slot switch
                 {
-                    0 => "头盔", 1 => "胸甲", 2 => "护腿", 10 => "宠物", 11 => "照明宠物",
-                    12 => "抓钩", 13 => "坐骑", 14 => "矿车", _ => $"饰品{entry.Slot - 2}"
+                    0 => "头盔", 1 => "胸甲", 2 => "护腿",
+                    >= 10 and < 15 => SurvivalEquipment.MiscNames[entry.Slot - 10],
+                    _ => $"饰品{entry.Slot - 2}"
                 } : entry.Slot >= 54 ? $"弹药{entry.Slot - 53}" : entry.Slot >= 50 ? $"钱币{entry.Slot - 49}" : $"#{entry.Slot}";
                 itemRows[row].Bind(entry, label, entry.Type > ItemID.None && entry.Slot == selectedSlot);
             }
