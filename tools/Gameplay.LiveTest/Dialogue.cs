@@ -57,6 +57,40 @@ public sealed partial class LiveTest
             initialOffer = true;
             Log("proposal", new { age });
         }
+        if (Id is "pick-combined" or "pick-revise" or "keep-moving")
+        {
+            if (age >= Case.limit) { Finish("TIMEOUT", "Dialogue did not settle"); return true; }
+            if (age - lastTurn < 15) return true;
+            if (Id == "keep-moving")
+            {
+                if (conversationStep == 0) { revision = Demo.StopRevision; Turn("仓库查询 木材"); }
+                else if (Demo.StopRevision != revision || Tasks.CurrentGoalId != null || !replies.Contains("保留"))
+                    Finish("FAIL", "Inspection or refusal replaced movement");
+                else if (conversationStep == 1) Turn("整理仓库");
+                else if (conversationStep == 2 && asking) Turn("施工进度");
+                else if (conversationStep == 3 && asking && replies.Contains("无施工任务")) Turn("取消提议");
+                else if (conversationStep == 4 && age >= 100 && moving > 55 && p.Center.X - start > 120 &&
+                    p.velocity.X > 0 && Tasks.LiveIntent == "none" && replies.Contains("已取消提议") &&
+                    proposals == 1 && confirmations == 0 && Stock(0, ItemID.Wood) == 10 && Stock(1, ItemID.Wood) == 10) Pass();
+                return true;
+            }
+            if (asking || proposals != 0 || confirmations != 0)
+            { Finish("FAIL", "Local answer unexpectedly required confirmation"); return true; }
+            if (conversationStep == 0 && Id == "pick-revise" && Tasks.LiveIntent == "clarification")
+                Turn("刚才问什么？");
+            else if (!answered && Tasks.LiveIntent == "clarification" && (Id == "pick-revise" || replies.Contains("数量")))
+            {
+                if (Stock(0, ItemID.Wood) != 10 || Stock(1, ItemID.Wood) != 10 || Count(p, ItemID.Wood) != 0)
+                { Finish("FAIL", "Changed inventory before clarification"); return true; }
+                answered = true;
+                Turn(Id == "pick-revise" ? "左边那个，改成三个" : "左边那个，拿三个");
+            }
+            else if (answered && Tasks.LiveIntent == "none" && Tasks.CurrentGoalId == null &&
+                Receipt("transfer_confirmed", out var taken) && Number(taken, "transferred") == 3 &&
+                Number(taken, "x") == Main.chest[boxes[0]].x && Stock(0, ItemID.Wood) == 7 &&
+                Stock(1, ItemID.Wood) == 10 && Count(p, ItemID.Wood) == 3) Pass();
+            return true;
+        }
         if (Case.suite is "protocol" or "model") return ModelConversation(p, asking);
         bool readOnly = Case.command is "查看整备" or "已知设施" or "记忆库存 木材" or "查询永夜刃配方" or
             "你有什么装备？" or "看看你的背包" or "gear status";
@@ -70,30 +104,30 @@ public sealed partial class LiveTest
         {
             if (age >= Case.limit) { Finish("TIMEOUT", "Proposal sequence unfinished"); return true; }
             if (age - lastTurn < 25) return true;
-            int wood = Count(p, ItemID.Wood), remaining = Stock(0, ItemID.Wood);
+            bool untouched = Count(p, ItemID.Wood) == 0 && Stock(0, ItemID.Wood) == 10 && Stock(1, ItemID.Wood) == 10;
             if (conversationStep == 0)
             {
-                if (wood != 0 || remaining != 20) { Finish("FAIL", "Withdrawal before consent"); return true; }
+                if (!untouched) { Finish("FAIL", "Sorting before consent"); return true; }
                 if (!asking) { Finish("FAIL", "Required proposal missing"); return true; }
                 if (Id == "replace-offer") Turn("向右走三秒", "goal");
-                else Turn(Id switch { "cancel-offer" => "取消任务", "query-offer" => "状态", _ => "确认" });
+                else Turn(Id switch { "cancel-offer" => "取消提议", "query-offer" => "状态", _ => "确认" });
                 return true;
             }
             if (conversationStep == 1)
             {
-                if (Id == "query-offer" && (!asking || !replies.Contains("生命") || wood != 0 || remaining != 20))
+                if (Id == "query-offer" && (!asking || !replies.Contains("生命") || !untouched))
                 { Finish("FAIL", "Status query lost or executed pending offer"); return true; }
                 Turn("确认");
                 return true;
             }
             if (age - lastTurn < 55) return true;
             bool cancelled = Id is "cancel-offer" or "replace-offer";
-            bool ok = cancelled ? wood == 0 && remaining == 20 && replies.Contains("失效") && confirmations == 1 &&
+            bool ok = cancelled ? untouched && replies.Contains("失效") && confirmations == 1 &&
                     (Id == "replace-offer" ? moving > 40 && p.Center.X - start > 80 : replies.Contains("取消")) :
-                wood == 8 && remaining == 12 && Receipt("transfer_confirmed", out var proof) && ChestTransfer(proof) &&
+                SortedOnce(p) &&
                     (Id == "double-confirm" ? confirmations == 2 && replies.Contains("失效") : confirmations == 1);
             if (ok && proposals == 1 && Tasks.LiveIntent == "none") Pass();
-            else Finish("FAIL", "Confirmation identity, cost or transfer balance mismatch");
+            else if (cancelled || Tasks.CurrentGoalId == null) Finish("FAIL", "Confirmation identity or sort balance mismatch");
             return true;
         }
         if (!Id.StartsWith("colloquial-")) return false;
@@ -120,6 +154,10 @@ public sealed partial class LiveTest
         }
         return true;
     }
+
+    private bool SortedOnce(Player p) =>
+        Receipt("warehouse_sorted", out var proof) && Number(proof, "moved") > 0 &&
+        Count(p, ItemID.Wood) == 0 && (Stock(0, ItemID.Wood), Stock(1, ItemID.Wood)) is (20, 0) or (0, 20);
 
     private bool ModelConversation(Player p, bool asking)
     {

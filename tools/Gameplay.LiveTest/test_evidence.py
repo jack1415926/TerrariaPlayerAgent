@@ -36,6 +36,21 @@ class EvidenceGate(unittest.TestCase):
         self.client.pop()
         self.assertEqual(self.verdict('handoff-msg'),'INCONCLUSIVE')
 
+    def test_interaction_counts_require_explicit_consent_only_when_expected(self):
+        self.case['expectedInteraction'] = dict(messages=1, clarifications=0, proposals=0, confirmations=0)
+        self.assertEqual(self.verdict('ordinary'), 'PASS')
+        self.trace.insert(-1, dict(kind='reply', tick=5, data='[TPA] 提议：整理仓库。'))
+        packet = dict(sequence=6, text='确认', automatic=True)
+        self.trace.insert(-1, dict(kind='received', tick=6, data=packet))
+        self.client.append(dict(kind='sent', data=packet))
+        self.assertEqual(self.verdict('ordinary'), 'FAIL')
+        self.case['expectedInteraction'].update(messages=2, proposals=1, confirmations=1)
+        self.assertEqual(self.verdict('sensitive'), 'PASS')
+        self.trace.insert(-1, dict(kind='stage', tick=7, data=dict(intent='clarification')))
+        self.assertEqual(self.verdict('sensitive'), 'FAIL')
+        self.case['expectedInteraction'] = dict(messages=2)
+        self.assertEqual(self.verdict('malformed'), 'ERROR')
+
     def test_no_travel(self):
         self.assertEqual(self.verdict('flat'),'PASS')
         self.after['x']=1

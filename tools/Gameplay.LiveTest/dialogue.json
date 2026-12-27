@@ -1,6 +1,67 @@
 [
   {
+    "id": "pick-combined",
+    "suite": "dialogue",
+    "command": "帮我拿点木材",
+    "expect": "同时补充箱子和数量，左箱减3，无确认",
+    "entry": "private",
+    "setup": "sort",
+    "limit": 360,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 1,
+      "proposals": 0,
+      "confirmations": 0
+    }
+  },
+  {
+    "id": "pick-revise",
+    "suite": "dialogue",
+    "command": "帮我拿一个木材",
+    "expect": "追问不丢失，上调为3，只取左箱",
+    "entry": "mention",
+    "setup": "sort",
+    "limit": 360,
+    "expectedInteraction": {
+      "messages": 3,
+      "clarifications": 1,
+      "proposals": 0,
+      "confirmations": 0
+    }
+  },
+  {
+    "id": "keep-moving",
+    "suite": "dialogue",
+    "command": "向右走三秒",
+    "expect": "盘点、查进度和拒绝仓库提议均不打断行走",
+    "entry": "message",
+    "setup": "sort",
+    "limit": 300,
+    "expectedInteraction": {
+      "messages": 5,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 0
+    }
+  },
+  {
+    "id": "source-full",
+    "suite": "crafting",
+    "command": "帮我制作一套木甲，只用备料",
+    "expect": "完整指令不追问不确认，消耗75木材制作三件",
+    "entry": "panel",
+    "setup": "bench",
+    "limit": 420,
+    "expectedInteraction": {
+      "messages": 1,
+      "clarifications": 0,
+      "proposals": 0,
+      "confirmations": 0
+    }
+  },
+  {
     "id": "gear-panel",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "查看整备",
     "expect": "不确认，不改变库存，返回功能装备与防御",
@@ -10,15 +71,17 @@
   },
   {
     "id": "take-panel",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
-    "expect": "真实确认、单份转移、对应箱收据",
+    "expect": "无需确认、单份转移、对应箱收据",
     "entry": "panel",
     "setup": "box",
     "limit": 210
   },
   {
     "id": "gear-mention",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "查看整备",
     "expect": "不确认，不改变库存，返回功能装备与防御",
@@ -28,15 +91,17 @@
   },
   {
     "id": "take-mention",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
-    "expect": "真实确认、单份转移、对应箱收据",
+    "expect": "无需确认、单份转移、对应箱收据",
     "entry": "mention",
     "setup": "box",
     "limit": 210
   },
   {
     "id": "gear-named",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "查看整备",
     "expect": "不确认，不改变库存，返回功能装备与防御",
@@ -46,15 +111,17 @@
   },
   {
     "id": "take-named",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
-    "expect": "真实确认、单份转移、对应箱收据",
+    "expect": "无需确认、单份转移、对应箱收据",
     "entry": "named",
     "setup": "box",
     "limit": 210
   },
   {
     "id": "gear-private",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "查看整备",
     "expect": "不确认，不改变库存，返回功能装备与防御",
@@ -64,48 +131,53 @@
   },
   {
     "id": "take-private",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
-    "expect": "真实确认、单份转移、对应箱收据",
+    "expect": "无需确认、单份转移、对应箱收据",
     "entry": "private",
     "setup": "box",
     "limit": 210
   },
   {
     "id": "cancel-offer",
+    "expectedInteraction": {"messages": 3, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "dialogue",
-    "command": "从补给箱取八个木材",
+    "command": "整理仓库",
     "expect": "取消提议后确认无效",
     "entry": "message",
-    "setup": "box",
-    "limit": 210
+    "setup": "sort",
+    "limit": 480
   },
   {
     "id": "double-confirm",
+    "expectedInteraction": {"messages": 3, "clarifications": 0, "proposals": 1, "confirmations": 2},
     "suite": "dialogue",
-    "command": "从补给箱取八个木材",
+    "command": "整理仓库",
     "expect": "连续两次确认只执行一次",
     "entry": "message",
-    "setup": "box",
-    "limit": 210
+    "setup": "sort",
+    "limit": 480
   },
   {
     "id": "query-offer",
+    "expectedInteraction": {"messages": 3, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "dialogue",
-    "command": "从补给箱取八个木材",
+    "command": "整理仓库",
     "expect": "查询状态保留提议",
     "entry": "message",
-    "setup": "box",
-    "limit": 210
+    "setup": "sort",
+    "limit": 480
   },
   {
     "id": "replace-offer",
+    "expectedInteraction": {"messages": 3, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "dialogue",
-    "command": "从补给箱取八个木材",
+    "command": "整理仓库",
     "expect": "换令后旧提议失效",
     "entry": "message",
-    "setup": "box",
-    "limit": 210
+    "setup": "sort",
+    "limit": 480
   },
   {
     "id": "colloquial-life",
@@ -163,6 +235,7 @@
   },
   {
     "id": "colloquial-house",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 1, "confirmations": 0},
     "suite": "dialogue",
     "command": "在我刚才选的地方盖个木屋",
     "expect": "确认识别已提供的选区，不擅自扩大材料权限",
@@ -181,6 +254,7 @@
   },
   {
     "id": "colloquial-number",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "帮我钓五条鱼",
     "expect": "已给数量时不追问数量，缺饵时正确说明",
@@ -190,6 +264,7 @@
   },
   {
     "id": "colloquial-sort",
+    "expectedInteraction": {"messages": 1, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "dialogue",
     "command": "把这个箱子整理一下",
     "expect": "目标不唯一时澄清且不改箱",
@@ -199,6 +274,7 @@
   },
   {
     "id": "source-local",
+    "expectedInteraction": {"messages": 2, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "crafting",
     "command": "帮我做一套木甲",
     "expect": "回答只用备料后制作三件木甲",
@@ -208,6 +284,7 @@
   },
   {
     "id": "source-short",
+    "expectedInteraction": {"messages": 2, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "crafting",
     "command": "给你自己做套木甲",
     "expect": "本地来源回答后实际制作",
@@ -280,6 +357,7 @@
   },
   {
     "id": "protocol-late",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "protocol",
     "command": "替自己从补给箱备上八份木材吧",
     "expect": "过期提议被拒，不能接管后发命令",
@@ -289,6 +367,7 @@
   },
   {
     "id": "protocol-take",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "protocol",
     "command": "替自己从补给箱备上八份木材吧",
     "expect": "离线意图提议确认后实取八个木材",
@@ -298,6 +377,7 @@
   },
   {
     "id": "protocol-limit",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "protocol",
     "command": "替自己从补给箱备上八份木材吧",
     "expect": "第三次请求必须被预算拒绝",

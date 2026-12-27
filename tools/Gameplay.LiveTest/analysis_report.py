@@ -83,7 +83,7 @@ def _interval(start, end):
     return None
 
 
-def _interaction(case, events, client):
+def interaction_metrics(case, events, client):
     # Exclude startup, stop acknowledgements and fixture operations.
     initial = next((i for i, e in enumerate(events) if e['kind'] == 'before'), len(events))
     events = events[initial:]
@@ -148,6 +148,8 @@ def _group(case):
     if status != 'FAIL':
         return dict(ERROR='测试工具或启动错误', BLOCKED='前置条件受阻', TIMEOUT='限时内未完成',
                     INCONCLUSIVE='证据不足', SKIP='未执行').get(status)
+    if phase == 'interaction':
+        return '交互次数不符合预期'
     if phase == 'phrasing':
         return '离线同义表达未覆盖（不代表执行器缺陷）'
     if phase == 'client-sync':
@@ -234,7 +236,7 @@ def enrich(report, traces, folder, baseline=None):
         if group := _group(case):
             groups[group].append(name)
         events = by_case[name]
-        case['interaction'] = _interaction(case, events, clients[name])
+        case['interaction'] = interaction_metrics(case, events, clients[name])
         case['mirror'] = _mirror(events, clients[name])
     report['coverage'] = dict(matrix)
     report['issueGroups'] = dict(groups)

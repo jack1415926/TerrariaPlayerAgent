@@ -2,6 +2,8 @@
 import json
 import os
 
+from analysis_report import interaction_metrics
+
 
 def atomic(path, text):
     tmp = path.with_suffix(path.suffix+'.tmp')
@@ -131,6 +133,18 @@ def validate(r, trace, client):
         return
     try:
         problem=defect(r,trace,client)
+        if not problem and 'expectedInteraction' in r:
+            expected = r['expectedInteraction']
+            keys = {'messages', 'clarifications', 'proposals', 'confirmations'}
+            if not isinstance(expected, dict) or set(expected) != keys or any(
+                    type(v) is not int or v < 0 for v in expected.values()):
+                raise ValueError('invalid interaction expectations')
+            actual = interaction_metrics(r, trace, client)
+            differences = [f'{k}: expected {v}, observed {actual[k]}' for k, v in expected.items()
+                           if actual[k] != v]
+            if differences:
+                r.update(status='FAIL', phase='interaction', reason=', '.join(differences))
+                return
         if not problem and (r.get('suite')=='sync' or r['id']=='handoff-msg'):
             sync=delivery_defect(trace,client) if r['id']=='handoff-msg' else mirror_defect(r,trace,client)
             if sync:

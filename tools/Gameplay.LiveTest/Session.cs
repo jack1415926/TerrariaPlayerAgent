@@ -181,7 +181,7 @@ public sealed partial class LiveTest
             return true;
         }
         if (conversationStep == 0) Turn("授权从补给箱取最多十个木材", "goal");
-        else if (conversationStep == 1 && Tasks.LiveGrant(Main.chest[boxes[0]])) Turn("从补给箱取八个木材");
+        else if (conversationStep == 1 && Tasks.LiveGrant(Main.chest[boxes[0]])) Turn("整理仓库");
         if (conversationStep != 2 || Tasks.LiveIntent != "confirmation" || !Tasks.LiveGrant(Main.chest[boxes[0]])) return true;
         Log("before-exit", new { Tasks.LiveGrantCount, Tasks.LiveIntent, box = Stock(0, ItemID.Wood) });
         Log("checkpoint", ProfileState(p));

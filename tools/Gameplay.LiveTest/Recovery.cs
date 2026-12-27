@@ -92,24 +92,25 @@ public sealed partial class LiveTest
             case "clarify":
                 if (!answered && Tasks.LiveIntent == "clarification" && age >= 25)
                 { answered = true; Send("message", "补给箱"); }
-                ok = answered && stock == 8 && Stock(0, ItemID.Wood) == 12;
+                ok = answered && confirmations == 0 && proposals == 0 && stock == 8 &&
+                    Stock(0, ItemID.Wood) == 12 && Stock(1, ItemID.Wood) == 10;
                 break;
             case "social":
                 if (!chatSent && Tasks.LiveIntent == "confirmation" && age >= 15)
                 { chatSent = true; Send("message", "你好"); }
-                ok = chatSent && confirmed && stock == 8 && Stock(0, ItemID.Wood) == 12;
+                ok = chatSent && confirmed && confirmations == 1 && SortedOnce(p);
                 break;
             case "stale":
                 ok = confirmed && replies.Contains("选区已变化") && age > 70 && stock == 30 && !Site.Any(t => t.HasTile);
                 break;
             case "box-change":
-                if (!interrupted && age >= 15 && Tasks.LiveIntent == "confirmation")
+                if (!interrupted && Tasks.CurrentGoalId != null && stock == 0 && Stock(0, ItemID.Wood) == 20)
                 {
                     Main.chest[boxes[0]].item[0] = new Item(ItemID.StoneBlock, 20);
                     interrupted = true;
                     Log("fault", "wood replaced by stone");
                 }
-                ok = interrupted && confirmed && age >= 120 && Tasks.CurrentGoalId == null && stock == 0 &&
+                ok = interrupted && !confirmed && proposals == 0 && age >= 120 && Tasks.CurrentGoalId == null && stock == 0 &&
                     Stock(0, ItemID.StoneBlock) == 20 && Count(p, ItemID.StoneBlock) == 0 && replies.Contains("不足");
                 break;
             case "mine":

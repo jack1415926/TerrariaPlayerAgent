@@ -307,6 +307,7 @@
   },
   {
     "id": "take",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
     "expect": "箱减八，包增八",
@@ -316,9 +317,10 @@
   },
   {
     "id": "take-msg",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "storage",
     "command": "从补给箱取八个木材",
-    "expect": "确认后箱减八包增八",
+    "expect": "无需确认，箱减八包增八",
     "entry": "message",
     "setup": "box",
     "limit": 360
@@ -361,6 +363,7 @@
   },
   {
     "id": "expand-msg",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "storage",
     "command": "整理仓库 扩容",
     "expect": "新增一箱并分装，剑镐各八不丢失",
@@ -406,6 +409,7 @@
   },
   {
     "id": "multi-msg",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "crafting",
     "command": "批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱，余料归还",
     "expect": "两箱共耗木17，交付剑弓各1",
@@ -415,6 +419,7 @@
   },
   {
     "id": "armor-msg",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "crafting",
     "command": "批量制作 木头盔、木胸甲、木护腿，自己装备",
     "expect": "成品进入三件护甲槽",
@@ -424,6 +429,7 @@
   },
   {
     "id": "house-msg",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "construction",
     "command": "在选区里建木屋，取料 工料箱，允许制作",
     "expect": "12×7 取料施工并通过原生住房检查",
@@ -433,6 +439,7 @@
   },
   {
     "id": "source",
+    "expectedInteraction": {"messages": 2, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "crafting",
     "command": "帮我制作一套木甲",
     "expect": "澄清后答随便并实际制成",
@@ -442,6 +449,7 @@
   },
   {
     "id": "source-any",
+    "expectedInteraction": {"messages": 2, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "crafting",
     "command": "帮我制作一套木甲",
     "expect": "澄清后答都可以并实际制成",
@@ -451,6 +459,7 @@
   },
   {
     "id": "handoff-msg",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "crafting",
     "command": "批量制作 木弓、木箭*50，只用备料，交给我",
     "expect": "实际交付木弓及箭50",
@@ -469,6 +478,7 @@
   },
   {
     "id": "bridge",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "construction",
     "command": "在选区里搭平台",
     "expect": "框选 9 格平台，逐格耗材",
@@ -541,6 +551,7 @@
   },
   {
     "id": "clarify",
+    "expectedInteraction": {"messages": 2, "clarifications": 1, "proposals": 0, "confirmations": 0},
     "suite": "control",
     "command": "取八个木材",
     "expect": "澄清箱名后只取八个",
@@ -550,15 +561,17 @@
   },
   {
     "id": "social",
+    "expectedInteraction": {"messages": 3, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "control",
-    "command": "从补给箱取八个木材",
-    "expect": "闲聊保留提议，确认后取八个",
+    "command": "整理仓库",
+    "expect": "闲聊保留提议，确认后两箱木材归并",
     "entry": "message",
-    "setup": "box",
+    "setup": "sort",
     "limit": 360
   },
   {
     "id": "stale",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
     "suite": "control",
     "command": "在选区里铺满木材",
     "expect": "变更选区后确认拒绝且不扣料",
@@ -568,9 +581,10 @@
   },
   {
     "id": "box-change",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
     "suite": "fault",
     "command": "从补给箱取八个木材",
-    "expect": "确认前移走木材，不得复制或扣其他物品",
+    "expect": "接单后到达前移走木材，不得复制或扣其他物品",
     "entry": "message",
     "setup": "box",
     "limit": 360

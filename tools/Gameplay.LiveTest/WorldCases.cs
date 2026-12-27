@@ -54,7 +54,10 @@ public sealed partial class LiveTest
         switch (Case.setup)
         {
             case "disk": Box(-5, "补给箱", 20); break;
-            case "box": Box(3, "补给箱", 20); break;
+            case "box":
+                Box(Id == "box-change" ? 12 : 3, "补给箱", 20);
+                if (Id == "clarify") Box(-4, "备用箱", 10);
+                break;
             case "expand":
                 Box(3, "混合箱", 0);
                 for (int i = 0; i < 8; i++)
@@ -144,6 +147,9 @@ public sealed partial class LiveTest
         if (Case.suite is not ("model" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return false;
         NoteWorkGoal();
         if (AdvanceWorkScenario(p)) return true;
+        if (Id.StartsWith("source") && (proposals != 0 || confirmations != 0 || confirmed ||
+            Id == "source-full" && Tasks.LiveIntent == "clarification"))
+        { Finish("FAIL", "Unnecessary crafting prompt"); return true; }
         if (Case.setup == "bench" && Id.StartsWith("source") && !answered && Tasks.LiveIntent == "clarification")
         {
             answered = true;
@@ -174,7 +180,7 @@ public sealed partial class LiveTest
         {
             "box" when Id == "model-take" => confirmed && outcome == "propose" && skill == "take_chest" && wood == 8 && Stock(0, ItemID.Wood) == 12,
             "box" when Id.StartsWith("grant") => Tasks.LiveGrant(Main.chest[boxes[0]]) && Stock(0, ItemID.Wood) == 20 && wood == 0,
-            "box" => ChestTransfer(evidence) && wood == 8 && Stock(0, ItemID.Wood) == 12 && (Case.entry == "goal" || confirmed),
+            "box" => ChestTransfer(evidence) && wood == 8 && Stock(0, ItemID.Wood) == 12 && proposals == 0 && confirmations == 0 && !confirmed,
             "expand" => Number(evidence, "built") == 1 && boxes.Count == 2 && Count(p, ItemID.Chest) == 0 && Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.WoodenSword)) == 8 &&
                 Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.CopperPickaxe)) == 8 && boxes.All(i => Main.chest[i].item.Count(t => !t.IsAir) == 8),
             "sort" => Number(evidence, "moved") > 0 && Count(p, ItemID.Chest) == 2 && (Stock(0, ItemID.Wood), Stock(1, ItemID.Wood)) is (0, 20) or (20, 0) && wood == 0,
@@ -182,7 +188,7 @@ public sealed partial class LiveTest
             "bench" when Id == "handoff-msg" => Handoff(p, evidence),
             "bench" => new[] { ItemID.WoodHelmet, ItemID.WoodBreastplate, ItemID.WoodGreaves }.Select((type, i) =>
                 p.armor[i].type == type || Id.StartsWith("source") && Count(p, type) == 1).All(v => v) && wood == 25 && Number(evidence, "made") == 3 &&
-                (Id.StartsWith("source") || Number(evidence, "equipped") == 3),
+                (Id.StartsWith("source") ? answered == (Id != "source-full") : Number(evidence, "equipped") == 3),
             "multi" => Stock(2, ItemID.WoodenSword) == 1 && Stock(2, ItemID.WoodenBow) == 1 && wood == 0 &&
                 Stock(0, ItemID.Wood) + Stock(1, ItemID.Wood) == 2 && Stock(2, ItemID.Wood) == 0 &&
                 Count(p, ItemID.WoodenSword) == 0 && Count(p, ItemID.WoodenBow) == 0 && Number(evidence, "deposited") == 2 && Number(evidence, "made") == 2,
