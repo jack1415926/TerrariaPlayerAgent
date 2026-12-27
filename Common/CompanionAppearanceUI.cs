@@ -148,6 +148,7 @@ internal sealed class CompanionAppearanceModal : UIState
 
         creationHairstyles = CompanionAppearanceNative.GetCreationHairstyles();
         previewPlayer = CompanionAppearanceNative.CreatePreviewPlayer(initial);
+        previewPlayer.GetModPlayer<MultiplayerPanelInput>().AppearancePreview = true;
         nameDraft = previewPlayer.name;
 
         BuildModal();
@@ -269,7 +270,7 @@ internal sealed class CompanionAppearanceModal : UIState
         flipBtn.Height.Set(22, 0);
         banner.Append(flipBtn);
 
-        // Native quick action buttons: Copy Template, Paste Template, Randomize Appearance.
+        // Native quick action buttons: Copy Template, Paste Template.
         var copyTpl = new UIColoredImageButton(Main.Assets.Request<Texture2D>("Images/UI/CharCreation/Copy"), isSmall: true);
         copyTpl.Left.Set(ModalWidth - 178, 0);
         copyTpl.Top.Set(30, 0);
@@ -284,14 +285,7 @@ internal sealed class CompanionAppearanceModal : UIState
         banner.Append(pasteTpl);
         hoverTooltips.Add((pasteTpl, "粘贴外观模板"));
 
-        var randBtn = new UIColoredImageButton(Main.Assets.Request<Texture2D>("Images/UI/CharCreation/Randomize"), isSmall: true);
-        randBtn.Left.Set(ModalWidth - 98, 0);
-        randBtn.Top.Set(30, 0);
-        randBtn.OnLeftMouseDown += (_, _) => RandomizeAll();
-        banner.Append(randBtn);
-        hoverTooltips.Add((randBtn, "随机生成外观"));
-
-        var quickLabel = new UIText("复制 / 粘贴 / 随机", 0.68f)
+        var quickLabel = new UIText("复制 / 粘贴", 0.68f)
         {
             TextColor = new Color(152, 170, 198),
             IgnoresMouseInteraction = true
@@ -1060,7 +1054,7 @@ internal sealed class CompanionAppearanceModal : UIState
                 if (previewPlayer != null)
                     previewPlayer.name = nameDraft.Trim().Length > 0 ? nameDraft.Trim() : CompanionAppearance.DefaultName;
             }
-            if (Main.inputTextEscape || Main.inputTextEnter)
+            if (Main.inputTextEscape || Main.inputTextEnter && MultiplayerControlPanel.Composition.Length == 0)
                 editingName = false;
         }
         else if (escJustPressed)
@@ -1071,7 +1065,7 @@ internal sealed class CompanionAppearanceModal : UIState
 
         if (nameDisplayLabel != null)
         {
-            string shown = nameDraft + (editingName ? "|" : "");
+            string shown = MultiplayerControlPanel.VisibleDraft(nameDraft, editingName, 360, 0.88f);
             nameDisplayLabel.TextColor = nameDraft.Length == 0 && !editingName
                 ? new Color(138, 152, 178) : new Color(246, 242, 230);
             nameDisplayLabel.SetText(shown.Length == 0 ? "点击输入角色名称" : shown);
@@ -1085,6 +1079,7 @@ internal sealed class CompanionAppearanceModal : UIState
     {
         if (!isOpen) return;
         base.Draw(spriteBatch);
+        if (editingName && nameInputBox != null) MultiplayerControlPanel.DrawCandidates(nameInputBox);
         foreach (var (element, tip) in hoverTooltips)
         {
             if (element.Parent != null && element.IsMouseHovering)
@@ -1156,7 +1151,7 @@ internal sealed class CompanionAppearanceModal : UIState
             Vector2 size = font.MeasureString(caption) * scale;
             Color text = !ok ? new Color(106, 114, 128) : new Color(240, 245, 252);
             Utils.DrawBorderStringFourWay(sb, font, caption,
-                r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
+                r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 3f,
                 text, new Color(10, 14, 22), Vector2.Zero, scale);
         }
     }

@@ -810,7 +810,7 @@ public sealed class MultiplayerProbe : ModSystem
             ApplyHeldItem(held);
             mirror.statMana = mana;
             mirror.statManaMax2 = maxMana;
-            PanelEquipment = equipment;
+            PanelEquipment = [.. equipment, .. misc];
             for (int i = 0; i < equipment.Length + misc.Length; i++)
             {
                 bool functional = i >= equipment.Length;

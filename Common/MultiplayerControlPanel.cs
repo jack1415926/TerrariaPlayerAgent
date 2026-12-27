@@ -128,6 +128,24 @@ public sealed class MultiplayerControlPanel : ModSystem
     private enum PanelPage { Overview, Inventory, History }
     private enum HistoryFilter { All, ChatOnly, AmbientOnly }
 
+    internal static string Composition => ReLogic.OS.Platform.Get<ReLogic.Localization.IME.IImeService>().CompositionString ?? "";
+
+    internal static string VisibleDraft(string value, bool editing, float width, float scale)
+    {
+        string text = editing ? value + Composition + "|" : value;
+        var font = FontAssets.MouseText.Value;
+        int start = Math.Max(0, text.Length - 80);
+        while (start < text.Length && (char.IsLowSurrogate(text[start]) ||
+            font.MeasureString(text[start..]).X * scale > width)) start++;
+        return text[start..];
+    }
+
+    internal static void DrawCandidates(UIElement field)
+    {
+        var bounds = field.GetDimensions();
+        Main.instance.DrawWindowsIMEPanel(new Vector2(bounds.X + bounds.Width / 2, bounds.Y - 4), 0.5f);
+    }
+
     private sealed class ControlState : UIState
     {
         // Lantern-brass & deep slate palette grounded in Terraria's night/UI aesthetic.
@@ -354,7 +372,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 {
                     if (!Owner()) return;
                     int i = invPage * PageSize + index;
-                    if (i < visibleItems.Length) selectedSlot = visibleItems[i].Slot;
+                    selectedSlot = i < visibleItems.Length && visibleItems[i].Type > 0 ? visibleItems[i].Slot : -1;
                 };
                 inventoryPage.Append(itemRow);
                 itemRows[row] = itemRow;
@@ -414,7 +432,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             historyFeed.Height.Set(200, 0);
             historyFeed.OnScrollWheel += (evt, _) =>
             {
-                int delta = evt.ScrollWheelValue > 0 ? -1 : 1;
+                int delta = evt.ScrollWheelValue > 0 ? 1 : -1;
                 ScrollHistory(delta);
             };
             historyPage.Append(historyFeed);
@@ -478,7 +496,7 @@ public sealed class MultiplayerControlPanel : ModSystem
         private bool CanBagItemAction() => Alive() && !viewingEquipment && selectedSlot is >= 0 and < 50 &&
             visibleItems.Any(e => e.Slot == selectedSlot && e.Type > ItemID.None);
 
-        private bool CanEquipRemoveAction() => Alive() && viewingEquipment && selectedSlot >= 0 &&
+        private bool CanEquipRemoveAction() => Alive() && viewingEquipment && selectedSlot is >= 0 and < 10 &&
             visibleItems.Any(e => e.Slot == selectedSlot && e.Type > ItemID.None);
 
         private void Adjust(int delta) => health = Math.Clamp(health + delta, 1, Math.Max(1, Probe.PanelMaxLife));
@@ -569,12 +587,16 @@ public sealed class MultiplayerControlPanel : ModSystem
                 draft = Main.GetInputText(draft);
                 if (draft.Length > 500) draft = draft[..500];
                 if (Main.inputTextEscape) composing = false;
-                else if (Main.inputTextEnter) SendDraft();
+                else if (Main.inputTextEnter && Composition.Length == 0) SendDraft();
             }
-            string visible = (draft.Length > 70 ? draft[^70..] : draft) + (composing ? "|" : "");
-            var font = FontAssets.MouseText.Value;
-            while (visible.Length > 1 && font.MeasureString(visible).X * 0.8f > 270) visible = visible[1..];
+            string visible = VisibleDraft(draft, composing, 270, 0.8f);
             draftLabel.SetText(visible.Length == 0 ? (Owner() ? "点击输入队友消息" : "仅当前控制者可发送指令") : visible);
+        }
+
+        public override void Draw(SpriteBatch spriteBatch)
+        {
+            base.Draw(spriteBatch);
+            if (composing && OwnsTextInput) DrawCandidates(draftLabel.Parent);
         }
 
         private void ChangeInventoryTab(bool equipment)
@@ -599,7 +621,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             if (!Alive() || selectedSlot < 0) return;
             var selected = visibleItems.FirstOrDefault(entry => entry.Slot == selectedSlot);
             if (selected.Type <= ItemID.None) return;
-            if (action == "remove" ? !viewingEquipment : viewingEquipment || selected.Slot >= 50) return;
+            if (action == "remove" ? !CanEquipRemoveAction() : viewingEquipment || selected.Slot >= 50) return;
             Probe.RequestGoal($"panel item {action} {selected.Slot} {selected.Type} {selected.Prefix}");
             selectedSlot = -1;
             RefreshInventory();
@@ -618,7 +640,7 @@ public sealed class MultiplayerControlPanel : ModSystem
         {
             var all = Speech.History;
             var list = new List<SpeechHistoryEntry>(all.Count);
-            for (int i = all.Count - 1; i >= 0; i--)
+            for (int i = 0; i < all.Count; i++)
             {
                 SpeechHistoryEntry entry = all[i];
                 bool match = historyFilter switch
@@ -634,7 +656,7 @@ public sealed class MultiplayerControlPanel : ModSystem
 
         private void UpdateInventory()
         {
-            visibleItems = (viewingEquipment ? Probe.PanelEquipment : Probe.PanelInventory)
+            visibleItems = viewingEquipment ? Probe.PanelEquipment : Probe.PanelInventory
                 .Where(entry => entry.Type > ItemID.None && entry.Stack > 0).ToArray();
             int last = Math.Max(0, (visibleItems.Length - 1) / PageSize);
             invPage = Math.Min(invPage, last);
@@ -645,7 +667,12 @@ public sealed class MultiplayerControlPanel : ModSystem
             {
                 int index = invPage * PageSize + row;
                 HeldItemWire entry = index < visibleItems.Length ? visibleItems[index] : default;
-                itemRows[row].Bind(entry, entry.Type > ItemID.None && entry.Slot == selectedSlot);
+                string label = index >= visibleItems.Length ? "" : viewingEquipment ? entry.Slot switch
+                {
+                    0 => "头盔", 1 => "胸甲", 2 => "护腿", 10 => "宠物", 11 => "照明宠物",
+                    12 => "抓钩", 13 => "坐骑", 14 => "矿车", _ => $"饰品{entry.Slot - 2}"
+                } : entry.Slot >= 54 ? $"弹药{entry.Slot - 53}" : entry.Slot >= 50 ? $"钱币{entry.Slot - 49}" : $"#{entry.Slot}";
+                itemRows[row].Bind(entry, label, entry.Type > ItemID.None && entry.Slot == selectedSlot);
             }
         }
 
@@ -681,10 +708,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             filterAllBtn.Active = historyFilter == HistoryFilter.All;
             filterChatBtn.Active = historyFilter == HistoryFilter.ChatOnly;
             filterAmbientBtn.Active = historyFilter == HistoryFilter.AmbientOnly;
-            var items = FilteredHistory();
-            historyFeed.Bind(items, historyScroll);
-            historyScroll = Math.Clamp(historyScroll, 0, historyFeed.MaxScroll);
-            historyMeta.SetText($"共 {items.Count} 条");
+            historyFeed.Bind(this);
         }
 
         public override void Update(GameTime gameTime)
@@ -819,7 +843,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 Vector2 size = font.MeasureString(label) * scale;
                 Color textColor = !ok ? new Color(110, 120, 138) : Active ? new Color(248, 238, 212) : new Color(196, 208, 226);
                 Utils.DrawBorderStringFourWay(sb, font, label,
-                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
+                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 3f,
                     textColor, new Color(10, 14, 22), Vector2.Zero, scale);
 
                 if (Badge)
@@ -861,7 +885,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 Vector2 size = font.MeasureString(caption) * fontScale;
                 Color textColor = !ok ? new Color(106, 114, 128) : danger ? new Color(255, 228, 228) : new Color(234, 240, 248);
                 Utils.DrawBorderStringFourWay(sb, font, caption,
-                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 1f,
+                    r.X + (r.Width - size.X) * 0.5f, r.Y + (r.Height - size.Y) * 0.5f + 3f,
                     textColor, new Color(10, 14, 22), Vector2.Zero, fontScale);
             }
         }
@@ -990,8 +1014,11 @@ public sealed class MultiplayerControlPanel : ModSystem
             private HeldItemWire item;
             private bool selected;
 
-            public void Bind(HeldItemWire entry, bool isSelected)
+            private string slotLabel = "";
+
+            public void Bind(HeldItemWire entry, string label, bool isSelected)
             {
+                slotLabel = label;
                 item = entry;
                 selected = isSelected;
             }
@@ -1007,6 +1034,9 @@ public sealed class MultiplayerControlPanel : ModSystem
                 sb.Draw(px, r, bg);
                 CompanionSpeech.DrawBorder(sb, px, r, selected ? Brass : CardBorder);
                 if (selected) sb.Draw(px, new Rectangle(r.X + 1, r.Y + 1, 3, r.Height - 2), Brass);
+                if (slotLabel.Length > 0)
+                    Utils.DrawBorderStringFourWay(sb, FontAssets.MouseText.Value, slotLabel, r.X + 34, r.Y + 6,
+                        new Color(166, 184, 212), Color.Black, Vector2.Zero, 0.7f);
                 if (!hasItem) return;
 
                 // Draw native Terraria item sprite scaled cleanly into 22x22 slot
@@ -1022,8 +1052,9 @@ public sealed class MultiplayerControlPanel : ModSystem
 
                 DynamicSpriteFont font = FontAssets.MouseText.Value;
                 string name = Lang.GetItemNameValue(item.Type);
-                if (name.Length > 18) name = name[..17] + "…";
-                Utils.DrawBorderStringFourWay(sb, font, name, r.X + 34, r.Y + 5,
+                while (name.Length > 2 && font.MeasureString(name).X * 0.76f > r.Width - 174)
+                    name = name[..^2] + "…";
+                Utils.DrawBorderStringFourWay(sb, font, name, r.X + 104, r.Y + 5,
                     selected ? new Color(250, 240, 214) : new Color(228, 236, 246),
                     new Color(10, 14, 22), Vector2.Zero, 0.76f);
 
@@ -1036,15 +1067,45 @@ public sealed class MultiplayerControlPanel : ModSystem
 
         private sealed class HistoryFeedElement : UIElement
         {
-            private List<SpeechHistoryEntry> entries = new();
-            private int scrollIndex;
-            public int MaxScroll { get; private set; }
+            private readonly List<(SpeechHistoryEntry Entry, string? Text)> rows = new();
+            private int firstRow, capacity;
+            private int version = -1;
+            private HistoryFilter filter;
+            private const float TextScale = 0.74f;
+            private float lineHeight;
+            public int MaxScroll => Math.Max(0, rows.Count - capacity);
 
-            public void Bind(List<SpeechHistoryEntry> items, int scroll)
+            public void Bind(ControlState panel)
             {
-                entries = items;
-                MaxScroll = Math.Max(0, entries.Count - 1);
-                scrollIndex = Math.Clamp(scroll, 0, MaxScroll);
+                var font = FontAssets.MouseText.Value;
+                var bounds = GetDimensions();
+                lineHeight = Math.Max(20, font.LineSpacing * TextScale);
+                capacity = Math.Max(1, (int)((bounds.Height - 16) / lineHeight));
+                if (version != Speech.HistoryVersion || filter != panel.historyFilter)
+                {
+                    var anchor = panel.historyScroll > 0 && firstRow < rows.Count ? rows[firstRow] : default;
+                    int offset = firstRow;
+                    while (offset > 0 && rows[offset].Text != null) offset--;
+                    offset = firstRow - offset;
+                    rows.Clear();
+                    filter = panel.historyFilter;
+                    version = Speech.HistoryVersion;
+                    var items = panel.FilteredHistory();
+                    panel.historyMeta.SetText($"共 {items.Count} 条");
+                    foreach (var entry in items)
+                    {
+                        rows.Add((entry, null));
+                        foreach (string line in CompanionSpeech.WrapText(font, entry.Text, (int)bounds.Width - 24, TextScale, maxLines: 0))
+                            rows.Add((entry, line));
+                    }
+                    if (panel.historyScroll > 0)
+                    {
+                        int header = rows.FindIndex(row => row.Text == null && row.Entry == anchor.Entry);
+                        panel.historyScroll = header < 0 ? MaxScroll : MaxScroll - header - offset;
+                    }
+                }
+                panel.historyScroll = Math.Clamp(panel.historyScroll, 0, MaxScroll);
+                firstRow = MaxScroll - panel.historyScroll;
             }
 
             protected override void DrawSelf(SpriteBatch sb)
@@ -1056,7 +1117,7 @@ public sealed class MultiplayerControlPanel : ModSystem
                 sb.Draw(px, r, CardBg);
                 CompanionSpeech.DrawBorder(sb, px, r, CardBorder);
 
-                if (entries.Count == 0)
+                if (rows.Count == 0)
                 {
                     List<string> emptyLines = CompanionSpeech.WrapText(font,
                         "还没有对话或环境记录。可在下方直接输入消息，按 P 键切换队友聊天，或 @队友 对话。", r.Width - 28, 0.76f, maxLines: 0);
@@ -1072,14 +1133,10 @@ public sealed class MultiplayerControlPanel : ModSystem
                     return;
                 }
 
-                const float textScale = 0.74f;
-                float lineH = font.LineSpacing * textScale * 0.92f;
-                float y = r.Y + 8;
-                float bottomLimit = r.Bottom - 8;
-
-                for (int i = scrollIndex; i < entries.Count; i++)
+                for (int i = firstRow; i < Math.Min(rows.Count, firstRow + capacity); i++)
                 {
-                    SpeechHistoryEntry e = entries[i];
+                    float y = r.Y + 8 + (i - firstRow) * lineHeight;
+                    var (e, line) = rows[i];
                     string companionTag = Probe.HasActor && Probe.ActorName.Length > 0
                         ? (Probe.ActorName.Length > 8 ? Probe.ActorName[..7] + "…" : Probe.ActorName) : "队友";
                     (string tag, Color tagColor, Color bodyColor) = e.Channel switch
@@ -1090,10 +1147,12 @@ public sealed class MultiplayerControlPanel : ModSystem
                         _ => ("环境", new Color(158, 180, 212), new Color(210, 222, 238))
                     };
 
-                    List<string> lines = CompanionSpeech.WrapText(font, e.Text, r.Width - 24, textScale, maxLines: 0);
-                    float blockHeight = 18f + lines.Count * lineH + 8f;
-                    if (y + blockHeight > bottomLimit && i > scrollIndex) break;
-
+                    if (line != null)
+                    {
+                        Utils.DrawBorderStringFourWay(sb, font, line, r.X + 12, y,
+                            bodyColor, new Color(10, 14, 22), Vector2.Zero, TextScale);
+                        continue;
+                    }
                     // Header line: [HH:mm] [Tag]
                     Utils.DrawBorderStringFourWay(sb, font, e.TimeLabel, r.X + 10, y,
                         new Color(128, 144, 170), new Color(10, 14, 22), Vector2.Zero, 0.68f);
@@ -1104,19 +1163,6 @@ public sealed class MultiplayerControlPanel : ModSystem
                     CompanionSpeech.DrawBorder(sb, px, pill, tagColor * 0.75f);
                     Utils.DrawBorderStringFourWay(sb, font, tag, pill.X + 5, y,
                         tagColor, new Color(10, 14, 22), Vector2.Zero, 0.68f);
-
-                    float ty = y + 18f;
-                    foreach (string line in lines)
-                    {
-                        if (ty + lineH > bottomLimit) break;
-                        Utils.DrawBorderStringFourWay(sb, font, line, r.X + 12, ty,
-                            bodyColor, new Color(10, 14, 22), Vector2.Zero, textScale);
-                        ty += lineH;
-                    }
-
-                    y = ty + 6f;
-                    if (y + 4 < bottomLimit && i + 1 < entries.Count)
-                        sb.Draw(px, new Rectangle(r.X + 10, (int)y - 3, r.Width - 20, 1), new Color(48, 62, 86, 140));
                 }
             }
         }
@@ -1125,6 +1171,14 @@ public sealed class MultiplayerControlPanel : ModSystem
 
 public sealed class MultiplayerPanelInput : ModPlayer
 {
+    internal bool AppearancePreview { get; set; }
+
+    public override void ModifyDrawInfo(ref Terraria.DataStructures.PlayerDrawSet drawInfo)
+    {
+        // In-world UICharacter otherwise samples hair lighting at the preview's world position.
+        if (AppearancePreview) drawInfo.colorHair = Player.GetHairColor(useLighting: false);
+    }
+
     public override void ProcessTriggers(TriggersSet triggersSet)
     {
         var panel = ModContent.GetInstance<MultiplayerControlPanel>();
