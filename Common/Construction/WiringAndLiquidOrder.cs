@@ -35,7 +35,8 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
     private Point? triggerAfterConnect;
     private Point? transferSource;
     private Point? transferDest;
-    private bool transferHoldingLiquid;
+    private LiquidKind transferKind;
+    private (int Slot, Item Item, int Stack)? filledBucket;
     private Rectangle? basinArea;
     private readonly List<Point> basinBlocks = [];
     private int basinBlockIndex;
@@ -399,6 +400,11 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 var safety = NativeLiquid.AssessSafety(actor, src.Value, null, kind, pouring: false);
                 if (!safety.Safe && !req.AllowRisk)
                 { reason = $"液体安全检查提醒：{safety.Warning}。如需继续请追加「允许风险」。"; return null; }
+                if (req.Liquid != LiquidKind.Any && req.Liquid != kind)
+                { reason = "源液体与指定种类不一致。"; return null; }
+                if (TransferDestinationError(actor, dst.Value, kind, req.AllowRisk) is { } error)
+                { reason = error; return null; }
+                order.transferKind = kind;
                 order.transferSource = src.Value;
                 order.transferDest = dst.Value;
                 order.liquidTargets.Add(src.Value);
@@ -418,6 +424,8 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 var circuit = inspector.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
                 if (circuit.HasCombatHazard && !allowCombat)
                 { reason = "当前处于后勤助手或禁攻状态，不允许触发连接陷阱或炸药的水泵电路。"; return null; }
+                if (circuit.HasNonPumpHazard)
+                { reason = "水泵电路连接其他危险装置，请单独检查并明确授权触发机关。"; return null; }
                 if (circuit.IsComplete && circuit.Pumps.Count == 0)
                 { reason = "该开关未通过真实电线连接到水泵。"; return null; }
                 order.circuitInspector = inspector;
@@ -680,6 +688,39 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
         return new("succeeded", "wiring_complete", doneMsg, changedCount > 0);
     }
 
+    private static string? TransferDestinationError(Player actor, Point dest, LiquidKind kind, bool allowRisk)
+    {
+        if (!WorldGen.InWorld(dest.X, dest.Y, 3) || !NativeLiquid.CanTargetLiquidCell(dest))
+            return "目标位置越界或受阻。";
+        Tile tile = Main.tile[dest.X, dest.Y];
+        if (tile.LiquidAmount >= 200 || tile.LiquidAmount > 0 && NativeLiquid.ReadKind(tile) != kind)
+            return "目标已满或存在不同液体。";
+        var safety = NativeLiquid.AssessSafety(actor, dest, null, kind, pouring: true);
+        return !allowRisk && !safety.Safe ? safety.Warning : null;
+    }
+
+    // A wire can touch any one quadrant. Snapshot the native 2x2 pump once,
+    // before TripWire reframes tiles, including unwired cells at both ends.
+    private static IEnumerable<Point> PumpCells(Point wired)
+    {
+        Tile pump = Main.tile[wired.X, wired.Y];
+        int x = wired.X - pump.TileFrameX / 18 % 2;
+        int y = wired.Y - pump.TileFrameY / 18 % 2;
+        return WorldConstruction.Cells(new Rectangle(x, y, 2, 2));
+    }
+
+    private static (int Inlet, int Outlet) PumpAmounts(Point[] cells)
+    {
+        int inlet = 0, outlet = 0;
+        foreach (Point p in cells)
+        {
+            Tile tile = Main.tile[p.X, p.Y];
+            if (tile.TileType == TileID.InletPump) inlet += tile.LiquidAmount;
+            if (tile.TileType == TileID.OutletPump) outlet += tile.LiquidAmount;
+        }
+        return (inlet, outlet);
+    }
+
     private WorldWorkResult? AdvanceLiquid(DemoPlayerSystem demo, Func<bool> owns)
     {
         LiquidRequest req = liquidReq!;
@@ -713,7 +754,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
         if (req.Action == LiquidAction.OperatePump)
         {
             Point sw = liquidTargets[0];
-            if (AdvanceCircuitInspection(sw, allowHazardous: true, out WorldWorkResult? inspectDone, out var verifiedInspector))
+            if (AdvanceCircuitInspection(sw, allowHazardous: false, out WorldWorkResult? inspectDone, out var verifiedInspector))
                 return inspectDone;
             if (verifiedInspector == null) return null;
 
@@ -737,24 +778,35 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 }
                 return new("failed", "circuit_invalidated", "触发水泵前电路状态持续变化，原检测结果已失效");
             }
-            var trig = NativeWiring.TriggerMechanism(Actor, sw, allowHazardous: true, allowCombat, owns,
+            var cells = report.Pumps.SelectMany(PumpCells).Distinct().ToArray();
+            var beforePump = PumpAmounts(cells);
+            var trig = NativeWiring.TriggerMechanism(Actor, sw, allowHazardous: !report.HasNonPumpHazard, allowCombat, owns,
                 preVerifiedInspector: verifiedInspector);
-            receipts.Add(new { step = "pump_trigger", sw.X, sw.Y, trig.Status, trig.Reason, trig.AffectedDevices });
+            var afterPump = PumpAmounts(cells);
+            int removed = beforePump.Inlet - afterPump.Inlet;
+            int added = afterPump.Outlet - beforePump.Outlet;
+            receipts.Add(new { step = "pump_trigger", removed, added, sw.X, sw.Y, trig.Status, trig.Reason, trig.AffectedDevices });
             circuitInspector = null;
             inspectedSwitch = null;
             if (trig.Status != "succeeded") return new(trig.Status, "pump_failed", trig.Reason, false);
             liquidOps++;
+            if (removed <= 0 || removed != added)
+                return new("partial", "pump_unverified", $"已触发开关，未确认液体转移（入口减少 {removed}，出口增加 {added}）。", true);
             return new("succeeded", "pump_operated", $"已通过原生水泵电路执行液体转移（{trig.Reason}）", true);
         }
 
         // Transfer (scoop at source -> move -> pour at dest)
         if (req.Action == LiquidAction.Transfer && transferSource is Point src && transferDest is Point dst)
         {
-            if (!transferHoldingLiquid)
+            if (filledBucket is not { } bound)
             {
                 LiquidKind kind = NativeLiquid.ReadKind(Main.tile[src.X, src.Y]);
                 if (kind == LiquidKind.Any) return new(liquidOps > 0 ? "succeeded" : "failed", "source_empty",
                     liquidOps > 0 ? $"源区域液体已转移完毕，共操作 {liquidOps} 次" : "源位置已无液体", liquidOps > 0);
+                if (kind != transferKind || !req.AllowRisk && !NativeLiquid.AssessSafety(Actor, src, null, kind, false).Safe)
+                    return new("failed", "source_changed", "源液体或安全条件已变化，未装取。");
+                if (TransferDestinationError(Actor, dst, kind, req.AllowRisk) is { } error)
+                    return new("failed", "destination_changed", error);
                 int bucketSlot = NativeLiquid.FindScoopOrDrainTool(Actor, kind, preferBucketForTransfer: true);
                 if (bucketSlot < 0) return new(liquidOps > 0 ? "partial" : "failed", "missing_bucket", "背包缺少空桶", liquidOps > 0);
                 if (!NativeMining.InItemRange(Actor, Actor.inventory[bucketSlot], src.X, src.Y))
@@ -763,20 +815,35 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                     return new(liquidOps > 0 ? "partial" : "failed", "unreachable", "无法接近液体源位置", liquidOps > 0);
                 }
                 demo.Stop();
+                int[] before = Actor.inventory.Take(WorldChest.InventorySlots)
+                    .Select(i => NativeLiquid.IsSinglePourBucket(i.type, kind) ? i.stack : 0).ToArray();
                 var res = NativeLiquid.ExecuteNativeBucket(Actor, src, bucketSlot, pouring: false, owns);
                 receipts.Add(new { step = "transfer_scoop", src.X, src.Y, res.Status, res.Reason, res.DeltaLiquid });
                 if (res.Status != "succeeded") return new(liquidOps > 0 ? "partial" : res.Status, "scoop_failed", res.Reason, liquidOps > 0);
                 liquidOps++;
-                transferHoldingLiquid = true;
+                for (int i = 0; i < before.Length; i++)
+                {
+                    Item item = Actor.inventory[i];
+                    if (!WorldChest.Available(item) || !NativeLiquid.IsSinglePourBucket(item.type, kind) ||
+                        item.stack != before[i] + 1) continue;
+                    if (filledBucket != null) return new("partial", "ambiguous_bucket", "无法唯一确认满桶，已停止转移。", true);
+                    filledBucket = (i, item, item.stack);
+                }
+                if (filledBucket == null || res.DeltaLiquid >= 0)
+                    return new("partial", "unverified_scoop", "无法确认装取及满桶变化，已停止转移。", true);
                 ResetRoute();
                 settleUntilTick = Main.GameUpdateCount + 8;
                 return null;
             }
             else
             {
-                LiquidKind pourKind = req.Liquid == LiquidKind.Any ? LiquidKind.Any : req.Liquid;
-                int filledSlot = NativeLiquid.FindPourTool(Actor, pourKind);
-                if (filledSlot < 0) return new("partial", "missing_filled_bucket", "已装取液体但未找到对应满桶", true);
+                int filledSlot = bound.Slot;
+                Item item = Actor.inventory[filledSlot];
+                if (!ReferenceEquals(item, bound.Item) || !WorldChest.Available(item) ||
+                    item.stack != bound.Stack || !NativeLiquid.IsSinglePourBucket(item.type, transferKind))
+                    return new("partial", "bucket_changed", "装取的满桶已变化，未倒入。", true);
+                if (TransferDestinationError(Actor, dst, transferKind, req.AllowRisk) is { } error)
+                    return new("partial", "destination_changed", error + "，未倒入。", true);
                 if (!NativeMining.InItemRange(Actor, Actor.inventory[filledSlot], dst.X, dst.Y))
                 {
                     if (Approach(demo, dst)) return null;
@@ -787,7 +854,9 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
                 receipts.Add(new { step = "transfer_pour", dst.X, dst.Y, res.Status, res.Reason, res.DeltaLiquid });
                 if (res.Status != "succeeded") return new("partial", "pour_failed", res.Reason, true);
                 liquidOps++;
-                transferHoldingLiquid = false;
+                if (res.DeltaLiquid <= 0 || NativeLiquid.ReadKind(Main.tile[dst.X, dst.Y]) != transferKind)
+                    return new("partial", "unverified_pour", "已使用满桶，未确认目标液体增加。", true);
+                filledBucket = null;
                 ResetRoute();
                 return new("succeeded", "liquid_transferred", $"已完成原生桶装液体转移（共 {liquidOps} 次容器操作）", true);
             }
@@ -892,6 +961,9 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
         NativeWiring.CircuitReport report = circuitInspector.IsComplete
             ? circuitInspector.CurrentReport()
             : circuitInspector.Step(NativeWiring.DefaultSliceBudget, NativeWiring.DefaultVerifySliceBudget);
+
+        if (liquidReq?.Action == LiquidAction.OperatePump)
+            allowHazardous = !report.HasNonPumpHazard;
 
         var decision = WiringPolicy.EvaluateMechanismTrigger(
             report.Status, report.IsComplete, report.HasCombatHazard, report.HasHazardous,

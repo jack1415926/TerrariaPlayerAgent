@@ -126,6 +126,8 @@ internal sealed partial class GameplayFixture
             actor18cd.inventory[3] = actStack;
             actor18cd.inventory[4] = pickaxe;
 
+            Check(!GoalSel(0, "wire place red", MakeSelection(new Point(39, 59)), out string wandError)
+                && wandError.Contains("魔杖"), "wire rejects selection without wand");
             // Connect (39, 59) to (42, 59) with Red wire (4 cells)
             Check(GoalSel(0, "wire connect red 39 59 42 59", null, out string w1Reply), $"18C wire: accepted red connect ({w1Reply})");
             Step18cd(80);
@@ -207,6 +209,34 @@ internal sealed partial class GameplayFixture
                 $"18C logistics: wired trap refused in Logistics mode even with allow-hazard ({logTrapReply})");
             Field(demo, "<Role>k__BackingField", combatRole18cd);
 
+            SetSolid(40, 59, TileID.InletPump);
+            Check(!GoalSel(0, "liquid pump 39 59", null, out string mixed) && mixed.Contains("危险"),
+                $"pump cannot authorize a wired trap ({mixed})");
+
+            Terraria.Main.tile[42, 59].ClearEverything();
+            Check(GoalSel(0, "liquid pump 39 59", null, out string dryReply), $"dry pump trigger ({dryReply})");
+            Step18cd(40);
+            Check(WorkIdle() && JsonSerializer.Serialize(tasks.GetType().GetField("lastWorldWork", all)!.GetValue(tasks))
+                .Contains("pump_unverified"), "dry inlet alone cannot confirm transfer");
+
+            for (int x = 40; x < 44; x++)
+            for (int y = 58; y < 60; y++)
+            {
+                SetSolid(x, y, x < 42 ? TileID.InletPump : TileID.OutletPump);
+                var pump = Terraria.Main.tile[x, y];
+                pump.TileFrameX = (short)((x % 2) * 18);
+                pump.TileFrameY = (short)((y - 58) * 18);
+                pump.RedWire = y == 59;
+                pump.LiquidType = LiquidID.Water;
+                pump.LiquidAmount = (byte)(x < 42 ? 255 : 0);
+            }
+            Check(GoalSel(0, "liquid pump 39 59", null, out _), "accept isolated pump pair");
+            Step18cd(40);
+            Check(WorkIdle() && Terraria.Main.tile[42, 59].LiquidAmount == 255 && Terraria.Main.tile[40, 58].LiquidAmount == 0 &&
+                JsonSerializer.Serialize(tasks.GetType().GetField("lastWorldWork", all)!.GetValue(tasks)).Contains("pump_operated"),
+                "real water moves through isolated pump pair");
+            for (int x = 40; x < 44; x++) Terraria.Main.tile[x, 58].ClearEverything();
+
             // Clean test wire area
             for (int x = 38; x <= 43; x++) { Terraria.Main.tile[x, 59].ClearEverything(); }
 
@@ -232,6 +262,26 @@ internal sealed partial class GameplayFixture
             bool gotEmptyBack = actor18cd.inventory.Take(50).Any(it => !it.IsAir && it.type == ItemID.EmptyBucket);
             Check(WorkIdle() && Terraria.Main.tile[43, 59].LiquidAmount == 255 && Terraria.Main.tile[43, 59].LiquidType == LiquidID.Water && gotEmptyBack,
                 "18C liquid: native WaterBucket poured real water and returned EmptyBucket");
+
+            actor18cd.inventory[7] = new Item(ItemID.BottomlessLavaBucket);
+            Check(!GoalSel(0, "liquid transfer lava 43 59 42 59", null, out _), "reject wrong requested source type");
+            Check(GoalSel(0, "liquid transfer 43 59 42 59", null, out _), "transfer actual source liquid");
+            Step18cd(60);
+            Check(WorkIdle() && Terraria.Main.tile[43, 59].LiquidAmount == 0 &&
+                Terraria.Main.tile[42, 59].LiquidAmount == 255 && Terraria.Main.tile[42, 59].LiquidType == LiquidID.Water &&
+                actor18cd.inventory[7].type == ItemID.BottomlessLavaBucket, "transfer ignores bottomless lava bucket");
+            Check(GoalSel(0, "liquid transfer 42 59 43 59", null, out _), "accept return transfer");
+            Step18cd(3);
+            int transferSlot = Array.FindIndex(actor18cd.inventory, it => it.type == ItemID.WaterBucket);
+            Check(transferSlot >= 0, "source produced a full bucket");
+            actor18cd.inventory[transferSlot] = actor18cd.inventory[transferSlot].Clone();
+            Step18cd(40);
+            Check(WorkIdle() && Terraria.Main.tile[43, 59].LiquidAmount == 0 &&
+                actor18cd.inventory[transferSlot].type == ItemID.WaterBucket, "same-type bucket replacement stops pour");
+            actor18cd.inventory[transferSlot] = new Item(ItemID.EmptyBucket);
+            actor18cd.inventory[7] = new Item();
+            SetLiquid(42, 59, LiquidID.Water, 0);
+            SetLiquid(43, 59, LiquidID.Water, 255);
 
             // Bottomless Water Bucket pours without turning into EmptyBucket
             var bottomless = new Item(ItemID.BottomlessBucket);
@@ -292,6 +342,13 @@ internal sealed partial class GameplayFixture
                 if (Terraria.Main.tile[x, y].HasTile) tunnelClear = false;
             Check(WorkIdle() && tunnelClear && Terraria.Main.tile[42, 56].HasTile && Terraria.Main.tile[46, 58].HasTile,
                 "18D tunnel: dug exact 4x3 passable horizontal tunnel via real native PickTile without bulk clearing outside bounds");
+
+            SetSolid(42, 57, TileID.Dirt);
+            Check(!GoalSel(0, "engineer passage 42 57 1 2", null, out _), "reject area shorter than three cells");
+            Check(GoalSel(0, "engineer passage 42 57 1 3", null, out _), "accept three-cell selected headroom");
+            Step18cd(100);
+            Check(WorkIdle() && Terraria.Main.tile[42, 56].HasTile && !Terraria.Main.tile[42, 57].HasTile &&
+                Terraria.Main.tile[42, 60].HasTile, "selected passage preserves roof and floor outside selection");
 
             // Protected wired block stops tunnel cleanly without destroying wire
             { Tile t = Terraria.Main.tile[46, 59]; t.RedWire = true; }
@@ -359,7 +416,17 @@ internal sealed partial class GameplayFixture
             string trackEvidenceJson = JsonSerializer.Serialize(lastWork18cd);
             Check(WorkIdle() && trackEvidenceJson.Contains("\"trackVerified\":true") && trackStack.stack == 14 &&
                 !Terraria.Main.tile[62, 58].HasTile,
-                $"18D track: built continuous sloped track, cleared obstacle, consumed 6 tracks (stack={trackStack.stack}), and passed native TraceTrack verification");
+                $"18D track: built continuous sloped track, cleared obstacle, consumed 6 tracks (stack={trackStack.stack}), and passed native frame verification");
+
+            // The same six cells with a hammered horizontal frame cannot connect to the upward slope.
+            var slope = Terraria.Main.tile[62, 59];
+            short originalFrame = slope.TileFrameX;
+            slope.TileFrameX = 1;
+            Check(GoalSel(0, "engineer track 60 59 65 57", null, out _), "recheck existing track with broken slope");
+            Step18cd(40);
+            Check(WorkIdle() && JsonSerializer.Serialize(tasks.GetType().GetField("lastWorldWork", all)!.GetValue(tasks))
+                .Contains("track_not_traversable"), "equal-length adjacent rails with incompatible frames are not connected");
+            slope.TileFrameX = originalFrame;
 
             // Material exhaustion preserves partial progress cleanly
             for (int x = 70; x <= 76; x++)

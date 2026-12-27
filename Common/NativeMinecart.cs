@@ -135,6 +135,36 @@ internal sealed class NativeMinecart : ModSystem
         }
     }
 
+    // Terraria 1.4.4.9 / tML 2026.10.3.1. The native frame tables encode
+    // -1 = closed, 0/1/2 = up/level/down. A junction must match both sides
+    // of the requested path on the same frame. Missing tables fail verification.
+    internal static bool VerifyTrackFrames(IReadOnlyList<(int X, int Y)> path, out string detail)
+    {
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        if (typeof(Minecart).GetField("_leftSideConnection", flags)?.GetValue(null) is not int[] left ||
+            typeof(Minecart).GetField("_rightSideConnection", flags)?.GetValue(null) is not int[] right)
+        { detail = "无法读取当前版本的轨道连接表"; return false; }
+
+        for (int i = 0; i < path.Count; i++)
+        {
+            var (x, y) = path[i];
+            Tile tile = Main.tile[x, y];
+            bool Connects(int frame, int neighbor)
+            {
+                if (neighbor < 0 || neighbor >= path.Count) return true;
+                var (nx, ny) = path[neighbor];
+                int[] side = nx < x ? left : right;
+                return Math.Abs(nx - x) == 1 && Math.Abs(ny - y) <= 1 &&
+                    frame >= 0 && frame < side.Length && side[frame] == 1 + ny - y;
+            }
+            bool Matches(int frame) => Connects(frame, i - 1) && Connects(frame, i + 1);
+            if (!Matches(tile.TileFrameX) && !Matches(tile.TileFrameY))
+            { detail = $"({x},{y}) 的轨道帧未连接指定线路"; return false; }
+        }
+        detail = $"已核对指定线路全部 {path.Count} 格的轨道连接和净空";
+        return true;
+    }
+
     internal static bool TryNextTrack(Player actor, Point current, int direction, int preferredDy, int cartMountType,
         out Point next, out int chosenDy, out bool isJunction)
     {

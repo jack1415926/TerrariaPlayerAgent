@@ -189,15 +189,18 @@ internal static class NativeLiquid
                         overflow = true;
                 }
             }
+        }
+        if (pouring)
+        {
             // Check whether pouring would flood torches, chests, or wired devices inside or just below the box.
-            Rectangle scan = box;
+            Rectangle scan = area ?? new Rectangle(target.X, target.Y, 1, 1);
             scan.Inflate(1, 1);
             foreach (Point pt in WorldConstruction.Cells(scan))
             {
                 if (!WorldGen.InWorld(pt.X, pt.Y, 3)) continue;
                 Tile t = Main.tile[pt.X, pt.Y];
                 if (t.HasTile && (t.TileType == TileID.Torches || WorldConstruction.IsChest(t.TileType) ||
-                    (kind == LiquidKind.Lava && Main.tileFrameImportant[t.TileType] && !Main.tileLavaDeath[t.TileType] == false)))
+                    (kind == LiquidKind.Lava && Main.tileFrameImportant[t.TileType] && Main.tileLavaDeath[t.TileType])))
                 {
                     facilityImpact = true;
                     break;

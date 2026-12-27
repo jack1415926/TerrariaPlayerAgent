@@ -40,6 +40,8 @@ internal sealed class EngineeringOrder : WorldWorkOrder
     private TemporaryFacilities.FacilityRecord[] cleanupList = [];
     private int cleanupIndex;
     private bool inCleanupPhase;
+    private WorldWorkResult? projectResult;
+    private Rectangle? tunnelArea;
 
     // Per-cell execution & approach state
     private Vector2[]? approaches;
@@ -231,11 +233,19 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         if (FindPickaxeSlot(actor) < 0) { reason = "挖掘通道或隧道需要背包里有未收藏的镐或钻头。"; return null; }
         int height = Math.Clamp(spec.Height > 0 ? spec.Height : 3, 3, 6);
 
-        if (spec.Area is { } areaSpec)
+        Rectangle? bounds = spec.Area is { } areaSpec
+            ? new Rectangle(areaSpec.X, areaSpec.Y, areaSpec.Width, areaSpec.Height)
+            : spec.Start == null && selection.Points.Length < 2 ? selection.Area : null;
+        if (bounds is { } area)
         {
-            start = new Point(areaSpec.X, areaSpec.Y + areaSpec.Height - 1);
-            end = new Point(areaSpec.X + areaSpec.Width - 1, areaSpec.Y + areaSpec.Height - 1);
-            height = Math.Clamp(areaSpec.Height, 3, 6);
+            if (area.Width <= 0 || area.Height < 3 || area.Width > Main.maxTilesX ||
+                !WorldGen.InWorld(area.Left, area.Top, 4) || !WorldGen.InWorld(area.Right - 1, area.Bottom - 1, 4))
+            { reason = "通道选区必须在世界内，并至少包含三格净空。"; return null; }
+            // Three rows are all headroom. With more rows the last row is the floor.
+            int floor = area.Height == 3 ? area.Bottom : area.Bottom - 1;
+            start = new Point(area.Left, floor);
+            end = new Point(area.Right - 1, floor);
+            height = Math.Min(6, floor - area.Top);
         }
         else if (spec.Start is { } s && spec.End is { } e)
         {
@@ -256,12 +266,6 @@ internal sealed class EngineeringOrder : WorldWorkOrder
                     selection, boxes, network, out reason);
             }
         }
-        else if (selection.Area is { } sa)
-        {
-            start = new Point(sa.Left, sa.Bottom - 1);
-            end = new Point(sa.Right - 1, sa.Bottom - 1);
-            height = Math.Clamp(sa.Height, 3, 6);
-        }
         else
         {
             start = spec.Start is { } s2 ? new Point(s2.X, s2.Y) : selection.Mark ?? actorFeet;
@@ -280,6 +284,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             endTile = end,
             directionX = end.X >= start.X ? 1 : -1,
             tunnelHeight = height,
+            tunnelArea = bounds,
             totalSlices = dxTotal
         };
         return tunnelOrder;
@@ -356,6 +361,9 @@ internal sealed class EngineeringOrder : WorldWorkOrder
                 (Main.tileSolid[floorTile.TileType] || Main.tileSolidTop[floorTile.TileType]);
             if (!solidFloor)
             {
+                if (tunnelArea is { } area && !area.Contains(floorPt))
+                    return new(HasProgress ? "partial" : "failed", "floor_outside_selection",
+                        "选区下方缺少地板，未在选区外铺路。请将地板一并框入。", HasProgress);
                 int matSlot = FindFloorMaterialSlot(Actor);
                 if (matSlot >= 0)
                 {
@@ -377,10 +385,9 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             ResetRoute();
         }
 
-        if (spec.CleanupTempAfter && BeginProjectCleanup()) return null;
-        return new("succeeded", "tunnel_complete",
+        return FinishProject(new("succeeded", "tunnel_complete",
             $"通道施工完成：共推进 {totalSlices} 段（实测可通行 {verifiedPassableSlices} 段），实挖 {tilesDug} 格，铺设 {tilesPlaced} 格",
-            HasProgress);
+            HasProgress));
     }
 
     private WorldWorkResult? AdvanceShaft(DemoPlayerSystem demo, Func<bool> owns)
@@ -468,11 +475,10 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             ResetRoute();
         }
 
-        if (spec.CleanupTempAfter && BeginProjectCleanup()) return null;
         string label = spec.Kind == EngineeringKind.Hellevator ? "地狱直通车" : "竖井";
-        return new("succeeded", "shaft_complete",
+        return FinishProject(new("succeeded", "shaft_complete",
             $"{label}施工完成（宽 {shaftWidth} 格，Y={startTile.Y}→{shaftTargetY}）：实挖 {tilesDug} 格，临时辅助设施 {tempPlaced} 处",
-            HasProgress);
+            HasProgress));
     }
 
     private WorldWorkResult? AdvanceTrack(DemoPlayerSystem demo, Func<bool> owns)
@@ -522,16 +528,14 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         bool traversable = VerifyTrackTraversability(out string verifyDetail);
         trackVerified = traversable;
 
-        if (spec.CleanupTempAfter && BeginProjectCleanup()) return null;
-
         if (!traversable)
-            return new("partial", "track_not_traversable",
+            return FinishProject(new("partial", "track_not_traversable",
                 $"轨道铺设结束（共铺设 {tracksPlaced} 格），但原生通行复核未完全通过：{verifyDetail}",
-                HasProgress);
+                HasProgress));
 
-        return new("succeeded", "track_verified",
+        return FinishProject(new("succeeded", "track_verified",
             $"矿车轨道线路建成并通过原生连通与净空复核（{startTile.X},{startTile.Y}→{endTile.X},{endTile.Y}，共铺设 {tracksPlaced} 格，{verifyDetail}）",
-            HasProgress);
+            HasProgress));
     }
 
     private WorldWorkResult? AdvanceCleanup(DemoPlayerSystem demo, Func<bool> owns)
@@ -554,7 +558,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             Item tool = Actor.inventory[pickSlot];
             if (!NativeMining.InItemRange(Actor, tool, rec.Tile.X, rec.Tile.Y))
             {
-                if (Approach(demo, rec.Tile, allowScaffolding: false)) return null;
+                if (Approach(demo, rec.Tile, owns, allowScaffolding: false)) return null;
                 receipts.Add(new { step = "unreachable_temp", rec.Tile.X, rec.Tile.Y });
                 tempSkipped++;
                 cleanupIndex++;
@@ -578,20 +582,23 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             return null;
         }
 
-        return new("succeeded", "cleanup_complete",
-            $"临时施工设施回收完成：已回收 {tempRecycled} 处，因被修改/占用/不可达跳过 {tempSkipped} 处",
-            tempRecycled > 0 || HasProgress);
+        string summary = $"临时设施已回收 {tempRecycled} 处，跳过 {tempSkipped} 处";
+        return projectResult is { } result
+            ? result with { Description = result.Description + "。" + summary, Committed = HasProgress }
+            : new("succeeded", "cleanup_complete", summary, HasProgress);
     }
 
-    private bool BeginProjectCleanup()
+    private WorldWorkResult? FinishProject(WorldWorkResult result)
     {
+        if (!spec.CleanupTempAfter) return result;
         var recs = ModContent.GetInstance<TemporaryFacilities>().ForProject(id);
-        if (recs.Length == 0) return false;
+        if (recs.Length == 0) return result;
+        projectResult = result;
         cleanupList = recs;
         cleanupIndex = 0;
         inCleanupPhase = true;
         ResetRoute();
-        return true;
+        return null;
     }
 
     private WorldWorkResult? ExecuteDigCell(DemoPlayerSystem demo, Point cell, Func<bool> owns)
@@ -627,7 +634,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
 
         if (!NativeMining.InItemRange(Actor, tool, cell.X, cell.Y))
         {
-            if (Approach(demo, cell, allowScaffolding: spec.AllowTempFacilities)) return null;
+            if (Approach(demo, cell, owns, allowScaffolding: spec.AllowTempFacilities)) return null;
             return new(HasProgress ? "partial" : "failed", "unreachable",
                 $"无法到达挖掘点 ({cell.X},{cell.Y}) 的合法站位，已保留已完成进度", HasProgress);
         }
@@ -655,7 +662,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         var req = new ConstructionRequest(ConstructionAction.PlaceTile, cell, item.type);
         if (!WorldConstruction.InReach(Actor, req, item) || WorldConstruction.WorkerOccupiesPlacement(Actor, req, item))
         {
-            if (Approach(demo, cell, allowScaffolding: false)) return null;
+            if (Approach(demo, cell, owns, allowScaffolding: false)) return null;
             return new(HasProgress ? "partial" : "failed", "unreachable", $"无法到达放置点 ({cell.X},{cell.Y})", HasProgress);
         }
 
@@ -686,7 +693,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
         var req = new ConstructionRequest(ConstructionAction.PlaceTile, cell, item.type);
         if (!NativeMining.InItemRange(Actor, item, cell.X, cell.Y))
         {
-            if (Approach(demo, cell, allowScaffolding: spec.AllowTempFacilities)) return null;
+            if (Approach(demo, cell, owns, allowScaffolding: spec.AllowTempFacilities)) return null;
             return new(HasProgress ? "partial" : "failed", "unreachable",
                 $"无法到达轨道铺设点 ({cell.X},{cell.Y})，已保留已完成线路（{tracksPlaced} 格）", HasProgress);
         }
@@ -730,22 +737,10 @@ internal sealed class EngineeringOrder : WorldWorkOrder
             detail = "单格轨道与净空正常";
             return true;
         }
-        Point startPt = new(trackPath[0].X, trackPath[0].Y);
-        Point endPt = new(trackPath[^1].X, trackPath[^1].Y);
-        int dir = endPt.X >= startPt.X ? 1 : -1;
-        var seg = NativeMinecart.TraceTrack(Actor, startPt, dir, trackPath.Count - 1,
-            Math.Sign(endPt.Y - startPt.Y), cartType);
-        if (seg == null || seg.Value.Length < trackPath.Count - 1)
-        {
-            int reached = seg?.Length ?? 0;
-            detail = $"原生轨道拓扑仅连通 {reached}/{trackPath.Count - 1} 步（在 ({seg?.EndTile.X ?? startPt.X},{seg?.EndTile.Y ?? startPt.Y}) 处中断）";
-            return false;
-        }
-        detail = $"原生轨道连通性核验通过，连续 {seg.Value.Length} 步且净空合格";
-        return true;
+        return NativeMinecart.VerifyTrackFrames(trackPath, out detail);
     }
 
-    private bool Approach(DemoPlayerSystem demo, Point target, bool allowScaffolding)
+    private bool Approach(DemoPlayerSystem demo, Point target, Func<bool> owns, bool allowScaffolding)
     {
         approaches ??= FindApproachFeet(target).Distinct().OrderBy(f => Vector2.DistanceSquared(f, Actor.Bottom)).Take(12).ToArray();
         while (approachIdx < approaches.Length)
@@ -771,7 +766,8 @@ internal sealed class EngineeringOrder : WorldWorkOrder
                 int stepX = Math.Sign(target.X - actorTile.X);
                 int stepY = Math.Sign(target.Y - actorTile.Y);
                 Point scaffoldPt = new(actorTile.X + stepX, actorTile.Y + (stepY < 0 ? -2 : 0));
-                if (WorldGen.InWorld(scaffoldPt.X, scaffoldPt.Y, 4) && !Main.tile[scaffoldPt.X, scaffoldPt.Y].HasTile)
+                if ((tunnelArea == null || tunnelArea.Value.Contains(scaffoldPt)) &&
+                    WorldGen.InWorld(scaffoldPt.X, scaffoldPt.Y, 4) && !Main.tile[scaffoldPt.X, scaffoldPt.Y].HasTile)
                 {
                     Item mat = Actor.inventory[scaffoldSlot];
                     var placeReq = new ConstructionRequest(ConstructionAction.PlaceTile, scaffoldPt, mat.type);
@@ -779,7 +775,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
                         WorldConstruction.InReach(Actor, placeReq, mat) &&
                         !WorldConstruction.WorkerOccupiesPlacement(Actor, placeReq, mat))
                     {
-                        var edit = WorldConstruction.Place(Actor, placeReq, mat, scaffoldSlot, () => true);
+                        var edit = WorldConstruction.Place(Actor, placeReq, mat, scaffoldSlot, owns);
                         if (edit.Status == "succeeded")
                         {
                             tilesPlaced++;

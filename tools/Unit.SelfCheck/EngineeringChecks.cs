@@ -8,6 +8,12 @@ internal static class EngineeringChecks
     internal static void Run(CheckRunner r)
     {
         // 18C: WiringPolicy parsing & color detection
+        r.Check("negative hazard clause cannot authorize traps",
+            WiringPolicy.TryParseWiring("按下开关，不要触发陷阱", "按下开关，不要触发陷阱") is { AllowHazardous: false });
+        r.Check("negative risk and test clauses do not grant permissions",
+            !WiringPolicy.AllowsLiquidRisk("注水，不允许风险") && !WiringPolicy.AllowsTest("接线，不要测试"));
+        r.Check("positive permissions remain explicit",
+            WiringPolicy.AllowsLiquidRisk("注水，允许风险") && WiringPolicy.AllowsHazard("按下开关，授权触发"));
         r.Check("wiring query recognized", WiringPolicy.IsWiringQuery("电路状态") && WiringPolicy.IsWiringQuery("能布线吗"));
         r.Check("liquid query recognized", WiringPolicy.IsLiquidQuery("液体状态") && WiringPolicy.IsLiquidQuery("能装水吗"));
 

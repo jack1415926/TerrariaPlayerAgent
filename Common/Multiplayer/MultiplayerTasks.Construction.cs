@@ -132,9 +132,11 @@ public sealed partial class MultiplayerTasks
                 return false;
             }
             IntentSelection validated = ValidateIntentSelection(sender, selection);
-            // In offline/server tests or direct structured coordinates, keep explicit coords even without wand.
-            if (selection.Mark != null || selection.Area != null || selection.Waypoints != null)
-                validated = selection;
+            if (!validated.SameAs(selection))
+            {
+                message = "[TPA] 施工魔杖或选区无效，请重新标记。";
+                return false;
+            }
             bool allowCombat = Demo.Role.AllowCombat && !HoldFire;
             Goal goal = CreateGoal(text, "");
             var order = WiringAndLiquidOrder.PrepareWiring(goal.id, actor, wireReq, validated, allowCombat, out string fail);
@@ -164,8 +166,12 @@ public sealed partial class MultiplayerTasks
                 message = "[TPA] 液体操作需要存活的控制者和 AI。";
                 return false;
             }
-            IntentSelection validated = (selection.Mark != null || selection.Area != null || selection.Waypoints != null)
-                ? selection : ValidateIntentSelection(sender, selection);
+            IntentSelection validated = ValidateIntentSelection(sender, selection);
+            if (!validated.SameAs(selection))
+            {
+                message = "[TPA] 施工魔杖或选区无效，请重新标记。";
+                return false;
+            }
             bool allowCombat = Demo.Role.AllowCombat && !HoldFire;
             Goal goal = CreateGoal(text, "");
             var order = WiringAndLiquidOrder.PrepareLiquid(goal.id, actor, liqReq, validated, allowCombat, out string fail);
@@ -208,8 +214,12 @@ public sealed partial class MultiplayerTasks
             if (boxes.Length != 1 || boxes[0].Busy || boxes[0].Locked)
             { message = "[TPA] 请指定唯一可用的附近材料箱。"; return false; }
         }
-        IntentSelection validated = (selection.Mark != null || selection.Area != null || selection.Waypoints != null)
-            ? selection : ValidateIntentSelection(sender, selection);
+        IntentSelection validated = ValidateIntentSelection(sender, selection);
+        if (!validated.SameAs(selection))
+        {
+            message = "[TPA] 施工魔杖或选区无效，请重新标记。";
+            return false;
+        }
         Goal goal = CreateGoal(text, "");
         var order = EngineeringOrder.Prepare(goal.id, Probe.ControllerToken ?? "", actor, spec, validated, boxes, network, out string fail);
         if (order == null) { message = "[TPA] " + fail; return false; }

@@ -139,6 +139,19 @@ internal static class WiringPolicy
     internal static bool IsLiquidQuery(string normalized) =>
         normalized is "液体状态" or "查看水桶" or "有什么水桶" or "液体工具" or "能装水吗" or "能抽水吗";
 
+    // Only affirmative player instructions grant optional side effects.
+    private static bool Affirmative(string text) =>
+        !Regex.IsMatch(text, "不|别|勿|禁|无需|未|拒绝|取消|如果|假如|是否|能否|吗|么|[?？]");
+
+    internal static bool AllowsTest(string text) => Affirmative(text) &&
+        Regex.IsMatch(text, "测试|试一下|并触发|并打开");
+
+    internal static bool AllowsHazard(string text) => Affirmative(text) &&
+        Regex.IsMatch(text, "允许危险|授权触发|强制触发|触发陷阱|启动机关|使用传送|启动传送");
+
+    internal static bool AllowsLiquidRisk(string text) => Affirmative(text) &&
+        Regex.IsMatch(text, "允许风险|允许岩浆|允许溢出|确认风险");
+
     internal static WiringRequest? TryParseWiring(string raw, string normalized)
     {
         if (IsWiringQuery(normalized))
@@ -153,9 +166,8 @@ internal static class WiringPolicy
         if (raw.Contains('?') || raw.Contains('？')) return null;
 
         WireColor color = ParseColor(normalized, out bool explicitColor);
-        bool allowTest = normalized.Contains("测试") || normalized.Contains("试一下") || normalized.Contains("并触发") || normalized.Contains("并打开");
-        bool allowHazard = normalized.Contains("允许危险") || normalized.Contains("授权触发") || normalized.Contains("强制触发") ||
-            normalized.Contains("触发陷阱") || normalized.Contains("启动机关") || normalized.Contains("使用传送") || normalized.Contains("启动传送");
+        bool allowTest = AllowsTest(normalized);
+        bool allowHazard = AllowsHazard(normalized);
 
         // Door + switch shortcut: "在这扇门上接一个控制开关"
         if ((normalized.Contains("门") && (normalized.Contains("接一个") || normalized.Contains("接上") || normalized.Contains("连上") || normalized.Contains("配一个")) &&
@@ -305,7 +317,7 @@ internal static class WiringPolicy
         if (raw.Contains('?') || raw.Contains('？')) return null;
 
         LiquidKind kind = ParseLiquidKind(normalized);
-        bool allowRisk = normalized.Contains("允许风险") || normalized.Contains("允许岩浆") || normalized.Contains("允许溢出") || normalized.Contains("确认风险");
+        bool allowRisk = AllowsLiquidRisk(normalized);
 
         // Build basin and fill: "修建蓄水池后注水" / "造一个蓄水池并注水"
         if ((normalized.Contains("蓄水池") || normalized.Contains("水池")) &&

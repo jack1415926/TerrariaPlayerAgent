@@ -50,8 +50,8 @@ public sealed partial class MultiplayerTasks
         new("teleport", "Use a native teleport item held in AI backpack (Magic/Ice Mirror, Recall/Teleportation/Wormhole Potion, Magic/Demon Conch, Shellphone). Optional mode for Shellphone: home|spawn|ocean|hell. Optional target_player for Wormhole Potion.", [IntentItem, new("mode", Optional: true, TextLimit: 12), new("target_player", Optional: true, TextLimit: 40)]),
         new("fish", "Start a native fishing task using AI's real fishing rod and bait. mode is fish|any|item|continuous; quantity is 1-200 when mode != continuous; item is required only when mode='item'; location is nearby|here; chest is optional nearby chest name to deposit catches; return_when_full=1 stops when backpack full and returns.", [new("mode", TextLimit: 12), new("quantity", 0, FishingRequest.MaxTargetCount, Optional: true), IntentItem with { Optional = true }, new("location", Optional: true, TextLimit: 12), new("chest", Optional: true, TextLimit: 40), new("return_when_full", 0, 1, Optional: true)]),
         new("summon_boss_or_event", "Use a verified Boss summon or Event trigger item currently in AI backpack through native item execution. wait is none|night|day|ready.", [IntentItem, new("wait", Optional: true, TextLimit: 12)]),
-        new("wire_operation", "Execute native wiring, actuator, or mechanism interaction using the player's wand selection. action is place|remove|connect|actuator|remove_actuator|toggle_actuator|trigger|connect_device|connect_door; color is red|blue|green|yellow|any; allow_test=1 tests after wiring; allow_hazard=1 authorizes side-effect circuits.", [new("action", TextLimit: 20), new("color", Optional: true, TextLimit: 10), new("device", Optional: true, TextLimit: 20), new("allow_test", 0, 1, Optional: true), new("allow_hazard", 0, 1, Optional: true)]),
-        new("liquid_operation", "Execute native bucket/sponge/pump liquid operation using real containers in AI inventory. action is scoop|pour|fill|drain|transfer|pump|basin|pond; liquid is water|lava|honey|shimmer|any; allow_risk=1 acknowledges lava/overflow risk.", [new("action", TextLimit: 16), new("liquid", Optional: true, TextLimit: 12), new("allow_risk", 0, 1, Optional: true)]),
+        new("wire_operation", "Execute native wiring, actuator, or mechanism interaction using the player's wand selection. action is place|remove|connect|actuator|remove_actuator|toggle_actuator|trigger|connect_device|connect_door; color is red|blue|green|yellow|any; allow_test=1 tests after wiring; allow_hazard=1 requires explicit player authorization for side effects.", [new("action", TextLimit: 20), new("color", Optional: true, TextLimit: 10), new("device", Optional: true, TextLimit: 20), new("allow_test", 0, 1, Optional: true), new("allow_hazard", 0, 1, Optional: true)]),
+        new("liquid_operation", "Execute native bucket/sponge/pump liquid operation using real containers in AI inventory. action is scoop|pour|fill|drain|transfer|pump|basin|pond; liquid is water|lava|honey|shimmer|any; allow_risk=1 requires explicit player authorization for lava/overflow risk.", [new("action", TextLimit: 16), new("liquid", Optional: true, TextLimit: 12), new("allow_risk", 0, 1, Optional: true)]),
         new("engineering_build", "Execute segmented engineering construction using real tools and wand marks/selection. kind is tunnel|passage|shaft|hellevator|track|cleanup; direction is left|right|auto; length/width/height/depth are optional tile dimensions.", [new("kind", TextLimit: 16), new("direction", Optional: true, TextLimit: 8), new("length", 0, 2000, Optional: true), new("width", 0, 5, Optional: true), new("height", 0, 6, Optional: true), new("depth", 0, 2000, Optional: true), new("allow_temp", 0, 1, Optional: true), new("cleanup_temp", 0, 1, Optional: true)])
     ];
 
@@ -171,7 +171,8 @@ public sealed partial class MultiplayerTasks
                     int slot = Array.IndexOf(actor.inventory, item, 0, WorldChest.InventorySlots);
                     if (!ReferenceEquals(Demo.RecentCraftedGear(actor, goal.controllerToken), item) || slot < 0 ||
                         actor.itemAnimation > 0 || !actor.WithinRange(Main.player[sender].Center, 96)) return RejectChanged();
-                    return Accepted(MultiplayerInventory.Drop(actor, Main.player[sender], [slot], 1, StopKeepingFollow, Demo));
+                    bool dropped = MultiplayerInventory.TryDrop(actor, Main.player[sender], [slot], 1, StopKeepingFollow, Demo, out string reply);
+                    return (dropped, reply);
                 });
             case "query_npc_shop":
             {
@@ -383,8 +384,8 @@ public sealed partial class MultiplayerTasks
                 string colRaw = IntentText(args, "color");
                 WireColor wc = colRaw.Length > 0 ? WiringPolicy.ParseColor(colRaw, out _) : WireColor.Red;
                 if (colRaw.Equals("any", StringComparison.OrdinalIgnoreCase)) wc = WireColor.Any;
-                bool allowTest = Number("allow_test") == 1;
-                bool allowHazard = Number("allow_hazard") == 1;
+                bool allowTest = Number("allow_test") == 1 && WiringPolicy.AllowsTest(goal.text);
+                bool allowHazard = Number("allow_hazard") == 1 && WiringPolicy.AllowsHazard(goal.text);
                 string dev = IntentText(args, "device");
                 var req = new WiringRequest(wAct.Value, wc, DeviceHint: dev, AllowTest: allowTest,
                     AllowHazardous: allowHazard, PlaceSwitch: wAct == WiringAction.ConnectDoorWithSwitch,
@@ -401,25 +402,21 @@ public sealed partial class MultiplayerTasks
                     WiringAction.ConnectDoorWithSwitch => "连接门与开关",
                     _ => "电路作业"
                 };
-                return new($"执行原生电路操作：{wActLabel}（{WiringPolicy.ColorName(wc)}）", () =>
+                string effects = (allowTest ? "，接线后通电测试" : "") + (allowHazard ? "，允许触发危险装置" : "");
+                return new($"执行原生电路操作：{wActLabel}（{WiringPolicy.ColorName(wc)}）{effects}", () =>
                 {
-                    bool ok = QueueWiringAndLiquid(goal.text, goal.text, sender, actor, intent.Selection, out string reply) == true;
-                    if (!ok)
+                    Goal g = CreateGoal(goal.text, "");
+                    var order = WiringAndLiquidOrder.PrepareWiring(g.id, actor, req, intent.Selection,
+                        Demo.Role.AllowCombat && !HoldFire, out string err);
+                    if (order == null) return (false, "[TPA] " + err);
+                    StartWorldWork(g, order, (fin, res, ev) =>
                     {
-                        var order = WiringAndLiquidOrder.PrepareWiring(CreateGoal(goal.text, "").id, actor, req, intent.Selection,
-                            Demo.Role.AllowCombat && !HoldFire, out string err);
-                        if (order == null) return (false, "[TPA] " + err);
-                        Goal g = CreateGoal(goal.text, "");
-                        StartWorldWork(g, order, (fin, res, ev) =>
-                        {
-                            lastConstruction = ev;
-                            if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
-                            Remember(res.Description);
-                            Probe.NotifyController($"[TPA] {res.Description}");
-                        });
-                        return (true, $"[TPA] 已接电路/机关任务：{order.Activity}。");
-                    }
-                    return (true, reply);
+                        lastConstruction = ev;
+                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
+                        Remember(res.Description);
+                        Probe.NotifyController($"[TPA] {res.Description}");
+                    });
+                    return (true, $"[TPA] 已接电路/机关任务：{order.Activity}。");
                 }, NeedsSelection: needsSel);
             }
             case "liquid_operation":
@@ -440,7 +437,7 @@ public sealed partial class MultiplayerTasks
                 if (lAct == null) { failure = "请明确液体操作类型。"; return null; }
                 string liqRaw = IntentText(args, "liquid");
                 LiquidKind lk = liqRaw.Length > 0 ? WiringPolicy.ParseLiquidKind(liqRaw) : LiquidKind.Any;
-                bool allowRisk = Number("allow_risk") == 1;
+                bool allowRisk = Number("allow_risk") == 1 && WiringPolicy.AllowsLiquidRisk(goal.text);
                 var req = new LiquidRequest(lAct.Value, lk, AllowRisk: allowRisk);
                 bool needsSel = intent.Selection.Mark.HasValue || intent.Selection.Area.HasValue || intent.Selection.Points.Length > 0;
                 string lActLabel = lAct.Value switch
@@ -455,7 +452,7 @@ public sealed partial class MultiplayerTasks
                     LiquidAction.TopUpFishingPond => "补水扩池",
                     _ => "液体作业"
                 };
-                return new($"执行原生液体操作：{lActLabel}（{WiringPolicy.LiquidName(lk)}）", () =>
+                return new($"执行原生液体操作：{lActLabel}（{WiringPolicy.LiquidName(lk)}）{(allowRisk ? "，允许岩浆、外溢及设施风险" : "")}", () =>
                 {
                     Goal g = CreateGoal(goal.text, "");
                     var order = WiringAndLiquidOrder.PrepareLiquid(g.id, actor, req, intent.Selection,

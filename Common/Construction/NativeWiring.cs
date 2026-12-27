@@ -43,6 +43,7 @@ internal static class NativeWiring
         internal bool HasHazardous => WiringPolicy.RequiresHazardAuthorization(
             Traps.Count > 0, Explosives.Count > 0, Teleporters.Count > 0,
             Pumps.Count > 0, UnknownModDevices.Count > 0);
+        internal bool HasNonPumpHazard => HasCombatHazard || Teleporters.Count > 0 || UnknownModDevices.Count > 0;
         internal bool HasCombatHazard => Traps.Count > 0 || Explosives.Count > 0;
         internal bool ConfirmedSafe => Status == CircuitInspectionStatus.CompleteSafe && IsComplete && !IsInvalidated && !HasHazardous;
         internal bool ConfirmedNoCombatHazard => IsComplete && !IsInvalidated && !HasCombatHazard;
