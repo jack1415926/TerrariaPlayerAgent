@@ -164,7 +164,9 @@ flowchart LR
 ## 七、外观自定义、环境反应与三入口交互
 
 - **原生角色创建复用（15.1P `CompanionAppearanceUI`）**：不挂载整页 `UICharacterCreation`（防误写 `.plr`），而是直接复用 `UICharacter`（`Main.CurrentPlayerOverride`）、`UIClothStyleButton`（10 种合法体型，排除 10/11 假人）、`UIHairStyleButton`（70 原生 + 模组发型）、`UIColoredSlider` 与原生 JSON 模板随机/粘贴。面板使用原生 IME 组合串与候选绘制，草稿只提交已选字。装备镜像合并原有 10 个护甲饰品槽和 5 个功能槽，不扩展卸下权限。编辑过程在临时 `Player`（`whoAmI=255`）上进行，只有该预览的 `ModifyDrawInfo` 使用不受世界光照影响的发色，取消即释放；确认后原地 `ApplyAppearance` 保留全部进度，`appearanceRevision` 单调递增并在改名后联动面板、气泡与 `@新名称` 路由。
-- **14.1P 三入口与确认令牌**：原生私聊/`@` 路由与面板「记录」共用 `CompanionMessageKind` 与序列去重。敏感写入提议由服务端生成一次性确认令牌私发给控制者，客户端回复「确认」或点击面板按钮时带回令牌，服务端重新校验目标、停止版本、期限与权限后消费。
+- **14.1P 三入口与确认令牌**：原生私聊/`@` 路由与面板「记录」共用 `CompanionMessageKind` 与序列去重。敏感写入提议由服务端生成一次性确认令牌私发给控制者。确认和拒绝共用现有令牌字段，服务端校验提议身份、停止版本、期限与权限。匹配的拒绝只清待处理槽，迟到的拒绝不能转成全停。明确停止仍清理待处理和前台。
+- **交互决策**：[MultiplayerTasks.Interaction](../Common/Multiplayer/MultiplayerTasks.Interaction.cs) 集中判断查询上下文、前台占用、批量制作影响与模型查询特例。先区分能直接读取的状态与需要启动世界订单的查询，后者不能隐式接管已有工作。近处箱读取复核实例、距离和可用性。自然语言转移按启动目标 ID 回填回执，网络序列去重独立。批量制作和补答共用领域解析，按实际来源、成品去向决定是否提议，确认时重验原绑定的箱名、实例及网络。模型写入仍走原提议校验。单箱整理限定原箱并保留箱名，跨箱整理绑定已展示的箱集合。普通仓库和魔法存储共用 `WorldChest.MaterialSnapshot`，批量存入只处理提议时记录的槽位与物品，逐笔沿用领域校验。模型提议引用普通箱时，取用、整理和套装取料均复核初始箱名与实例。标记拆除在确认与施工时核对现场快照。商店、容器与传送按领域解析后的动作、物品和去向决定是否需要提议。新增入口应复用同一领域判断，覆盖直达、澄清、拒绝、旧回复和交互次数。
+- **补答和改口**：[Clarification](../Common/Multiplayer/MultiplayerTasks.Clarification.cs) 在现有 `IntentRun` 上解析箱子、数量与存取方向。候选实例、显示名、相对方位取自首次提问，补答不刷新授权和期限。一次答复有冲突时不提交部分字段，选定后复验名称、实例和可用性。普通查询可重显当前问题，不消耗轮次。模型判定为新提议或新澄清时解除旧提议关联，普通闲聊仍可恢复原有效问题。
 - **离线环境反应（`AmbientReactions` / `AmbientDialogue`）**：服务端只读观测 59 类情境（439 句中文台词），含昼夜/天气/群系（2.5 s 迟滞）、Boss 击杀（`AmbientBossKillObserver` 区分击杀与脱战）、入侵、双方残血/溺水/阵亡/走散、严格视线内去重发现（生命水晶/被绑 NPC/旅商/稀有怪/野外探险箱）及木屋/仓储/制作里程碑。日常反应仅发头顶气泡与面板「记录」，高优预警与在线聊天同步进入原版聊天栏。
 
 ---
@@ -181,7 +183,7 @@ flowchart LR
 | 协议族 | 命令与语义 |
 | --- | --- |
 | **宿主与状态** | `host-heartbeat` / `host-disconnect` / `host-poll` / `goal-ack` / `status` / `goal-result` / `chat-poll` / `chat-result`（只读状态无需活动目标；写操作必须携带完整身份与 `expectedStopRevision`） |
-| **口语意图（14 / 14.1P）** | `intent-poll`（领取原句、轮次、实时候选事实如 `npcs`/`coins`/`containers`/`teleports`/`summons`/`wiring`/`liquids`/`waypoints` 与技能目录）→ `intent-result`（返回结构化提议、澄清或结束；每单最多补充 2 轮、90 秒到期） |
+| **口语意图（14 / 14.1P）** | `intent-poll`（领取原句、轮次、`answers`、上次追问 `lastQuestion`、候选事实如 `npcs`/`coins`/`containers`/`teleports`/`summons`/`wiring`/`liquids`/`waypoints` 与技能目录）→ `intent-result`（返回结构化提议、澄清或结束，`chest_quantity` 合问箱子与数量。每单最多补充 2 轮、90 秒到期） |
 | **结构化技能 v1** | `skill-list` / `skill-call`（`version: 1`） / `skill-status` / `skill-cancel`。每轮最多 4 次调用且至多 1 次写操作；掉落物引用最多 12 个、有效 1,800 tick；终态收据在同身份/租约下保留 90 秒供询证 |
 | **有界复合计划** | `plan-status` / `plan-submit`（带 `submission_id`、`expected_version`、`observation_tick`、`steps`）。单版最多 6 步、全单最多 3 版、总限 12,000 tick 或 210 秒；重规划不归还已分配或消耗额度，每步在游戏线程顺序校验并推进 |
 | **兼容旧请求** | `recipe-query` / `recipe-craft` / `collect-wood` 与受限短移动动作继续保留兼容 |
