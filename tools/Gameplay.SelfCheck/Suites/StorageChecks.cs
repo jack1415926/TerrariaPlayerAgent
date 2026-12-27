@@ -231,6 +231,23 @@ internal sealed partial class GameplayFixture
             outbox.name = "交付箱";
             rebuiltBox.item[0] = new Item(ItemID.Wood, 7);
             stoneBox.item[0] = new Item(ItemID.Wood, 10);
+            actor.inventory[0] = new Item(ItemID.WoodenBow);
+            Order("准备 木剑，取料 原木箱");
+            Step();
+            rebuiltBox.name = "改名";
+            Step();
+            Check(Property(tasks, "CurrentGoalId") == null && rebuiltBox.item[0].stack == 7 && Swords() == 0,
+                "a changed binding cancels the active preparation before taking materials");
+            rebuiltBox.name = "原木箱";
+            var preparation = Batch("准备 木剑、木弓，取料 原木箱、备用箱，存入 交付箱");
+            Check(preparation.GetProperty("made").GetInt32() == 1 && preparation.GetProperty("deposited").GetInt32() == 2 &&
+                rebuiltBox.item[0].stack + stoneBox.item[0].stack == 10 &&
+                outbox.item.Any(i => i.type == ItemID.WoodenSword) && outbox.item.Any(i => i.type == ItemID.WoodenBow),
+                "plan uses authorized material and existing bow, delivering each exactly once");
+            EmptyPack();
+            for (int slot = 0; slot < outbox.item.Length; slot++) outbox.item[slot] = new Item();
+            rebuiltBox.item[0] = new Item(ItemID.Wood, 7);
+            stoneBox.item[0] = new Item(ItemID.Wood, 10);
             var delivery = CaptureBatch("批量制作 木剑、木弓，取料 原木箱、备用箱，存入 交付箱");
             var receipt = delivery.Evidence;
             Check(receipt.GetProperty("made").GetInt32() == 2 && receipt.GetProperty("deposited").GetInt32() == 2 &&

@@ -350,6 +350,20 @@ internal sealed partial class GameplayFixture
         replacement.item[0].stack++;
         Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
 
+        Order("劳驾帮我处理一下物资");
+        var suppliesIntent = ClaimIntent();
+        var suppliesArgs = new { item = "木剑", quantity = 1, second_item = "木弓", second_quantity = 1,
+            source_chest = chestChoice, wood_budget = 0, destination = "keep" };
+        Check(Accepted(IntentResult(suppliesIntent, "propose", "prepare_supplies", suppliesArgs)) &&
+            Property(tasks, "CurrentGoalId") == null && replacement.item[0].stack == 11,
+            "model preparation proposal cannot take materials before consent");
+        Order(ConfirmIntent(suppliesIntent));
+        Check(Property(tasks, "CurrentGoalId") != null && Activity().Contains("额度"),
+            "one model confirmation starts the same preparation plan");
+        Order("停止");
+        Check(!Accepted(IntentResult(suppliesIntent, "propose", "prepare_supplies", suppliesArgs)) &&
+            Property(tasks, "CurrentGoalId") == null, "late model preparation cannot resume a cancelled plan");
+
         foreach (string skill in new[] { "sort_warehouse", "craft_armor_set" })
         {
             Order("劳驾帮我处理一下物资");
@@ -797,6 +811,23 @@ internal sealed partial class GameplayFixture
             actor.position = chestPosition;
             Check(Swords() == swordsBefore + 1 && actor.inventory[0].stack == 73,
                 "explicit single craft commits once without confirmation: " + singleCraft);
+            Check(Speak14P("帮我准备今晚打 Boss 所需的装备和补给").Contains("清单") &&
+                Speak14P("进度").Length > 0 && Speak14P("你在等什么").Contains("清单") &&
+                Speak14P("清单 #999999，只用备料").Contains("改成清单") &&
+                Speak14P("改成清单 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
+                "open combat supplies accept a corrected list without a second confirmation or a summon");
+            Order("停止");
+            Check(Speak14P("准备 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
+                "explicit preparation with prepared stock needs zero confirmations");
+            var preparationId = Property(tasks, "CurrentGoalId");
+            Check(Speak14P("准备 木剑，取料 补给箱").Contains("回复「确认」") &&
+                Speak14P("进度").Contains("额度") && Equals(Property(tasks, "CurrentGoalId"), preparationId),
+                "asking about a storage proposal leaves preparation running");
+            string rejectedPreparation = OfferToken14P();
+            Speak14P("取消提议", rejectedPreparation);
+            Check(Speak14P("确认", rejectedPreparation).Contains("失效") && Equals(Property(tasks, "CurrentGoalId"), preparationId),
+                "reject and late consent preserve old foreground");
+            Order("停止");
             Check(Speak14P("批量制作 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
                 "a local prepared-only batch starts directly");
             Order("停止");

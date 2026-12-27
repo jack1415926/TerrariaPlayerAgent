@@ -26,6 +26,7 @@ public sealed partial class MultiplayerTasks
 
     private static bool IsSpokenAnswer(IntentRun intent, string text)
     {
+        if (intent.LocalCraftBase == "准备") return Regex.IsMatch(text, @"^(?:改成|改为)?清单\s*.+$");
         if (intent.LocalCraftBase != null) return ReadCraftSource(text) != null;
         bool chestReply = ReadChestReply(intent, text, out _, out _, out string? error);
         if (intent.LocalTransfer != null || intent.LocalSort) return chestReply;

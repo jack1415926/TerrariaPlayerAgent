@@ -151,7 +151,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         ObserveLocalRisk();
         bool usingSurvival = UpdateSurvival();
         if (woodCollection is { Expired: false } collection &&
-            (!collection.Complete || (craftAndEquip != null || autonomous != null) && collection.Paused))
+            (!collection.Complete || (craftAndEquip != null || autonomous != null || ActivePlan != null) && collection.Paused))
         {
             bool danger = usingSurvival || localRisk.Hostile || localRisk.Environment;
             if (collection.Paused)
@@ -233,6 +233,10 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when activeGoal != null => "模型任务进行中",
                 _ => companion.Status
             };
+            if (ActivePlan is { Supplies: not null } plan)
+                activity = $"{activeGoal!.text} · {(worldWork == null ? "核对目标" : activity)} · 木材额度余 {plan.WoodRemaining}" +
+                    (plan.Index == 0 ? "" : $" · {plan.PreparationProgress}") +
+                    (plan.Reason.Length == 0 ? "" : $" · {plan.Reason}");
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
             if (workPause.Active) activity += " · 暂停避险";
             else if (activeGoal != null && Main.GameUpdateCount < resumedUntil && woodCollection is not { Paused: true })
@@ -1070,11 +1074,14 @@ public sealed partial class MultiplayerTasks : ModSystem
         OwnsHarvest &&
         collection.Tracks(item, stack) ? collection : null;
 
-    internal int? PlanWoodPickupLimit(Player player, Item item) =>
-        item.type == ItemID.Wood && activeGoal is { Plan: not null, hostSession.Length: 0 } &&
-        NativeCombat.IsAuthoritativeActor(player)
-            ? OwnsHarvest && woodCollection is { } collection ? collection.BudgetedPickupLimit(item) : 0
-            : null;
+    internal int? PlanWoodPickupLimit(Player player, Item item)
+    {
+        if (item.type != ItemID.Wood || activeGoal is not { Plan: not null, hostSession.Length: 0 } ||
+            !NativeCombat.IsAuthoritativeActor(player)) return null;
+        if (worldWork?.Order is MultiplayerPickup pickup && worldWork.Authorized() && pickup.AllowsPlanPickup(player, item))
+            return pickup.QuantityLimit;
+        return OwnsHarvest && woodCollection is { } collection ? collection.BudgetedPickupLimit(item) : 0;
+    }
 
     internal MultiplayerPickup? TrackPickup(Player player, Item item, int slot) =>
         worldWork is { } work && work.Authorized() ? work.Order switch

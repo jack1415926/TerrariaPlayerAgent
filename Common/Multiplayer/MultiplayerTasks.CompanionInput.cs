@@ -155,6 +155,9 @@ public sealed partial class MultiplayerTasks
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) && !IsOpenContainerOrder(text, normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
 
+        if (Regex.IsMatch(normalized, @"^(?:请)?(?:帮我)?(?:战前准备|准备(?:今晚)?(?:打\s*(?:boss|首领)\s*(?:所需的?)?(?:装备和补给|物资)|建房(?:需要的)?(?:木材、墙壁和家具|材料)|物资))$", RegexOptions.IgnoreCase))
+            return AskLocalCraftSource(actor, text, "准备", "");
+
         bool directCombat = CompanionRoleQuery.IsDirectCombatOrder(text, normalized);
         if (!Demo.Role.AllowCombat && directCombat)
             return CompanionRoleQuery.LogisticsCombatDeniedReply;
@@ -406,7 +409,9 @@ public sealed partial class MultiplayerTasks
         Goal goal = LocalIntentGoal(text, default, actor, null);
         var intent = goal.Intent!;
         intent.LocalCraftBase = normalizedBase;
-        intent.Question = $"制作{family}甲的材料来源？只用备料、仓库取料，还是随便？";
+        intent.Question = normalizedBase == "准备"
+            ? "请用「清单 木弓、木箭*100，只用备料」补充物品、数量和材料来源。要穿戴或交付请一并说明。不会召唤首领。"
+            : $"制作{family}甲的材料来源？只用备料、仓库取料，还是随便？";
         intent.WaitingForAnswer = true;
         SubmitModelGoal(goal, null, out _);
         return "[TPA] " + intent.Question;
@@ -432,6 +437,17 @@ public sealed partial class MultiplayerTasks
         string answer, out string reply)
     {
         if (intent.LocalCraftBase is not { } baseCmd) { reply = ""; return false; }
+        if (baseCmd == "准备")
+        {
+            string details = Regex.Replace(MultiplayerLocalGoals.Normalize(answer), @"^(?:改成|改为)?清单\s*", "");
+            string command = "准备 " + details;
+            if (QueueCraftBatch(command, command, sender, actor, out reply, companionMessage: true) == true)
+                return true;
+            intent.Answers.Add(answer);
+            if (intent.Round >= IntentMaxAnswers) ClearPending();
+            else reply += " 可回复「改成清单 木弓、木箭*100，只用备料」。";
+            return false;
+        }
         string? clause = ReadCraftSource(MultiplayerLocalGoals.Normalize(answer));
         if (clause == "随便") clause = CanUseNearbyWarehouseForCraft(actor) ? "材料在仓库里" : "只用备料";
         if (clause == null)

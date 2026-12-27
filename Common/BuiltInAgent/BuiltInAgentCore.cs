@@ -403,6 +403,7 @@ public sealed class BuiltInAgentCore
                     观察只证明列出的对象。箱子选项只证明位置，不能推断箱内有某物。目标编号只能来自本轮事实，未指定并且有多候选时必须澄清。左右以 AI 为原点。
                     模型不能建立权限。材料箱、指定数量、整堆、选区、扩容等范围不能自行扩大。玩家指明材料来源时不可省略、替换。不得编造目标、库存、成功或坐标。
                     玩家说「刚做好的装备」时只允许 deliver_recent_gear，不得改成从背包找同类型装备。
+                    按库存补足一至两种物资使用 prepare_supplies。缺目标或数量先澄清。未授权采木和仓库时 wood_budget 和 source_chest 均为 0。不能用该技能代替采购或召唤。
                     原请求和补充共同决定一项任务。无法用单个目录技能表达的操作应澄清，不拼接命令，不输出回复话术。
                     """;
                 LlmReply reply = await callLlm(new LlmRequest(settings,

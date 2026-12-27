@@ -45,6 +45,25 @@ internal sealed partial class GameplayFixture
         void TickPlan(int count) { for (int i = 0; i < count; i++) Step(); }
 
         PreparePlanFixture(7);
+        Order("准备 木剑，只用备料");
+        TickPlan(8);
+        Check(Swords() == 1 && WoodCount(actor) == 0 && Property(tasks, "CurrentGoalId") == null,
+            "preparation crafts from stock without starting a harvest");
+        Order("准备 木剑，最多补采7木材");
+        TickPlan(5);
+        Check(Swords() == 1 && Property(tasks, "CurrentGoalId") == null, "finished stock skips crafting and harvest");
+        PreparePlanFixture(17);
+        Order("准备 木材*10、木剑，最多补采7木材");
+        TickPlan(10);
+        Check(Swords() == 1 && WoodCount(actor) == 10 && Property(tasks, "CurrentGoalId") == null,
+            "a retained raw target does not hide the usable surplus in its own stack");
+        PreparePlanFixture(0);
+        Order("准备 木剑，最多补采3木材");
+        TickPlan(4);
+        Check(Swords() == 0 && Property(tasks, "CurrentGoalId") == null &&
+            ((string?)tasks.GetType().GetField("lastResult", all)!.GetValue(tasks) ?? "").Contains("额度"),
+            "insufficient preparation budget stops before chopping");
+        PreparePlanFixture(7);
         Order("plan craft 24 1 6");
         var craftPlan = Poll();
         var draft = ReadPlan(craftPlan);
@@ -215,6 +234,46 @@ internal sealed partial class GameplayFixture
         PreparePlanFixture(3);
         for (int y = 105; y < 110; y++) ConstructionTile(86, y, TileID.Trees);
         ConstructionTile(86, 110, TileID.Grass);
+        Order("战前准备 木剑，最多补采4木材，装备");
+        TickPlan(4);
+        var supplyHarvest = tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)!;
+        Check(supplyHarvest != null && Activity().Contains("额度余 0"), "preparation allocates the wood gap before harvesting");
+        SetThreat(26);
+        Step();
+        Check(Activity().Contains("暂停") && (int)Property(mining, "Ticks")! == 0, "danger suspends preparation gathering");
+        threat.active = false;
+        Step();
+        Step(95);
+        TickPlan(3);
+        Check(ReferenceEquals(supplyHarvest, tasks.GetType().GetField("woodCollection", all)!.GetValue(tasks)) &&
+            (int)Property(mining, "Ticks")! > 0, "preparation resumes the same native harvest after safety");
+        var supplyDrop = DropAt(dropIndex, actor.Center);
+        Call(tasks, "ObserveWoodDrop", supplyDrop, (Point)supplyHarvest!.GetType().GetField("tree", all)!.GetValue(supplyHarvest)!);
+        Call(actor, "PickupItem", actor.whoAmI, dropIndex, supplyDrop);
+        Terraria.Main.item[dropIndex] = new Item();
+        TickPlan(12);
+        Check(Swords() == 1 && actor.HeldItem.type == ItemID.WoodenSword && WoodCount(actor) == 0 &&
+            Property(tasks, "CurrentGoalId") == null, "preparation harvest receipt funds one equipped weapon");
+        PreparePlanFixture(0);
+        var availableDrop = DropAt(dropIndex, actor.Center);
+        Order("准备 木材*4，最多补采4木材");
+        Step();
+        Call(actor, "PickupItem", actor.whoAmI, dropIndex, availableDrop);
+        Terraria.Main.item[dropIndex] = new Item();
+        TickPlan(6);
+        Check(WoodCount(actor) == 4 && Property(tasks, "CurrentGoalId") == null &&
+            (int)Property(mining, "Ticks")! == 0, "nearby whole pickup fills wood target without chopping");
+
+        PreparePlanFixture(7);
+        Order("准备 木剑、木弓，最多补采10木材");
+        TickPlan(7);
+        Check(Swords() == 1 && Activity().Contains("额度余 0"), "first product retained while the next gap is allocated");
+        Order("准备 木剑，只用备料");
+        TickPlan(6);
+        Check(Swords() == 1 && (int)Property(mining, "Ticks")! == 0 && Property(tasks, "CurrentGoalId") == null,
+            "replacing the plan retains its first commit and stops the harvest child");
+
+        PreparePlanFixture(3);
         Order("plan craft 24 1 8");
         var materialPlan = Poll();
         var harvestDraft = ReadPlan(materialPlan);

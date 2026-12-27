@@ -12,6 +12,7 @@ internal sealed class NpcShopOrder(
     int itemType,
     int quantity) : WorldWorkOrder(actor, 1200)
 {
+    internal Func<int>? RemainingNeed { get; init; }
     private readonly TerrainRoute route = new();
     private Vector2[]? approaches;
     private Vector2 approachedNpcPosition;
@@ -89,7 +90,9 @@ internal sealed class NpcShopOrder(
 
         if (action == "buy")
         {
-            bool ok = WorldNpcShop.TryBuy(Actor, target, shopName, itemType, quantity, authorized,
+            int needed = Math.Min(quantity, RemainingNeed?.Invoke() ?? quantity);
+            if (needed <= 0) return new("succeeded", "already_supplied", "到达时已有足量成品，未花费钱币");
+            bool ok = WorldNpcShop.TryBuy(Actor, target, shopName, itemType, needed, authorized,
                 out WorldNpcShop.TradeSummary trade, out string failure);
             summary = trade;
             if (!ok) return new("failed", "shop_buy_failed", $"购买失败：{failure}", Committed: false);

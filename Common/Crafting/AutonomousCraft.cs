@@ -9,7 +9,7 @@ namespace TerrariaPlayerAgent.Common;
 
 internal sealed class AutonomousCraft(string id, Player actor, int type, int count, bool equip, Point? deploy, bool replenish = false, bool allowHarvest = true,
     IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<CraftPlan.Target>? subsequent = null, bool preparedOnly = false,
-    MagicNetwork? network = null)
+    MagicNetwork? network = null, bool preparation = false, bool includeAmmo = true)
 {
     private readonly ulong deadline = Main.GameUpdateCount + 12600;
     private readonly Vector2 origin = actor.Center;
@@ -87,28 +87,28 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         LastCraft = null;
         if (!owns()) return ("cancelled", "自主制作授权已失效");
         if (Expired) return ("failed", "达到自主制作总时限");
-        if (final != null)
+        if (final != null || preparation && output != null)
         {
-            if (!equip) return ("succeeded", final.message);
+            if (!equip) return ("succeeded", final!.message);
             if (actor.itemAnimation > 0 || actor.itemTime > 0) return null;
             if (worn is { } check)
                 return check.Reply == null ? null : (check.Confirmed ? "succeeded" : "partial", check.Reply);
             if (equipped)
                 return actor.selectedItem == outputSlot && ReferenceEquals(actor.HeldItem, output) &&
                     actor.HeldItem.type == type && actor.HeldItem.stack == 1 && actor.HeldItem.prefix == outputPrefix
-                    ? ("succeeded", $"已制作并装备 {actor.HeldItem.AffixName()}") : ("partial", "成品已制作，未确认实际装备");
+                    ? ("succeeded", $"已装备 {actor.HeldItem.AffixName()}") : ("partial", "未确认实际装备");
             outputSlot = Array.IndexOf(actor.inventory, output, 0, WorldChest.InventorySlots);
-            if (outputSlot < 0 || output!.type != type || output.stack != 1 || output.prefix != outputPrefix)
-                return ("partial", "成品已制作，未找到原成品实例");
+            if (outputSlot < 0 || preparation && !WorldChest.Available(output!) || output!.type != type || output.stack != 1 || output.prefix != outputPrefix)
+                return ("partial", "未找到可用的原成品实例");
             if (SurvivalEquipment.Wearable(output))
             {
                 int target = SurvivalEquipment.Destination(actor, output);
                 if (target < 0 || !SurvivalEquipment.TryWear(actor, outputSlot, target, output))
-                    return ("partial", "成品已制作，缺少可用装备槽");
+                    return ("partial", "缺少可用装备槽");
                 worn = new(actor, target, output);
                 return null;
             }
-            if (!demo.SelectItem(outputSlot)) return ("partial", "成品已制作，未能选中新成品");
+            if (!demo.SelectItem(outputSlot)) return ("partial", "未能选中成品");
             equipped = true;
             return null;
         }
@@ -155,12 +155,18 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
         var memory = FacilityMemory.Current;
         if (step == null)
         {
-            int reserve = replenish && new Item(type).ammo > 0 ? actor.inventory.Skip(54).Take(4)
+            int reserve = replenish && includeAmmo && new Item(type).ammo > 0 ? actor.inventory.Skip(54).Take(4)
                 .Where(item => item.type == type && WorldChest.Available(item)).Sum(item => item.stack) : 0;
             if (replenish)
             {
                 int total = reserve + actor.inventory.Take(50).Where(item =>
                     item.type == type && WorldChest.Available(item)).Sum(item => item.stack);
+                if (total >= count && preparation && equip)
+                {
+                    output = actor.inventory.Take(WorldChest.InventorySlots).First(i => i.type == type && WorldChest.Available(i));
+                    outputPrefix = output.prefix;
+                    return null;
+                }
                 if (total >= count) return ("succeeded", $"已有 {total} 个可用 {Lang.GetItemNameValue(type)}，达到整备目标 {count}");
             }
             if (++decisions > 128) return ("failed", "达到执行重规划上限");
@@ -178,7 +184,7 @@ internal sealed class AutonomousCraft(string id, Player actor, int type, int cou
                 ? candidate : null;
             var plan = CraftPlan.Build(actor, type, count - reserve, offers, HasStation,
                 allowHarvest && !gatherFailed && WoodCollection.AxeSlot(actor) >= 0, bench, out string gap, out var needed, replenish, protectedSlots, subsequent, adjacency,
-                preparedOnly, unreachable, network);
+                preparedOnly, unreachable, network, preparation);
             var uncheckedBox = nearbyGrants.FirstOrDefault(g => !surveyed.Contains(g.Target.Tile) &&
                 (plan == null || plan.Any(s => s.Action == CraftPlan.Kind.Wood) ? needed.Contains(g.Type) :
                     plan.Any(s => s.Action == CraftPlan.Kind.Take && s.Type == g.Type && s.Target == g.Target.Tile)));

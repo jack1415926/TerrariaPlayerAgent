@@ -36,6 +36,10 @@ public sealed partial class MultiplayerTasks
         new("put_chest", "Deposit an exact item quantity into one observed ordinary chest.", [IntentChest, IntentItem, IntentCount]),
         new("sort_warehouse", "Reorganize observed chests without expansion or renaming. Specify the chest choice for a single box; omit chest only for the whole local warehouse. Specify category such as 矿石, or '全部' only if requested.", [new("category", TextLimit: 32), IntentChest with { Optional = true }]),
         new("craft_item", "Craft the exact item and quantity using AI inventory at a current station.", [IntentItem, IntentCraftCount]),
+        new("prepare_supplies", "Reach stock targets, skipping existing products. Optional second item needs second_quantity. source_chest=0 means backpack only. wood_budget covers nearby pickup and chopping. destination: keep, equip (single target only), give. No purchases.",
+            [IntentItem, IntentCraftCount, new("second_item", Optional: true, TextLimit: 80),
+                new("second_quantity", 1, CraftingRequest.MaxQuantity, Optional: true), new("source_chest", 0, 17),
+                new("wood_budget", 0, WoodCollectionPolicy.MaxQuantity), new("destination", TextLimit: 5)]),
         new("autocraft", "Prepare materials and craft with the usual autonomous executor and existing grants. equip=1 equips one result.", [IntentItem, IntentCraftCount, new("equip", 0, 1)]),
         new("craft_armor_set", "Craft a named three-piece armor family such as 木. source_chest is required if the player asks for warehouse materials. 0 means AI backpack only.", [new("family", TextLimit: 40), new("source_chest", 0, 17)]),
         new("fill_selection", "Fill the player's current wand selection with one named building material, using AI stock.", [IntentItem]),
@@ -549,6 +553,33 @@ public sealed partial class MultiplayerTasks
                 return null;
             case "deliver_item": return Local($"交付 {name} ×{quantity} 给你", $"给我{quantity}个{typed}");
             case "craft_item": return Local($"用 AI 背包物资制作 {name} ×{quantity}", $"制作{quantity}个{typed}");
+            case "prepare_supplies":
+            {
+                string mode = IntentText(args, "destination");
+                int sourceIndex = Number("source_chest"), budget = Number("wood_budget");
+                WorldChest? materialBox = ChestAt(sourceIndex);
+                if (sourceIndex > 0 && (materialBox == null || !CurrentChest(materialBox)) ||
+                    sourceIndex == 0 && (goal.text.Contains("仓库") || goal.text.Contains("材料箱")))
+                { failure = IntentQuestion("chest", intent); return null; }
+                if (mode is not ("keep" or "equip" or "give") || mode == "equip" &&
+                    (quantity != 1 || !ContentSamples.ItemsByType.TryGetValue(type, out var gear) || !SurvivalEquipment.Equippable(gear)))
+                { failure = "请明确保留、交给你或装备一件可用装备。"; return null; }
+                CraftPlan.Target[] list = [new(type, quantity)];
+                if (args.TryGetProperty("second_item", out _) || args.TryGetProperty("second_quantity", out _))
+                {
+                    if (Number("second_quantity") == 0 || CraftingRequest.ResolveItem(IntentText(args, "second_item")) is not [int second] ||
+                        second == type || mode == "equip")
+                    { failure = "请指定不同的第二件物资及数量，或仅指定一件待装备物品。"; return null; }
+                    list = [.. list, new(second, Number("second_quantity"))];
+                }
+                string items = string.Join("、", list.Select(t => $"{WeaponName(t.Type)}×{t.Count}"));
+                string from = materialBox == null ? "" : $"及{Label(materialBox)}";
+                string to = mode == "give" ? "交给你" : mode == "equip" ? "装备" : "留在背包";
+                return new($"按缺口准备{items}并{to}，使用 AI 背包{from}的成品和普通材料，拾取和补采共限 {budget} 木材",
+                    () => materialBox != null && !CurrentChest(materialBox) ? RejectChanged() :
+                        Accepted(StartPreparation(goal.text, actor, list, materialBox == null ? [] : [materialBox], null,
+                            mode == "give" ? Main.player[sender] : null, mode == "equip", false, false, budget, null)));
+            }
             case "autocraft":
                 bool equip = Number("equip") == 1;
                 return Local($"自主准备 {name} ×{quantity}{(equip ? " 并装备" : "")}，沿用现有共享授权",

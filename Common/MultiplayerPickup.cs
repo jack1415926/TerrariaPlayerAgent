@@ -33,6 +33,8 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     internal bool Tracks(Player player, Item item, int index) =>
         ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType &&
         item.stack <= QuantityLimit && (PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, item.Center));
+    internal bool AllowsPlanPickup(Player player, Item item) =>
+        ReferenceEquals(Main.item[slot], item) && Tracks(player, item, slot);
     internal int QuantityLimit { get; init; } = int.MaxValue;
     internal Vector2? PlanOrigin { get; init; }
 

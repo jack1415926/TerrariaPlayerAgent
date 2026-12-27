@@ -213,6 +213,20 @@ internal sealed partial class GameplayFixture
                 ((string?)tasks.GetType().GetField("lastResult", all)!.GetValue(tasks) ?? "").Contains("货币不足"),
                 $"15A: AI walks to Merchant, buys only what coins afford ({torchesAfterLowFunds}/20) and reports insufficient coins");
 
+            for (int i = 0; i < 58; i++) actor.inventory[i] = new Item();
+            actor.inventory[50] = new Item(ItemID.SilverCoin, 2);
+            actor.inventory[0] = new Item(ItemID.Wood, 8);
+            actor.inventory[1] = new Item(ItemID.Gel, 8);
+            Order("准备 火把*20，从商人买20个火把");
+            for (int t = 0; t < 60 && Property(tasks, "CurrentGoalId") != null; t++) Step();
+            int suppliedTorches = actor.inventory.Take(50).Where(i => i.type == ItemID.Torch).Sum(i => i.stack);
+            var supplyReceipt = tasks.GetType().GetField("planReceipt", all)!.GetValue(tasks)!;
+            var supplyEvidence = JsonSerializer.SerializeToElement(Property(supplyReceipt, "Evidence"));
+            Check(suppliedTorches >= 20 && suppliedTorches < 23 && supplyEvidence.GetProperty("status").GetString() == "succeeded" &&
+                supplyEvidence.GetProperty("receipts").GetArrayLength() == 2 &&
+                supplyEvidence.GetProperty("receipts")[0].GetProperty("status").GetString() == "partial",
+                $"one partial purchase followed by native recipe batches covers the remaining gap without rebuying: {supplyEvidence}");
+
             // Give AI 1 Gold Coin (10,000 copper) and buy 20 Torches -> native payment + change + exact 20 torches.
             for (int i = 0; i < 58; i++) actor.inventory[i] = new Item();
             actor.inventory[50] = new Item(ItemID.GoldCoin) { stack = 1 };
@@ -225,6 +239,11 @@ internal sealed partial class GameplayFixture
                 .GetMethod("CountCoins", all)!.Invoke(null, [actor])!;
             Check(torchesBought == 20 && coinsAfterBuy < coinsBeforeBuy && coinsAfterBuy > 0,
                 $"15A: native BuyItem deducts coins with change (before={coinsBeforeBuy}, after={coinsAfterBuy}) and grants 20 torches");
+
+            Order("准备 火把*25，从商人买25个火把");
+            for (int t = 0; t < 60 && Property(tasks, "CurrentGoalId") != null; t++) Step();
+            Check(actor.inventory.Take(50).Where(i => i.type == ItemID.Torch).Sum(i => i.stack) == 25 &&
+                Property(tasks, "CurrentGoalId") == null, "preparation spends only for the five missing torches");
 
             // Full inventory refuses buy without spending coins.
             for (int i = 0; i < 50; i++) actor.inventory[i] = new Item(ItemID.WoodenSword);

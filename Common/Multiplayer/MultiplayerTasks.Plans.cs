@@ -40,6 +40,7 @@ public sealed partial class MultiplayerTasks
         internal string ReasonCode { get; set; } = "";
         internal int Version { get; set; }
         internal int Index { get; set; }
+        internal Preparation? Supplies { get; init; }
         internal int WoodSpent { get; set; }
         internal string? SubmissionId { get; set; }
         internal string? SubmissionPayload { get; set; }
@@ -48,6 +49,15 @@ public sealed partial class MultiplayerTasks
         private readonly List<StepReceipt> receipts = [];
         private ulong stepStarted;
         internal bool Started => Version != 0;
+        internal string PreparationProgress => string.Join("、", receipts.Select(r => r.reasonCode switch
+        {
+            "already_supplied" or "skip_pickup" => "已跳过",
+            "shop_buy_partial" => "部分购得",
+            _ when r.skill == "buy_from_npc" => "已采购",
+            _ when r.skill == "pickup_item" => r.status == "succeeded" ? "已拾取" : "拾取未完成",
+            _ => "已核对清单"
+        }));
+        internal string PreparationSummary => string.Join("。", receipts.Select(r => r.description));
         internal bool Committed => receipts.Any(r => r.committed == true);
         internal bool CommittedCraft => receipts.Any(r => r.skill == "craft_item" && r.committed == true);
         internal bool IsWaiting => TaskId == null;
@@ -309,8 +319,8 @@ public sealed partial class MultiplayerTasks
     internal static bool InPlanRange(Vector2 origin, Vector2 point) =>
         Math.Abs(point.X - origin.X) <= PlanRadiusPixels && Math.Abs(point.Y - origin.Y) <= PlanRadiusPixels;
 
-    private static bool PlanAllows(PlanRun plan, string skill) => skill == "collect_wood" ||
-        (plan.Grant.kind == "wood" ? skill == "pickup_item" : skill == "craft_item");
+    private static bool PlanAllows(PlanRun plan, string skill) => plan.Supplies == null && (skill == "collect_wood" ||
+        (plan.Grant.kind == "wood" ? skill == "pickup_item" : skill == "craft_item"));
 
     private void CheckPlanLifetime()
     {
@@ -329,6 +339,12 @@ public sealed partial class MultiplayerTasks
             !OwnsPlan(goal, plan) || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
             return;
         if (UnsafeForPlan(actor)) return;
+
+        if (plan.Supplies is { } supplies)
+        {
+            AdvancePreparation(goal, plan, supplies, actor);
+            return;
+        }
 
         int missing;
         RegisteredRecipes.EquipmentPlan? recipe = null;
@@ -442,9 +458,21 @@ public sealed partial class MultiplayerTasks
     private void CompletePlanStep(Goal goal, PlanRun plan, string taskId, WorldWorkResult result)
     {
         if (!ReferenceEquals(activeGoal, goal) || !ReferenceEquals(goal.Plan, plan) || plan.TaskId != taskId) return;
+        string skill = plan.NextSkill;
         plan.Record(taskId, result);
         if (plan.IsClosing || result.Status == "succeeded") return;
-        if (result.Status == "unknown")
+        if (plan.Supplies != null && plan.HasMore && result.Status is "failed" or "partial" &&
+            result.Committed != null && result.ReasonCode is not ("deadline" or "authorization_lost"))
+        {
+            if (skill == "pickup_item" || result.ReasonCode == "shop_buy_partial")
+            {
+                plan.Reason = $"步骤未完成，按实际库存重算。{result.Description}";
+                return;
+            }
+        }
+        if (plan.Supplies != null && result.Status is "cancelled" or "partial")
+            EndActivePlan(result.Status, result.ReasonCode, result.Description);
+        else if (result.Status == "unknown")
             EndActivePlan("unknown", result.ReasonCode, result.Description);
         else if (result.ReasonCode is "stale_target" or "drop_changed" or "drop_out_of_range" or "drop_relocated" or
             "stack_budget" or "missing_material" or "missing_station" or "precommit_changed" or "wood_shortfall" or "hostile")
@@ -475,6 +503,7 @@ public sealed partial class MultiplayerTasks
     {
         if (activeGoal is not { Plan: { IsClosing: false } plan } goal) return;
         plan.IsClosing = true;
+        if (plan.Supplies != null && woodCollection != null) EndWoodCollection("cancelled", description);
         if (worldWork is { } work && ReferenceEquals(work.Goal, goal))
             FinishWorldWork(work, new("cancelled", code, description));
         if (woodCollection != null) EndWoodCollection("cancelled", description);
@@ -492,6 +521,13 @@ public sealed partial class MultiplayerTasks
     {
         plan.Status = status == "failed" && plan.Committed ? "partial" : status;
         plan.ReasonCode = code;
+        if (plan.Supplies != null)
+        {
+            string summary = plan.PreparationSummary;
+            if (summary.Length > 0)
+                description = summary.EndsWith(description, StringComparison.Ordinal) ? summary : description + "。" + summary;
+            description += $"。木材额度余 {plan.WoodRemaining}";
+        }
         string cleanDesc = CleanBody(description);
         plan.Reason = description;
         planReceipt = new(goal, plan.Snapshot(goal.id, false), Environment.TickCount64 + 90_000);

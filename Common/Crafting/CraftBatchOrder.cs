@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Terraria;
+using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -11,6 +12,20 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     WorldChest? destination, Player? controller, bool equip, bool returnStock, bool preparedOnly,
     MagicNetwork? network = null, MagicNetwork? store = null, bool replenish = false) : WorldWorkOrder(actor, 54000)
 {
+    internal static int Stock(Player actor, int type, bool includeAmmo)
+    {
+        int usable = actor.inventory.Take(WorldChest.InventorySlots)
+            .Where(i => i.type == type && WorldChest.Available(i)).Sum(i => i.stack);
+        if (includeAmmo && ContentSamples.ItemsByType[type].ammo > 0)
+            usable += actor.inventory.Skip(54).Take(4).Where(i => i.type == type && WorldChest.Available(i)).Sum(i => i.stack);
+        return usable;
+    }
+
+    internal static bool Worn(Player actor, int type) =>
+        actor.armor.Take(10).Concat(actor.miscEquips).Any(i => i.type == type && !i.IsAir);
+
+    internal bool Preparation { get; init; }
+    internal Func<int, AutonomousCraft, string?>? Gather { get; init; }
     private sealed record Parcel(int Slot, Item Expected, int Count, WorldChest? Box, bool Surplus);
     private readonly List<SharedChest> allowances = [];
     private readonly List<object> history = [];
@@ -101,11 +116,20 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         if (demo.AttackInputActive || Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
         if ((network?.Invalid() ?? (store != network ? store?.Invalid() : null)) is string invalid)
             return new("failed", "network_changed", invalid);
+        if (Preparation && inspected == 0 && index == 0 && current == null && !returning &&
+            targets.All(t => Available(t.Type) >= t.Count || equip && Worn(Actor, t.Type)))
+            inspected = sources.Length;
         if (inspected < sources.Length)
         {
             WorldChest box = sources[inspected];
             if (Visit(box, demo, authorized) is not { } observation) return null;
-            if (!observation.Success) return new("failed", "source_unavailable", observation.Reason);
+            if (!observation.Success)
+            {
+                if (!Preparation || sources.Length == 1) return new("failed", "source_unavailable", observation.Reason);
+                results.Add($"跳过{box.Name}，{observation.Reason}");
+                if (++inspected == sources.Length) grants = allowances.ToArray();
+                return null;
+            }
             var stock = FacilityMemory.Current.Known.Single(e => e.Tile == box.Tile).Stock!;
             foreach (var group in stock.Where(s => !s.Protected).GroupBy(s => s.Type))
                 allowances.Add(new(box, group.Key, group.Sum(s => s.Count)));
@@ -122,12 +146,29 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
                 foreach (var remainder in surplus.Values) pending.Enqueue(remainder);
                 return null;
             }
+            if (Preparation && destination == null && controller == null)
+                foreach (var goal in targets)
+                {
+                    if (equip && SurvivalEquipment.Equippable(ContentSamples.ItemsByType[goal.Type]))
+                    {
+                        if (Worn(Actor, goal.Type) || Actor.HeldItem.type == goal.Type) continue;
+                    }
+                    else if (Available(goal.Type) >= goal.Count) continue;
+                    return new("failed", "stock_changed", $"整备复核未通过：{Lang.GetItemNameValue(goal.Type)}，不重复消耗");
+                }
             return failed ? new("failed", "incomplete_list", "清单中有未完成项") :
                 dropped > 0 ? new("partial", "handoff_pending", "制作完成，地面交接尚待玩家拾取") :
                 new("succeeded", "list_complete", "制作清单完成");
         }
 
         var target = targets[index];
+        bool wear = equip && (!Preparation || SurvivalEquipment.Equippable(ContentSamples.ItemsByType[target.Type]));
+        if (Preparation && current == null && wear && Worn(Actor, target.Type))
+        {
+            results.Add($"{Lang.GetItemNameValue(target.Type)} 已穿戴");
+            index++;
+            return null;
+        }
         if (replenish && current == null && network != null)
         {
             if (network.Approach(demo) is not { } arrival) return null;
@@ -142,10 +183,13 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
                 return null;
             }
         }
-        current ??= new(id, Actor, target.Type, target.Count, equip, null, replenish: replenish, allowHarvest: false,
-            protectedSlots: reserved, subsequent: targets[(index + 1)..], preparedOnly: preparedOnly, network: network);
+        current ??= new(id, Actor, target.Type, target.Count, wear, null, replenish: replenish, allowHarvest: Gather != null,
+            protectedSlots: reserved, subsequent: targets[(index + 1)..], preparedOnly: preparedOnly, network: network, preparation: Preparation,
+            includeAmmo: !Preparation || destination == null && controller == null);
         var before = returnStock ? Actor.inventory.Take(WorldChest.InventorySlots).ToArray() : null;
-        var outcome = current.Advance(demo, authorized, grants, _ => throw new InvalidOperationException("未授权采集"));
+        string? blocked = null;
+        var outcome = current.Advance(demo, authorized, grants, n => blocked = Gather!(n, current));
+        if (blocked != null) return new("failed", "wood_budget", blocked);
         progress |= current.HasProgress;
         if (before != null && (current.LastCraft != null || current.LastTake != null))
             AccountSurplus(before, current);
@@ -163,6 +207,32 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             if (current.CraftedRequestedItem) made++;
             if (outcome.Value.Status != "succeeded")
                 return new(outcome.Value.Status, "material_gap", $"{name} 备料失败，{outcome.Value.Reason}");
+            if (Preparation)
+            {
+                if (wear)
+                {
+                    progress = true;
+                    equipped++;
+                    if (Actor.HeldItem.type == target.Type) reserved.Add(Actor.selectedItem);
+                }
+                else
+                {
+                    int needed = target.Count;
+                    for (int slot = 0; slot < WorldChest.InventorySlots && needed > 0; slot++)
+                    {
+                        Item item = Actor.inventory[slot];
+                        if (item.type != target.Type || !WorldChest.Available(item)) continue;
+                        int amount = Math.Min(item.stack, needed);
+                        reserved.Add(slot);
+                        surplus.Remove(slot);
+                        if (destination != null || controller != null)
+                            pending.Enqueue(new(slot, item.Clone(), amount, destination, false));
+                        needed -= amount;
+                    }
+                    if (needed > 0 && (destination != null || controller != null))
+                        return new("failed", "delivery_shortfall", "普通背包不足，未从弹药栏交付");
+                }
+            }
             results.Add($"{name} 已备");
             current = null;
             index++;
@@ -193,6 +263,8 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
         index++;
         return null;
     }
+
+    private int Available(int type) => Stock(Actor, type, destination == null && controller == null);
 
     // Credit only quantities observed during a successful child commit. A slot
     // changed by pickup, defense or the player loses its return authorization.
@@ -267,6 +339,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             approachUntil = 0;
             route.Clear();
         }
+        if (Preparation) progress = true;
         reserved.Remove(parcel.Slot);
         pending.Dequeue();
         return null;

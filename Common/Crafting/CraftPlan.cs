@@ -10,6 +10,11 @@ namespace TerrariaPlayerAgent.Common;
 internal static class CraftPlan
 {
     internal readonly record struct Target(int Type, int Count);
+    // Only ingredient allocations use this list. A named finished item may also be taken intact.
+    internal static bool OrdinaryMaterial(int type) => type is ItemID.Wood or ItemID.StoneBlock or ItemID.Gel
+        or ItemID.Torch or ItemID.WoodenArrow or ItemID.IronOre or ItemID.IronBar or ItemID.LeadOre or ItemID.LeadBar
+        or ItemID.Cobweb or ItemID.Silk or ItemID.SandBlock or ItemID.Glass or ItemID.Bottle or ItemID.Mushroom;
+
     internal enum Kind { Take, Wood, Craft, DeployBench }
     internal sealed record Offer(Point Box, int Type, int Count);
     internal sealed record Step(Kind Action, int Type, int Count, Recipe? Recipe = null, Point Target = default,
@@ -37,7 +42,7 @@ internal static class CraftPlan
     internal static Step[]? Build(Player actor, int type, int count, Offer[] offers, Func<int, bool> hasStation,
         bool gather, Point? deploy, out string reason, out HashSet<int> needed, bool replenish = false,
         IReadOnlySet<int>? protectedSlots = null, IReadOnlyList<Target>? subsequent = null, bool refreshed = false,
-        bool preparedOnly = false, IReadOnlySet<Recipe>? unreachable = null, MagicNetwork? network = null)
+        bool preparedOnly = false, IReadOnlySet<Recipe>? unreachable = null, MagicNetwork? network = null, bool preparation = false)
     {
         var initial = new Budget { Offers = offers.Select(o => o.Count).ToArray() };
         foreach (Item item in actor.inventory.Take(WorldChest.InventorySlots).Where((item, slot) => protectedSlots?.Contains(slot) != true && WorldChest.Available(item)))
@@ -123,13 +128,19 @@ internal static class CraftPlan
                     }
                     var ingredients = recipe.requiredItem.Select(i => (Item: i, Types: recipe.acceptedGroups
                         .SelectMany(id => RecipeGroup.recipeGroups[id].ValidItems)
-                        .Where(t => recipe.AcceptedByItemGroups(t, i.type)).Prepend(i.type).Distinct().ToArray()))
+                        .Where(t => recipe.AcceptedByItemGroups(t, i.type)).Prepend(i.type).Distinct()
+                        .Where(t => !preparation || OrdinaryMaterial(t)).ToArray()))
                         .OrderBy(i => i.Types.Length).ToArray();
                     (Budget State, Dictionary<int, int> Allocation)? Filled(int index, Budget current, Dictionary<int, int> allocation)
                     {
                         if (!Spend()) return null;
                         if (index == ingredients.Length) return (current, allocation);
                         var (ingredient, choices) = ingredients[index];
+                        if (choices.Length == 0)
+                        {
+                            Missing($"准备清单未授权消耗 {ingredient.Name}", depth);
+                            return null;
+                        }
                         long total = (long)ingredient.stack * runs;
                         if (total > 999999) return null;
                         // Try one source type and then mixed owned stocks. Forks let later ingredients backtrack.
@@ -225,7 +236,7 @@ internal static class CraftPlan
             shortages.Add(item);
             need = TakeKnown(item, need, state);
             if (need == 0) return state;
-            Budget? produced = preparedOnly ? null : Produce(item, need, state, depth, false);
+            Budget? produced = preparedOnly && !(preparation && depth == 0) ? null : Produce(item, need, state, depth, false);
             if (produced != null && produced.Use(item, need) == 0) return produced;
             if (gather && item == ItemID.Wood && need <= WoodCollectionPolicy.MaxQuantity)
             {
