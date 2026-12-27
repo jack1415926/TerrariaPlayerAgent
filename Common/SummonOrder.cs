@@ -34,6 +34,7 @@ internal sealed class SummonOrder : WorldWorkOrder
 
     private readonly int slot;
     private readonly Item boundItem;
+    private readonly bool consumable;
     private readonly int itemType;
     private readonly int initialStack;
     private readonly SummonDescriptor descriptor;
@@ -61,6 +62,7 @@ internal sealed class SummonOrder : WorldWorkOrder
     {
         this.slot = slot;
         boundItem = item;
+        consumable = item.consumable;
         itemType = item.type;
         initialStack = item.stack;
         this.descriptor = descriptor;
@@ -310,10 +312,7 @@ internal sealed class SummonOrder : WorldWorkOrder
         {
             NPC npc = Main.npc[i];
             if (npc == null || !npc.active || npc.life <= 0) continue;
-            bool matchesExpected = descriptor.ExpectedBossNpcTypes.Length > 0
-                ? Array.IndexOf(descriptor.ExpectedBossNpcTypes, npc.type) >= 0
-                : npc.boss || IsTrackedBossType(npc.type);
-            if (!matchesExpected) continue;
+            if (Array.IndexOf(descriptor.ExpectedBossNpcTypes, npc.type) < 0) continue;
             object? spawnId = npc.TryGetGlobalNPC(out CombatHitProbe probe) ? probe.SpawnIdentity : null;
             if (before.BossNpcs.TryGetValue(i, out var prev) && prev.Type == npc.type && ReferenceEquals(prev.SpawnId, spawnId))
                 continue;
@@ -321,38 +320,29 @@ internal sealed class SummonOrder : WorldWorkOrder
         }
 
         // 2. Check real world event / state transitions.
-        string? startedEvent = null;
-        if (before.InvasionType == 0 && Main.invasionType > 0)
-            startedEvent = Main.invasionType switch
-            {
-                1 => $"哥布林入侵（规模 {Main.invasionSize}）",
-                2 => $"雪人军团（规模 {Main.invasionSize}）",
-                3 => $"海盗入侵（规模 {Main.invasionSize}）",
-                4 => $"火星暴乱（规模 {Main.invasionSize}）",
-                _ => $"入侵事件#{Main.invasionType}（规模 {Main.invasionSize}）"
-            };
-        else if (!before.PumpkinMoon && Main.pumpkinMoon)
-            startedEvent = "南瓜月";
-        else if (!before.SnowMoon && Main.snowMoon)
-            startedEvent = "霜月";
-        else if (!before.Eclipse && Main.eclipse)
-            startedEvent = "日食";
-        else if (!before.BloodMoon && Main.bloodMoon)
-            startedEvent = "血月";
-        else if (before.MoonLordCountdown == 0 && NPC.MoonLordCountdown > 0)
-            startedEvent = $"月亮领主降临倒计时（{NPC.MoonLordCountdown} tick）";
-        else if (descriptor.IsModAdapter && (before.DayTime != Main.dayTime || before.SlimeRain != Main.slimeRain || before.Raining != Main.raining))
-            startedEvent = "世界时间或天气已变化";
+        string? startedEvent = descriptor.ExpectedEventKey switch
+        {
+            "goblin_invasion" when before.InvasionType == 0 && Main.invasionType == 1 => "哥布林入侵",
+            "frost_legion" when before.InvasionType == 0 && Main.invasionType == 2 => "雪人军团",
+            "pirate_invasion" when before.InvasionType == 0 && Main.invasionType == 3 => "海盗入侵",
+            "pumpkin_moon" when !before.PumpkinMoon && Main.pumpkinMoon => "南瓜月",
+            "frost_moon" when !before.SnowMoon && Main.snowMoon => "霜月",
+            "solar_eclipse" when !before.Eclipse && Main.eclipse => "日食",
+            "blood_moon" when !before.BloodMoon && Main.bloodMoon => "血月",
+            "impending_doom" when before.MoonLordCountdown == 0 && NPC.MoonLordCountdown > 0 => "月亮领主降临倒计时",
+            _ => null
+        };
 
         if (spawnedBosses.Count == 0 && startedEvent == null)
             return false;
 
         int consumed = ConsumedAmount();
+        if (consumed == 0 && (consumable || !animationObserved)) return false;
         var evidence = BuildEvidence(true, consumed, spawnedBosses.ToArray(), startedEvent);
         string consumeText = consumed > 0 ? $"消耗 {consumed} 个 {descriptor.DisplayName}" : $"未消耗 {descriptor.DisplayName}（非消耗型）";
         string outcomeText = spawnedBosses.Count > 0
-            ? $"已确认召唤 {string.Join("、", spawnedBosses.Distinct())}（{consumeText}）"
-            : $"已确认触发 {startedEvent}（{consumeText}）";
+            ? $"使用后观察到 {string.Join("、", spawnedBosses.Distinct())}（{consumeText}）"
+            : $"使用后观察到 {startedEvent}（{consumeText}）";
         result = new WorldWorkResult("succeeded",
             spawnedBosses.Count > 0 ? "boss_spawned" : "event_started",
             outcomeText, Committed: true, Evidence: evidence);
@@ -367,7 +357,7 @@ internal sealed class SummonOrder : WorldWorkOrder
         category = descriptor.Category.ToString().ToLowerInvariant(),
         itemUsed,
         consumed,
-        consumable = boundItem.consumable,
+        consumable,
         bossSpawned = spawnedBosses.Length > 0,
         spawnedBosses,
         eventStarted = startedEvent != null,

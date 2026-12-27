@@ -156,6 +156,21 @@ internal sealed partial class GameplayFixture
                 ItemID.Sets.SortingPriorityBossSpawns[ItemID.Gel] = origGelBossVal;
             }
 
+            // A consumed Eye plus an unrelated world transition must not settle the order.
+            var orderType = asm.GetType("TerrariaPlayerAgent.Common.SummonOrder")!;
+            var waitType = asm.GetType("TerrariaPlayerAgent.Common.SummonWaitTarget")!;
+            actor18.inventory[0] = eyeItem;
+            var observation = Activator.CreateInstance(orderType, all, null,
+                ["test", actor18, 0, eyeItem, nativeSummonType.GetMethod("Classify", all)!.Invoke(null, [eyeItem]),
+                    false, Enum.ToObject(waitType, 0)], null)!;
+            Field(observation, "before", orderType.GetMethod("CaptureWorld", all)!.Invoke(null, null));
+            eyeItem.stack--;
+            Terraria.Main.invasionType = 1;
+            Check(!(bool)orderType.GetMethod("ObserveOutcome", all)!.Invoke(observation, [null])!,
+                "an unrelated invasion cannot confirm an Eye summon even after consumption");
+            Terraria.Main.invasionType = 0;
+            eyeItem.stack++;
+
             // 18B.2: Daytime query & direct daytime rejection (0 consumption)
             actor18.inventory[0] = eyeItem;
             actor18.selectedItem = 0;

@@ -258,11 +258,11 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
             }
             demo.Stop();
             if (!controller.ItemSpace(parcel.Expected).CanTakeItemToPersonalInventory ||
-                !controller.inventory.Take(WorldChest.InventorySlots).Any(i => i.IsAir))
-                return new("failed", "recipient_full", "领取人没有可确认的普通空槽，成品留在 AI 背包");
-            var reply = MultiplayerInventory.Drop(Actor, controller, [parcel.Slot], parcel.Count, demo.Stop, demo,
-                () => owns() && controller.active && !controller.dead && Actor.WithinRange(controller.Center, 96));
-            if (!reply.StartsWith("[TPA] 已丢出", StringComparison.Ordinal)) return new("failed", "handoff_failed", reply);
+                !WorldNpcShop.CanFitInInventory(controller, parcel.Expected, parcel.Count))
+                return new("failed", "recipient_full", "领取人背包容量不足，成品留在 AI 背包");
+            if (!MultiplayerInventory.TryDrop(Actor, controller, [parcel.Slot], parcel.Count, demo.Stop, demo,
+                out string reply, () => owns() && controller.active && !controller.dead && Actor.WithinRange(controller.Center, 96)))
+                return new("failed", "handoff_failed", reply);
             dropped += parcel.Count;
             approachUntil = 0;
             route.Clear();

@@ -246,6 +246,13 @@ internal sealed partial class GameplayFixture
             int held = owner.inventory[0].stack;
             actor.inventory[0] = new Item(ItemID.Wood, 7);
             int ground = Terraria.Main.item.Count(i => i.active && i.type == ItemID.WoodenSword);
+            var stackRecipient = new Player();
+            for (int i = 0; i < 50; i++) stackRecipient.inventory[i] = new Item(ItemID.WoodenSword);
+            var arrows = new Item(ItemID.WoodenArrow);
+            stackRecipient.inventory[0] = new Item(ItemID.WoodenArrow, arrows.maxStack - 2);
+            var fits = asm.GetType("TerrariaPlayerAgent.Common.WorldNpcShop")!.GetMethod("CanFitInInventory", all)!;
+            Check((bool)fits.Invoke(null, [stackRecipient, arrows, 2])! && !(bool)fits.Invoke(null, [stackRecipient, arrows, 3])!,
+                "recipient can accept exactly remaining arrow stack capacity without empty slots");
             var handoff = Batch("帮我制作一把木剑，交给我", "partial");
             Check(handoff.GetProperty("dropped").GetInt32() == 1 && Stock(ItemID.WoodenSword) == 0 &&
                 Terraria.Main.item.Count(i => i.active && i.type == ItemID.WoodenSword) == ground + 1 &&

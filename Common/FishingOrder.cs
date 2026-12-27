@@ -375,7 +375,7 @@ internal sealed class FishingOrder : WorldWorkOrder
             Phase.WaitingForReturn => AdvanceWaitingForReturn(demo),
             Phase.DeliveringToChest => AdvanceDeliveringToChest(demo, authorized),
             Phase.ReturningToController => AdvanceReturningToController(demo),
-            Phase.HandingToController => AdvanceHandingToController(demo),
+            Phase.HandingToController => AdvanceHandingToController(demo, authorized),
             _ => null
         };
     }
@@ -812,7 +812,7 @@ internal sealed class FishingOrder : WorldWorkOrder
         return null;
     }
 
-    private WorldWorkResult? AdvanceHandingToController(DemoPlayerSystem demo)
+    private WorldWorkResult? AdvanceHandingToController(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (ResolveLiveController() is not { } controller)
         {
@@ -849,12 +849,24 @@ internal sealed class FishingOrder : WorldWorkOrder
                 }
             }
             int toDrop = Math.Min(qty, available);
-            if (toDrop <= 0) continue;
-            MultiplayerInventory.Drop(Actor, controller, slots.ToArray(), toDrop, demo.StopMovement, demo);
+            if (!MultiplayerInventory.TryDrop(Actor, controller, slots.ToArray(), toDrop, demo.StopMovement, demo,
+                out string message, () => authorized() && ResolveLiveController() == controller && Actor.WithinRange(controller.Center, 96f)))
+            {
+                deliveryNotes.Add(message);
+                pendingEndStatus = "partial";
+                pendingEndCode = "handoff_failed";
+                break;
+            }
+            if (toDrop < qty)
+            {
+                deliveryNotes.Add("部分渔获已不可用");
+                pendingEndStatus = "partial";
+                pendingEndCode = "handoff_incomplete";
+            }
             totalHanded += toDrop;
             droppedTypes++;
         }
-        deliveryNotes.Add(droppedTypes > 0 ? $"已向你丢出 {totalHanded} 件渔获" : "无可交付的渔获");
+        if (droppedTypes > 0) deliveryNotes.Add($"已向你丢出 {totalHanded} 件渔获，请拾取");
         return BuildFinalResult();
     }
 

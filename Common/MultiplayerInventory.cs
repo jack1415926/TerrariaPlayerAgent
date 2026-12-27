@@ -96,12 +96,18 @@ internal static class MultiplayerInventory
         if (!actor.WithinRange(controller.Center, 96)) { message = "[TPA] 请到 AI 身边再领取物品。"; return false; }
         if (actor.itemAnimation > 0 || actor.itemTime > 0) { message = "[TPA] 请等当前物品使用结束再领取。"; return false; }
         if (!WorldChest.Available(actor.inventory[slot])) { message = "[TPA] 该物品不可交付。"; return false; }
-        message = Drop(actor, controller, [slot], 1, stop, demo);
-        return message.StartsWith("[TPA] 已丢出", StringComparison.Ordinal);
+        return TryDrop(actor, controller, [slot], 1, stop, demo, out message);
     }
 
     internal static string Drop(Player actor, Player controller, int[] slots, int count, Action stop, DemoPlayerSystem demo,
         Func<bool>? owns = null)
+    {
+        TryDrop(actor, controller, slots, count, stop, demo, out string message, owns);
+        return message;
+    }
+
+    internal static bool TryDrop(Player actor, Player controller, int[] slots, int count, Action stop,
+        DemoPlayerSystem demo, out string message, Func<bool>? owns = null)
     {
         int remaining = count;
         var plan = new List<(int Slot, Item Original, int OriginalStack, int Quantity)>();
@@ -114,12 +120,12 @@ internal static class MultiplayerInventory
             remaining -= quantity;
             if (remaining == 0) break;
         }
-        if (remaining > 0) return $"[TPA] 可交付库存仅有 {count - remaining}，未执行。";
+        if (remaining > 0 || count <= 0) { message = $"[TPA] 可交付库存仅有 {count - remaining}，未执行。"; return false; }
 
         var free = Enumerable.Range(0, Main.maxItems).Where(slot =>
             !Main.item[slot].active && Main.timeItemSlotCannotBeReusedFor[slot] == 0)
             .Take(plan.Count).ToArray();
-        if (free.Length != plan.Count) return "[TPA] 世界掉落物已满，未执行。";
+        if (free.Length != plan.Count) { message = "[TPA] 世界掉落物已满，未执行。"; return false; }
         var before = free.Select(slot => Main.item[slot]).ToArray();
         var remainders = new List<Item>();
         int attempted = 0;
@@ -154,7 +160,8 @@ internal static class MultiplayerInventory
         {
             for (int i = 0; i < attempted; i++) Main.item[free[i]] = before[i];
             demo.Mod.Logger.Error($"[TPA-MP] Resource handoff rolled back: {ex}");
-            return "[TPA] 掉落失败，AI 库存未扣除。";
+            message = "[TPA] 掉落失败，AI 库存未扣除。";
+            return false;
         }
         stop();
         for (int i = 0; i < plan.Count; i++) actor.inventory[plan[i].Slot] = remainders[i];
@@ -176,6 +183,7 @@ internal static class MultiplayerInventory
             }
         }
         demo.Mod.Logger.Info($"[TPA-MP] Inventory drop item={plan[0].Original.type}, count={count}, groundSlots={string.Join(",", free)}");
-        return $"[TPA] 已丢出 {count} 个{plan[0].Original.Name}，请拾取。";
+        message = $"[TPA] 已丢出 {count} 个{plan[0].Original.Name}，请拾取。";
+        return true;
     }
 }

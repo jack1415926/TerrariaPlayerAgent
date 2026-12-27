@@ -312,6 +312,24 @@ internal sealed partial class GameplayFixture
                 $"17C fishing catches deposited into 材料箱 (count={depositedInChest}) while favorited Wood stayed untouched");
             Terraria.Main.chest[0] = null!;
 
+            BuildFishingArena(12, 10, LiquidID.Water);
+            ClearActorBag();
+            actor.inventory[0].SetDefaults(ItemID.GoldenFishingRod);
+            actor.inventory[54].SetDefaults(ItemID.MasterBait);
+            actor.inventory[54].stack = 10;
+            Check(TryFishGoal("钓一条鱼，交给我", out string handReply), $"caught fish handoff ({handReply})");
+            var reuse = Terraria.Main.timeItemSlotCannotBeReusedFor.ToArray();
+            try
+            {
+                Array.Fill(Terraria.Main.timeItemSlotCannotBeReusedFor, 6000);
+                for (int tick = 0; tick < 5000 && Property(tasks, "CurrentGoalId") != null; tick++)
+                    TickFishingFrame();
+                string report = JsonSerializer.Serialize(ReadField(tasks, "lastWorldWork"));
+                Check(report.Contains("handoff_failed") && report.Contains("\"handedItems\":0") &&
+                    actor.inventory.Skip(1).Take(49).Any(i => !i.IsAir), "blocked drops retain catch and report zero");
+            }
+            finally { reuse.CopyTo(Terraria.Main.timeItemSlotCannotBeReusedFor, 0); }
+
             // --- 17C.D: Full backpack native ground overflow ---
             BuildFishingArena(12, 10, LiquidID.Water);
             ClearActorBag();
