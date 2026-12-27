@@ -94,7 +94,7 @@ public sealed partial class MultiplayerTasks
             woodCollection == null ? autonomous?.Actor ?? craftAndEquip?.Actor : null;
         if (worker == null) return;
         string? danger = usingSurvival ? "survival" : companion.Risk.IncomingShot ? "projectile" : localRisk.Hostile ? "hostile" :
-            localRisk.Environment ? "environment" : null;
+            localRisk.Environment ? "environment" : activeGoal?.Assistance != null && OwnerFighting ? "owner_combat" : null;
         ulong now = Main.GameUpdateCount;
         if (danger != null)
         {
@@ -189,23 +189,39 @@ public sealed partial class MultiplayerTasks
         var defense = companion.ConsiderDefense(Demo, actor, owner, localRisk,
             Demo.Role.AllowCombat && !workRunning && warehouse?.CarriesAmmunition != true &&
                 craftBatch?.CarriesAmmunition != true && (!HoldFire || protectedNpc.HasValue),
-            interruptedWork || modelWaiting, gap);
+            interruptedWork && activeGoal?.Assistance == null || modelWaiting, gap);
         CombatRisk.Escape retreatGoal = default;
         var retreat = workRunning ? new BehaviorCandidate(LocalBehavior.Retreat, 0, "active_input_owner", false) :
             companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork || modelWaiting, defense.Candidate.Allowed, out retreatGoal);
+        ReviewAssistance(actor, owner, gap, tick);
         LocalBehavior choice = localDecision.Choose(primary, defense.Candidate, retreat, tick);
         if (choice is LocalBehavior.Defend or LocalBehavior.Pursue && companion.ExecuteDefense(Demo, Probe, actor, defense))
             return;
         if (choice == LocalBehavior.Retreat && companion.ExecuteRetreat(Demo, actor, retreatGoal))
             return;
-        if (choice != primary.Behavior) localDecision.Fallback(primary, tick);
+        if (TryAssist(choice, actor, tick)) return;
+        if (choice != primary.Behavior && choice != LocalBehavior.Suggest) localDecision.Fallback(primary, tick);
         companion.YieldSafety(Demo, defense.Candidate.Reason);
         if (primary.Behavior is LocalBehavior.Follow or LocalBehavior.Return or LocalBehavior.Guard)
+        {
+            bool assisting = companion.Assisting;
             companion.Update(Demo, Probe, localRisk.Hostile);
+            if (assisting && !companion.Assisting && assistance is { } state)
+            {
+                state.Grants.Remove(LocalBehavior.AssistFollow);
+                state.Outcome = "自主跟随已停止，重新跟随需要再次授权";
+            }
+        }
     }
 
     private object DecisionSnapshot() => new
     {
+        assistance = assistance == null ? null : new
+        {
+            mode = assistance.Mode, activity = activeGoal?.Assistance?.Behavior.ToString(), assistance.Outcome,
+            assistance.Notices, assistance.NextReview, opportunities = assistance.Review.ToArray(),
+            cooldowns = assistance.Cooldowns
+        },
         selection = localDecision.Snapshot(), hostile = localRisk.Hostile, environment = localRisk.Environment,
         contacts = companion.Risk.Contacts, overlapping = companion.Risk.Overlapping,
         incomingShot = companion.Risk.IncomingShot, expectedLoss = companion.Risk.ExpectedLoss,

@@ -31,6 +31,7 @@ public sealed partial class MultiplayerTasks
         internal int? SelectedChest { get; set; }
         internal string[] ChestNames { get; set; } = [];
         internal string Question { get; set; } = "";
+        internal string? AssistQuestion { get; set; }
         internal string? LocalSurvey { get; set; }
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
@@ -116,6 +117,12 @@ public sealed partial class MultiplayerTasks
         }
         if (intent.LocalTransfer != null || intent.LocalSort)
             return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
+        if (intent.AssistQuestion != null)
+        {
+            string option = System.Text.RegularExpressions.Regex.Replace(MultiplayerLocalGoals.Normalize(answer), @"^(?:改成|改为)", "");
+            ClearPending();
+            return ConfigureAssistance(sender, text, "自主授权 " + option, actor, out reply) == true;
+        }
         if (intent.LocalSurvey != null) return AnswerSurvey(intent, sender, actor, answer, out reply);
         if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(intent, sender, actor, answer, out reply);
         intent.Answers.Add(answer);

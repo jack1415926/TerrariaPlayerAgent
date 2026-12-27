@@ -45,6 +45,8 @@ public sealed partial class MultiplayerTasks
 
     private static bool IsSpokenAnswer(IntentRun intent, string text)
     {
+        if (intent.AssistQuestion == "")
+            return Regex.IsMatch(text, @"^(?:改成|改为)?(?:跟随|拾取木箭|补箭(?:，取料 .+)?|整理(?: .+)?|探索|采铁矿)$");
         if (intent.LocalSurvey != null) return SurveyAnswer.IsMatch(text);
         if (intent.LocalCraftBase == "准备") return Regex.IsMatch(text, @"^(?:改成|改为)?清单\s*.+$");
         if (intent.LocalCraftBase != null) return ReadCraftSource(text) != null;

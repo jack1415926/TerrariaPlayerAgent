@@ -126,14 +126,14 @@ public sealed partial class MultiplayerTasks
         return ok;
     }
 
-    private string StartExploration(string text, Player actor, ExplorationRequest request)
+    private string StartExploration(string text, Player actor, ExplorationRequest request, AssistPermit? permit = null)
     {
         var plan = new PlanRun(new("explore", request.Ore?.ItemType ?? 0, request.Take, 0), actor.Center)
         {
             Survey = request,
             Supplies = request.Products == null ? null : new(request.Products, [], null, null, false, false, false, null)
         };
-        Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs };
+        Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs, Assistance = permit };
         PlanStep explore = new("explore", request.Take);
         plan.Install(Guid.NewGuid().ToString("N"), "", request.Products == null ? [explore] :
             [explore, new("prepare_batch", request.Products.Length)]);

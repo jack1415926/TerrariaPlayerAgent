@@ -36,6 +36,13 @@ internal sealed class MultiplayerCompanion
     internal bool Active => controllerToken != null;
     internal bool HasOrder => Active || stationary || guardPoint.HasValue;
     internal int? ProtectedNpc { get; set; }
+    internal bool Assisting { get; private set; }
+    internal void AssistFollow(DemoPlayerSystem demo, string token)
+    {
+        Start(MultiplayerLocalGoal.Follow, demo, token);
+        Assisting = true;
+    }
+
     internal bool Following => Active && command == MultiplayerLocalGoal.Follow;
     internal bool Returning => Active && command == MultiplayerLocalGoal.Return;
     internal string Status => stationary ? "原地不动" : guardPoint.HasValue ? "原地等候" :
@@ -49,6 +56,7 @@ internal sealed class MultiplayerCompanion
 
     internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token, bool allowFallDamage = false)
     {
+        Assisting = false;
         command = requested;
         this.allowFallDamage = allowFallDamage;
         if (requested == MultiplayerLocalGoal.Stay)
@@ -68,12 +76,20 @@ internal sealed class MultiplayerCompanion
         return requested == MultiplayerLocalGoal.Return ? "[TPA] 正在回到你身边。" : "[TPA] 开始跟随你。";
     }
 
-    internal void Clear()
+    internal void EndFollow()
     {
+        Assisting = false;
         controllerToken = null;
         waypoint = null;
         movement.Clear();
         terrainRoute.Clear();
+        allowFallDamage = false;
+        MovementDecision = "inactive";
+    }
+
+    internal void Clear()
+    {
+        EndFollow();
         defenseRoute.Clear();
         retreatRoute.Clear();
         retreatGoal = null;
@@ -82,9 +98,8 @@ internal sealed class MultiplayerCompanion
         focus = null;
         defenseInputSequence = null;
         guardPoint = null;
-        stationary = allowFallDamage = false;
+        stationary = false;
         DefenseDecision = "inactive";
-        MovementDecision = "inactive";
     }
 
     internal void ClearDefense()

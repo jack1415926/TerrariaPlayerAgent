@@ -14,13 +14,13 @@ public sealed partial class MultiplayerTasks
 
     private WarehouseOrder? warehouse => worldWork?.Order as WarehouseOrder;
 
-    private string SortOneChest(string text, Player actor, WorldChest box)
+    private string SortOneChest(string text, Player actor, WorldChest box, AssistPermit? permit = null)
     {
         if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
         Rectangle area = WorldChest.DiscoveryArea(actor);
         if (!area.Contains(new Rectangle(box.Tile.X, box.Tile.Y, 2, 2)) || !box.IsNearby(actor) || box.Locked || box.Busy)
             return "[TPA] 宝箱超出范围、已变化、上锁或正在使用。";
-        return StartWarehouseOrder(text, actor, [box], area, null, keep: true);
+        return StartWarehouseOrder(text, actor, [box], area, null, keep: true, permit: permit);
     }
 
     private bool? QueueWarehouse(string text, string normalized, int sender, Player actor, out string message,
@@ -126,9 +126,9 @@ public sealed partial class MultiplayerTasks
 
     private string StartWarehouseOrder(string text, Player actor, System.Collections.Generic.List<WorldChest> boxes,
         Rectangle area, StockGroup? only, bool expand = false, bool supply = false, bool keep = false,
-        bool query = false, int item = 0, (int Slot, Item Expected)[]? materials = null)
+        bool query = false, int item = 0, (int Slot, Item Expected)[]? materials = null, AssistPermit? permit = null)
     {
-        var goal = CreateGoal(text, "");
+        var goal = CreateGoal(text, "") with { Assistance = permit };
         var order = new WarehouseOrder(goal.id, actor, boxes, area, only, expand, supply, keep, query, item, materials,
             () => constructionReadyAt, tick => constructionReadyAt = tick);
         StartWorldWork(goal, order, (finished, result, _) =>

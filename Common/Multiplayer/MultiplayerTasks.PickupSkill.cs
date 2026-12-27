@@ -106,7 +106,11 @@ public sealed partial class MultiplayerTasks
     private string StartPickup(Goal goal, Player actor, int slot, PendingModel? pending = null)
     {
         string target = MultiplayerPickup.DescribeDrop(actor, Main.item[slot]);
-        var order = new MultiplayerPickup(goal.id, actor, slot);
+        var order = new MultiplayerPickup(goal.id, actor, slot)
+        {
+            AssignedOnly = goal.Assistance != null,
+            QuantityLimit = goal.Assistance == null ? int.MaxValue : Main.item[slot].stack
+        };
         StartWorldWork(goal, order, PublishPickup, pending);
         Mod.Logger.Info($"[TPA-MP] Pickup {JsonSerializer.Serialize(order.Snapshot())}");
         return $"[TPA {goal.id[..6]}] 开始拾取{target}。";

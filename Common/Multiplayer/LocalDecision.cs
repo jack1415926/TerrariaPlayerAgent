@@ -1,9 +1,12 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum LocalBehavior { Wait, Follow, Return, Guard, Work, Model, Defend, Pursue, Retreat, Survival, NativeAction, SafetyWait }
+internal enum LocalBehavior { Wait, Follow, Return, Guard, Work, Model, Defend, Pursue, Retreat, Survival, NativeAction, SafetyWait,
+    AssistFollow, SupplyArrows, FetchArrows, SortBox, Scout, MineIron, Suggest }
 
 internal readonly record struct BehaviorCandidate(LocalBehavior Behavior, int Utility, string Reason,
     bool Allowed = true, bool Urgent = false);
@@ -16,6 +19,7 @@ internal sealed class LocalDecision
     private readonly bool timing = Environment.GetEnvironmentVariable("TPA_MP_TIMING") == "1";
     private BehaviorCandidate current = new(LocalBehavior.Wait, 0, "idle");
     private BehaviorCandidate baseline, defense, retreat;
+    internal IReadOnlyList<BehaviorCandidate> Opportunities { get; set; } = [];
     private LocalBehavior fixedPriority;
     private ulong since;
     private int evaluations, switches, preemptions;
@@ -30,10 +34,13 @@ internal sealed class LocalDecision
         // Read-only comparison with the former defense-first policy using the same available executor.
         fixedPriority = response.Allowed ? response.Behavior : primary.Behavior;
         var chosen = Prefer(Prefer(primary, response), escape);
+        foreach (var item in Opportunities) chosen = Prefer(chosen, item);
         if (!chosen.Urgent && tick - since < HoldTicks)
         {
             BehaviorCandidate held = current.Behavior == primary.Behavior ? primary :
                 current.Behavior == response.Behavior ? response : escape;
+            foreach (var item in Opportunities)
+                if (item.Behavior == current.Behavior) held = item;
             if (held.Behavior == current.Behavior && held.Allowed && chosen.Utility - held.Utility <= SwitchMargin)
                 chosen = held;
         }
@@ -54,6 +61,7 @@ internal sealed class LocalDecision
 
     internal void Forced(LocalBehavior behavior, string reason, ulong tick, bool urgent = false)
     {
+        Opportunities = [];
         baseline = new(behavior, 0, reason, true, urgent);
         defense = new(LocalBehavior.Defend, 0, "control_unavailable", false);
         retreat = new(LocalBehavior.Retreat, 0, "control_unavailable", false);
@@ -76,12 +84,15 @@ internal sealed class LocalDecision
         current = selected;
     }
 
+    internal string Scores() => $"当前 {current.Behavior}，基础 {baseline.Utility}" +
+        (defense.Allowed ? $"，防御 {defense.Utility}" : "") + (retreat.Allowed ? $"，撤退 {retreat.Utility}" : "");
+
     internal object Snapshot() => new
     {
         behavior = current.Behavior.ToString(), current.Reason, since, evaluations, switches, preemptions,
         fixedPriority = fixedPriority.ToString(),
-        candidateCount = (baseline.Allowed ? 1 : 0) + (defense.Allowed ? 1 : 0) + (retreat.Allowed ? 1 : 0),
-        candidates = new[] { Describe(baseline), Describe(defense), Describe(retreat) },
+        candidateCount = (baseline.Allowed ? 1 : 0) + (defense.Allowed ? 1 : 0) + (retreat.Allowed ? 1 : 0) + Opportunities.Count(c => c.Allowed),
+        candidates = new[] { baseline, defense, retreat }.Concat(Opportunities).Select(Describe).ToArray(),
         meanMs = timing && evaluations > 0 ? totalCost * 1000d / Stopwatch.Frequency / evaluations : (double?)null,
         peakMs = timing ? peakCost * 1000d / Stopwatch.Frequency : (double?)null
     };

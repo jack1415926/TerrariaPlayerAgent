@@ -93,6 +93,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void UpdateOwnershipAndCompanion()
     {
+        UpdateAssistance();
         CheckPlanLifetime();
         if (shared.Count > 0 && (!Probe.ControllerValid || Demo.Actor is not { dead: false } ||
             Main.player[Probe.ControllerSlot].dead)) ClearGrants();
@@ -153,7 +154,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (woodCollection is { Expired: false } collection &&
             (!collection.Complete || (craftAndEquip != null || autonomous != null || ActivePlan != null) && collection.Paused))
         {
-            bool danger = usingSurvival || localRisk.Hostile || localRisk.Environment;
+            bool danger = usingSurvival || localRisk.Hostile || localRisk.Environment ||
+                activeGoal?.Assistance != null && OwnerFighting;
             if (collection.Paused)
             {
                 if (collection.ReadyToResume(Demo, danger))
@@ -168,7 +170,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 Probe.NotifyController($"[TPA] {collection.Outcome.reason}。已收集 {collection.Progress}。");
             }
         }
-        if (worldWork is { Order: MultiplayerPickup { Received: 0 } } pickupWork && localRisk.Hostile)
+        if (worldWork is { Order: MultiplayerPickup { Received: 0, AssignedOnly: false } } pickupWork && localRisk.Hostile)
             FinishWorldWork(pickupWork, new("failed", "hostile", "近敌逼近，已中断拾取，请在安全后重新下令"));
         UpdateWorkSafety(usingSurvival);
         EndUnsupportedEnvironment();
@@ -256,6 +258,8 @@ public sealed partial class MultiplayerTasks : ModSystem
                 { } => " · 正在核对新请求",
                 _ => " · 新委托待接管"
             };
+            if (assistance is { } state)
+                activity = state.Mode + (activeGoal?.Assistance is { } permit ? $"·{AssistName(permit.Behavior)}" : "") + " · " + activity;
             return HoldFire ? FireRestriction + " · " + activity : activity;
         }
     }
@@ -290,6 +294,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (ConfigureAssistance(sender, text, normalized, actor, out message) is bool configured) return configured;
         if (TryAnswerRoleQuery(text, normalized, actor, out message))
             return true;
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out message) is bool answer)
@@ -957,7 +962,11 @@ public sealed partial class MultiplayerTasks : ModSystem
         : HoldFire ? $"[TPA] 已取消当前任务，仍然{FireRestriction}。"
         : "[TPA] 已取消当前任务，原地待命，保留主动自卫。";
 
-    internal void StopFromPlayer() => StopGoal();
+    internal void StopFromPlayer()
+    {
+        StopGoal();
+        ResetAssistance();
+    }
 
     // Clears pending/running combat goals, attack inputs, defense pursuit, and active combat projectiles
     // when switching from Combat to Logistics, while preserving non-combat tasks and companion follow/wait.
@@ -1003,7 +1012,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         return hostSession.Length != 0;
     }
 
-    private bool Matches(Goal goal) => MatchesIdentity(goal) && goal.stopRevision == Demo.StopRevision;
+    private bool Matches(Goal goal) => MatchesIdentity(goal) && goal.stopRevision == Demo.StopRevision &&
+        (goal.Assistance == null || goal.Assistance.Bound && assistance is { Enabled: true } state && state.Valid(this));
 
     private static bool CanControlWorker(Player actor) => ActionsEnabled && NativeCombat.IsAuthoritativeActor(actor);
 
@@ -1212,6 +1222,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal void ClearWorldState()
     {
         CancelGoal("世界已退出", "world_unloaded");
+        ResetAssistance();
         companion.ClearDefense();
         lastCombatTarget = null;
         lastHarvest = null;
@@ -1727,6 +1738,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     {
         internal long Lease { get; init; }
         public int? pickupItemType { get; init; }
+        internal AssistPermit? Assistance { get; init; }
         internal PlanRun? Plan { get; init; }
         internal IntentRun? Intent { get; init; }
         public PlanGrant? planAuthorization => Plan?.Grant;

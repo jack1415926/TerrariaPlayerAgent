@@ -313,26 +313,31 @@ public sealed class MultiplayerControlPanel : ModSystem
                 teamChips[i] = chip;
             }
 
+            AddButton(overviewPage, "指令模式", 12, 202, 84, 28, () => Probe.RequestGoal("指令模式"), Alive);
+            AddButton(overviewPage, "建议模式", 100, 202, 84, 28, () => Probe.RequestGoal("建议模式"), Alive);
+            AddButton(overviewPage, "自主协助", 188, 202, 96, 28, () => Probe.RequestGoal("自主协助模式"), Alive);
+            AddButton(overviewPage, "自主状态", 288, 202, 92, 28, () => Probe.RequestGoal("自主状态"), Alive);
+
             // Test-only controls (mounted dynamically only when PanelTestControls is enabled)
             var divider = new Hairline(DividerColor);
             divider.Left.Set(12, 0);
-            divider.Top.Set(206, 0);
+            divider.Top.Set(238, 0);
             divider.Width.Set(PanelWidth - 24, 0);
             divider.Height.Set(1, 0);
             testControls.Add(divider);
 
             healthStatus = new UIText("", 0.76f) { TextColor = new Color(188, 198, 216), IgnoresMouseInteraction = true };
             healthStatus.Left.Set(14, 0);
-            healthStatus.Top.Set(214, 0);
+            healthStatus.Top.Set(246, 0);
             testControls.Add(healthStatus);
 
-            testControls.Add(AddButton(overviewPage, "−", 12, 236, 42, 26, () => Adjust(-1), TestAlive));
-            testControls.Add(AddButton(overviewPage, "+", 58, 236, 42, 26, () => Adjust(1), TestAlive));
-            testControls.Add(AddButton(overviewPage, "应用", 106, 236, 66, 26, () => Probe.Request("test_health", health), TestAlive));
-            testControls.Add(AddButton(overviewPage, "10 HP", 178, 236, 98, 26, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive));
-            testControls.Add(AddButton(overviewPage, "满血", 282, 236, 98, 26, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive));
-            testControls.Add(AddButton(overviewPage, "测试死亡", 12, 268, 180, 26, () => Probe.Request("test_death"), TestAlive, danger: true));
-            testControls.Add(AddButton(overviewPage, "立即重生", 200, 268, 180, 26, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead));
+            testControls.Add(AddButton(overviewPage, "−", 12, 268, 42, 26, () => Adjust(-1), TestAlive));
+            testControls.Add(AddButton(overviewPage, "+", 58, 268, 42, 26, () => Adjust(1), TestAlive));
+            testControls.Add(AddButton(overviewPage, "应用", 106, 268, 66, 26, () => Probe.Request("test_health", health), TestAlive));
+            testControls.Add(AddButton(overviewPage, "10 HP", 178, 268, 98, 26, () => Probe.Request("test_health", Math.Min(10, Probe.PanelMaxLife)), TestAlive));
+            testControls.Add(AddButton(overviewPage, "满血", 282, 268, 98, 26, () => Probe.Request("test_health", Probe.PanelMaxLife), TestAlive));
+            testControls.Add(AddButton(overviewPage, "测试死亡", 12, 300, 180, 26, () => Probe.Request("test_death"), TestAlive, danger: true));
+            testControls.Add(AddButton(overviewPage, "立即重生", 200, 300, 180, 26, () => Probe.Request("test_respawn"), () => Probe.PanelTestControls && Probe.PanelDead));
 
             foreach (var element in testControls) element.Remove();
         }
@@ -555,7 +560,7 @@ public sealed class MultiplayerControlPanel : ModSystem
             if (box.Parent != null) box.Recalculate();
         }
 
-        private int OverviewHeight => HeaderHeight + (Probe.PanelTestControls ? 306 : 206);
+        private int OverviewHeight => HeaderHeight + (Probe.PanelTestControls ? 338 : 238);
 
         internal bool OwnsTextInput => (composing || textInputTick == Main.GameUpdateCount) &&
             box.Parent != null && activePage == PanelPage.History && Owner();

@@ -345,7 +345,7 @@ public sealed partial class MultiplayerTasks
         if (activeGoal is not { Plan: { Status: "executing", IsWaiting: true } plan } goal ||
             !OwnsPlan(goal, plan) || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
             return;
-        if (UnsafeForPlan(actor)) return;
+        if (UnsafeForPlan(actor) || goal.Assistance != null && OwnerFighting) return;
 
         if (plan.Survey is { } survey && plan.HasMore && plan.NextSkill == "explore")
         {
@@ -542,6 +542,7 @@ public sealed partial class MultiplayerTasks
         }
         string cleanDesc = CleanBody(description);
         plan.Reason = description;
+        FinishAssistance(goal, plan.Status, description);
         planReceipt = new(goal, plan.Snapshot(goal.id, false), Environment.TickCount64 + 90_000);
         Remember(cleanDesc);
         if (Probe.ControllerValid && goal.controllerToken == Probe.ControllerToken)

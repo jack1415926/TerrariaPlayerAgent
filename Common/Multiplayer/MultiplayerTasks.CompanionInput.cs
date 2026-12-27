@@ -80,6 +80,7 @@ public sealed partial class MultiplayerTasks
             return "[TPA] " + DescribePendingQuestion();
         if (normalized is "你还剩多少血" or "你还有多少血" or "你剩多少血" or "你现在在做什么" or "你现在怎么样" or "状态")
             return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{DescribeActivity()}。";
+        if (ConfigureAssistance(sender, text, normalized, actor, out string config) != null) return config;
         if (normalized == "探索记忆") return FacilityMemory.Current.Exploration.Describe();
         if (TryAnswerRoleQuery(text, normalized, actor, out string roleReply))
             return roleReply;
@@ -508,12 +509,13 @@ public sealed partial class MultiplayerTasks
         return DescribeOffer(goal, intent.Offer);
     }
 
-    private string AskLocalChest(Player actor, string text, (int Type, int? Quantity, bool Taking)? transfer, WorldChest[] chests)
+    private string AskLocalChest(Player actor, string text, (int Type, int? Quantity, bool Taking)? transfer, WorldChest[] chests, string? assist = null)
     {
         if (pendingModel?.goal.Intent != null) ClearPending();
         Goal goal = LocalIntentGoal(text, default, actor, chests);
         var intent = goal.Intent!;
         if (intent.Chests.Length == 0) return "[TPA] 附近没有可见的普通宝箱。";
+        intent.AssistQuestion = assist;
         intent.LocalTransfer = transfer;
         intent.LocalSort = transfer == null;
         intent.ChestNames = chests.Select(box => box.Name).ToArray();
@@ -548,6 +550,12 @@ public sealed partial class MultiplayerTasks
             return false;
         }
 
+        if (intent.AssistQuestion is string option)
+        {
+            ClearPending();
+            return ConfigureAssistance(sender, pending.goal.text, $"自主授权 {option} {intent.ChestNames[index]}",
+                actor, out reply, intent.Chests[index]) == true;
+        }
         if (intent.LocalSort)
         {
             ClearPending();

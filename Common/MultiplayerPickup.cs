@@ -26,12 +26,15 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     internal override string Kind => "pickup";
     internal override string Activity => Progress;
     internal override string TimeoutReason => "拾取超时，未确认 AI 入包。";
-    internal override bool PauseForSafety => false;
+    internal bool AssignedOnly { get; init; }
+    private bool StillAssigned => !AssignedOnly || target.playerIndexTheItemIsReservedFor == Actor.whoAmI &&
+        target.WithinRange(Actor.Center, 96) && target.noGrabDelay == 0;
+    internal override bool PauseForSafety => AssignedOnly;
     internal override void ResetRoute() => route.Clear();
     internal int Received => received;
     internal string Progress => $"拾取 {received}/{requested} 个{Lang.GetItemNameValue(targetType)}";
     internal bool Tracks(Player player, Item item, int index) =>
-        ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType &&
+        StillAssigned && ReferenceEquals(Actor, player) && ReferenceEquals(target, item) && index == slot && item.type == targetType &&
         item.stack <= QuantityLimit && (PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, item.Center));
     internal bool AllowsPlanPickup(Player player, Item item) =>
         ReferenceEquals(Main.item[slot], item) && Tracks(player, item, slot);
@@ -50,7 +53,7 @@ internal sealed class MultiplayerPickup(string id, Player actor, int slot) : Wor
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (received > 0) return ConfirmedReceipt();
-        if (!ReferenceEquals(Main.item[slot], target) || !target.active || target.IsAir || target.type != targetType)
+        if (!StillAssigned || !ReferenceEquals(Main.item[slot], target) || !target.active || target.IsAir || target.type != targetType)
             return new("failed", "drop_changed", "指定掉落物已消失或被拾取，未确认 AI 入包。");
         // Discovery uses the current position. An accepted drop gets a small local margin
         // rooted at acceptance so brief detours or drop motion do not immediately end the order.

@@ -19,7 +19,7 @@ public sealed partial class MultiplayerTasks
     }
 
     private string StartPreparation(string text, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
-        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy)
+        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy, AssistPermit? permit = null)
     {
         // A retained raw stack is reserved by slot. Let recipes use its excess before
         // reserving the balance, otherwise a single large stack can trigger needless chopping.
@@ -29,7 +29,7 @@ public sealed partial class MultiplayerTasks
         {
             Supplies = new(targets, sources, destination, recipient, equip, returnStock, prepared, buy)
         };
-        Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs };
+        Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs, Assistance = permit };
         List<PlanStep> steps = [];
         if (buy != null) steps.Add(new("buy_from_npc", buy.Count));
         int wood = targets.FirstOrDefault(t => t.Type == ItemID.Wood).Count;
