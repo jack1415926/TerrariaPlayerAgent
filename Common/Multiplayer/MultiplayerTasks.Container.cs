@@ -19,7 +19,7 @@ public sealed partial class MultiplayerTasks
         (BaOpenContainerPattern.IsMatch(normalized) || OpenContainerPattern.IsMatch(normalized));
 
     private bool? QueueContainer(string original, string normalized, int sender, Player actor, out string message,
-        out bool unresolved)
+        out bool unresolved, bool companionMessage = false)
     {
         unresolved = false;
         message = "";
@@ -30,6 +30,8 @@ public sealed partial class MultiplayerTasks
         if (!match.Success) match = OpenContainerPattern.Match(normalized);
         if (!match.Success) return null;
         if (original.Contains('?') || original.Contains('？')) return null;
+        // “打开开关” is a mechanism command, even though it also matches the open-item verb.
+        if (WiringPolicy.TryParseWiring(original, normalized) != null) return null;
 
         string rawItem = match.Groups["item"].Value.Trim();
         string rawCount = match.Groups["count"].Value.Trim();
@@ -69,6 +71,12 @@ public sealed partial class MultiplayerTasks
             return false;
         }
 
+        if (companionMessage && ItemID.Sets.BossBag[itemType])
+        {
+            message = PrepareLocalOffer(sender, actor, original, default, "open_container",
+                new { item = $"#{itemType}", quantity });
+            return true;
+        }
         message = StartContainerOrder(original, actor, itemType, quantity, chosen);
         return true;
     }

@@ -461,7 +461,9 @@ public sealed class MultiplayerControlPanel : ModSystem
             AddButton(historyPage, "发送", 312, 284, 68, 32, SendDraft, () => Owner() && draft.Trim().Length > 0);
             AddButton(historyPage, "确认", 12, 322, 72, 26, () => Probe.RequestCompanionMessage("确认"),
                 () => Alive() && Probe.ConfirmationToken.Length != 0);
-            AddButton(historyPage, "取消", 90, 322, 72, 26, () => Probe.RequestCompanionMessage("取消任务"), Owner, danger: true);
+            AddButton(historyPage, "取消提议", 90, 322, 104, 26, () => Probe.RequestCompanionMessage("取消提议"),
+                () => Owner() && Probe.ConfirmationToken.Length != 0);
+            AddButton(historyPage, "停止任务", 200, 322, 104, 26, () => Probe.Request("stop"), Owner, danger: true);
         }
 
         private TabButton AddHeaderTab(string label, int x, int width, Action onClick, Func<bool> enabled)

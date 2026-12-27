@@ -14,6 +14,9 @@ internal static class MultiplayerInventory
     private static readonly Regex Request = new(
         $@"^(?:请\s*)?(?:(?<drop>给我|丢出|丢下|丢掉|扔出|扔下|扔掉|丢|扔)\s*(?<count>{WoodCollectionPolicy.QuantityPattern})?\s*(?:个|块|份|瓶|把|件|枚|支)?\s*|(?<select>切换到|换上|换到|选中)\s*|(?<query>你?有多少)\s*)(?<item>[^，,；;。！？!?]+)$");
 
+    internal static bool IsCountQuery(string text) => Request.Match(text).Groups["query"].Success;
+    internal static bool IsDelivery(string text) => Request.Match(text).Groups["drop"].Success;
+
     internal static bool TryHandle(string text, Player actor, Player controller, DemoPlayerSystem demo,
         Action stop, out string reply)
     {

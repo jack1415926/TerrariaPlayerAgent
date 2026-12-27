@@ -15,7 +15,8 @@ public sealed partial class MultiplayerTasks
 
     private CraftBatchOrder? craftBatch => worldWork?.Order as CraftBatchOrder;
 
-    private bool? QueueCraftBatch(string text, string normalized, int sender, Player actor, out string message)
+    private bool? QueueCraftBatch(string text, string normalized, int sender, Player actor, out string message,
+        bool companionMessage = false)
     {
         message = "[TPA] 可说「批量制作 木剑、木弓，材料在仓库里，存入 成品箱，余料归还」。";
         if (normalized == "制作进度")
@@ -44,6 +45,11 @@ public sealed partial class MultiplayerTasks
             {
                 message = "[TPA] 无法唯一确定三件护甲，请用「批量制作 头部名称、胸部名称、腿部名称」指定。";
                 return false;
+            }
+            if (companionMessage && clauses.Length == 1)
+            {
+                message = AskLocalCraftSource(actor, text, normalized, armor.Groups["family"].Value);
+                return true;
             }
             head = string.Join("、", pieces.Select(t => $"#{t}"));
         }
@@ -131,8 +137,32 @@ public sealed partial class MultiplayerTasks
                 return false;
             }
         }
-        message = StartCraftBatch(text, actor, targets.ToArray(), sources.ToArray(), to,
+        string Start() => StartCraftBatch(text, actor, targets.ToArray(), sources.ToArray(), to,
             give ? Main.player[sender] : null, equip, returnStock, prepared, magic ? bound : null, put ? bound : null);
+
+        if (companionMessage && NeedsBatchConfirmation(prepared, sources.Count > 0 || magic, give || equip || put || to != null))
+        {
+            string scope = sources.Count == 0 ? "" : $"，取料箱：{string.Join("、", sources.Select(Label))}";
+            if (to != null) scope += $"，交付箱：{Label(to)}";
+            if (bound != null) scope += $"，魔法存储核心 ({bound.Core.X}, {bound.Core.Y})";
+            // Keep the selected instances. Never resolve a broader set of sources after consent.
+            var selected = sources.Select(b => (Box: b, Name: b.Name)).ToList();
+            if (to != null) selected.Add((to, to.Name));
+            message = PrepareDirectOffer(sender, actor, text, default, $"执行制作「{normalized}」{scope}", () =>
+            {
+                if (selected.Any(s => ChangedChest(actor, s.Box, s.Name)) ||
+                    bound != null && (!bound.IsNearby || bound.Invalid() != null))
+                    return (false, "[TPA] 制作来源或交付目标已变化，请重新下令。");
+                return (true, Start());
+            });
+            return true;
+        }
+        if (companionMessage && SafetyOwnsInputs)
+        {
+            message = "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+            return false;
+        }
+        message = Start();
         return true;
     }
 

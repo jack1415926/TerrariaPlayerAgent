@@ -76,6 +76,26 @@ internal sealed partial class GameplayFixture
             actor.inventory[1].IsAir && actor.inventory[2].stack == 2 && rebuiltBox.item.Any(i => i.type == ItemID.Wood && i.stack == 16),
             "explicit material deposit uses compatible storage and keeps favorites");
 
+        var emptySelection = Activator.CreateInstance(asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!)!;
+        string Speak(string text, string token = "") =>
+            (string)Call(tasks, "RouteCompanionMessage", 0, text, actor, emptySelection, token)!;
+        actor.inventory[1] = new Item(ItemID.Wood, 3) { material = true };
+        Check(Speak(sort + " 存入材料").Contains("1 堆"), "warehouse offer discloses the selected material stack");
+        string offer = (string)Property(tasks, "LatestGoalId")!;
+        actor.inventory[1].stack++;
+        Check(Speak("确认", offer).Contains("待存材料已变化") && Property(tasks, "CurrentGoalId") == null,
+            "changed material stack rejects the offer");
+        Speak(sort + " 存入材料");
+        offer = (string)Property(tasks, "LatestGoalId")!;
+        actor.inventory[3] = new Item(ItemID.Wood, 5) { material = true };
+        Check(Speak("确认", offer).Contains("已接收"), "confirming the original material selection starts sorting");
+        for (int k = 0; k < 140 && Property(tasks, "CurrentGoalId") != null; k++) Step(30);
+        Check(Property(tasks, "CurrentGoalId") == null && WarehouseResult().GetProperty("status").GetString() == "succeeded" &&
+            actor.inventory[1].IsAir && actor.inventory[2].stack == 2 && actor.inventory[3].stack == 5 &&
+            rebuiltBox.item.Any(i => i.type == ItemID.Wood && i.stack == 20),
+            "ordinary warehouse excludes materials picked up after the offer");
+        actor.inventory[3] = new Item();
+
         for (int i = 0; i < rebuiltBox.item.Length; i++) rebuiltBox.item[i] = new Item();
         for (int i = 0; i < stoneBox.item.Length - 1; i++) stoneBox.item[i] = new Item(ItemID.Wood) { favorited = true };
         stoneBox.item[^1] = new Item();

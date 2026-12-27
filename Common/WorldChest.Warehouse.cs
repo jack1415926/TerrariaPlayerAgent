@@ -23,6 +23,13 @@ internal sealed partial record WorldChest
         SameKind(copy, actual) && copy.stack == actual.stack && copy.favorited == actual.favorited &&
         copy.maxStack == actual.maxStack && (!Available(copy) || SameSavedData(copy, actual));
 
+    // Freeze only the offered slots. A later pickup is not part of this deposit.
+    internal static (int Slot, Item Expected)[] MaterialSnapshot(Player actor) =>
+        actor.inventory.Take(InventorySlots).Select((item, slot) => (item, slot))
+            .Where(e => Available(e.item) && e.item.material && Classify(e.item) is
+                StockGroup.制作材料 or StockGroup.矿石与金属锭 or StockGroup.建筑材料 or StockGroup.植物与种子)
+            .Select(e => (e.slot, e.item.Clone())).ToArray();
+
     internal Observation ObserveStock(StockGroup? only)
     {
         FacilityMemory.Current.Observe(this, readStock: true);

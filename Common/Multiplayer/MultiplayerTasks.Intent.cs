@@ -25,9 +25,12 @@ public sealed partial class MultiplayerTasks
     {
         internal IntentSelection Selection { get; } = selection;
         internal bool Automatic { get; } = automatic;
-        internal PendingModel? PreviousPending { get; init; }
-        internal (int Type, int Quantity)? LocalTake { get; set; }
+        internal PendingModel? PreviousPending { get; set; }
+        internal (int Type, int? Quantity, bool Taking)? LocalTransfer { get; set; }
         internal bool LocalSort { get; set; }
+        internal int? SelectedChest { get; set; }
+        internal string[] ChestNames { get; set; } = [];
+        internal string Question { get; set; } = "";
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
@@ -89,11 +92,7 @@ public sealed partial class MultiplayerTasks
             System.Text.RegularExpressions.Regex.IsMatch(normalized,
                 @"^(?:左边|右边|上面|下面)(?:的)?(?:那个|那堆|那只)(?:箱子|宝箱|材料箱|矿石箱)?(?:[，,\s]|$)");
         bool shortAnswer = natural && pendingModel?.goal.Intent is { WaitingForAnswer: true } waiting &&
-            (FindSpokenChest(waiting, normalized).Length > 0 || System.Text.RegularExpressions.Regex.IsMatch(normalized,
-                $@"^(?:就|拿|取|要)?\s*(?:{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份|瓶|件|把|支|根|枚|颗)?$") ||
-                normalized is "用我的背包" or "用你的背包" or "用背包里的" ||
-                waiting.LocalCraftBase != null && IsLocalCraftSourceAnswer(normalized) ||
-                normalized.Length <= 24 && CraftingRequest.ResolveItem(normalized).Length == 1);
+            IsSpokenAnswer(waiting, normalized);
         if (!confirm && !supplement && !relative && !shortAnswer) return null;
         if (pendingModel is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
             !CanOrderChest(sender, actor)) return false;
@@ -108,11 +107,15 @@ public sealed partial class MultiplayerTasks
             return CompleteIntent(pending, sender, actor, selection, out reply);
         }
         string answer = supplement ? text[2..].Trim() : text;
-        if (!intent.WaitingForAnswer || intent.Round >= IntentMaxAnswers || answer.Length == 0 ||
-            MultiplayerLocalGoals.BlocksWrite(answer, MultiplayerLocalGoals.Normalize(answer))) return false;
-        if (intent.LocalTake != null || intent.LocalSort)
+        if (!intent.WaitingForAnswer || intent.Round >= IntentMaxAnswers || answer.Length == 0) return false;
+        if (MultiplayerLocalGoals.BlocksWrite(answer, MultiplayerLocalGoals.Normalize(answer)))
+        {
+            reply = "[TPA] 没有执行。原问题仍保留。" + intent.Question;
+            return false;
+        }
+        if (intent.LocalTransfer != null || intent.LocalSort)
             return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
-        if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(pending, intent, sender, actor, answer, out reply);
+        if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(intent, sender, actor, answer, out reply);
         intent.Answers.Add(answer);
         intent.Claimed = false;
         intent.WaitingForAnswer = false;
@@ -168,6 +171,7 @@ public sealed partial class MultiplayerTasks
             if (intent.Round == 0)
             {
                 intent.Chests = WorldChest.Nearby(actor).Take(17).ToArray();
+                intent.ChestNames = intent.Chests.Select(c => c.Name).ToArray();
                 intent.Npcs = WorldNpcShop.Nearby(actor).Take(12).ToArray();
                 intent.ChoiceOrigin = actor.Center.ToTileCoordinates();
                 intent.Drops = MultiplayerPickup.NearbySlots(actor).Take(12).Select(slot =>
@@ -186,7 +190,7 @@ public sealed partial class MultiplayerTasks
                 request.id, ok = true, accepted = true,
                 intent = new
                 {
-                    goal.id, goal.text, automatic = intent.Automatic, round = intent.Round, answers = intent.Answers.ToArray(),
+                    goal.id, goal.text, automatic = intent.Automatic, round = intent.Round, answers = intent.Answers.ToArray(), lastQuestion = intent.Question,
                     skills = IntentSkills.Where(s => Demo.Role.AllowCombat || s.Id is not ("attack" or "summon_boss_or_event"))
                         .Select(s => new { id = s.Id, description = s.Description,
                             parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
@@ -245,13 +249,14 @@ public sealed partial class MultiplayerTasks
             intent.Offer = PrepareIntent(skill.Id, goal, intent, actor, Probe.ControllerSlot, args, out reply);
             if (intent.Offer is { } offer)
             {
-                if (intent.Automatic && skill.Id is "query_inventory" or "query_npc_shop")
+                if (MayAnswerModelInquiry(intent, skill.Id))
                 {
                     RestoreOrClearPending(intent);
                     (_, reply) = offer.Execute();
                 }
                 else
                 {
+                    intent.PreviousPending = null;
                     reply = DescribeOffer(goal, offer);
                 }
             }
@@ -260,7 +265,6 @@ public sealed partial class MultiplayerTasks
         }
         else if (state == "clarify")
         {
-            if (intent.PreviousPending?.goal.Intent?.Offer != null) Probe.SendConfirmation("");
             reply = ClarifyIntent(intent, IntentQuestion(IntentText(root, "reason"), intent));
         }
         else if (state == "chat" && intent.Automatic)
@@ -282,12 +286,16 @@ public sealed partial class MultiplayerTasks
 
     private string ClarifyIntent(IntentRun intent, string question)
     {
+        // The host has classified a new task. Only chat/no-action may restore an older offer.
+        if (intent.PreviousPending?.goal.Intent?.Offer != null) Probe.SendConfirmation("");
+        intent.PreviousPending = null;
         if (intent.Round >= IntentMaxAnswers)
         {
             ClearPending();
             return "本次澄清已到上限，未执行。请重新下达完整目标。";
         }
         intent.WaitingForAnswer = true;
+        intent.Question = question;
         string q = question.EndsWith('？') || question.EndsWith('。') ? question : question + "。";
         return intent.Automatic ? $"{q}直接回复即可，也可以说「算了」。" :
             $"{q}请用目标入口回复「补充 …」，或用「取消任务」结束。";
@@ -295,6 +303,8 @@ public sealed partial class MultiplayerTasks
 
     private static string IntentQuestion(string reason, IntentRun intent) => reason switch
     {
+        "chest_quantity" => IntentQuestion("chest", intent) + "。还需要多少？可以一起回答。",
+        "chest" when intent.Chests.Length == 0 => "附近看不到普通宝箱，请先让我靠近。",
         "chest" => "你指哪个普通宝箱？" + string.Join("；", IntentChestChoices(intent)
             .Select(c => c.Description)),
         "npc" => intent.Npcs.Length == 0
@@ -316,7 +326,8 @@ public sealed partial class MultiplayerTasks
         {
             int dx = chest.Tile.X - feet.X, dy = chest.Tile.Y - feet.Y;
             string side = dx < 0 ? $"左{Math.Abs(dx)}格" : dx > 0 ? $"右{dx}格" : "正对";
-            string label = $"第{index + 1}个「{chest.Name}」({chest.Tile.X}, {chest.Tile.Y}，{side})";
+            string name = intent.ChestNames.Length > index ? intent.ChestNames[index] : chest.Name;
+            string label = $"第{index + 1}个「{name}」（{side}）";
             return new IntentChestChoice(index + 1, label, chest.Tile.X, chest.Tile.Y, dx, dy);
         }).ToArray();
     }

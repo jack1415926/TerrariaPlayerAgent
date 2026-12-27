@@ -312,13 +312,17 @@ internal static class BuiltInAgentChecks
                 return Task.FromResult(command switch
                 {
                     "host-poll" => ToJson(new { accepted = true, intentReady = true }),
-                    "intent-poll" => ToJson(new { accepted = true, intent = new { id = "intent1", text, round = 1 } }),
+                    "intent-poll" => ToJson(new { accepted = true, intent = new { id = "intent1", text, round = 1, lastQuestion = "去哪？", answers = new[] { "跟我走" } } }),
                     _ => ToJson(new { accepted = false })
                 });
             }, (request, _) =>
             {
                 r.Check("interpretation receives the player text with no action tools",
                     request.Tools == null && request.Messages.Last().Content!.Contains(text));
+                r.Check("interpretation receives the last question, answers and combined clarification option",
+                    request.Messages[0].Content!.Contains("chest_quantity") &&
+                    request.Messages.Last().Content!.Contains("去哪？") &&
+                    request.Messages.Last().Content!.Contains("跟我走"));
                 return Task.FromResult(new LlmReply("""{"outcome":"propose","skill":"follow","arguments":{}}""", [], null));
             }, () => ReadySettings(), _ => null);
             core.RunGoalTickAsync(CancellationToken.None).GetAwaiter().GetResult();

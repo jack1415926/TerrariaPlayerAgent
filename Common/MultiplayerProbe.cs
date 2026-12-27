@@ -282,7 +282,7 @@ public sealed class MultiplayerProbe : ModSystem
         packet.Write(automatic ? CompanionMessageKind : GoalKind);
         packet.Write(++sentGoalSequence);
         packet.Write(text);
-        if (automatic) packet.Write(CompanionInput.IsConfirmation(text) ? ConfirmationToken : "");
+        if (automatic) packet.Write(CompanionInput.IsConfirmation(text) || CompanionInput.IsDismissal(text) ? ConfirmationToken : "");
         var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
         bool hasWand = Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>());
         packet.Write(hasWand && selection.Mark.HasValue);
@@ -878,7 +878,10 @@ public sealed class MultiplayerProbe : ModSystem
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
         {
             string reply = reader.ReadString();
-            Main.NewText(reply, Color.LightBlue);
+            // Keep task IDs in receipts and diagnostics, not in the ordinary chat line.
+            string shown = reply.StartsWith("[TPA ", StringComparison.Ordinal) && reply.IndexOf(']') == 11
+                ? "[TPA] " + CompanionSpeech.StripTpaPrefix(reply) : reply;
+            Main.NewText(shown, Color.LightBlue);
             if (CanControlActor) ModContent.GetInstance<CompanionSpeech>().ReceiveReply(reply);
         }
     }

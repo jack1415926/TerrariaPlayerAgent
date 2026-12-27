@@ -70,9 +70,13 @@ public sealed partial class MultiplayerTasks
         int Number(string key) => args.TryGetProperty(key, out var value) ? value.GetInt32() : 0;
         (bool, string) RejectChanged() => (false, "[TPA] 目标已变化或不可用，请重新下令。");
         (bool, string) Accepted(string reply) => (true, reply);
-        bool CurrentChest(WorldChest box) => box.IsNearby(actor) && !box.Locked && !box.Busy;
+        bool CurrentChest(WorldChest box)
+        {
+            int index = Array.IndexOf(intent.Chests, box);
+            return index >= 0 && index < intent.ChestNames.Length &&
+                !ChangedChest(actor, box, intent.ChestNames[index]);
+        }
         WorldChest? ChestAt(int index) => index >= 1 && index <= intent.Chests.Length ? intent.Chests[index - 1] : null;
-        string Label(WorldChest b) => $"「{b.Name}」({b.Tile.X}, {b.Tile.Y})";
         bool ceaseFire = MultiplayerLocalGoals.HasCeaseFireClause(MultiplayerLocalGoals.Normalize(goal.text));
         IntentOffer Local(string description, string command, bool selection = false, CombatTarget? target = null, bool isCombat = false) =>
             new(description, () =>
@@ -199,6 +203,7 @@ public sealed partial class MultiplayerTasks
                         return Accepted("[TPA] " + (mode == "talk"
                             ? WorldNpcShop.ReadChat(actor, npc)
                             : WorldNpcShop.BrowseShop(actor, npc, shopName, filterType)));
+                    if (InspectionWouldInterrupt) return (false, InspectionBusy);
                     return Accepted(StartNpcShopOrder(goal.text, actor, npc, mode, shopName, filterType, 0));
                 });
             }
@@ -564,14 +569,18 @@ public sealed partial class MultiplayerTasks
                 string summary = action == "view" ? $"查看 {Label(box)} {name}" :
                     $"{(action == "take" ? "取出" : "存入")} {name} ×{quantity}，目标 {Label(box)}";
                 return new(summary, () => CurrentChest(box)
-                    ? Accepted(StartChestOrder(goal.text, actor, box, action, type, quantity)) : RejectChanged());
+                    ? action == "view" && InspectionWouldInterrupt
+                        ? (TryInspectChest(actor, box, type, out string view), view)
+                        : Accepted(StartChestOrder(goal.text, actor, box, action, type, quantity))
+                    : RejectChanged());
             case "query_magic_storage" or "take_magic_storage" or "put_magic_storage":
                 if (!MagicNetwork.Select(actor, Main.player[sender], null, false, out var network, out failure) ||
                     network == null) return null;
                 string operation = skill == "query_magic_storage" ? "查询" : skill == "take_magic_storage" ? "取出" : "存入";
                 return new($"在魔法存储核心 ({network.Core.X}, {network.Core.Y}) {operation} {name}" +
                     (quantity > 0 ? $" ×{quantity}" : ""), () => !network.IsNearby ? RejectChanged() : network.Invalid() is string reason
-                        ? (false, $"[TPA] {reason}。") : Accepted(StartMagicOrder(goal.text, actor, network, operation, type, quantity)));
+                        ? (false, $"[TPA] {reason}。") : operation == "查询" && InspectionWouldInterrupt
+                            ? (false, InspectionBusy) : Accepted(StartMagicOrder(goal.text, actor, network, operation, type, quantity)));
         }
 
         failure = IntentQuestion("selection", intent);

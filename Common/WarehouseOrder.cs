@@ -9,7 +9,7 @@ using static TerrariaPlayerAgent.Common.WarehouseLayout;
 namespace TerrariaPlayerAgent.Common;
 
 internal sealed class WarehouseOrder(string id, Player actor, List<WorldChest> boxes, Rectangle area,
-    StockGroup? only, bool expand, bool supply, bool keepNames, bool query, int itemType, bool deposit,
+    StockGroup? only, bool expand, bool supply, bool keepNames, bool query, int itemType, (int Slot, Item Expected)[]? materials,
     Func<ulong> ready, Action<ulong> setReady) : WorldWorkOrder(actor, 54000)
 {
     private enum Phase { Inspect, Deposit, Plan, Expand, Move, Finish }
@@ -23,11 +23,8 @@ internal sealed class WarehouseOrder(string id, Player actor, List<WorldChest> b
     private SharedChest[] grants = [];
     private ConstructionRequest? site;
     private int cursor, moved, renamed, tidied, built, made, replans;
-    private readonly Queue<(int Slot, Item Item)> deposits = new(deposit
-        ? actor.inventory.Take(WorldChest.InventorySlots).Select((i, slot) => (slot, i))
-            .Where(e => WorldChest.Available(e.i) && e.i.material &&
-                Classify(e.i) is StockGroup.制作材料 or StockGroup.矿石与金属锭 or StockGroup.建筑材料 or StockGroup.植物与种子)
-            .Select(e => (e.slot, e.i.Clone())) : []);
+    private readonly Queue<(int Slot, Item Item)> deposits = new(materials ?? []);
+    private readonly bool deposit = materials != null;
     private readonly HashSet<int> rejected = [];
     private int deposited;
     private bool reconsiderLayout;

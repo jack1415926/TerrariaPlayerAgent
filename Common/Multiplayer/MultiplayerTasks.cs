@@ -241,7 +241,13 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
             if (companion.DefenseDecision is "retreating" or "braking" || localCombat is { Evading: true }) activity += " · 闪避危险";
-            if (pendingModel != null) activity += " · 新委托待接管";
+            if (pendingModel != null) activity += pendingModel.goal.Intent switch
+            {
+                { Offer: not null } => " · 等你确认",
+                { WaitingForAnswer: true } => " · 等你补充信息",
+                { } => " · 正在核对新请求",
+                _ => " · 新委托待接管"
+            };
             return HoldFire ? FireRestriction + " · " + activity : activity;
         }
     }
@@ -280,7 +286,6 @@ public sealed partial class MultiplayerTasks : ModSystem
             return true;
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out message) is bool answer)
             return answer;
-        if (pendingModel?.goal.Intent != null) ClearPending();
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) &&
             !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
             !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
@@ -294,6 +299,10 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
             return false;
         }
+        // A rejected question is not a replacement goal. Ambiguous reads must not
+        // fall through to a fresh model request and evict the original conversation.
+        bool preserveQuestion = pendingModel?.goal.Intent != null && IsInspection(normalized);
+        if (!preserveQuestion && pendingModel?.goal.Intent != null) ClearPending();
         var movement = TimedMovement.Match(normalized);
         if (movement.Success)
         {
@@ -310,7 +319,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             return true;
         }
         bool accepted = QueueLocalGoal(sender, text, normalized, actor, out message, out bool unresolved, selection: selection);
-        return unresolved ? QueueIntent(sender, text, actor, selection, message, out message, automatic) : accepted;
+        return unresolved && !preserveQuestion
+            ? QueueIntent(sender, text, actor, selection, message, out message, automatic) : accepted;
     }
 
     internal const int TimedMoveMaxSeconds = 10;
@@ -616,7 +626,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         int? woodAmount = WoodCollectionPolicy.Parse(normalized);
         Point feet = actor.Bottom.ToTileCoordinates();
         SurfaceMining? mining;
-        bool resumeMining = normalized is "继续挖" or "继续挖掘" or "继续采集" or "接着挖" or "继续往下挖" or "再挖一次";
+        bool resumeMining = IsHarvestContinuation(normalized);
         if (resumeMining)
         {
             if (woodCollection != null && normalized is not ("继续往下挖" or "再挖一次"))

@@ -121,13 +121,15 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     private string MissingItem() => Placing ? "背包缺少指定的未收藏材料，或该物品与施工类型不匹配" :
         Request.Action is ConstructionAction.RemoveWall or ConstructionAction.Pound ? "需要未收藏的普通挥砍式锤子" : "需要未收藏的普通挥砍式镐";
 
+    internal bool TargetUnchanged => WorldConstruction.Cells(area).Select(WorldConstruction.Read).SequenceEqual(before) &&
+        (chest == null || WorldChest.Read(area.Location) == chest);
+
     internal WorldConstruction.Edit? Advance(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized()) return new("cancelled", "施工授权已失效");
         if (Expired) return new("failed", "施工超时，未确认所请求的世界变化");
         if (Actor.noBuilding) return new("failed", "角色当前禁止施工");
-        if (!WorldConstruction.Cells(area).Select(WorldConstruction.Read).SequenceEqual(before) ||
-            chest != null && WorldChest.Read(area.Location) != chest)
+        if (!TargetUnchanged)
             return new("failed", "施工目标已变化，请核对后重新下令");
         if (WorldConstruction.CheckTarget(Request, area) is { } failure) return new("failed", failure);
 

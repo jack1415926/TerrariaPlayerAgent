@@ -14,7 +14,7 @@ public sealed partial class MultiplayerTasks
     private static readonly Regex SpokenWood = new(
         $@"^(?:请\s*)?(?:帮我\s*)?砍\s*(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份)?\s*(?:木材|木头)$");
     private static readonly Regex SpokenTake = new(
-        $@"^(?:请\s*)?(?:帮我\s*)?(?:拿|取)(?:出)?\s*(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|件|份|瓶|支|把|根|颗|枚)\s*(?<item>[^，,；;。！？!?]+)$");
+        $@"^(?:请\s*)?(?:帮我\s*)?(?<again>再\s*)?(?:拿|取)(?:出)?\s*(?<count>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|件|份|瓶|支|把|根|颗|枚)\s*(?<item>[^，,；;。！？!?]+)$");
     private static readonly Regex SpokenFill = new(
         @"^(?:请\s*)?(?:帮我\s*)?(?:把(?:刚才)?(?:框起来|框好|选中)的(?:地方|区域|选区)|在选区(?:里|内))\s*(?:铺上|铺满|铺设)\s*(?<item>[^，,；;。！？!?]+)$");
     private static readonly Regex RelativeChest = new(@"^(?<side>左|右)(?:边|手边)(?:的)?(?:那个|的)?(?:箱子|宝箱|材料箱|矿石箱)?$");
@@ -42,17 +42,42 @@ public sealed partial class MultiplayerTasks
         string normalized = CompanionInput.NormalizeQuery(MultiplayerLocalGoals.Normalize(text));
         if (CompanionInput.IsCancellation(text) && !MultiplayerLocalGoals.BlocksWrite(text, "停止"))
         {
+            if (CompanionInput.IsDismissal(text))
+            {
+                // Never downgrade a stale refusal into a stop of newer work.
+                if (token.Length > 0 || ActivePendingOffer() != null)
+                {
+                    if (ActivePendingOffer() is not { } offer || token != offer.goal.id || !MatchesPending(offer))
+                        return "[TPA] 未匹配当前提议，未取消任何任务。";
+                    ClearPending();
+                    return "[TPA] 已取消提议。";
+                }
+                if (normalized is "取消提议" or "不确认" or "取消确认" or "别执行" or "不要执行")
+                    return "[TPA] 当前没有可取消的提议。";
+                if (pendingModel?.goal.Intent is { WaitingForAnswer: true })
+                {
+                    ClearPending();
+                    return "[TPA] 已取消本次询问。";
+                }
+            }
             StopFromPlayer();
             return StopMessage;
         }
         if (CompanionInput.IsConfirmation(text) && (token.Length > 0 || normalized.StartsWith("确认", StringComparison.Ordinal) ||
             ActivePendingOffer() != null))
         {
-            if (ActivePendingOffer() is not { } proposal || token != proposal.goal.id)
-                return "[TPA] 这项提议已失效。请查看当前任务。";
+            if (ActivePendingOffer() is not { } proposal) return "[TPA] 这项提议已失效。请查看当前任务。";
+            if (token != proposal.goal.id) return "[TPA] 本次确认已失效，当前提议仍待确认。";
             CompleteIntent(proposal, sender, actor, selection, out string confirmation);
             return confirmation;
         }
+        if (normalized is "进度" or "进度怎么样" or "做到哪了" or "做到哪一步了" or "现在做到哪了" or "还差多少" or "做好了吗")
+            return $"[TPA] {DescribeActivity()}";
+        if (normalized is "上次结果" or "刚才的结果" or "刚才做完了吗" or "刚才为什么失败" or "为什么没做完")
+            return lastResult != null && lastResultController == Probe.ControllerToken
+                ? $"[TPA] 上次记录：{lastResult}" : "[TPA] 还没有可核对的结果。";
+        if (normalized is "你在等什么" or "还要我说什么" or "还缺什么信息" or "刚才问什么" or "要确认什么")
+            return "[TPA] " + DescribePendingQuestion();
         if (normalized is "你还剩多少血" or "你还有多少血" or "你剩多少血" or "你现在在做什么" or "你现在怎么样" or "状态")
             return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{DescribeActivity()}。";
         if (TryAnswerRoleQuery(text, normalized, actor, out string roleReply))
@@ -75,6 +100,12 @@ public sealed partial class MultiplayerTasks
         {
             if (QueueWarehouse(text, normalized, sender, actor, out string whRead) is not null) return whRead;
         }
+        if (normalized == "附近掉落物") return MultiplayerPickup.DescribeNearby(actor);
+        if (MultiplayerInventory.IsCountQuery(normalized) &&
+            MultiplayerInventory.TryHandle(normalized, actor, Main.player[sender], Demo, StopGoal, out string counted))
+            return counted;
+        if (IsMagicInquiry(normalized) && QueueMagic(text, normalized, sender, actor, out string magic) is not null)
+            return magic;
         if (normalized is "施工位置" or "build where" or "查看施工进度" or "施工进度" or "制作进度")
         {
             QueueGoalWithSelection(sender, normalized, selection, out string progressRead, automatic: true);
@@ -115,24 +146,24 @@ public sealed partial class MultiplayerTasks
             return ModContent.GetInstance<AmbientReactions>().DescribeWorldSituation(actor, worldQuery);
         if (CompanionInput.IsSocial(normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
-        if (HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
+        string movement = CompanionInput.NormalizeMovement(normalized);
+        if (movement == normalized && MultiplayerLocalGoals.Parse(normalized) == null &&
+            HandleIntentAnswer(sender, text, normalized, actor, selection, out string answer, natural: true) is not null)
             return answer;
 
         // Questions and quoted/negative expressions can use the existing read-only chat path.
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) && !IsOpenContainerOrder(text, normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
 
-        if (!Demo.Role.AllowCombat && CompanionRoleQuery.IsDirectCombatOrder(text, normalized))
+        bool directCombat = CompanionRoleQuery.IsDirectCombatOrder(text, normalized);
+        if (!Demo.Role.AllowCombat && directCombat)
             return CompanionRoleQuery.LogisticsCombatDeniedReply;
 
         string command = normalized switch
         {
-            "跟我来" or "跟紧我" or "来跟我走" or "跟上" or "跟着我" or "跟紧点" => "跟随我",
-            "在这等我" or "在这里等我" or "等我一下" => "原地等候",
-            "过来我这边" or "来我身边" or "过来" or "回来吧" or "回我这边" => "回来",
             "别打了" or "先别打" or "不要攻击" or "别攻击" => "停手",
             "可以打了" or "继续战斗" or "恢复战斗" or "恢复攻击" => "允许攻击",
-            _ => normalized
+            _ => movement
         };
         if (SpokenWood.Match(command) is { Success: true } wood)
             command = $"收集{wood.Groups["count"].Value}个木材";
@@ -141,17 +172,53 @@ public sealed partial class MultiplayerTasks
             command is "解除召唤" or "解除战斗召唤物" ||
             PickupAnswer.IsMatch(command) && pickupChoice != null ||
             MultiplayerPickup.IsOrder(command) || WoodCollectionPolicy.Parse(command) is > 0 ||
-            !command.Contains('，') && !command.Contains(',') && CanOrderChest(sender, actor) &&
-                SurfaceMining.Parse(command, actor.Bottom.ToTileCoordinates()) is { ItemType: > ItemID.None, OpeningLimit: 0 })
+            CanOrderChest(sender, actor) &&
+                SurfaceMining.Parse(command, actor.Bottom.ToTileCoordinates()) is { ItemType: > ItemID.None })
         {
             QueueGoalWithSelection(sender, command, selection, out string local, automatic: true);
             return local;
         }
         if (!CanOrderChest(sender, actor)) return "[TPA] 请在你和队友都存活时下令。";
 
-        if (normalized.StartsWith("授权从", StringComparison.Ordinal) || normalized is "撤销共享授权" or "share revoke")
+        if (IsHarvestContinuation(normalized) ||
+            directCombat && IsSingleCombatInstruction(normalized) ||
+            normalized.StartsWith("捕捉", StringComparison.Ordinal) || normalized == "停止施工" ||
+            CraftAndEquip.TryParse(text, out _) || NaturalCraftPlan.IsMatch(normalized))
         {
-            if (QueueAutonomous(text, normalized, sender, actor, out string shareReply) is not null) return shareReply;
+            QueueLocalGoal(sender, text, normalized, actor, out string localReply, out _, selection: selection);
+            return localReply;
+        }
+        if (MultiplayerInventory.IsDelivery(normalized) &&
+            MultiplayerInventory.TryHandle(normalized, actor, Main.player[sender], Demo, StopKeepingFollow, out string delivery))
+            return delivery;
+
+        if (normalized.StartsWith("自主制作", StringComparison.Ordinal) || normalized.StartsWith("补给 ", StringComparison.Ordinal) ||
+            normalized.StartsWith("授权从", StringComparison.Ordinal) || normalized is "撤销共享授权" or "share revoke")
+        {
+            string task = normalized;
+            if (normalized.StartsWith("自主制作", StringComparison.Ordinal) && normalized.Contains("标记处"))
+            {
+                if (ValidateIntentSelection(sender, selection).Mark is not { } bench)
+                    return "[TPA] 请先用施工魔杖标记工作台位置。";
+                task = normalized.Replace("标记处", $" {bench.X} {bench.Y} ", StringComparison.Ordinal);
+            }
+            if (QueueAutonomous(text, task, sender, actor, out string shareReply) is not null) return shareReply;
+        }
+        if (normalized.StartsWith("从魔法存储", StringComparison.Ordinal) || normalized.StartsWith("魔法存储 ", StringComparison.Ordinal) ||
+            normalized.StartsWith("把", StringComparison.Ordinal) && normalized.EndsWith("存入魔法存储", StringComparison.Ordinal))
+        {
+            if (QueueMagic(text, normalized, sender, actor, out string storageReply, companionMessage: true) is not null)
+                return storageReply;
+        }
+
+        if (TakeWithoutQuantity.Match(normalized) is { Success: true } partial &&
+            CraftingRequest.ResolveItem(UnquoteChestName(partial.Groups["item"].Value)) is [int partialType])
+        {
+            string source = UnquoteChestName(partial.Groups["chest"].Value);
+            WorldChest[] candidates = WorldChest.Nearby(actor).Where(box =>
+                source is "" or "宝箱" or "箱子" || source.Equals(box.Name, StringComparison.OrdinalIgnoreCase)).Take(17).ToArray();
+            if (source != "" && candidates.Length == 0) return $"[TPA] 附近没有看见「{source}」，请让我靠近或核对箱名。";
+            return AskLocalChest(actor, text, (partialType, null, true), candidates);
         }
 
         Match transfer = ChestTake.Match(normalized);
@@ -169,41 +236,68 @@ public sealed partial class MultiplayerTasks
             WorldChest[] boxes = WorldChest.Nearby(actor).Where(chest =>
                 name is "箱子" or "宝箱" || string.Equals(chest.Name, name, StringComparison.OrdinalIgnoreCase)).Take(17).ToArray();
             if (boxes.Length == 1)
-                return PrepareLocalOffer(sender, actor, text, selection, taking ? "take_chest" : "put_chest",
-                    new { chest = 1, item = $"#{item}", quantity = amount }, boxes);
-            if (taking && boxes.Length > 1) return AskLocalChest(actor, text, (item, amount), boxes);
-            if (boxes.Length > 1) return "[TPA] 有多个同名箱子，请指定一个唯一的箱名再存入。";
+                return StartCompanionTransfer(boxes[0], taking, item, amount, transfer.Groups["again"].Success);
+            if (boxes.Length > 1) return AskLocalChest(actor, text, (item, amount, taking), boxes);
+            if (name.Contains('箱')) return $"[TPA] 附近没有看见「{name}」，请让我靠近或核对箱名。";
         }
         if (SpokenTake.Match(normalized) is { Success: true } take &&
             CraftingRequest.ResolveItem(take.Groups["item"].Value.Trim()) is [int type] &&
             WoodCollectionPolicy.ParseQuantity(take.Groups["count"].Value) is > 0 and <= 9999 and int count)
-            return AskLocalChest(actor, text, (type, count));
+        {
+            WorldChest[] boxes = WorldChest.Nearby(actor).Take(17).ToArray();
+            return boxes.Length == 1
+                ? StartCompanionTransfer(boxes[0], true, type, count, take.Groups["again"].Success)
+                : AskLocalChest(actor, text, (type, count, true), boxes);
+        }
+
+        string StartCompanionTransfer(WorldChest box, bool takeItem, int itemType, int quantity, bool again)
+        {
+            if (IsRepeatedTransfer(normalized, again)) return lastNaturalChest.Reply!;
+            if (pendingModel?.goal.Intent != null) ClearPending();
+            if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+            if (!box.IsNearby(actor) || box.Locked || box.Busy) return "[TPA] 宝箱已变化、上锁或正在使用。";
+            return StartChestOrder(text, actor, box, takeItem ? "take" : "put", itemType, quantity, naturalRequest: normalized);
+        }
 
         if (SpokenSortChest.IsMatch(normalized))
         {
             WorldChest[] boxes = WorldChest.Nearby(actor).Take(17).ToArray();
             return boxes.Length == 1
-                ? PrepareLocalOffer(sender, actor, text, selection, "sort_warehouse", new { chest = 1, category = "全部" }, boxes)
-                : AskLocalChest(actor, text, take: null, boxes);
+                ? SortOneChest(text, actor, boxes[0])
+                : AskLocalChest(actor, text, transfer: null, boxes);
         }
-        if (normalized is "整理仓库" or "帮我整理一下仓库" or "帮我整理仓库" or "整理一下仓库")
-            return PrepareLocalOffer(sender, actor, text, selection, "sort_warehouse", new { category = "全部" });
-        if (NaturalWarehouse.IsMatch(normalized) ||
-            normalized.StartsWith("整理仓库 ", StringComparison.Ordinal) ||
-            normalized.StartsWith("整理附近宝箱", StringComparison.Ordinal) ||
-            normalized.StartsWith("整理宝箱 ", StringComparison.Ordinal))
-        {
-            return PrepareDirectOffer(sender, actor, text, selection, $"执行仓库指令「{normalized}」", () =>
-            {
-                bool ok = QueueWarehouse(text, normalized, sender, actor, out string r) == true;
-                return (ok, r);
-            });
-        }
+        if (QueueWarehouse(text, normalized, sender, actor, out string warehouseReply, companionMessage: true) is not null)
+            return warehouseReply;
         if (SpokenFill.Match(normalized) is { Success: true } fill)
             return PrepareLocalOffer(sender, actor, text, selection, "fill_selection", new { item = fill.Groups["item"].Value.Trim() });
-        if (normalized.StartsWith("在标记处放置", StringComparison.Ordinal))
-            return PrepareLocalOffer(sender, actor, text, selection, "place_at_mark",
-                new { item = normalized["在标记处放置".Length..].Trim() });
+        if (normalized.Contains("标记处", StringComparison.Ordinal) && !normalized.StartsWith("build ", StringComparison.Ordinal))
+        {
+            IntentSelection valid = ValidateIntentSelection(sender, selection);
+            Point mark = valid.Mark ?? default;
+            string marked = normalized.Replace("标记处", $" {mark.X} {mark.Y} ", StringComparison.Ordinal);
+            if (ConstructionRequest.TryParse(marked, out var request, out string failure))
+            {
+                if (valid.Mark == null) return "[TPA] 请先携带施工魔杖并标记目标。";
+                if (request == null || request.Target != mark) return failure;
+                if (request.Action == ConstructionAction.PlaceTile &&
+                    ContentSamples.ItemsByType.TryGetValue(request.ItemType, out var material) && material.createWall > 0)
+                    request = request with { Action = ConstructionAction.PlaceWall };
+                if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+                if (request.Action is ConstructionAction.RemoveTile or ConstructionAction.RemoveWall)
+                {
+                    var preview = ConstructionOrder.Prepare("", actor, request, constructionReadyAt, out string? reason);
+                    if (preview == null) return $"[TPA] {reason}";
+                    return PrepareDirectOffer(sender, actor, text, valid, $"在 ({mark.X}, {mark.Y}) 拆除{request.TargetKind}", () =>
+                    {
+                        if (!preview.TargetUnchanged) return (false, "[TPA] 施工目标已变化，请重新下令。");
+                        bool ok = QueueConstruction(text, sender, actor, request, out string r);
+                        return (ok, r);
+                    }, needsSelection: true);
+                }
+                QueueConstruction(text, sender, actor, request, out string result);
+                return result;
+            }
+        }
         if (ConstructionArea.TryReadSelectionAction(normalized, out string selAction))
         {
             IntentSelection validSel = ValidateIntentSelection(sender, selection);
@@ -212,45 +306,49 @@ public sealed partial class MultiplayerTasks
             string selCmd = ConstructionArea.SelectionCommand(selArea, selAction);
             if (ConstructionArea.TryParse(selCmd, out _, out _))
             {
+                if (selCmd.StartsWith("施工选区 ", StringComparison.Ordinal))
+                {
+                    if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+                    QueueConstructionArea(selCmd, sender, actor, out string place);
+                    return place;
+                }
                 return PrepareDirectOffer(sender, actor, text, validSel,
                     $"在选区 ({selArea.X}, {selArea.Y}) {selArea.Width}×{selArea.Height} 执行「{selAction}」", () =>
                     {
-                        bool ok = selCmd.StartsWith("批量施工 ", StringComparison.Ordinal)
-                            ? QueueBuilding(selCmd, selCmd, sender, actor, out string r)
-                            : QueueConstructionArea(selCmd, sender, actor, out r);
+                        bool ok = QueueBuilding(selCmd, selCmd, sender, actor, out string r);
                         return (ok, r);
                     }, needsSelection: true);
             }
         }
-        if (ArmorSetOrder.Match(normalized) is { Success: true } armorSet &&
-            CraftingRequest.ArmorList(armorSet.Groups["family"].Value).Length == 3)
-            return AskLocalCraftSource(actor, text, normalized, armorSet.Groups["family"].Value);
-        if (LooksLikeCraftBatch(normalized))
+        if (QueueCraftBatch(text, normalized, sender, actor, out string batch, companionMessage: true) is not null)
+            return batch;
+        if (!queryDelegated && queryRecipe?.Action == CraftingRequest.Craft && queryRecipe.Quantity != null)
         {
-            return PrepareDirectOffer(sender, actor, text, selection, $"执行制作「{normalized}」", () =>
-            {
-                bool ok = QueueCraftBatch(text, normalized, sender, actor, out string r) == true;
-                return (ok, r);
-            });
+            if (pendingModel?.goal.Intent != null) ClearPending();
+            if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+            QueueLocalGoal(sender, text, normalized, actor, out string craftReply, out _);
+            return craftReply;
         }
-        if (CraftingRequest.TryParsePlayer(normalized, out var recipe, out bool delegated, out _) &&
-            !delegated && recipe?.Action == CraftingRequest.Craft && recipe.Quantity is int quantity)
-            return PrepareLocalOffer(sender, actor, text, selection, "craft_item", new { item = $"#{recipe.ItemType}", quantity });
 
-        // 15A/15B/15C natural companion messages sharing the same domain executors.
-        if (TryRouteCompanionNpcContainerTeleport(sender, actor, text, normalized, selection, out string extendedReply))
-            return extendedReply;
+        if (QueueNpcShop(text, normalized, sender, actor, out string trade, out _, companionMessage: true) is not null)
+            return trade;
+        if (QueueContainer(text, normalized, sender, actor, out string container, out _, companionMessage: true) is not null)
+            return container;
+        if (normalized is "回家" or "回城" or "传回家" or "传回出生点")
+        {
+            int recallType = FindSafeRecallItem(actor);
+            if (recallType <= ItemID.None)
+                return "[TPA] 普通背包里没有可用的魔镜、冰镜、手机、贝壳电话或回忆药水。";
+            QueueSurvival(text, $"use {recallType}", sender, actor, out string recall);
+            return recall;
+        }
 
         // 17C: natural fishing delegation sharing the same FishingOrder & WorldWorkOrder executor.
-        if (FishingPolicy.TryParse(text, normalized, out _) != null &&
-            QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool unresolvedFishing) is bool fishingOk &&
-            (fishingOk || !unresolvedFishing))
+        if (QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out _) is not null)
             return fishingReply;
 
         // 18B: explicit Boss summon & Event trigger orders sharing the same SummonOrder & WorldWorkOrder executor.
-        if (SummonPolicy.TryParse(text, normalized, out _) != null &&
-            QueueSummon(text, normalized, sender, actor, out string summonReply, out bool unresolvedSummon) is bool summonOk &&
-            (summonOk || !unresolvedSummon))
+        if (QueueSummon(text, normalized, sender, actor, out string summonReply, out _) is not null)
             return summonReply;
 
         // 18C: native wiring, mechanisms, and liquid operations sharing WorldWorkOrder.
@@ -264,121 +362,22 @@ public sealed partial class MultiplayerTasks
         // Survival quick heal & direct equipment / consumable / mount / pet commands sharing QueueSurvival.
         if (normalized is "喝血药" or "回血" or "补血" or "喝药" or "喝治疗药水" or "治疗一下")
             return TryQuickHealCommand(sender, actor);
-        if (QueueSurvival(text, CompanionInput.NormalizeSurvival(normalized), sender, actor, out string survivalReply) is not null)
+        if (QueueSurvival(text, CompanionInput.NormalizeSurvival(normalized), sender, actor, out string survivalReply, companionMessage: true) is not null)
             return survivalReply;
 
-        string fallback = "[TPA] 我没听懂这句话。可以试试「跟我来」「看看背包」或明确说操作、对象和数量。";
+        string fallback = "[TPA] 我没听懂。请说明要做什么、对谁或哪个物品操作。";
         PendingModel? preserved = pendingModel is { goal.Intent: { } activeIntent } current &&
             (activeIntent.Offer != null || activeIntent.WaitingForAnswer) && MatchesPending(current)
             ? current : pendingModel?.goal.Intent?.PreviousPending is { } prev && MatchesPending(prev) ? prev : null;
         if (!QueueIntent(sender, text, actor, selection, fallback, out string proposalReply, automatic: true,
             preservePending: preserved))
-            return preserved != null ? fallback + " 原有待确认或待澄清任务仍保留。" : proposalReply;
-        return "[TPA] 我来核对你的意思。";
+            return preserved != null ? "[TPA] 原请求仍保留。" + DescribePendingQuestion() : proposalReply;
+        return "[TPA] 我来核对一下。";
     }
 
     private PendingModel? ActivePendingOffer() =>
         pendingModel is { goal.Intent.Offer: not null } direct ? direct :
         pendingModel?.goal.Intent?.PreviousPending is { goal.Intent.Offer: not null } suspended ? suspended : null;
-
-    private bool TryRouteCompanionNpcContainerTeleport(int sender, Player actor, string text, string normalized,
-        IntentSelection selection, out string reply)
-    {
-        reply = "";
-
-        // 15A: talk & explicit buy execute directly when unambiguous; sell requests confirm before selling items.
-        if (NpcTalkPattern.IsMatch(normalized))
-        {
-            if (QueueNpcShop(text, normalized, sender, actor, out reply, out _) is not null) return true;
-        }
-        if (NpcBuyPattern.IsMatch(normalized))
-        {
-            if (QueueNpcShop(text, normalized, sender, actor, out reply, out bool unresolvedBuy) is bool ok && (ok || !unresolvedBuy))
-                return true;
-        }
-        Match sell = NpcSellFromBagPattern.Match(normalized);
-        if (!sell.Success) sell = NpcSellToPattern.Match(normalized);
-        if (!sell.Success) sell = NpcSellAnyPattern.Match(normalized);
-        if (sell.Success)
-        {
-            string rawNpc = sell.Groups["npc"].Success ? sell.Groups["npc"].Value : "";
-            string rawItem = sell.Groups["item"].Value.Trim().TrimStart('的', '个', '件', '把', '块', '瓶', '支').Trim();
-            int qty = string.IsNullOrWhiteSpace(sell.Groups["count"].Value) ? 1 : WoodCollectionPolicy.ParseQuantity(sell.Groups["count"].Value);
-            if (qty is >= 1 and <= WorldNpcShop.MaxTradeQuantity &&
-                CraftingRequest.ResolveItem(rawItem) is [int sellItem] &&
-                ResolveNpcQuery(actor, rawNpc, requireShop: true, out WorldNpcShop.ObservedNpc? npc, out _, out _) && npc != null)
-            {
-                var npcs = WorldNpcShop.Nearby(actor).Take(12).ToArray();
-                int idx = Array.FindIndex(npcs, n => n.Slot == npc.Slot);
-                if (idx >= 0)
-                {
-                    reply = PrepareLocalOffer(sender, actor, text, selection, "sell_to_npc",
-                        new { npc = idx + 1, item = $"#{sellItem}", quantity = qty }, npcs: npcs);
-                    return true;
-                }
-            }
-        }
-
-        // 15B: open standard containers; Boss Bags require confirmation, ordinary crates/presents with explicit count run directly.
-        Match open = BaOpenContainerPattern.Match(normalized);
-        if (!open.Success) open = OpenContainerPattern.Match(normalized);
-        if (open.Success && !normalized.Contains("箱子") && !normalized.Contains("宝箱") && !normalized.Contains("门"))
-        {
-            string rawItem = open.Groups["item"].Value.Trim();
-            int qty = string.IsNullOrWhiteSpace(open.Groups["count"].Value) ? 1 : WoodCollectionPolicy.ParseQuantity(open.Groups["count"].Value);
-            if (qty is >= 1 and <= NativeContainer.MaxOpenQuantity &&
-                ResolveContainerItemType(actor, rawItem, out _, out _) is int containerType && containerType > ItemID.None)
-            {
-                if (ItemID.Sets.BossBag[containerType])
-                {
-                    reply = PrepareLocalOffer(sender, actor, text, selection, "open_container",
-                        new { item = $"#{containerType}", quantity = qty });
-                    return true;
-                }
-                if (QueueContainer(text, normalized, sender, actor, out reply, out _) is not null)
-                    return true;
-            }
-        }
-
-        // 15C: hazardous/random teleports (Demon Conch, Shellphone Hell, Teleportation Potion) confirm once;
-        // standard recall, Magic Conch, Shellphone switch/home/spawn/ocean, and Wormhole to controller run directly.
-        if (normalized is "使用恶魔海螺" or "用恶魔海螺" or "使用恶魔海螺去地狱" or "用恶魔海螺去地狱")
-        {
-            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport", new { item = $"#{ItemID.DemonConch}" });
-            return true;
-        }
-        if (normalized is "使用传送药水" or "喝一瓶传送药水" or "用传送药水" or "随机传送")
-        {
-            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport", new { item = $"#{ItemID.TeleportationPotion}" });
-            return true;
-        }
-        if (normalized.Contains("贝壳电话") && !normalized.StartsWith("切换") && !normalized.Contains("切换到") &&
-            ParseShellphoneMode(normalized) == ItemID.ShellphoneHell)
-        {
-            reply = PrepareLocalOffer(sender, actor, text, selection, "teleport",
-                new { item = $"#{ItemID.ShellphoneHell}", mode = "hell" });
-            return true;
-        }
-        if (normalized is "回家" or "回城" or "传回家" or "传回出生点")
-        {
-            int recallType = FindSafeRecallItem(actor);
-            if (recallType <= ItemID.None)
-            {
-                reply = "[TPA] 普通背包里没有可用的魔镜、冰镜、手机、贝壳电话或回忆药水。";
-                return true;
-            }
-            if (QueueSurvival(text, $"use {recallType}", sender, actor, out reply) is not null) return true;
-        }
-        if (normalized is "使用魔镜回家" or "使用魔镜" or "喝一瓶回忆药水" or "使用回忆药水" or "使用冰镜" or "使用手机" or
-            "使用魔法海螺" or "用魔法海螺" or "使用魔法海螺去海边" or "用魔法海螺去海洋" ||
-            normalized.Contains("贝壳电话") ||
-            normalized.Contains("虫洞药水") && (normalized.StartsWith("使用") || normalized.StartsWith("喝") ||
-                normalized.StartsWith("用") || normalized.StartsWith("虫洞")))
-        {
-            if (QueueSurvival(text, normalized, sender, actor, out reply) is not null) return true;
-        }
-        return false;
-    }
 
     private Goal LocalIntentGoal(string text, IntentSelection selection, Player actor, WorldChest[]? chests,
         WorldNpcShop.ObservedNpc[]? npcs = null) =>
@@ -401,48 +400,40 @@ public sealed partial class MultiplayerTasks
         return DescribeOffer(goal, goal.Intent.Offer);
     }
 
-    private static bool LooksLikeCraftBatch(string normalized)
-    {
-        if (normalized.StartsWith("批量制作", StringComparison.Ordinal) ||
-            normalized.StartsWith("craft-list ", StringComparison.Ordinal))
-            return true;
-        if (Regex.IsMatch(normalized, @"^(?:请)?(?:帮我)?用魔法存储(?:里的材料)?制作"))
-            return true;
-        string[] clauses = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
-        string head = clauses[0];
-        if (ArmorSetOrder.IsMatch(head))
-            return clauses.Length > 1;
-        return (clauses.Length > 1 || head.Contains('、')) &&
-            Regex.IsMatch(head, @"^(?:请)?(?:帮我)?制作");
-    }
-
     private string AskLocalCraftSource(Player actor, string text, string normalizedBase, string family)
     {
         if (pendingModel?.goal.Intent != null) ClearPending();
         Goal goal = LocalIntentGoal(text, default, actor, null);
         var intent = goal.Intent!;
         intent.LocalCraftBase = normalizedBase;
+        intent.Question = $"制作{family}甲的材料来源？只用备料、仓库取料，还是随便？";
         intent.WaitingForAnswer = true;
         SubmitModelGoal(goal, null, out _);
-        return $"[TPA] 请补充制作{family}甲的材料来源：只用备料、从附近仓库取料，还是随便（都可以）？可以直接回复「只用备料」「仓库取料」「随便」或「都可以」。";
+        return "[TPA] " + intent.Question;
     }
 
-    private static bool IsLocalCraftSourceAnswer(string normalized) =>
-        normalized is "随便" or "都可以" or "都行" or "你决定" or "只用备料" or "用备料" or "用背包" or
-            "材料在仓库里" or "仓库取料" or "从仓库取料" or "用仓库";
+    private static readonly Regex NamedCraftSource = new(
+        @"^(?:改成|还是)?(?:从|用)(?<name>[^，,、;；。！？!?]+箱)(?:里)?(?:取料|拿材料|的材料)吧?$");
 
-    private bool AnswerLocalCraftSource(PendingModel pending, IntentRun intent, int sender, Player actor,
+    private static string? ReadCraftSource(string normalized)
+    {
+        if (NamedCraftSource.Match(normalized) is { Success: true } source)
+            return "取料 " + UnquoteChestName(source.Groups["name"].Value);
+        return normalized.TrimEnd('吧') switch
+        {
+            "只用备料" or "用备料" or "用背包" or "用你的背包" or "用背包里的" or "就用你的背包" => "只用备料",
+            "材料在仓库里" or "仓库取料" or "从仓库取料" or "用仓库" => "材料在仓库里",
+            "随便" or "都可以" or "都行" or "你决定" => "随便",
+            _ => null
+        };
+    }
+
+    private bool AnswerLocalCraftSource(IntentRun intent, int sender, Player actor,
         string answer, out string reply)
     {
         if (intent.LocalCraftBase is not { } baseCmd) { reply = ""; return false; }
-        string norm = MultiplayerLocalGoals.Normalize(answer);
-        string? clause = norm switch
-        {
-            "只用备料" or "用备料" or "用背包" or "用你的背包" or "用背包里的" => "只用备料",
-            "材料在仓库里" or "仓库取料" or "从仓库取料" or "用仓库" => "材料在仓库里",
-            "随便" or "都可以" or "都行" or "你决定" => CanUseNearbyWarehouseForCraft(actor) ? "材料在仓库里" : "只用备料",
-            _ => null
-        };
+        string? clause = ReadCraftSource(MultiplayerLocalGoals.Normalize(answer));
+        if (clause == "随便") clause = CanUseNearbyWarehouseForCraft(actor) ? "材料在仓库里" : "只用备料";
         if (clause == null)
         {
             reply = "[TPA] 请回复「只用备料」「仓库取料」或「随便」。";
@@ -451,9 +442,8 @@ public sealed partial class MultiplayerTasks
             return false;
         }
         ClearPending();
-        if (SafetyOwnsInputs) { reply = "[TPA] 队友正在避险，请稍后重新下令。"; return false; }
         string full = $"{baseCmd}，{clause}";
-        return QueueCraftBatch(full, full, sender, actor, out reply) == true;
+        return QueueCraftBatch(full, full, sender, actor, out reply, companionMessage: true) == true;
     }
 
     private static bool CanUseNearbyWarehouseForCraft(Player actor)
@@ -500,21 +490,24 @@ public sealed partial class MultiplayerTasks
         return DescribeOffer(goal, intent.Offer);
     }
 
-    private string AskLocalChest(Player actor, string text, (int Type, int Quantity)? take, WorldChest[]? chests = null)
+    private string AskLocalChest(Player actor, string text, (int Type, int? Quantity, bool Taking)? transfer, WorldChest[] chests)
     {
         if (pendingModel?.goal.Intent != null) ClearPending();
         Goal goal = LocalIntentGoal(text, default, actor, chests);
         var intent = goal.Intent!;
         if (intent.Chests.Length == 0) return "[TPA] 附近没有可见的普通宝箱。";
-        intent.LocalTake = take;
-        intent.LocalSort = take == null;
+        intent.LocalTransfer = transfer;
+        intent.LocalSort = transfer == null;
+        intent.ChestNames = chests.Select(box => box.Name).ToArray();
+        intent.SelectedChest = chests.Length == 1 ? 0 : null;
         intent.WaitingForAnswer = true;
         intent.ChoiceOrigin = actor.Center.ToTileCoordinates();
         SubmitModelGoal(goal, null, out _);
-        return "[TPA] " + IntentQuestion("chest", intent) + "。可以直接回复箱名、方位或序号。";
+        intent.Question = ChestQuestion(intent);
+        return "[TPA] " + intent.Question;
     }
 
-    private int[] FindSpokenChest(IntentRun intent, string text)
+    private static int[] FindSpokenChest(IntentRun intent, string text)
     {
         int ordinal = ChestOrdinal.Match(text) is { Success: true } number ?
             WoodCollectionPolicy.ParseQuantity(number.Groups["index"].Value) : 0;
@@ -523,34 +516,34 @@ public sealed partial class MultiplayerTasks
             .Where(i => ordinal > 0 ? i + 1 == ordinal :
                 direction.Success ? (intent.Chests[i].Tile.X - intent.ChoiceOrigin.X) *
                     (direction.Groups["side"].Value == "左" ? -1 : 1) > 0 :
-                string.Equals(intent.Chests[i].Name, UnquoteChestName(text), StringComparison.OrdinalIgnoreCase)).ToArray();
+                string.Equals(intent.ChestNames.Length > i ? intent.ChestNames[i] : intent.Chests[i].Name, UnquoteChestName(text), StringComparison.OrdinalIgnoreCase)).ToArray();
     }
 
     private bool AnswerLocalChest(PendingModel pending, IntentRun intent, int sender, Player actor,
         string answer, out string reply)
     {
-        if (FindSpokenChest(intent, MultiplayerLocalGoals.Normalize(answer)) is not [int index])
+        if (!CompleteChestAnswer(intent, answer, out int index, out reply)) return false;
+        if (ChangedChest(actor, intent.Chests[index], intent.ChestNames[index]))
         {
-            reply = "[TPA] 无法唯一确定箱子，请说候选箱的名称或序号。";
-            if (intent.Round + 1 >= IntentMaxAnswers) { ClearPending(); reply += " 请重新下达完整目标。"; }
-            else intent.Answers.Add(answer);
+            ClearPending();
+            reply = "[TPA] 选中的宝箱已变化或无法使用，请重新下令。";
             return false;
         }
 
         if (intent.LocalSort)
         {
-            // Choosing a chest identifies the target only. Sorting still needs its own confirmation.
-            reply = PrepareLocalOffer(sender, actor, pending.goal.text, default, "sort_warehouse",
-                new { chest = 1, category = "全部" }, [intent.Chests[index]]);
+            ClearPending();
+            reply = SortOneChest(pending.goal.text, actor, intent.Chests[index]);
             return true;
         }
-        if (intent.LocalTake is not { } take) { reply = ""; return false; }
-        IntentOffer? order = PrepareCheckedIntent("take_chest", pending.goal, intent, actor, sender,
-            JsonSerializer.SerializeToElement(new { chest = index + 1, item = $"#{take.Type}", quantity = take.Quantity }), out string failure);
+        if (intent.LocalTransfer is not { Quantity: int quantity } transfer) { reply = ""; return false; }
+        IntentOffer? order = PrepareCheckedIntent(transfer.Taking ? "take_chest" : "put_chest", pending.goal, intent, actor, sender,
+            JsonSerializer.SerializeToElement(new { chest = index + 1, item = $"#{transfer.Type}", quantity }), out string failure);
         ClearPending();
         if (order == null) { reply = $"[TPA] {failure}"; return false; }
         if (SafetyOwnsInputs) { reply = "[TPA] 队友正在避险，请稍后重新下令。"; return false; }
         (bool accepted, reply) = order.Execute();
+        if (accepted) reply += $" {(transfer.Taking ? "取出" : "存入")}{WeaponName(transfer.Type)} ×{quantity}。";
         return accepted;
     }
 }

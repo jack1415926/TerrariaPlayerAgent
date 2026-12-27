@@ -29,7 +29,7 @@ public sealed partial class MultiplayerTasks
         NpcBrowsePattern.IsMatch(normalized) || NpcBrowseShortPattern.IsMatch(normalized);
 
     private bool? QueueNpcShop(string original, string normalized, int sender, Player actor, out string message,
-        out bool unresolved)
+        out bool unresolved, bool companionMessage = false)
     {
         unresolved = false;
         message = "";
@@ -69,21 +69,21 @@ public sealed partial class MultiplayerTasks
         {
             if (original.Contains('?') || original.Contains('？')) return null;
             return ParseAndStartTrade(original, sender, actor, "sell", sell.Groups["npc"].Value,
-                sell.Groups["item"].Value, sell.Groups["count"].Value, out message, out unresolved);
+                sell.Groups["item"].Value, sell.Groups["count"].Value, out message, out unresolved, companionMessage);
         }
 
         if (NpcSellAnyPattern.Match(normalized) is { Success: true } sellAny)
         {
             if (original.Contains('?') || original.Contains('？')) return null;
             return ParseAndStartTrade(original, sender, actor, "sell", "",
-                sellAny.Groups["item"].Value, sellAny.Groups["count"].Value, out message, out unresolved);
+                sellAny.Groups["item"].Value, sellAny.Groups["count"].Value, out message, out unresolved, companionMessage);
         }
 
         return null;
     }
 
     private bool ParseAndStartTrade(string original, int sender, Player actor, string action,
-        string rawNpc, string rawItem, string rawCount, out string message, out bool unresolved)
+        string rawNpc, string rawItem, string rawCount, out string message, out bool unresolved, bool companionMessage = false)
     {
         unresolved = false;
         string itemText = rawItem.Trim().TrimStart('的', '个', '件', '把', '块', '瓶', '支').Trim();
@@ -100,11 +100,11 @@ public sealed partial class MultiplayerTasks
             message = $"[TPA] 无法唯一识别物品「{itemText}」，请写完整的游戏内物品名。";
             return false;
         }
-        return TryStartNpcTask(original, sender, actor, action, rawNpc, resolved[0], quantity, out message, out unresolved);
+        return TryStartNpcTask(original, sender, actor, action, rawNpc, resolved[0], quantity, out message, out unresolved, companionMessage);
     }
 
     private bool TryStartNpcTask(string original, int sender, Player actor, string action, string rawNpc,
-        int itemType, int quantity, out string message, out bool unresolved)
+        int itemType, int quantity, out string message, out bool unresolved, bool companionMessage = false)
     {
         unresolved = false;
         if (!CanOrderChest(sender, actor))
@@ -130,6 +130,13 @@ public sealed partial class MultiplayerTasks
             }
         }
 
+        if (companionMessage && action == "sell")
+        {
+            message = PrepareLocalOffer(sender, actor, original, default, "sell_to_npc",
+                new { npc = 1, item = $"#{itemType}", quantity }, npcs: [target]);
+            return true;
+        }
+
         // Read-only browse/talk when already in reach executes immediately without cancelling foreground work.
         if (action is "talk" or "browse" && WorldNpcShop.InReach(actor, target.Instance) &&
             actor.itemAnimation == 0 && actor.itemTime == 0)
@@ -140,6 +147,11 @@ public sealed partial class MultiplayerTasks
             return true;
         }
 
+        if (action is "talk" or "browse" && InspectionWouldInterrupt)
+        {
+            message = InspectionBusy;
+            return false;
+        }
         message = StartNpcShopOrder(original, actor, target, action, shopName, itemType, quantity);
         return true;
     }

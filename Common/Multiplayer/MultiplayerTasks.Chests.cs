@@ -14,7 +14,7 @@ public sealed partial class MultiplayerTasks
     private (string? Owner, int Generation, ulong Expires) chestObservation;
     private long lastChestReceipt;
     private string? lastChestReceiptOwner, lastChestRequest, lastChestReply;
-    private (string? Owner, int Generation, string? Text, string? Reply) lastNaturalChest;
+    private (string? Owner, int Generation, string? Text, string? GoalId, string? Reply) lastNaturalChest;
 
     private bool QueueChest(string text, int sender, Player actor, out string message)
     {
@@ -58,6 +58,7 @@ public sealed partial class MultiplayerTasks
             observedChests.FirstOrDefault(c => c.Tile == new Point(x, y)) is not { } chest ||
             WorldChest.Read(chest.Tile) != chest) return false;
 
+        if (!transfer && InspectionWouldInterrupt) return TryInspectChest(actor, chest, type, out message);
         message = StartChestOrder(text, actor, chest, action, type, quantity, receipt);
         if (transfer)
         {
@@ -88,13 +89,16 @@ public sealed partial class MultiplayerTasks
                 $"{(c.Locked ? "（锁定）" : "")}{(c.Busy ? "（有人操作）" : "")}"));
     }
 
-    private string StartChestOrder(string text, Player actor, WorldChest chest, string action, int type, int quantity, long receipt = 0)
+    private string StartChestOrder(string text, Player actor, WorldChest chest, string action, int type, int quantity, long receipt = 0, string? naturalRequest = null)
     {
         Goal goal = CreateGoal(text, "");
         var order = new ChestOrder(actor, chest, action, type, quantity, receipt);
         StartWorldWork(goal, order, (finished, result, _) => PublishChest(order, finished, result));
         Mod.Logger.Info($"[TPA-MP] Chest id={goal.id}, action={action}, x={chest.Tile.X}, y={chest.Tile.Y}, item={type}, quantity={quantity}");
-        return $"[TPA {goal.id[..6]}] 已接单，前往「{chest.Name}」。{(receipt > 0 ? $" 请求号 {receipt}。" : "")}";
+        string reply = $"[TPA {goal.id[..6]}] 已接单，前往「{chest.Name}」。{(receipt > 0 ? $" 请求号 {receipt}。" : "")}";
+        if (naturalRequest != null)
+            lastNaturalChest = (Probe.ControllerToken, Demo.ActorGeneration, naturalRequest, goal.id, reply);
+        return reply;
     }
 
     private void PublishChest(ChestOrder task, Goal goal, WorldWorkResult result)
@@ -110,7 +114,7 @@ public sealed partial class MultiplayerTasks
         if (task.Receipt > 0)
             lastChestReply = $"[TPA] 宝箱请求 {task.Receipt} {status}。{reason}";
         string message = $"[TPA {goal.id[..6]}] 宝箱{status}。{reason}";
-        if (task.IsTransfer && task.Receipt == 0)
+        if (task.IsTransfer && goal.id == lastNaturalChest.GoalId)
             lastNaturalChest.Reply = message;
         Mod.Logger.Info(message);
         if (goal.controllerToken != Probe.ControllerToken || !Probe.ControllerValid) return;

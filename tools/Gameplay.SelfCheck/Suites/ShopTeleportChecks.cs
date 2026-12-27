@@ -97,6 +97,24 @@ internal sealed partial class GameplayFixture
                 "14.1P fix: restored confirmation token executes cleanly");
             Order("停止");
 
+            // A new clarification retires the old proposal even if the player declines.
+            Speak15("整理一下仓库");
+            string priorOffer = PendingId15()!;
+            Speak15("帮忙从附近拿些东西备用");
+            var combinedQuestion = ClaimIntent();
+            Check(Accepted(IntentResult(combinedQuestion, "clarify", reason: "chest_quantity")) &&
+                Speak15("还缺什么信息？").Contains("多少") && Speak15("确认", priorOffer).Contains("失效"),
+                "a simulated model clarification retires the prior offer");
+            Check(Speak15("左箱，改成三个").Contains("补充"), "model clarification accepts both fields in one answer");
+            var amended = ClaimIntent();
+            Check(amended.GetProperty("lastQuestion").GetString()!.Contains("多少") &&
+                amended.GetProperty("answers")[0].GetString() == "左箱，改成三个" &&
+                !Accepted(IntentResult(combinedQuestion, "no_action")) &&
+                Accepted(IntentResult(amended, "propose", "take_chest", new { chest = 1, item = $"#{ItemID.Wood}", quantity = 3 })) &&
+                Speak15("要确认什么").Contains("×3") && Terraria.Main.chest[0].item[0].stack == 15,
+                "latest reply carries question context but still requires confirmation for model writes");
+            Speak15("不确认", PendingId15()!);
+            Check(Pending15() == null && Terraria.Main.chest[0].item[0].stack == 15, "declined interpretation leaves no older offer");
             // Expired pending confirmation must NOT be resurrected when chat returns.
             Check(Speak15("整理一下仓库").Contains("回复「确认」"), "14.1P fix setup: expirable confirmation created");
             var expPending = Pending15()!;
@@ -384,6 +402,8 @@ internal sealed partial class GameplayFixture
                 // Demon Conch: teleports to Underworld natively without consuming item (and companion chat requires confirm).
                 actor.inventory[0] = new Item(ItemID.DemonConch);
                 actor.position = new Vector2(210 * 16, 60 * 16 - actor.height);
+                Check(Speak15($"use {ItemID.DemonConch}").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
+                    "numeric use cannot skip the hazardous teleport confirmation");
                 Check(Speak15("使用恶魔海螺").Contains("回复「确认」"), "15C: Demon Conch via companion chat asks confirmation");
                 string demonToken = PendingId15()!;
                 Check(Speak15("确认", demonToken).Contains("正在使用"), "15C: confirmed Demon Conch starts native item use");

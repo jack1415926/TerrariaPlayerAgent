@@ -18,7 +18,8 @@ public sealed partial class MultiplayerTasks
         return true;
     }
 
-    private bool? QueueMagic(string text, string normalized, int sender, Player actor, out string message)
+    private bool? QueueMagic(string text, string normalized, int sender, Player actor, out string message,
+        bool companionMessage = false)
     {
         message = "[TPA] 可说「附近的魔法存储」「查询魔法存储中的铁锭」「从魔法存储取出20个铁锭」「魔法存储 存入 铁锭 20」。";
         if (!normalized.Contains("魔法存储") || !(normalized.StartsWith("魔法存储 ", StringComparison.Ordinal) ||
@@ -37,10 +38,10 @@ public sealed partial class MultiplayerTasks
         if (command is "附近的魔法存储" or "魔法存储 列表")
             return MagicNetwork.Select(actor, Main.player[sender], core, false, out _, out message, list: true);
         command = Regex.Replace(command, @"^查询魔法存储(?:中的|里的)(.+)$", "魔法存储 查询 $1");
-        command = Regex.Replace(command, @"^从魔法存储取出([0-9]+)个(.+)$", "魔法存储 取出 $2 $1");
-        command = Regex.Replace(command, @"^把([0-9]+)个(.+)存入魔法存储$", "魔法存储 存入 $2 $1");
+        command = Regex.Replace(command, $@"^从魔法存储取出({WoodCollectionPolicy.QuantityPattern})个(.+)$", "魔法存储 取出 $2 $1");
+        command = Regex.Replace(command, $@"^把({WoodCollectionPolicy.QuantityPattern})个(.+)存入魔法存储$", "魔法存储 存入 $2 $1");
         if (command == "把背包里的材料存入魔法存储") command = "魔法存储 存入材料";
-        var match = Regex.Match(command, @"^魔法存储 (查询|取出|存入|存入材料|状态)(?: (.+?))?(?: ([0-9]+))?$");
+        var match = Regex.Match(command, $@"^魔法存储 (查询|取出|存入|存入材料|状态)(?: (.+?))?(?: ({WoodCollectionPolicy.QuantityPattern}))?$");
         if (!match.Success) return false;
         string action = match.Groups[1].Value;
         string name = match.Groups[2].Value;
@@ -49,7 +50,8 @@ public sealed partial class MultiplayerTasks
         StockGroup? group = null;
         if (action is "取出" or "存入")
         {
-            if (!int.TryParse(amount, out count) || count is < 1 or > 99999) return false;
+            count = WoodCollectionPolicy.ParseQuantity(amount);
+            if (count is < 1 or > 99999) return false;
         }
         else if (amount.Length != 0) return false;
         if (action is "取出" or "存入" or "查询")
@@ -62,15 +64,35 @@ public sealed partial class MultiplayerTasks
         else if (name.Length != 0) return false;
         if (action is not ("查询" or "材料" or "状态") && (text.Contains('?') || text.Contains('？'))) return false;
         if (!MagicNetwork.Select(actor, Main.player[sender], core, false, out var network, out message)) return false;
+        if (action is "查询" or "材料" or "状态" && InspectionWouldInterrupt)
+        {
+            message = InspectionBusy;
+            return false;
+        }
+        if (companionMessage && action == "存入材料" && network != null)
+        {
+            var materials = MagicStorageOrder.DepositSnapshot(actor, action, item);
+            if (materials.Length == 0)
+            {
+                message = "[TPA] 背包里没有可存入的未收藏材料。";
+                return false;
+            }
+            message = PrepareDirectOffer(sender, actor, text, default,
+                $"将背包里的 {materials.Length} 堆材料存入魔法存储核心 ({network.Core.X}, {network.Core.Y})", () =>
+                    network.IsNearby && network.Invalid() == null
+                        ? (true, StartMagicOrder(text, actor, network, action, item, count, group, materials))
+                        : (false, "[TPA] 魔法存储目标已变化，请重新下令。"));
+            return true;
+        }
         message = StartMagicOrder(text, actor, network!, action, item, count, group);
         return true;
     }
 
     private string StartMagicOrder(string text, Player actor, MagicNetwork network, string action, int item, int count,
-        StockGroup? group = null)
+        StockGroup? group = null, (int Slot, Item Expected)[]? materials = null)
     {
         var goal = CreateGoal(text, "");
-        var order = new MagicStorageOrder(actor, network, action, item, count, group);
+        var order = new MagicStorageOrder(actor, network, action, item, count, group, materials);
         StartWorldWork(goal, order, (finished, result, _) =>
         {
             if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
@@ -82,14 +104,15 @@ public sealed partial class MultiplayerTasks
 }
 
 internal sealed class MagicStorageOrder(Player actor, MagicNetwork network, string action, int type, int requested,
-    StockGroup? group) : WorldWorkOrder(actor, 3600)
+    StockGroup? group, (int Slot, Item Expected)[]? materials = null) : WorldWorkOrder(actor, 3600)
 {
-    private readonly Queue<(int Slot, Item Expected)> deposits = new(actor.inventory.Take(WorldChest.InventorySlots)
-        .Select((item, slot) => (item, slot)).Where(e => WorldChest.Available(e.item) &&
-            (action == "存入材料" && e.item.material && WarehouseLayout.Classify(e.item) is
-                StockGroup.制作材料 or StockGroup.矿石与金属锭 or StockGroup.建筑材料 or StockGroup.植物与种子 ||
-             action == "存入" && e.item.type == type))
-        .Select(e => (e.slot, e.item.Clone())));
+    private readonly Queue<(int Slot, Item Expected)> deposits = new(materials ?? DepositSnapshot(actor, action, type));
+
+    internal static (int Slot, Item Expected)[] DepositSnapshot(Player actor, string action, int type) =>
+        action == "存入材料" ? WorldChest.MaterialSnapshot(actor) :
+        action == "存入" ? actor.inventory.Take(WorldChest.InventorySlots)
+            .Select((item, slot) => (item, slot)).Where(e => WorldChest.Available(e.item) && e.item.type == type)
+            .Select(e => (e.slot, e.item.Clone())).ToArray() : [];
     private int transferred;
     internal override string Kind => "magic_storage";
     internal override string Activity => $"魔法存储 ({network.Core.X}, {network.Core.Y}) · {action}，已转移 {transferred}";

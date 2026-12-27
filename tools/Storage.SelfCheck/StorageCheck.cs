@@ -296,6 +296,15 @@ public sealed partial class StorageCheck : ModSystem
         for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
         actor.inventory[0] = new Item(ItemID.Wood, 25);
         int Count(int type) => network.Read(out _).Where(i => i.type == type).Sum(i => i.stack);
+        var snapshot = MagicStorageOrder.DepositSnapshot(actor, "存入材料", 0);
+        actor.inventory[1] = new Item(ItemID.Wood, 4);
+        var bulk = Drive(new MagicStorageOrder(actor, network, "存入材料", 0, 0, null, snapshot), demo);
+        Check(bulk.Status == "succeeded" && Count(ItemID.Wood) == 25 && actor.inventory[1].stack == 4,
+            "bulk deposit excludes material acquired after the offer");
+        actor.inventory[1] = new Item();
+        var restore = Drive(new MagicStorageOrder(actor, network, "取出", ItemID.Wood, 25, null), demo);
+        Check(restore.Status == "succeeded" && Count(ItemID.Wood) == 0 && actor.inventory[0].stack == 25,
+            "restore wood after bulk deposit");
         var deposit = Drive(new MagicStorageOrder(actor, network, "存入", ItemID.Wood, 20, null), demo);
         Check(deposit.Status == "succeeded" && Count(ItemID.Wood) == 20 && actor.inventory[0].stack == 5, deposit.Description);
         var query = Drive(new MagicStorageOrder(actor, network, "查询", ItemID.Wood, 0, null), demo);

@@ -14,7 +14,17 @@ public sealed partial class MultiplayerTasks
 
     private WarehouseOrder? warehouse => worldWork?.Order as WarehouseOrder;
 
-    private bool? QueueWarehouse(string text, string normalized, int sender, Player actor, out string message)
+    private string SortOneChest(string text, Player actor, WorldChest box)
+    {
+        if (SafetyOwnsInputs) return "[TPA] 队友正在避险或使用物品，请稍后重新下令。";
+        Rectangle area = WorldChest.DiscoveryArea(actor);
+        if (!area.Contains(new Rectangle(box.Tile.X, box.Tile.Y, 2, 2)) || !box.IsNearby(actor) || box.Locked || box.Busy)
+            return "[TPA] 宝箱超出范围、已变化、上锁或正在使用。";
+        return StartWarehouseOrder(text, actor, [box], area, null, keep: true);
+    }
+
+    private bool? QueueWarehouse(string text, string normalized, int sender, Player actor, out string message,
+        bool companionMessage = false)
     {
         message = "[TPA] 可说「整理仓库」「整理仓库 排除 私人箱」「整理仓库 扩容」「仓库查询 木材」。";
         if (normalized == "仓库进度")
@@ -22,13 +32,15 @@ public sealed partial class MultiplayerTasks
             message = $"[TPA] {warehouse?.Activity ?? "当前没有仓库任务"}";
             return true;
         }
+        bool keepNames = companionMessage && normalized is "整理仓库" or "帮我整理一下仓库" or "帮我整理仓库" or "整理一下仓库";
+        if (keepNames) normalized = "整理仓库";
         if (NaturalWarehouse.Match(normalized) is { Success: true } natural)
             normalized = natural.Groups["expand"].Success ? "整理仓库 扩容" : "整理仓库";
         string[] args = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (args.Length == 0 || args[0] is not ("整理仓库" or "整理附近宝箱" or "整理宝箱" or "仓库查询")) return null;
         if (!CanOrderChest(sender, actor) || text.Contains('?') || text.Contains('？')) return false;
         bool query = args[0] == "仓库查询", single = args[0] == "整理宝箱";
-        bool expand = false, supply = false, keep = false, deposit = false;
+        bool expand = false, supply = false, keep = keepNames, deposit = false;
         int item = 0;
         StockGroup? only = null;
         string? exclude = null;
@@ -81,16 +93,43 @@ public sealed partial class MultiplayerTasks
             message = $"[TPA] {blocked.Name} 已锁定或被占用，请排除或关闭后再试。";
             return false;
         }
-        message = StartWarehouseOrder(text, actor, boxes, area, only, expand, supply, keep, query, item, deposit);
+        if (query && InspectionWouldInterrupt)
+        {
+            message = InspectionBusy;
+            return false;
+        }
+        if (companionMessage && single)
+        {
+            message = SortOneChest(text, actor, boxes[0]);
+            return true;
+        }
+        var materials = deposit ? WorldChest.MaterialSnapshot(actor) : null;
+        if (companionMessage && !query)
+        {
+            var selected = boxes.Select(b => (Box: b, Name: b.Name)).ToArray();
+            string scope = string.Join("、", boxes.Select(Label));
+            string effects = (keep || only != null ? "保留箱名" : "可能重命名") +
+                (expand ? "，允许扩容" : "，不扩容") + (materials != null ? $"，存入背包材料 {materials.Length} 堆" : "");
+            message = PrepareDirectOffer(sender, actor, text, default, $"执行「{normalized}」，涉及 {scope}，{effects}", () =>
+            {
+                if (selected.Any(s => ChangedChest(actor, s.Box, s.Name)))
+                    return (false, "[TPA] 仓库目标已变化，请重新下令。");
+                if (materials != null && materials.Any(m => !WorldChest.Equivalent(m.Expected, actor.inventory[m.Slot])))
+                    return (false, "[TPA] 待存材料已变化，请重新下令。");
+                return (true, StartWarehouseOrder(text, actor, boxes, area, only, expand, supply, keep, query, item, materials));
+            });
+            return true;
+        }
+        message = StartWarehouseOrder(text, actor, boxes, area, only, expand, supply, keep, query, item, materials);
         return true;
     }
 
     private string StartWarehouseOrder(string text, Player actor, System.Collections.Generic.List<WorldChest> boxes,
         Rectangle area, StockGroup? only, bool expand = false, bool supply = false, bool keep = false,
-        bool query = false, int item = 0, bool deposit = false)
+        bool query = false, int item = 0, (int Slot, Item Expected)[]? materials = null)
     {
         var goal = CreateGoal(text, "");
-        var order = new WarehouseOrder(goal.id, actor, boxes, area, only, expand, supply, keep, query, item, deposit,
+        var order = new WarehouseOrder(goal.id, actor, boxes, area, only, expand, supply, keep, query, item, materials,
             () => constructionReadyAt, tick => constructionReadyAt = tick);
         StartWorldWork(goal, order, (finished, result, _) =>
         {

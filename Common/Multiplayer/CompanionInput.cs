@@ -14,6 +14,22 @@ internal static class CompanionInput
     private static readonly Regex UseItem = new(
         @"^(?:请你?)?(?:使用|用)(?:[一1](?:个|颗|瓶|份))?(?<item>\p{L}+?)吧?$");
 
+    // A courtesy or correction may wrap a simple movement request, never a write or a compound command.
+    private static readonly Regex Movement = new(
+        @"^(?:(?:算了|改一下)[，,]\s*)?(?:改成|换成|还是)?(?:麻烦你?|请你?|帮我)?(?:先)?(?<action>跟上我?|跟紧我|跟紧点|跟着我走?|跟我(?:一起)?走|跟我来|跟随我|来跟我走|在这(?:里)?等我|等我一下|原地等候|过来(?:帮我|我这边)?|来我身边|回来|回我这边)吧?$");
+
+    internal static string NormalizeMovement(string text)
+    {
+        var match = Movement.Match(text);
+        if (!match.Success) return text;
+        return match.Groups["action"].Value switch
+        {
+            "在这等我" or "在这里等我" or "等我一下" or "原地等候" => "原地等候",
+            "过来" or "过来帮我" or "过来我这边" or "来我身边" or "回来" or "回我这边" => "回来",
+            _ => "跟随我"
+        };
+    }
+
     internal static string NormalizeQuery(string text) =>
         InventoryQuery.Match(text) is { Success: true } query
             ? query.Groups["what"].Value == "背包" ? "查看背包" : "查看整备"
@@ -52,10 +68,13 @@ internal static class CompanionInput
         MultiplayerLocalGoals.Normalize(text) is "确认" or "确认执行" or "就这么做" or "就这样做" or "开始吧" or "执行吧" or
             "好，就这么做" or "好,就这么做";
 
+    internal static bool IsDismissal(string text) => MultiplayerLocalGoals.Normalize(text) is
+        "取消提议" or "不确认" or "取消确认" or "算了" or "算了吧" or "取消" or "不用了" or "别执行" or "不要执行";
+
     internal static bool IsCancellation(string text)
     {
         string line = MultiplayerLocalGoals.Normalize(text);
-        return line is "算了" or "算了吧" or "取消" or "不用了" or "别执行" or "不要执行" or "不确认" or "取消确认" ||
+        return IsDismissal(line) ||
             MultiplayerLocalGoals.Parse(line) == MultiplayerLocalGoal.Stop ||
             Regex.IsMatch(line, @"^(?:算了[，,]\s*)?(?:先|暂时)?(?:别|不要|不用)(?:再|继续)?(?:挖(?:矿)?|采集|做|施工|整理)(?:了|吧)?$");
     }

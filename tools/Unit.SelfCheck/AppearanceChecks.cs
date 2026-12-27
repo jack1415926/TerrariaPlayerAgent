@@ -167,6 +167,12 @@ internal static class AppearanceChecks
             CompanionInput.TryAddress("@星尘 跟我来", false, "星尘", out string t1) && t1 == "跟我来");
         r.Check("@renamed Chinese name with full-width colon",
             CompanionInput.TryAddress("@星尘：帮我砍10个木材", false, "星尘", out string t2) && t2 == "帮我砍10个木材");
+        r.Check("courtesy and replacement apply only to whole movement commands",
+            CompanionInput.NormalizeMovement("麻烦你先跟我一起走吧") == "跟随我" &&
+            CompanionInput.NormalizeMovement("算了，先过来帮我") == "回来" &&
+            CompanionInput.NormalizeMovement("还是在这等我吧") == "原地等候" &&
+            CompanionInput.NormalizeMovement("别跟着我走") == "别跟着我走" &&
+            CompanionInput.NormalizeMovement("请跟我走，然后拆掉宝箱") == "请跟我走，然后拆掉宝箱");
         r.Check("@renamed English name with space (case-insensitive)",
             CompanionInput.TryAddress("@star knight 回来", false, "Star Knight", out string t3) && t3 == "回来");
         r.Check("@队友 generic mention still works after rename",

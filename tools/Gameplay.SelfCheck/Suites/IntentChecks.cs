@@ -350,6 +350,22 @@ internal sealed partial class GameplayFixture
         replacement.item[0].stack++;
         Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
 
+        foreach (string skill in new[] { "sort_warehouse", "craft_armor_set" })
+        {
+            Order("劳驾帮我处理一下物资");
+            var proposal = ClaimIntent();
+            object args = skill == "sort_warehouse"
+                ? new { chest = chestChoice, category = "全部" }
+                : new { source_chest = chestChoice, family = "木" };
+            Check(Accepted(IntentResult(proposal, "propose", skill, args)) && !Accepted(Pipe("intent-poll")),
+                skill + " prepares the selected source");
+            replacement.name = "私人箱";
+            Check(Goal(ConfirmIntent(proposal), out string renamedReply) is false && renamedReply.Contains("变化") &&
+                Property(tasks, "CurrentGoalId") == null && replacement.item[0].stack == 11,
+                skill + " rejects a renamed chest before starting work");
+            replacement.name = "补给箱";
+        }
+
         Order("劳驾把刚框好的地方铺成木板");
         var unmarked = ClaimIntent();
         Check(Accepted(IntentResult(unmarked, "propose", "fill_selection", new { item = $"#{ItemID.Wood}" })) &&
@@ -420,6 +436,8 @@ internal sealed partial class GameplayFixture
         Check(Speak14P("帮我砍二十个木材。").Contains("开始收集 20") && Property(tasks, "CurrentGoalId") != null,
             "a bounded spoken wood order starts the native collection without a model or confirmation");
         Speak14P("算了，先别挖了。");
+        Check(Speak14P("继续采集").Contains("开始收集 20"), "offline harvest continuation uses the last authorized remainder");
+        Order("停止");
         actor.inventory[4] = previousTool14P;
         Item previousDrop14P = Terraria.Main.item[173];
         Terraria.Main.item[173] = new Item(ItemID.Wood) { active = true, stack = 4, position = actor.Center - new Vector2(56, 16) };
@@ -429,25 +447,184 @@ internal sealed partial class GameplayFixture
         Terraria.Main.item[173] = previousDrop14P;
         Vector2 beforeChestChoice14P = actor.position;
         actor.position.X = 46 * 16;
+        string prompt = Speak14P("帮我拿点木材");
+        string pendingChoice = OfferToken14P();
+        Check(prompt.Contains("数量") && prompt.Contains("宝箱") && Speak14P("刚才问什么？") == prompt &&
+            Speak14P("进度怎么样？").Contains("等你补充") && OfferToken14P() == pendingChoice,
+            "one prompt requests missing quantity and chest, and follow-ups preserve the same order");
+        Check(Speak14P("左边那个，拿三个").Contains("×3") && replacement.item[0].stack == 11,
+            "one answer supplies target and quantity before transfer");
+        actor.position = beforeChestChoice14P;
+        Step();
+        Check(replacement.item[0].stack == 8 && Speak14P("上次结果").Contains("3"),
+            "combined reply takes exactly three and exposes the real result");
+        actor.position.X = 46 * 16;
+        Speak14P("把一个木材存入宝箱");
+        Check(Speak14P("改成三个吧，往左边那个存").Contains("×3"), "a correction keeps deposit direction");
+        actor.position = beforeChestChoice14P;
+        Step();
+        Check(replacement.item[0].stack == 11, "corrected deposit restores three items");
+        actor.position.X = 46 * 16;
+        Speak14P("帮我拿点木材");
+        Check(Speak14P("两个").Contains("哪个") && Speak14P("第一个").Contains("×2"),
+            "quantity first retains it through the second answer");
+        Order("停止");
+        Speak14P("帮我拿点木材");
+        Check(Speak14P("左边那个").Contains("多少") && Speak14P("还是拿三个吧").Contains("×3"),
+            "target first only asks for the remaining quantity");
+        Order("停止");
+        Speak14P("帮我拿一个木材");
+        Check(Speak14P("左边那个，拿三个？").Contains("仍保留") && Property(tasks, "CurrentGoalId") == null &&
+            Speak14P("左边那个，存三个").Contains("方向") && Property(tasks, "CurrentGoalId") == null,
+            "a question or opposite direction never authorizes the pending transfer");
+        Check(!Speak14P("左边那个").Contains("前往") && Property(tasks, "CurrentGoalId") == null,
+            "a contradictory edit cannot leave the old quantity armed");
+        Speak14P("帮我拿一个木材");
+        Check(Speak14P("左边那个，拿三个").Contains("×3"), "a new quantity overrides the original one");
+        Order("停止");
+        Speak14P("帮我拿点木材");
+        replacement.name = "改名箱";
+        Check(Speak14P("第一个，拿两个").Contains("变化") && Property(tasks, "CurrentGoalId") == null,
+            "renamed candidate cannot consume an ordinal reply");
+        replacement.name = "补给箱";
+        Speak14P("帮我拿点木材");
+        Speak14P("麻烦你先跟我一起走吧");
+        Check(Activity().Contains("跟随") && !Speak14P("左边那个，拿三个").Contains("前往") &&
+            replacement.item[0].stack == 11, "replaced local question cannot be revived");
+        Order("停止");
         Check(Speak14P("帮我整理一下这个宝箱").Contains("你指哪个") &&
-            Speak14P("左边那个箱子").Contains("回复「确认」") &&
-            Property(tasks, "CurrentGoalId") == null && replacement.item[0].stack == 11,
-            "single chest sorting asks for a target and still needs confirmation");
-        string sortToken = OfferToken14P();
-        Check(Speak14P("你有哪些装备？").Contains("功能装备") &&
-            Speak14P("看看你的背包") == Speak14P("查看背包") && OfferToken14P() == sortToken,
-            "spoken read-only queries preserve the selected chest and confirmation");
-        Speak14P("算了");
-        Check(Speak14P("确认", sortToken).Contains("失效"), "cancelled single chest sort cannot run");
+            Speak14P("左边那个箱子").Contains("已接收整理") &&
+            Property(tasks, "CurrentGoalId") != null && replacement.item[0].stack == 11,
+            "single chest sorting needs only the target answer");
+        Order("停止");
+        Check(Speak14P("整理仓库").Contains("锁定") && Property(tasks, "CurrentGoalId") == null,
+            "blocked warehouse reports its locked chest before asking for consent");
         Check(Speak14P("帮我拿一个木材").Contains("宝箱") &&
             Speak14P("左边那个箱子。").Contains("前往") && replacement.item[0].stack == 11,
             "a local chest answer binds the choice and accepts once without a confirmation code");
         actor.position = beforeChestChoice14P;
         Step();
         Check(replacement.item[0].stack == 10, "spoken chest clarification uses the normal native transfer");
-        replacement.item[0].stack++;
+        actor.position.X = 46 * 16;
+        Check(Speak14P("把一个木材存入宝箱").Contains("你指哪个") &&
+            Speak14P("左边那个箱子").Contains("前往"), "ambiguous deposit only needs the target");
+        actor.position = beforeChestChoice14P;
+        Step();
+        Check(replacement.item[0].stack == 11, "the selected deposit returns wood instead of taking more");
         Array.Copy(inventoryBeforeIntent, actor.inventory, actor.inventory.Length);
         Terraria.Main.chest[1] = null!;
+        Check(Speak14P("从补给箱拿点木材").Contains("取多少") && Speak14P("改成两个").Contains("×2"),
+            "one named chest only needs a quantity");
+        Order("停止");
+        Check(Speak14P("整理宝箱 补给箱").Contains("已接收整理") &&
+            Property(tasks, "CurrentGoalId") != null, "an explicitly named single chest starts directly");
+        for (int i = 0; i < 30 && Property(tasks, "CurrentGoalId") != null; i++) Step(30);
+        Check(Property(tasks, "CurrentGoalId") == null && replacement.name == "补给箱" &&
+            replacement.item[0].stack == 11, "single chest sort preserves stock and custom name");
+        Check(Speak14P("整理仓库").Contains("确认"), "whole warehouse still requires consent");
+        string sortToken = OfferToken14P();
+        Check(Speak14P("你有哪些装备？").Contains("功能装备") &&
+            Speak14P("看看你的背包") == Speak14P("查看背包") && OfferToken14P() == sortToken,
+            "spoken read-only queries preserve warehouse confirmation");
+        Speak14P("算了", sortToken);
+        Check(Speak14P("确认", sortToken).Contains("失效"), "cancelled warehouse sort cannot run");
+        Check(Speak14P("整理仓库 扩容").Contains("补给箱"), "warehouse expansion names the selected chest");
+        string expandToken = OfferToken14P();
+        replacement.name = "私人箱";
+        Check(Speak14P("确认", expandToken).Contains("变化") && Property(tasks, "CurrentGoalId") == null,
+            "changing a chest after the offer cannot start expansion");
+        replacement.name = "补给箱";
+        Check(!Speak14P("从补给箱取一个木材？").Contains("前往") && Property(tasks, "CurrentGoalId") == null,
+            "a chest question cannot start a transfer");
+        Check(Speak14P("从补给箱取一个木材").Contains("前往") && replacement.item[0].stack == 11,
+            "an exact named transfer starts without confirmation");
+        Step();
+        Check(replacement.item[0].stack == 10 && Speak14P("从补给箱取一个木材").Contains("完成") &&
+            Property(tasks, "CurrentGoalId") == null, "a repeated transfer returns its receipt");
+        string originalReceipt = Speak14P("从补给箱取一个木材");
+        locked.name = "备用箱";
+        Terraria.Main.chest[1] = locked;
+        Check(Speak14P("帮我拿两个木材").Contains("哪个") && Speak14P("补给箱").Contains("前往"),
+            "second withdrawal is selected via clarification");
+        Step();
+        Check(replacement.item[0].stack == 8 && Speak14P("从补给箱取一个木材") == originalReceipt &&
+            Property(tasks, "CurrentGoalId") == null, "clarified transfer cannot overwrite a different order's receipt");
+        Terraria.Main.chest[1] = null!;
+        Check(Speak14P("把两个木材存入补给箱").Contains("前往"), "return clarified items");
+        Step();
+        Check(Speak14P("把一个木材存入补给箱").Contains("前往"), "explicit deposit needs no proposal");
+        Step();
+        Check(replacement.item[0].stack == 11, "direct deposit returns the actual item");
+        Check(Speak14P("帮我拿一个木材").Contains("前往"), "a single visible chest needs no selection");
+        Speak14P("算了");
+        Step();
+        Check(replacement.item[0].stack == 11, "cancelling before arrival preserves stock");
+        Check(Speak14P("再拿一个木材").Contains("前往"), "explicit repeat starts a fresh order");
+        Step();
+        Check(replacement.item[0].stack == 10 && Speak14P("再拿一个木材").Contains("前往"),
+            "a completed repeat does not block the next explicit repeat");
+        Speak14P("算了");
+        Check(Speak14P("再把一个木材存入补给箱").Contains("前往"), "return the repeated withdrawal");
+        Step();
+        Check(replacement.item[0].stack == 11, "repeated transfer balances actual stock");
+        actor.inventory[4] = new Item(ItemID.CopperAxe);
+        Speak14P("帮我砍十个木材");
+        object? running = Property(tasks, "CurrentGoalId");
+        Check(running != null && Speak14P("整理仓库").Contains("提议"), "local work coexists with a pending offer");
+        string pendingSort = OfferToken14P();
+        foreach (string query in new[] { "施工进度", "施工位置", "制作进度", "仓库进度", "共享授权", "附近掉落物" })
+        {
+            string answer = Speak14P(query);
+            Check(!answer.Contains("模型") && OfferToken14P() == pendingSort && Equals(running, Property(tasks, "CurrentGoalId")),
+                "inspection keeps pending and foreground: " + query);
+        }
+        Check(Goal("共享授权", out _) is true && OfferToken14P() == pendingSort, "inventory panel query preserves the offer");
+        string nearView = Speak14P("看看补给箱里有什么");
+        Check(nearView.Contains("×11") && Equals(running, Property(tasks, "CurrentGoalId")),
+            "in-reach inventory is read without starting an order");
+        Vector2 inspectPosition = actor.position;
+        actor.position.X = 33 * 16;
+        Check(Speak14P("看看补给箱里有什么").Contains("保留") && Equals(running, Property(tasks, "CurrentGoalId")),
+            "a remote read does not start travel during another task");
+        actor.position = inspectPosition;
+        Check(Speak14P("仓库查询 木材").Contains("保留") && Equals(running, Property(tasks, "CurrentGoalId")) &&
+            OfferToken14P() == pendingSort, "warehouse inspection cannot take over local work");
+        Check(Goal("从补给箱取一个木材？", out _) is false && OfferToken14P() == pendingSort,
+            "rejected fixed question cannot dismiss a pending offer");
+        Check(Speak14P("取消提议", sortToken).Contains("未匹配") && OfferToken14P() == pendingSort &&
+            Speak14P("不确认", pendingSort).Contains("已取消提议") && Speak14P("确认", pendingSort).Contains("失效") &&
+            Equals(running, Property(tasks, "CurrentGoalId")), "declining an offer cancels only that offer");
+        Check(Speak14P("取消提议", pendingSort).Contains("未匹配") && Equals(running, Property(tasks, "CurrentGoalId")),
+            "late refusal never falls through to stop");
+        Speak14P("整理仓库");
+        Check(Speak14P("取消任务").Contains("取消") && Property(tasks, "CurrentGoalId") == null, "explicit stop still cancels all");
+        actor.inventory[4] = previousTool14P;
+        Check(Speak14P("站远一点，再用木弓射击傀儡").Contains("傀儡") &&
+            Property(tasks, "CurrentGoalId") == null, "ranged combat with distance clause uses the local target check");
+        Check(Speak14P("攻击蓝史莱姆一次").Contains("敌怪") && Speak14P("查询魔法存储中的铁锭").Contains("未启用"),
+            "offline combat and storage explain missing targets and dependencies");
+        Check(Speak14P("从魔法存储取出二十个铁锭").Contains("未启用") &&
+            Speak14P("把背包里的材料存入魔法存储").Contains("未启用"), "storage transfers explain missing dependency");
+        Check(Speak14P("捕捉兔子").Contains("找不到") && Speak14P("停止施工").Contains("未停止"),
+            "missing critter and idle construction use local domain feedback");
+        Check(Speak14P("挖1块铁矿石，允许开路5块").Contains("允许开路") &&
+            Speak14P("挖1块铁矿石，区域 1 1 2 2").Contains("范围"),
+            "explicit mining clauses retain the existing opening and region limits");
+        Check(Speak14P("在标记处放置木材").Contains("魔杖") && Speak14P("打开标记处的门").Contains("魔杖") &&
+            Speak14P("在选区里放置工作台").Contains("魔杖"), "missing wand is explained before creating an offer");
+        Check(Speak14P("打开开关").Contains("魔杖") &&
+            Speak14P("自主制作一把木剑并装备，允许在标记处放置工作台").Contains("魔杖"),
+            "mechanisms and bench placement request missing marks rather than opening an item");
+        Check(Speak14P("帮我在这个湖边钓999条鱼").Contains("数量"),
+            "invalid fishing quantity returns the domain limit");
+        Check(Speak14P("最多砍十个木材，然后做一把木剑").Contains("最多补采"), "bounded wood plan starts offline");
+        Order("停止");
+        Check(Speak14P(equipmentOrder).Contains("并换上"), "explicit craft-and-equip starts offline");
+        Order("停止");
+        Vector2 originalOwner = owner.position;
+        owner.position = actor.position - new Vector2(300, 0);
+        Check(Speak14P("给我两个木材").Contains("身边"), "offline delivery explains distance without a model");
+        owner.position = originalOwner;
         Check(Speak14P("帮我整理一下仓库。").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
             "automatic warehouse work makes a local offer before touching stock");
         string oldOffer14P = OfferToken14P();
@@ -605,26 +782,56 @@ internal sealed partial class GameplayFixture
             Terraria.Main.chest[1] = null!;
             Check(Speak14P("整理仓库 扩容").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
                 "offline warehouse expand creates local confirmation offer");
-            Speak14P("算了");
+            Speak14P("算了", OfferToken14P());
 
             actor.inventory[0] = new Item(ItemID.Wood) { stack = 80 };
             bench.HasTile = true;
-            Check(Speak14P("批量制作 木剑，只用备料").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
-                "offline batch craft creates local confirmation offer");
-            string batchToken = OfferToken14P();
-            Check(Speak14P("确认", batchToken).Contains("已接"), "confirming offline batch craft starts native CraftBatchOrder");
+            int swordsBefore = Swords();
+            Check(Speak14P("帮我做一把木剑").Contains("靠近制作站") && actor.inventory[0].stack == 80,
+                "missing station gives actionable feedback without spending materials");
+            Vector2 chestPosition = actor.position;
+            actor.position = workPosition;
+            Speak14P("帮我做一把木剑？");
+            Check(Swords() == swordsBefore && actor.inventory[0].stack == 80, "craft question spends nothing");
+            string singleCraft = Speak14P("帮我做一把木剑");
+            actor.position = chestPosition;
+            Check(Swords() == swordsBefore + 1 && actor.inventory[0].stack == 73,
+                "explicit single craft commits once without confirmation: " + singleCraft);
+            Check(Speak14P("批量制作 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
+                "a local prepared-only batch starts directly");
+            Order("停止");
+            Check(Speak14P("批量制作 木剑，取料 补给箱").Contains("回复「确认」") && Property(tasks, "CurrentGoalId") == null,
+                "explicit warehouse batch still asks before accessing storage");
+            Check(Speak14P("确认", OfferToken14P()).Contains("已接"), "confirmed warehouse batch starts once");
             Order("停止");
 
+            Speak14P("帮我制作一套木甲");
+            Check(Speak14P("从补给箱取料吧").Contains("补给箱") && Speak14P("要确认什么？").Contains("取料箱") &&
+                Property(tasks, "CurrentGoalId") == null, "a named material answer still requires storage consent");
+            Speak14P("取消提议", OfferToken14P());
+            Speak14P("帮我制作一套木甲");
+            Check(Speak14P("就用你的背包吧").Contains("0 个授权箱"), "a natural backpack answer needs no consent");
+            Order("停止");
             string clarifyArmor = Speak14P("帮我制作一套木甲");
             Check(clarifyArmor.Contains("材料来源") && Property(tasks, "CurrentGoalId") == null,
                 "unsourced armor set asks local source clarification");
             string afterAny = Speak14P("随便");
-            Check(afterAny.Contains("已接") && Property(tasks, "CurrentGoalId") != null,
-                "answering '随便' resolves source and starts native CraftBatchOrder");
+            Check(afterAny.Contains("补给箱") && afterAny.Contains("确认") && Property(tasks, "CurrentGoalId") == null,
+                "a flexible answer discloses the actual warehouse scope before use");
+            string sourceToken = OfferToken14P();
+            replacement.name = "改名箱";
+            Check(Speak14P("确认", sourceToken).Contains("变化") && Property(tasks, "CurrentGoalId") == null,
+                "changing the selected chest invalidates the prepared batch");
+            replacement.name = "补给箱";
+            Terraria.Main.chest[0] = null!;
+            Speak14P("帮我制作一套木甲");
+            Check(Speak14P("随便").Contains("0 个授权箱") && Property(tasks, "CurrentGoalId") != null,
+                "without visible storage a flexible answer uses the backpack directly");
+            Terraria.Main.chest[0] = replacement;
             Order("停止");
 
-            Check(Speak14P("给自己做套木甲，只用备料").Contains("回复「确认」") &&
-                Speak14P("确认", OfferToken14P()).Contains("0 个授权箱"),
+            Check(Speak14P("给自己做套木甲，只用备料").Contains("0 个授权箱") &&
+                Property(tasks, "CurrentGoalId") != null,
                 "explicit prepared materials skip source clarification and authorize no chests");
             Order("停止");
             Check(Speak14P("请帮我做1套木甲").Contains("材料来源") &&

@@ -66,9 +66,7 @@ public sealed partial class MultiplayerTasks
             message = ChestExample;
             return false;
         }
-        if (transfer && lastNaturalChest.Owner == Probe.ControllerToken &&
-            lastNaturalChest.Generation == Demo.ActorGeneration && lastNaturalChest.Text == normalized &&
-            (!match.Groups["again"].Success || chestOrder is { IsTransfer: true, Receipt: 0 }))
+        if (transfer && IsRepeatedTransfer(normalized, match.Groups["again"].Success))
         {
             message = lastNaturalChest.Reply!;
             return true;
@@ -117,10 +115,14 @@ public sealed partial class MultiplayerTasks
             }
             type = types[0];
         }
-        message = StartChestOrder(text, actor, target, action, type, quantity);
-        if (transfer) lastNaturalChest = (Probe.ControllerToken, Demo.ActorGeneration, normalized, message);
+        if (!transfer && InspectionWouldInterrupt) return TryInspectChest(actor, target, type, out message);
+        message = StartChestOrder(text, actor, target, action, type, quantity, naturalRequest: transfer ? normalized : null);
         return true;
     }
+
+    private bool IsRepeatedTransfer(string normalized, bool again) =>
+        lastNaturalChest.Owner == Probe.ControllerToken && lastNaturalChest.Generation == Demo.ActorGeneration &&
+        lastNaturalChest.Text == normalized && (!again || chestOrder is { IsTransfer: true, Receipt: 0 });
 
     private WorldChest[] FindNamedChests(Player actor, string name) => WorldChest.Nearby(actor)
         .Concat(HasChestObservation ? observedChests.Where(c => WorldChest.Read(c.Tile) == c) : [])

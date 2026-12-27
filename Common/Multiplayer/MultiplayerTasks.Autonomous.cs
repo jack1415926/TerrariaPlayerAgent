@@ -192,6 +192,7 @@ public sealed partial class MultiplayerTasks
             var allowed = shared.FirstOrDefault(g => g.Active && g.Target.Tile == new Point(rx, ry));
             if (allowed == null || WorldChest.Read(allowed.Target.Tile) != allowed.Target)
             { message = "[TPA] 无有效的共享查询授权。"; return false; }
+            if (InspectionWouldInterrupt) return TryInspectChest(actor, allowed.Target, 0, out message);
             message = StartChestOrder(text, actor, allowed.Target, "view", 0, 0);
             return true;
         }

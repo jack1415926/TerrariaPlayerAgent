@@ -48,7 +48,8 @@ public sealed partial class MultiplayerTasks
         craftBatch?.ObserveEquipment(actor);
     }
 
-    private bool? QueueSurvival(string original, string text, int sender, Player actor, out string message)
+    private bool? QueueSurvival(string original, string text, int sender, Player actor, out string message,
+        bool companionMessage = false)
     {
         if (text.StartsWith("panel item ", StringComparison.Ordinal))
             return QueuePanelItem(text, sender, actor, out message);
@@ -65,7 +66,7 @@ public sealed partial class MultiplayerTasks
         if (text is "使用魔法海螺" or "用魔法海螺" or "使用魔法海螺去海边" or "用魔法海螺去海洋") text = $"use {ItemID.MagicConch}";
         if (text is "使用恶魔海螺" or "用恶魔海螺" or "使用恶魔海螺去地狱" or "用恶魔海螺去地狱") text = $"use {ItemID.DemonConch}";
         if (text is "喝一瓶传送药水" or "使用传送药水" or "用传送药水" or "随机传送") text = $"use {ItemID.TeleportationPotion}";
-        if (TryHandleTeleportCommands(original, text, sender, actor, out string teleportReply) is bool teleportHandled)
+        if (TryHandleTeleportCommands(original, text, sender, actor, companionMessage, out string teleportReply) is bool teleportHandled)
         {
             message = teleportReply;
             return teleportHandled;
@@ -243,6 +244,11 @@ public sealed partial class MultiplayerTasks
         Item selected = actor.inventory[source];
         if (use)
         {
+            if (companionMessage && NeedsTeleportConfirmation(selected.type))
+            {
+                message = PrepareLocalOffer(sender, actor, original, default, "teleport", new { item = $"#{selected.type}" });
+                return true;
+            }
             if (selected.type == ItemID.WormholePotion)
                 return TryWormholeTeleport(sender, actor, null, out message);
             if (selected.type == ItemID.ShellphoneDummy)
@@ -279,7 +285,7 @@ public sealed partial class MultiplayerTasks
         return choices.Length == 1 ? choices[0] : -2;
     }
 
-    private bool? TryHandleTeleportCommands(string original, string text, int sender, Player actor, out string message)
+    private bool? TryHandleTeleportCommands(string original, string text, int sender, Player actor, bool companionMessage, out string message)
     {
         message = "";
         if (text.Contains("虫洞药水") && (text.StartsWith("使用") || text.StartsWith("喝") || text.StartsWith("用") || text.StartsWith("虫洞")))
@@ -306,6 +312,12 @@ public sealed partial class MultiplayerTasks
                 return false;
             }
             Item phone = actor.inventory[slot];
+            if (companionMessage && !switchOnly && NeedsTeleportConfirmation(targetMode ?? phone.type))
+            {
+                message = PrepareLocalOffer(sender, actor, original, default, "teleport",
+                    new { item = $"#{ItemID.ShellphoneHell}", mode = "hell" });
+                return true;
+            }
             if (targetMode is int desired && phone.type != desired)
                 phone.ChangeItemType(desired);
             else if (phone.type == ItemID.ShellphoneDummy)
