@@ -115,6 +115,7 @@ flowchart LR
 - **Boss 与事件召唤（18B `NativeSummon` / `SummonOrder`）**：
   - 挂载 `On_Player.ItemCheck_OwnerOnlyCode`（仅激活窗口放行事件/Boss 召唤分支）与 `On_Player.ItemCheck_UseEventItems`（补齐专服 `netMode == 2` 下日耀碑牌/血泪/天界符的世界状态同步）。
   - 覆盖 12 种原版手持 Boss 召唤物、7 种事件触发物及 `ItemID.Sets.SortingPriorityBossSpawns != -1` 的 Mod 召唤物（禁止按名称猜测），显式拒绝 4 种非手持特殊触发物；`NativeContainer` 与 `NativeSurvival` 双重防误触；支持等夜/等条件非阻塞等待与单次按键防连耗；后勤与禁攻硬拒绝。
+  - 召唤结算核对物品消耗（非消耗品核对使用动画），只匹配描述符指定的新 NPC 实例或事件转换。无目标映射的模组物品仅报告使用情况，其他玩家同时召唤同一目标时不能唯一归因。
 
 ---
 
@@ -150,9 +151,12 @@ flowchart LR
 - **原生电路与跨帧增量风险检测（18C / 18.1P `NativeWiring` / `WiringPolicy`）**：
   - 核对四色扳手/五彩扳手/宏伟蓝图/钢丝钳/制动器/致动魔杖与 `Player.CanDoWireStuffHere`（石巨人前禁神庙墙布线），调用原生 `PlaceWire*`/`KillWire*`/`PlaceActuator` 并跳过已有同色线。
   - 触发机关经 `Wiring.SetCurrentUser` + `Wiring.HitSwitchAndSync` 驱动真实 `TripWire`。触发前由 `CircuitInspector`（及 `WireConnectivitySession`）按 `(Point, WireColor)` 跨帧增量遍历（默认 256 状态/帧、512 格/帧复核），产出 `CompleteSafe`/`HazardFound`/`Incomplete`/`Invalidated`；任何拓扑改线触发 `Invalidated` 自动重启（至多 3 次）；后勤/禁攻绝不将未完检电路当作安全。
+  - 魔杖输入在服务器检查持有、范围和完整选区，拒绝校验后发生变化的标记。模型提议的通电测试、危险触发和液体风险权限受玩家原文限制，并在提议中列明。
 - **原生液体（18C `NativeLiquid`）**：绑定私有 `Player.ItemCheck_UseBuckets`（专服补发 `NetMessage.sendWater`），完整遵守空桶拒收微光、微光仅限无底微光桶与终极吸收绵、以及岩浆防护（`lavaImmune`/`ObsidianSkin`/`lavaMax`/`fireWalk`）与防外溢边界。
+  - 桶装转移按源类型、满桶增量、槽位、实例与堆数绑定，倒入前复核目标。抽水同步比较进出水泵占地内的液量，只有入口减少量与出口增加量相等且大于零才确认转移。
 - **复杂工程与临时设施回收（18D `EngineeringOrder` / `TemporaryFacilities`）**：
-  - 分段推进水平隧道、无深度硬上限的长竖井与地狱直通车（目标 `Main.UnderworldLayer`）、以及 45° 坡度校验 + `NativeMinecart.TraceTrack` 端到端连通复核的矿车轨道；逐格走原生 `PickTile` 与硬度/保护检查，不整块清空。
+  - 分段推进水平隧道、无深度硬上限的长竖井与地狱直通车（目标 `Main.UnderworldLayer`）、以及 45° 坡度校验 + `NativeMinecart.VerifyTrackFrames` 逐格连通复核的矿车轨道；逐格走原生 `PickTile` 与硬度/保护检查，不整块清空。
+  - 工程验收在当前安装版本读取原生矿车帧连接表 `_leftSideConnection`、`_rightSideConnection`，要求同一轨道帧能连接计划路径的前后格。连接表不可用则无法确认通行。工程套件用真实坡轨和断开的坡轨帧核对。回收临时设施保留主体工程的验收状态。
   - `TemporaryFacilities` 仅记录 AI 在确认空格放置的临时平台/绳索，回收前逐格核对未被改色/接线/附着家具或踩踏，被改动格安全跳过。
 
 ---
