@@ -102,7 +102,7 @@ public sealed partial class MultiplayerTasks
         {
             if (NativeSummon.MatchKnownTarget(request.TargetText) is { } known)
             {
-                if (known.Category == SummonCategory.UnsupportedSpecial)
+                if (known.Category == SummonCategory.Special)
                 {
                     message = $"[TPA] {known.UnsupportedReason}。";
                     return false;
@@ -132,7 +132,7 @@ public sealed partial class MultiplayerTasks
         NativeSummon.InventorySummon chosen = distinctByType[0];
         SummonDescriptor desc = chosen.Descriptor;
 
-        if (desc.Category == SummonCategory.UnsupportedSpecial)
+        if (desc.Category == SummonCategory.Special)
         {
             message = $"[TPA] {desc.UnsupportedReason}。";
             return false;

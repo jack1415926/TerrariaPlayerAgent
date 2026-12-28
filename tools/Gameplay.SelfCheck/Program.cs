@@ -45,6 +45,7 @@ static int RunCli(string[] args)
         ("fishing", fx => fx.RunFishing()),
         ("mp", fx => fx.RunMultiplayer()),
         ("mobility", fx => fx.RunMobility()),
+        ("special", fx => fx.RunSpecial()),
         ("summon", fx => fx.RunSummon()),
         ("engineering", fx => fx.RunEngineering()),
     };

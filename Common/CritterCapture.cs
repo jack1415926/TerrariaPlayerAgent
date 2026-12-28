@@ -36,7 +36,7 @@ internal sealed class CritterCapture(string id, Player actor, NPC target) : Worl
     internal static NPC? Choose(Player actor, string name, out string reason)
     {
         bool ordinaryBunny = name is "兔子" or "兔兔";
-        int species = name switch { "松鼠" => NPCID.Squirrel, "青蛙" => NPCID.Frog, _ => -1 };
+        int species = name switch { "七彩草蛉" or "彩虹草蛉" => NPCID.EmpressButterfly, "松鼠" => NPCID.Squirrel, "青蛙" => NPCID.Frog, _ => -1 };
         if (name.StartsWith('#') && int.TryParse(name.AsSpan(1), out int id)) species = id;
         bool MatchesName(NPC npc) => species >= 0 ? npc.type == species : ordinaryBunny
             // The original game gives these costume variants the same ordinary Bunny item.

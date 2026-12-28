@@ -234,6 +234,8 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
+                _ when ActivePlan?.Encounter != null => "已确认生成，等待首领可攻击",
+                _ when ActivePlan?.Trigger != null => "准备特殊触发",
                 _ when activeGoal != null => "模型任务进行中",
                 _ => companion.Status
             };
@@ -245,6 +247,8 @@ public sealed partial class MultiplayerTasks : ModSystem
                     (plan.Index == 0 ? "" : $" · {plan.PreparationProgress}") +
                     (plan.Reason.Length == 0 ? "" : $" · {plan.Reason}");
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
+            if (ActivePlan is { AwaitInvasion: true, Index: 0, IsWaiting: true } && !WorldEvents.Invasion)
+                activity = "等待入侵后补充木箭";
             if (ActivePlan?.GrowthPaused == true) activity += " · 成长已暂停";
             if (workPause.Active) activity += " · 暂停避险";
             else if (activeGoal != null && Main.GameUpdateCount < resumedUntil && woodCollection is not { Paused: true })
@@ -296,6 +300,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (QueueSpecial(text, normalized, sender, actor, out message) is bool special) return special;
         if (QueueGrowth(sender, text, normalized, actor, out message) is bool growth) return growth;
         if (ConfigureAssistance(sender, text, normalized, actor, out message) is bool configured) return configured;
         if (TryAnswerRoleQuery(text, normalized, actor, out message))

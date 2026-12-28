@@ -125,6 +125,16 @@ internal static class MultiplayerInventory
         }
         if (remaining > 0 || count <= 0) { message = $"[TPA] 可交付库存仅有 {count - remaining}，未执行。"; return false; }
 
+        // Ordinary handoff must not become a lava offering (even outside the
+        // Underworld, the native lava handler can kill a Guide).
+        if (plan.Any(e => e.Original.type == ItemID.GuideVoodooDoll) &&
+            (!LocalTerrain.Grounded(actor) || !TerrainRoute.CanWalkStraight(actor, actor.Bottom, 24) ||
+             !TerrainRoute.CanWalkStraight(actor, actor.Bottom, -24) ||
+             Collision.LavaCollision(actor.position - new Vector2(32, 8), actor.width + 64, actor.height + 24)))
+        {
+            message = "[TPA] 向导巫毒娃娃只能在远离岩浆的平地交接，请先换位置。";
+            return false;
+        }
         var free = Enumerable.Range(0, Main.maxItems).Where(slot =>
             !Main.item[slot].active && Main.timeItemSlotCannotBeReusedFor[slot] == 0)
             .Take(plan.Count).ToArray();
@@ -172,7 +182,8 @@ internal static class MultiplayerInventory
         foreach (int slot in free)
         {
             Item groundItem = Main.item[slot];
-            groundItem.velocity = new Vector2(direction * 4 + actor.velocity.X, -2);
+            groundItem.velocity = groundItem.type == ItemID.GuideVoodooDoll
+                ? Vector2.Zero : new Vector2(direction * 4 + actor.velocity.X, -2);
             groundItem.noGrabDelay = 30;
             NetMessage.SendData(MessageID.SyncItem, number: slot);
             // FindOwner can reserve a fresh drop for the virtual Player for 300 ticks.

@@ -37,6 +37,8 @@ internal static class GrowthAdvisor
         Add(NPC.downedPirates, "海盗入侵");
         Add(NPC.downedMartians, "火星暴乱");
         Add(NPC.downedFrost, "雪人军团");
+        Add(Terraria.GameContent.Events.DD2Event.DownedInvasionT1 || Terraria.GameContent.Events.DD2Event.DownedInvasionT2 ||
+            Terraria.GameContent.Events.DD2Event.DownedInvasionT3, "旧日军团");
         return $"{Stage}，世界已记录：{(done.Count == 0 ? "暂无所列首领或入侵记录" : string.Join("、", done))}";
     }
 

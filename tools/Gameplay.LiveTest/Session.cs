@@ -87,7 +87,8 @@ public sealed partial class LiveTest
         Main.time = 18000;
         Main.raining = false;
         Main.rainTime = 0;
-        Main.invasionType = Main.invasionSize = 0;
+        // The dependent delivery case uses the real invasion from the preceding banner.
+        if (Id != "event-supply") Main.invasionType = Main.invasionSize = 0;
         Main.bloodMoon = Main.eclipse = false;
         foreach (var q in Main.ActiveProjectiles)
             if (q.owner == p.whoAmI || q.hostile && InArena(q.Center)) q.active = false;

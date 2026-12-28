@@ -13,7 +13,7 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum SummonCategory { None, Boss, Event, WorldState, UnsupportedSpecial }
+internal enum SummonCategory { None, Boss, Event, WorldState, Special }
 
 internal sealed record SummonDescriptor(
     int ItemType,
@@ -99,16 +99,16 @@ public sealed class NativeSummon : ModSystem
             ["血月", "血泪", "blood moon", "bloody tear"], [], "blood_moon", true),
 
         // --- Known non-item-use special boss triggers (explicit boundary feedback) ---
-        [ItemID.TruffleWorm] = new(ItemID.TruffleWorm, SummonCategory.UnsupportedSpecial, "松露虫", "猪龙鱼公爵",
+        [ItemID.TruffleWorm] = new(ItemID.TruffleWorm, SummonCategory.Special, "松露虫", "猪龙鱼公爵",
             ["猪龙鱼公爵", "猪鲨", "松露虫", "duke fishron", "truffle worm"], [NPCID.DukeFishron], null, true, false,
             "松露虫属于海洋钓鱼诱饵触发机制，不能作为普通手持召唤物直接使用"),
-        [ItemID.GuideVoodooDoll] = new(ItemID.GuideVoodooDoll, SummonCategory.UnsupportedSpecial, "向导巫毒娃娃", "血肉墙",
+        [ItemID.GuideVoodooDoll] = new(ItemID.GuideVoodooDoll, SummonCategory.Special, "向导巫毒娃娃", "血肉墙",
             ["血肉墙", "肉山", "向导巫毒娃娃", "wall of flesh", "guide voodoo doll"], [NPCID.WallofFlesh], null, true, false,
             "向导巫毒娃娃需投入地狱熔岩触发，不在手持召唤物直接执行范围内"),
-        [ItemID.LihzahrdPowerCell] = new(ItemID.LihzahrdPowerCell, SummonCategory.UnsupportedSpecial, "丛林蜥蜴电池", "石巨人",
+        [ItemID.LihzahrdPowerCell] = new(ItemID.LihzahrdPowerCell, SummonCategory.Special, "丛林蜥蜴电池", "石巨人",
             ["石巨人", "丛林蜥蜴电池", "golem", "lihzahrd power cell"], [NPCID.Golem], null, true, false,
             "丛林蜥蜴电池需与丛林神庙祭坛交互触发，不能在任意位置直接使用"),
-        [ItemID.EmpressButterfly] = new(ItemID.EmpressButterfly, SummonCategory.UnsupportedSpecial, "七彩草蛉", "光之女皇",
+        [ItemID.EmpressButterfly] = new(ItemID.EmpressButterfly, SummonCategory.Special, "七彩草蛉", "光之女皇",
             ["光之女皇", "光女", "七彩草蛉", "empress of light", "prismatic lacewing"], [NPCID.HallowBoss], null, true, false,
             "七彩草蛉需在夜晚神圣之地释放并击杀触发，不在手持召唤物直接执行范围内")
     };
@@ -237,7 +237,7 @@ public sealed class NativeSummon : ModSystem
     {
         InventorySummon[] all = FindInInventory(actor);
         if (string.IsNullOrWhiteSpace(targetText))
-            return all.Where(s => s.Descriptor.Category != SummonCategory.UnsupportedSpecial).ToArray();
+            return all.Where(s => s.Descriptor.Category != SummonCategory.Special).ToArray();
 
         string needle = targetText.Trim();
         // Exact item ID support (#43)
@@ -268,6 +268,18 @@ public sealed class NativeSummon : ModSystem
             s.Descriptor.Aliases.Any(a => a.Contains(needle, StringComparison.OrdinalIgnoreCase))).ToArray();
     }
 
+    internal static SummonDescriptor? SpecialTarget(string name)
+    {
+        if (name is "附魔日晷" or "日晷" or "附魔月晷" or "月晷")
+        {
+            bool sun = name.EndsWith("日晷", StringComparison.Ordinal);
+            string label = sun ? "附魔日晷" : "附魔月晷";
+            return new(sun ? ItemID.Sundial : ItemID.Moondial, SummonCategory.WorldState, label,
+                label, [], [], null, false);
+        }
+        return MatchKnownTarget(name) is { Category: SummonCategory.Special } descriptor ? descriptor : null;
+    }
+
     internal static SummonDescriptor? MatchKnownTarget(string? targetText)
     {
         if (string.IsNullOrWhiteSpace(targetText)) return null;
@@ -288,7 +300,7 @@ public sealed class NativeSummon : ModSystem
     {
         if (actor.dead || !WorldChest.Available(item))
             return new(false, false, "角色已倒下或该召唤物不可用/已收藏", null);
-        if (desc.Category == SummonCategory.UnsupportedSpecial)
+        if (desc.Category == SummonCategory.Special)
             return new(false, false, desc.UnsupportedReason ?? "该物品需要特殊场景交互触发，不能直接使用", null);
 
         NativeFishing.RefreshServerBiomes(actor);

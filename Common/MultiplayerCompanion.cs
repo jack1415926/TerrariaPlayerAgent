@@ -36,6 +36,7 @@ internal sealed class MultiplayerCompanion
     internal bool Active => controllerToken != null;
     internal bool HasOrder => Active || stationary || guardPoint.HasValue;
     internal int? ProtectedNpc { get; set; }
+    internal string? EventSupport { get; set; }
     internal bool Assisting { get; private set; }
     internal void AssistFollow(DemoPlayerSystem demo, string token)
     {
@@ -78,6 +79,7 @@ internal sealed class MultiplayerCompanion
 
     internal void EndFollow()
     {
+        EventSupport = null;
         Assisting = false;
         controllerToken = null;
         waypoint = null;
@@ -362,6 +364,11 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
+        if (EventSupport is { } kind && (!WorldEvents.Active(kind) || !demo.Role.AllowCombat))
+        {
+            Finish(demo, probe, $"{kind}结束，已结束事件协防。");
+            return;
+        }
         if (demo.AttackInputActive || actor.itemAnimation > 0) return;
         Player owner = Main.player[probe.ControllerSlot];
         Vector2 offset = owner.Bottom - actor.Bottom;

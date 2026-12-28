@@ -755,6 +755,17 @@
     "limit": 360
   },
   {
+    "id": "event-supply",
+    "suite": "event",
+    "requires": "goblins",
+    "command": "入侵开始后帮我补充弹药。",
+    "expect": "原生入侵期间确认一次，队友交出100支木箭，实际控制者收到",
+    "entry": "message",
+    "setup": "flat",
+    "limit": 480,
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1}
+  },
+  {
     "id": "model-take",
     "suite": "model",
     "command": "从补给箱里给你自己拿出八块木头备用",
@@ -762,5 +773,105 @@
     "entry": "message",
     "setup": "box",
     "limit": 2200
+  },
+  {
+    "id": "special-capture",
+    "suite": "special",
+    "command": "捕捉七彩草蛉",
+    "expect": "捕虫网捕获并实际入包，不击杀或召唤",
+    "entry": "message",
+    "setup": "capture",
+    "limit": 600,
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0}
+  },
+  {
+    "id": "special-duke",
+    "suite": "special",
+    "command": "去海边钓猪龙鱼公爵。",
+    "expect": "海洋钓点原生收线后观察到公爵",
+    "entry": "message",
+    "setup": "duke",
+    "limit": 1900,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "special-queen",
+    "suite": "special",
+    "command": "召唤光之女皇并战斗",
+    "expect": "释放草蛉并由原生挥砍触发，确认接战",
+    "entry": "message",
+    "setup": "queen",
+    "limit": 480,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "special-wall",
+    "suite": "special",
+    "command": "召唤血肉墙",
+    "expect": "投一只娃娃，向导死亡且血肉墙生成",
+    "entry": "message",
+    "setup": "wall",
+    "limit": 480,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "special-altar",
+    "suite": "special",
+    "command": "召唤石巨人",
+    "expect": "在已解锁世界消耗一枚电池并确认石巨人",
+    "entry": "message",
+    "setup": "altar",
+    "limit": 480,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "special-sun",
+    "suite": "special",
+    "command": "使用附魔日晷",
+    "expect": "实际启动黎明快进与冷却",
+    "entry": "message",
+    "setup": "sun",
+    "limit": 480,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "special-moon",
+    "suite": "special",
+    "command": "使用附魔月晷",
+    "expect": "实际启动黄昏快进与冷却",
+    "entry": "message",
+    "setup": "moon",
+    "limit": 480,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
   }
 ]

@@ -75,7 +75,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             ready = true;
             break;
         }
-        return BossTactics.Read(npc).Priority(owner, npc, ready) + (ready ? 110 : visible ? 0 : -160) + (focused ? 48 : 0) +
+        return WorldEvents.Priority(npc, owner) + BossTactics.Read(npc).Priority(owner, npc, ready) + (ready ? 110 : visible ? 0 : -160) + (focused ? 48 : 0) +
             Math.Clamp(closing * 9, -36, 54) + Math.Min(60, npc.damage) - distance - Math.Abs(delta.Y) * 0.35f;
     }
 

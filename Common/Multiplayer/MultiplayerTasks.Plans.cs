@@ -40,6 +40,9 @@ public sealed partial class MultiplayerTasks
         internal string ReasonCode { get; set; } = "";
         internal int Version { get; set; }
         internal int Index { get; set; }
+        internal (CombatTarget Target, ulong Until)? Encounter { get; set; }
+        internal SpecialTrigger? Trigger { get; init; }
+        internal bool AwaitInvasion { get; init; }
         internal GrowthUpgrade? Growth { get; init; }
         internal bool GrowthPaused { get; set; }
         internal ExplorationRequest? Survey { get; init; }
@@ -325,7 +328,7 @@ public sealed partial class MultiplayerTasks
     internal static bool InPlanRange(Vector2 origin, Vector2 point) =>
         Math.Abs(point.X - origin.X) <= PlanRadiusPixels && Math.Abs(point.Y - origin.Y) <= PlanRadiusPixels;
 
-    private static bool PlanAllows(PlanRun plan, string skill) => plan.Survey == null && plan.Supplies == null && (skill == "collect_wood" ||
+    private static bool PlanAllows(PlanRun plan, string skill) => plan.Trigger == null && plan.Survey == null && plan.Supplies == null && (skill == "collect_wood" ||
         (plan.Grant.kind == "wood" ? skill == "pickup_item" : skill == "craft_item"));
 
     private void CheckPlanLifetime()
@@ -347,8 +350,19 @@ public sealed partial class MultiplayerTasks
         if (activeGoal is not { Plan: { Status: "executing", IsWaiting: true } plan } goal ||
             !OwnsPlan(goal, plan) || plan.GrowthPaused || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
             return;
+        if (plan.Encounter is { } encounter)
+        {
+            HandoffBoss(plan, actor, encounter.Target, encounter.Until);
+            return;
+        }
         if (UnsafeForPlan(actor) || goal.Assistance != null && OwnerFighting) return;
 
+        if (plan.Trigger is { } trigger)
+        {
+            StartTriggerStep(goal, plan, trigger, actor);
+            return;
+        }
+        if (plan.AwaitInvasion && plan.HasMore && !WorldEvents.Invasion) return;
         if (plan.Growth is { } upgrade && plan.HasMore && upgrade.Superseded(actor))
         {
             EndActivePlan("succeeded", "already_supplied", "已有同等或更合适的装备或补给，跳过本次升级");

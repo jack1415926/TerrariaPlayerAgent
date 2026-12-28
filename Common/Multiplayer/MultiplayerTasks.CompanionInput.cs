@@ -80,6 +80,7 @@ public sealed partial class MultiplayerTasks
             return "[TPA] " + DescribePendingQuestion();
         if (normalized is "你还剩多少血" or "你还有多少血" or "你剩多少血" or "你现在在做什么" or "你现在怎么样" or "状态")
             return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{DescribeActivity()}。";
+        if (QueueSpecial(text, normalized, sender, actor, out string special) != null) return special;
         if (QueueGrowth(sender, text, normalized, actor, out string growth) != null) return growth;
         if (ConfigureAssistance(sender, text, normalized, actor, out string config) != null) return config;
         if (normalized == "探索记忆") return FacilityMemory.Current.Exploration.Describe();

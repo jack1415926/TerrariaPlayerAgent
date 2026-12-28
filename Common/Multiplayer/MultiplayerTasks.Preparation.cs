@@ -19,7 +19,7 @@ public sealed partial class MultiplayerTasks
     }
 
     private string StartPreparation(string text, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
-        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy, AssistPermit? permit = null, GrowthUpgrade? growth = null)
+        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy, AssistPermit? permit = null, GrowthUpgrade? growth = null, bool awaitInvasion = false)
     {
         // A retained raw stack is reserved by slot. Let recipes use its excess before
         // reserving the balance, otherwise a single large stack can trigger needless chopping.
@@ -27,6 +27,7 @@ public sealed partial class MultiplayerTasks
             targets = targets.OrderBy(t => CraftPlan.OrdinaryMaterial(t.Type)).ToArray();
         var plan = new PlanRun(new("prepare", 0, targets.Length, budget), actor.Center)
         {
+            AwaitInvasion = awaitInvasion,
             Growth = growth,
             Supplies = new(targets, sources, destination, recipient, equip, returnStock, prepared, buy)
         };

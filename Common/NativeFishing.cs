@@ -309,6 +309,9 @@ public sealed class NativeFishing : ModSystem
     {
         if (!IsActiveOrderBobber(bobber, out var order, out var tracked) || order == null || tracked == null)
         {
+            if (IsServerActor(player) && FindNativeBaitSlot(player) is int slot and >= 0 &&
+                player.inventory[slot].type == ItemID.TruffleWorm)
+            { pullTheBobber = false; baitTypeUsed = 0; return; }
             orig(player, bobber, out pullTheBobber, out baitTypeUsed);
             return;
         }
@@ -316,6 +319,9 @@ public sealed class NativeFishing : ModSystem
         // Snapshot exact bait slot before native PickAndConsumeBait runs (native scans 54..57 then 0..49).
         int baitSlot = FindNativeBaitSlot(player);
         int beforeType = baitSlot >= 0 ? player.inventory[baitSlot].type : 0;
+        if ((beforeType == ItemID.TruffleWorm || order.Duke != null) &&
+            (beforeType != ItemID.TruffleWorm || player != tracked.Owner || !order.BeginDukeReel(bobber)))
+        { pullTheBobber = false; baitTypeUsed = 0; return; }
         int beforeStack = baitSlot >= 0 ? player.inventory[baitSlot].stack : 0;
         string beforeName = baitSlot >= 0 && !player.inventory[baitSlot].IsAir ? player.inventory[baitSlot].Name : "";
 
@@ -338,10 +344,13 @@ public sealed class NativeFishing : ModSystem
     {
         if (!IsActiveOrderBobber(bobber, out var order, out var tracked) || order == null || tracked == null)
         {
+            if (baitTypeUsed == ItemID.TruffleWorm && IsServerActor(player)) return;
             orig(player, bobber, baitTypeUsed);
             return;
         }
 
+        if ((baitTypeUsed == ItemID.TruffleWorm || order.Duke != null) &&
+            (baitTypeUsed != ItemID.TruffleWorm || player != tracked.Owner || !order.MayPullDuke(bobber))) return;
         bool expectsEnemy = baitTypeUsed == ItemID.TruffleWorm || bobber.localAI[1] < 0f;
         int expectedNpcType = baitTypeUsed == ItemID.TruffleWorm ? NPCID.DukeFishron :
             bobber.localAI[1] < 0f ? (int)(-bobber.localAI[1]) : 0;

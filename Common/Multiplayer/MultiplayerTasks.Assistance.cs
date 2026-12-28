@@ -263,7 +263,7 @@ public sealed partial class MultiplayerTasks
             tick >= state.Cooldowns.GetValueOrDefault(action);
         bool camp = gap <= 160 && tick - state.StationarySince >= 120 && owner.velocity.LengthSquared() < 1;
         bool underground = actor.Center.Y / 16 > Main.worldSurface || actor.ZoneDirtLayerHeight || actor.ZoneRockLayerHeight;
-        bool eventRisk = Main.bloodMoon || Main.eclipse || Main.invasionSize > 0;
+        bool eventRisk = WorldEvents.Dangerous || Main.invasionSize > 0;
         int travelRisk = (Main.dayTime ? 0 : 5) + (Main.raining && !underground ? 4 : 0) +
             (actor.ZoneCorrupt || actor.ZoneCrimson || actor.ZoneDungeon ? 8 : 0);
         var pack = actor.inventory.Take(WorldChest.InventorySlots);
@@ -283,6 +283,10 @@ public sealed partial class MultiplayerTasks
         bool full = pack.Count(i => i.IsAir) <= 4;
         var loose = WorldChest.LooseSlots(actor).Select(s => actor.inventory[s]).ToArray();
         bool clutter = loose.GroupBy(i => i.type).Any(g => g.Count() >= 3);
+        if (camp && eventRisk && !injured && low && Ready(LocalBehavior.SupplyArrows) &&
+            state.Grants[LocalBehavior.SupplyArrows].Box == null && LocalTerrain.Grounded(actor) &&
+            CanSupplyArrows(actor, null, out _))
+            state.Review.Add(new(LocalBehavior.SupplyArrows, 52, "事件间隙用现成材料补箭"));
         if (camp && !eventRisk && !injured && LocalTerrain.Grounded(actor))
         {
             if (low && Ready(LocalBehavior.FetchArrows))
@@ -343,7 +347,7 @@ public sealed partial class MultiplayerTasks
         Suggest(needHeal, 26, "我受伤了，背包没有可用治疗物品。");
         Suggest(low && !hasStock, 23, "箭不足10支，建议补充木材、石块或成品木箭。");
         Suggest(low && hasStock, 23, "箭不足10支，背包有木材和石块，建议到工作台补箭。");
-        Suggest(eventRisk, 27, "事件期间外出风险高，我会暂缓自主后勤。");
+        Suggest(eventRisk, 27, "事件期间暂缓外出，安全时可按授权就地补箭。");
         Suggest(ore != null && shortage, 18, "记忆里附近有铁矿，可以让我重新找铁矿。");
         if (!low && !needHeal && !full && !eventRisk && tick >= state.NextNotice &&
             GrowthAdvisor.Advice(actor, Demo.Role.AllowCombat && !HoldFire) is { Length: > 0 } tip)

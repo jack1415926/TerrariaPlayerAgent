@@ -10,7 +10,7 @@ namespace TerrariaPlayerAgent.Common;
 // Non-blocking WorldWorkOrder for authorized Boss summon items and Event trigger items.
 // Supports optional waiting for legal conditions (e.g. night/day/conflict clear), strictly single native item press
 // (never double-consumes), and real world-state confirmation (actual Boss NPC spawn or Event flag transition).
-internal sealed class SummonOrder : WorldWorkOrder
+internal sealed partial class SummonOrder : WorldWorkOrder
 {
     private const ulong ImmediateDeadlineTicks = 600;
     // Wait up to a full Terraria day/night cycle (~54,000 + 32,400 = 86,400 ticks; cap at 60,000 ticks ~16.6 min)
@@ -58,7 +58,7 @@ internal sealed class SummonOrder : WorldWorkOrder
         SummonDescriptor descriptor,
         bool waitForCondition,
         SummonWaitTarget waitTarget)
-        : base(actor, Main.GameUpdateCount + (waitForCondition ? WaitDeadlineTicks : ImmediateDeadlineTicks))
+        : base(actor, waitForCondition ? WaitDeadlineTicks : ImmediateDeadlineTicks)
     {
         this.slot = slot;
         boundItem = item;
@@ -74,12 +74,12 @@ internal sealed class SummonOrder : WorldWorkOrder
     }
 
     internal override string Kind => "summon";
-    internal override bool PauseForSafety => false;
+    internal override bool PauseForSafety => special != null && !pressed;
     internal override string TimeoutReason => waitForCondition
         ? $"等待使用 {descriptor.DisplayName} 超时，未触发"
         : $"使用 {descriptor.DisplayName} 超时";
 
-    internal override string Activity => phase switch
+    internal override string Activity => special != null ? waitStatus : phase switch
     {
         Phase.Waiting => $"{waitStatus}以使用 {descriptor.DisplayName}（{descriptor.TargetName}）",
         Phase.ReadyToPress or Phase.Pressing => $"正在使用 {descriptor.DisplayName}（{descriptor.TargetName}）",
@@ -88,13 +88,13 @@ internal sealed class SummonOrder : WorldWorkOrder
     };
 
     internal bool Using(DemoPlayerSystem demo, Player player, Item item) =>
-        ReferenceEquals(player, Actor) && ReferenceEquals(demo.Actor, player) &&
+        special == null && ReferenceEquals(player, Actor) && ReferenceEquals(demo.Actor, player) &&
         !player.dead && phase is Phase.ReadyToPress or Phase.Pressing or Phase.Confirming &&
         ReferenceEquals(item, boundItem) && item.type == itemType && !item.favorited;
 
     internal void Prepare(DemoPlayerSystem demo, Player player)
     {
-        if (phase != Phase.ReadyToPress || pressed || !ReferenceEquals(player, Actor)) return;
+        if (special != null || phase != Phase.ReadyToPress || pressed || !ReferenceEquals(player, Actor)) return;
         if (player.itemAnimation > 0 || player.itemTime > 0 || player.reuseDelay > 0 || demo.AttackInputActive)
             return;
         if (!BindingValid()) return;
@@ -120,6 +120,7 @@ internal sealed class SummonOrder : WorldWorkOrder
 
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
+        if (special != null) return AdvanceSpecial(demo, authorized, special);
         if (!authorized())
             return new("cancelled", "authorization_lost", "任务授权已失效，已取消召唤任务");
 
@@ -229,6 +230,12 @@ internal sealed class SummonOrder : WorldWorkOrder
 
     internal override WorldWorkResult ConfirmOutcome(WorldWorkResult result)
     {
+        if (special != null)
+            return pressed && result.Status is "cancelled" or "failed" ? result with
+            {
+                Committed = result.Committed == true || ConsumedAmount() > 0 || released != null,
+                Description = result.Description + "。已尝试触发，请核对世界与背包，不会重试"
+            } : result;
         RestoreSelectionIfNeeded();
         if (pressed && before != null && result.Status is "cancelled" or "failed" &&
             ObserveOutcome(out var observed) && observed != null)
@@ -236,7 +243,7 @@ internal sealed class SummonOrder : WorldWorkOrder
         return result;
     }
 
-    internal override void ResetRoute() { }
+    internal override void ResetRoute() => approach?.Clear();
 
     internal override object Evidence(WorldWorkResult result) =>
         result.Evidence ?? BuildEvidence(animationObserved || ConsumedAmount() > 0, ConsumedAmount(), [], null);
@@ -316,6 +323,7 @@ internal sealed class SummonOrder : WorldWorkOrder
             object? spawnId = npc.TryGetGlobalNPC(out CombatHitProbe probe) ? probe.SpawnIdentity : null;
             if (before.BossNpcs.TryGetValue(i, out var prev) && prev.Type == npc.type && ReferenceEquals(prev.SpawnId, spawnId))
                 continue;
+            if (special != null) ConfirmedBoss = new(i, npc, npc.type, spawnId, npc.ai[0], npc.ai[1]);
             spawnedBosses.Add(string.IsNullOrWhiteSpace(npc.FullName) ? $"NPC#{npc.type}" : npc.FullName);
         }
 
@@ -337,7 +345,7 @@ internal sealed class SummonOrder : WorldWorkOrder
             return false;
 
         int consumed = ConsumedAmount();
-        if (consumed == 0 && (consumable || !animationObserved)) return false;
+        if (special == null && consumed == 0 && (consumable || !animationObserved)) return false;
         var evidence = BuildEvidence(true, consumed, spawnedBosses.ToArray(), startedEvent);
         string consumeText = consumed > 0 ? $"消耗 {consumed} 个 {descriptor.DisplayName}" : $"未消耗 {descriptor.DisplayName}（非消耗型）";
         string outcomeText = spawnedBosses.Count > 0

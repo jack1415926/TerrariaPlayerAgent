@@ -223,7 +223,7 @@ public sealed class AmbientReactions : ModSystem
 
         string highlights = includeHighlights ? ScanHighlightsText(actor, depth, biome) : cachedHighlights;
         var anglerQuest = FishingInspector.InspectAnglerQuest(actor);
-        bool lunarPillars = NPC.TowerActiveSolar || NPC.TowerActiveVortex || NPC.TowerActiveNebula || NPC.TowerActiveStardust;
+        bool lunarPillars = WorldEvents.Pillars;
 
         return new AmbientSnapshot
         {

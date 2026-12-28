@@ -37,7 +37,12 @@ public sealed partial class LiveTest
         if (spawnedMerchant && merchant != null && ReferenceEquals(merchant, Main.npc[merchant.whoAmI])) merchant.active = false;
         merchant = null;
         spawnedMerchant = false;
-        if (Case.suite is "boss" or "event")
+        if (Id == "event-supply")
+        {
+            if (!WorldEvents.Invasion) throw new InvalidOperationException("No active invasion");
+            p.inventory[1] = new Item(ItemID.WoodenArrow, 100);
+        }
+        else if (Case.suite is "boss" or "event")
         {
             if (Eye || Main.invasionType != 0) throw new InvalidOperationException("Existing boss or invasion");
             Main.dayTime = Id != "night-eye";
@@ -129,6 +134,11 @@ public sealed partial class LiveTest
                 ok = age > 150 && interrupted && !Main.dayTime && !Eye && Count(p, ItemID.SuspiciousLookingEye) == 2 && Tasks.CurrentGoalId == null;
                 break;
             case "night-eye": ok = Receipt("boss_spawned", out _) && Eye && Count(p, ItemID.SuspiciousLookingEye) == 1; break;
+            case "event-supply":
+                receivedTicks = confirmed && Tasks.CurrentGoalId == null && Count(p, ItemID.WoodenArrow) == 0 &&
+                    Count(Controller, ItemID.WoodenArrow) == priorPlayerArrows + 100 ? receivedTicks + 1 : 0;
+                ok = receivedTicks >= 18;
+                break;
             case "goblins": ok = Receipt("event_started", out _) && Main.invasionType == 1 && Main.invasionSize > 0 && Count(p, ItemID.GoblinBattleStandard) == 1; break;
         }
         if (!ok || age < 12) return false;

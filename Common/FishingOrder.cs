@@ -107,7 +107,42 @@ internal sealed class FishingOrder : WorldWorkOrder
         ? 108_000UL // 30 minutes bounded ceiling for continuous fishing; watchdog handles stuck states earlier.
         : Math.Clamp((ulong)Math.Max(1, request.TargetCount) * 3600UL, 7200UL, 72_000UL);
 
+    // A confirmed Duke plan is the only source of this binding. Never promote
+    // a normal fishing order because its first bait changed during a cast.
+    internal SpecialTrigger? Duke { get; init; }
+    private Projectile? committedBobber;
+    internal MultiplayerTasks.CombatTarget? ConfirmedBoss { get; private set; }
+    private WorldWorkResult? dukeResult;
+    internal override bool PauseForSafety => committedBobber == null;
     internal string OrderId => orderId;
+
+    private FishingInspector.FishingProfile Profile(bool lava = false)
+    {
+        var profile = FishingInspector.Inspect(Actor, request.PreferredRodName, lava);
+        return Duke != null && profile.ActiveBait is { IsTruffleWorm: true } bait &&
+            ReferenceEquals(bait.Item, Duke.Source) && profile.BestRod is { Item.favorited: false }
+            ? profile with { BlockingReason = null, CanFishInWater = true } : profile;
+    }
+
+    internal bool BeginDukeReel(Projectile bobber)
+    {
+        if (Duke == null || committedBobber != null || !ReelingAuthorized || Duke.Invalid(Actor) != null ||
+            !NativeCombat.CanActorFight(Actor) || Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>().HoldFire ||
+            !bobber.wet || bobber.lavaWet || bobber.honeyWet || bobber.shimmerWet ||
+            // Player.ItemCheck_CheckFishingBobbers switches to retract (1) before picking bait.
+            bobber.ai[0] != 1 || bobber.ai[1] >= 0 || bobber.localAI[1] != 1 ||
+            !activeBobbers.Any(b => b.Projectile == bobber && b.Tracked.BitingObserved)) return false;
+        Point cell = bobber.Center.ToTileCoordinates();
+        FishingSpot.QueryNativePondState(cell.X, cell.Y, out bool lava, out bool honey, out int water, out _);
+        if (lava || honey || water <= 1000 || !SpecialTrigger.Ocean(cell.X)) return false;
+        committedBobber = bobber;
+        dukeResult = new("partial", "reel_unconfirmed", "已尝试松露虫收线，未确认猪龙鱼公爵，不重复收线", true);
+        return true;
+    }
+
+    internal bool MayPullDuke(Projectile bobber) => committedBobber == bobber && !NPC.AnyNPCs(NPCID.DukeFishron) &&
+        NativeCombat.CanActorFight(Actor) && !Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>().HoldFire;
+
     internal int CastSequence => castSequence;
     internal FishingProgress Progress => progress;
     internal bool CastingAuthorized => phase is Phase.ReadyToCast or Phase.WaitingForBobber && activeRod != null;
@@ -216,6 +251,12 @@ internal sealed class FishingOrder : WorldWorkOrder
     internal void ObserveEnemyFished(Projectile bobber, int npcType, string npcName)
     {
         progress.RecordEnemySpawn(npcName);
+        if (Duke != null && committedBobber == bobber && npcType == NPCID.DukeFishron &&
+            Main.npc.FirstOrDefault(n => n.active && n.life > 0 && n.type == npcType) is { } boss)
+        {
+            ConfirmedBoss = new(boss.whoAmI, boss, npcType, SpecialTrigger.Identity(boss), boss.ai[0], boss.ai[1]);
+            dukeResult = new("succeeded", "boss_spawned", "原生海钓收线后已确认猪龙鱼公爵生成", true);
+        }
     }
 
     internal void ObserveCatchSettled(
@@ -363,6 +404,8 @@ internal sealed class FishingOrder : WorldWorkOrder
         if (!authorized())
             return new("cancelled", "authorization_lost", "钓鱼任务授权已失效");
 
+        if (dukeResult != null) return dukeResult;
+        if (Duke?.Invalid(Actor) is string changed) return new("failed", "bait_changed", changed);
         PruneInactiveBobbers();
 
         return phase switch
@@ -393,7 +436,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     private WorldWorkResult? AdvanceMovingToSpot(DemoPlayerSystem demo)
     {
         // Re-check resources before moving/casting.
-        var profile = FishingInspector.Inspect(Actor, request.PreferredRodName);
+        var profile = Profile();
         if (profile.BlockingReason != null)
             return BeginFinishOrPostAction(
                 progress.SuccessfulCatches > 0 ? "partial" : "failed",
@@ -461,7 +504,7 @@ internal sealed class FishingOrder : WorldWorkOrder
         if (Actor.itemAnimation > 0 || Actor.itemTime > 0 || Actor.reuseDelay > 0) return null;
 
         bool needLava = currentSpot?.Liquid == FishingSpot.LiquidKind.Lava;
-        var profile = FishingInspector.Inspect(Actor, request.PreferredRodName, requireLava: needLava);
+        var profile = Profile(needLava);
         if (profile.BlockingReason != null || profile.BestRod == null)
             return BeginFinishOrPostAction(
                 progress.SuccessfulCatches > 0 ? "partial" : "failed",
@@ -683,6 +726,7 @@ internal sealed class FishingOrder : WorldWorkOrder
 
         activeRod = null;
 
+        if (Duke != null) return new("failed", "duke_reel_rejected", "收线时未通过松露虫或海水复验，未再次抛竿");
         // Check goal completion!
         if (request.HasTargetCount && progress.TargetProgress(request.Mode, targetItemType) >= request.TargetCount)
             return BeginFinishOrPostAction("succeeded", "goal_reached", "已完成指定钓鱼目标");
@@ -883,6 +927,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     internal override WorldWorkResult ConfirmOutcome(WorldWorkResult result)
     {
         CancelAllTrackedBobbers();
+        if (Duke != null) return result with { Committed = result.Committed == true || committedBobber != null };
         // If cancelled externally (e.g., player stop / new order / death / auth lost), preserve completed catches in report!
         if (result.Status is "cancelled" or "failed" && result.ReasonCode != pendingEndCode)
         {
@@ -926,6 +971,7 @@ internal sealed class FishingOrder : WorldWorkOrder
         failureReason = "";
         if (candidates == null || candidateIndex >= candidates.Length)
         {
+            if (Duke != null) { failureReason = "已授权海钓点不可用"; return false; }
             candidates = FishingSpot.FindCandidates(Actor, initialAnchor, boundedArea, profile, failedSpots);
             candidateIndex = 0;
         }
@@ -947,11 +993,12 @@ internal sealed class FishingOrder : WorldWorkOrder
     {
         if (!FishingSpot.IsLiquidSurfaceTile(spot.SurfaceTile.X, spot.SurfaceTile.Y, out var liquid))
             return false;
+        if (Duke != null && (!SpecialTrigger.DukeSpot(spot) || liquid != FishingSpot.LiquidKind.Water)) return false;
         if (liquid == FishingSpot.LiquidKind.Shimmer) return false;
         if (liquid == FishingSpot.LiquidKind.Lava && !profile.CanFishInLava) return false;
         FishingSpot.QueryNativePondState(spot.SurfaceTile.X, spot.SurfaceTile.Y, out bool inLava, out _, out int numWaters, out _);
         if (inLava && !profile.CanFishInLava) return false;
-        return numWaters >= FishingSpot.MinimumNativeWaterTiles && TerrainRoute.Standable(Actor, spot.StandFeet);
+        return (Duke == null || numWaters > 1000) && numWaters >= FishingSpot.MinimumNativeWaterTiles && TerrainRoute.Standable(Actor, spot.StandFeet);
     }
 
     private static int CountAvailableInBackpack(Player actor, int itemType)

@@ -199,8 +199,8 @@ public sealed partial class LiveTest : ModSystem
         File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
 
-    private int X => Main.spawnTileX;
-    private int Y => Main.spawnTileY - 40;
+    private int X => Id == "special-duke" ? 250 : Main.spawnTileX;
+    private int Y => Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
     {
@@ -239,7 +239,7 @@ public sealed partial class LiveTest : ModSystem
         Equipment(p);
         PreparePhysics(p);
         PrepareDialogue(p);
-        try { PrepareWorld(p); PrepareRecovery(p); }
+        try { PrepareWorld(p); PrepareRecovery(p); if (Case.suite == "special") PrepareSpecial(p); }
         catch (InvalidOperationException ex) { Finish("BLOCKED", ex.Message); return; }
         received = false;
         stopped = moving = damage = 0;
@@ -387,7 +387,7 @@ public sealed partial class LiveTest : ModSystem
             Log("position", new { x = p.Center.X, y = p.Bottom.Y, p.statLife, p.statMana, p.dead, p.hair, role = Demo.RoleMode.ToString() });
         float dx = p.Center.X - start;
         if (p.velocity.X > .1f) moving++;
-        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || ObserveWorld(p)) return;
+        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || Case.suite == "special" && ObserveSpecial(p) || ObserveWorld(p)) return;
         switch (Id)
         {
             case "restore" when age >= 45 && p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && Count(p, ItemID.LifeCrystal) == 0:
@@ -433,6 +433,7 @@ public sealed partial class LiveTest : ModSystem
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;
         if (Case.setup == "boss") EndBoss();
+        if (Case.suite == "special") EndSpecial();
         EndPhysics();
         if (++index == tests.Length) { Done(); return; }
         phase = "join";
