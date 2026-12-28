@@ -40,7 +40,7 @@ dotnet run --project tools/Gameplay.SelfCheck -c Release
 if ($LASTEXITCODE) { throw 'Gameplay checks failed' }
 ```
 
-可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`backpack`、`storage`、`survival`、`navigation`、`pickup-harvest`、`growth`、`boss`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`summon`、`engineering`。
+可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`backpack`、`storage`、`survival`、`navigation`、`pickup-harvest`、`growth`、`boss`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`special`、`summon`、`engineering`。
 
 2. **纯 C# 零游戏依赖自检（共 10 个套件）**：
 
@@ -156,7 +156,7 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 
 ### 4. 特殊移动、Boss 召唤、电路液体与工程（18AB / 18CD / 18.1P）
 - **冲刺、轨道、绳索与飞行坐骑（18A / 18.1P）**：装备分趾袜/克苏鲁护盾核对原生冲刺位移、残影、长距离跨沟/过冲表现、卸装立即失能、冲刺中「停止」立即清输入与后勤护盾不撞怪；测试空矿车槽（木矿车）与机械矿车自动发射轨道钩上车、坡道岔路行驶与到站下车；测试地面→绳索竖井（含崖边下抓）→高台→轨道组合路线，以及翅膀/翱翔徽章无限飞行/UFO 悬停坐骑。
-- **Boss 与事件召唤（18B）**：白天试可疑眼球查询与召唤（0 消耗提示等夜），「等到晚上再使用这个召唤物」先测停止防误触、再测入夜真实生成且只扣 1 个、Boss 在场冲突拒单；测多召唤物澄清、哥布林战旗/南瓜月/血泪/日耀碑牌（肉前拒单 vs 困难白天触发）、松露虫/巫毒娃娃/祭坛电池不支持提示、「打开可疑眼球」防误触及后勤/禁攻硬拒绝。
+- **Boss 与事件召唤（18B）**：白天试可疑眼球查询与召唤（0 消耗提示等夜），「等到晚上再使用这个召唤物」先测停止防误触、再测入夜真实生成且只扣 1 个、Boss 在场冲突拒单；测多召唤物澄清、哥布林战旗/南瓜月/血泪/日耀碑牌（肉前拒单 vs 困难白天触发）、特殊物品不得走普通手持入口、「打开可疑眼球」防误触及后勤/禁攻硬拒绝。
 - **电路、机关与液体（18C / 18.1P）**：施工魔杖切起止点模式，用扳手/电线/钢丝钳完成连灯/连门与按色拆线（不伤他色，普通拆块仍拒带线块）；测开关控灯、致动虚化与授权传送机；接飞镖陷阱验证默认拒单与后勤硬拒；构建超大规模电路（> 2,048 格）核对跨帧检查与并发改线失效重查体验；测空桶/无底桶/终极吸收绵/空桶拒微光/岩浆防护与黑曜石皮肤放行/防外溢/蓄水池注水。
 - **隧道、竖井、轨道与临时设施回收（18D）**：测 50 格水平隧道遇宝箱/电线/高硬度块/岩浆安全止步；测 3 格宽竖井与地狱直通车（背包有绳索/平台时自动布设、无料不凭空生成）；测 ≤ 45° 坡度轨道建设并实车通行；工程中途给 AI 的一块临时平台接线后发「回收本次临时设施」，核对仅拆未改动临时平台、跳过已接线平台且不动原有建筑。
 
@@ -191,6 +191,12 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - 在隔离世界选择带岔路、可见矿和墙后矿的洞口，按[使用指南](guide.md)下达有界探索。检查观察范围、暂停自卫、路线受阻换向、低血量回溯及实际返回位置。记下进度和探索记忆，重进后核对历史仍可读且无任务自动恢复。
 - 只找矿时观察零破坏，明确授权后核对镐力、实际破坏数和实收入包。准备两件铁甲及部分原料，确认组合任务只补缺口。途中插入查询、拒绝其他提议、停止或换令，分别记录澄清次数、确认次数和最终物资。
 - 在可控回程阻断场景检查原生回城实际落点、物品消耗和两端同步，未授权时不得传送。真实模型只提议观察，核对确认前无移动和旧回复被拒。
+
+#### 特殊触发与事件协作实机验收
+
+- 程序集选 `--suite special,summon,fishing,combat,assistance,role,plan,storage`。确认预检不执行，取消和迟到答复不生效，优先收藏电池阻止交互，后勤和禁攻拒绝间接召唤，时间设施复核冷却。
+- 专服测试仅用获准的隔离副本。`./scripts/live-test.ps1 -Case special-capture,special-duke,special-queen,special-wall` 核对真实捕获、原生海钓、新首领实例、女皇接战和向导死亡。血肉墙需要副本已有向导。`./scripts/live-test.ps1 -Case special-altar -World "测试世界名"` 中的世界名需替换为 `.local/tModLoader/Worlds` 下已击败世纪之花的隔离档名（不含扩展名，需同时有 `.wld` 与 `.twld`）。脚本沿用原档进度，不满足时记录阻塞。
+- `./scripts/live-test.ps1 -Case goblins,event-supply,special-sun,special-moon` 核对实际入侵及控制者木箭增量、快进方向和冷却。送箭依赖前一场旗帜触发的真实入侵。另验双真人并发、等夜期间换令、长波次协防与多端时间同步。
 
 #### 世界进度与角色成长实机验收
 

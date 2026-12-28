@@ -127,9 +127,14 @@ flowchart LR
   - `CombatRisk` 仅在 256 px 接触威胁与 384 px 敌对射弹中细查最多 16 发（不调用射弹自定义 AI），评估保持/刹停/横移/原地跳/平台下穿/冲刺躲避；按生命缺口、威胁紧迫度与原生冷却仲裁治疗、补魔与应急食物。
   - 头骨弹（`ProjectileID.Skull`）会转向，以当前方向和每刻更新数近似未来 8 tick，逐刻重算。冲锋本体须与当前短期轨迹相交才提高避险优先级。射击前用 `CombatRisk.Strafe` 比较直行与横移风险，通过地面、液体、活动边界检查后由 `TerrainRoute` 持有路线，再经 `AttackWhileMoving` 保留移动。守位射击的横向目标距岗位至多 112 px，受击击退可超出。原地跳须有有效原生跳跃采样、净空和当前输入所有权。复杂地形沿用既有路线和冲刺检查，不强制启用飞行、抓钩或冲刺。
   - 明确战斗、采集、箱务、施工、电路液体、工程、钓鱼、自主制作遇险均经统一仲裁暂停或避险；后勤模式共享避险与治疗，永不获攻击权。
-- **Boss 与事件召唤（18B `NativeSummon` / `SummonOrder`）**：
+- **Boss 与事件召唤（`NativeSummon` / `SummonOrder`）**：
   - 挂载 `On_Player.ItemCheck_OwnerOnlyCode`（仅激活窗口放行事件/Boss 召唤分支）与 `On_Player.ItemCheck_UseEventItems`（补齐专服 `netMode == 2` 下日耀碑牌/血泪/天界符的世界状态同步）。
-  - 覆盖 12 种原版手持 Boss 召唤物、7 种事件触发物及 `ItemID.Sets.SortingPriorityBossSpawns != -1` 的 Mod 召唤物（禁止按名称猜测），显式拒绝 4 种非手持特殊触发物；`NativeContainer` 与 `NativeSurvival` 双重防误触；支持等夜/等条件非阻塞等待与单次按键防连耗；后勤与禁攻硬拒绝。
+  - 覆盖 12 种原版手持 Boss 召唤物、7 种事件触发物及 `ItemID.Sets.SortingPriorityBossSpawns != -1` 的 Mod 召唤物（禁止按名称猜测），四种特殊触发物不进入手持使用路径；`NativeContainer` 与 `NativeSurvival` 双重防误触；支持等夜/等条件非阻塞等待与单次按键防连耗；后勤与禁攻硬拒绝。
+  - [特殊入口](../Common/Multiplayer/MultiplayerTasks.Special.cs) 将[场景绑定](../Common/SpecialTrigger.cs)交给原有提议、`PlanRun` 和子工作订单。准备和查询只读，执行前复核控制者、角色、停止版本、权限、物品与现场。仅显式接战时追加交接步骤，绑定新 NPC 的实例和出生身份，在原计划剩余期限内等待至多 300 tick，目标可攻击且进入观察范围后交给 `LocalCombat`。失效、超时或新命令不会恢复旧目标。
+  - [特殊召唤执行](../Common/SummonOrder.Special.cs) 按本机 Terraria 1.4.4.9 程序集适配。投放按一件原生拆分，限制可见安全站位及岩浆表面，实际燃烧和向导死亡归 `Item.CheckLavaDeath`。祭坛、日晷与月晷复核多格设施及原生交互距离，仅在 AI 上调用 `Player.TileInteractionsUse`，恢复交互输入。前者核对新石巨人，后两者核对快进方向和冷却。手持订单传给 `WorldWorkOrder` 的是相对预算，避免再次加上世界已运行时间。
+  - 草蛉由 `CritterCapture` 取证。释放使用 `NPC.ReleaseNPC` 和物品消耗钩子，避开客户端鼠标。仅对本次绑定的草蛉及挥砍序列，在实际命中回调补上普通客户端通过网络提供的 `NPC.PlayerInteraction`。死亡与召唤由原生 `DoDeathEvents` 处理。AI 的其他挥砍或已登记射弹不能借此触发。
+  - 公爵沿用 `FishingOrder` 的站位、浮漂身份和原生判咬。收线时原生先把浮漂切到回收态，再选饵。按当前浮漂中心复测海水、咬钩与松露虫槽，先锁定一次收线，再由原生 `PullBobber` 触发。普通钓鱼即使途中切换到松露虫也不得触发。
+  - [世界事件](../Common/WorldEvents.cs) 从原生标志、入侵归属集合、进度和波次读取协作条件。事件跟随归 `MultiplayerCompanion`，选敌保留原权限、范围和危险优先级。入侵补给由准备计划持有一次等待条件，沿用现有制作、交接和终态。自主候选继续经 `LocalDecision`，紧急治疗与避险优先。
   - 召唤结算核对物品消耗（非消耗品核对使用动画），只匹配描述符指定的新 NPC 实例或事件转换。无目标映射的模组物品仅报告使用情况，其他玩家同时召唤同一目标时不能唯一归因。
 
 ---
