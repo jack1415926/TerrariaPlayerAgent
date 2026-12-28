@@ -443,9 +443,18 @@ internal sealed class MultiplayerCompanion
             if (oldStep >= -GroundNavigation.Tolerance && oldStep <= distanceX + GroundNavigation.Tolerance)
             {
                 // Refresh the moving destination every tick, including the first tick it stops.
-                if ((paceOnFlatGround || demo.NavigationTracksMotion || step - oldStep >= 24f) &&
+                if ((paceOnFlatGround || demo.NavigationTracksMotion || step - oldStep >= 24f ||
+                    step < 96 && step - oldStep > GroundNavigation.Tolerance) &&
                     demo.ExtendMoveTo(targetX, 90, targetVelocity))
                     waypoint = targetX;
+                if (waypointSequence == demo.InputSequence && !paceOnFlatGround &&
+                    Math.Abs(offset.Y) < 2 && actor.releaseJump && LocalTerrain.Grounded(owner) &&
+                    demo.CurrentMotion(actor) is { } motion)
+                {
+                    int press = TerrainRoute.RunningJumpPress(actor, direction,
+                        distanceX - FollowMovement.SettleDistance, motion);
+                    if (press > 0) demo.TryGroundJump(press);
+                }
                 return;
             }
         }

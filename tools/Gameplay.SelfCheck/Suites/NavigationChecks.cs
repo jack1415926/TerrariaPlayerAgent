@@ -1504,6 +1504,43 @@ internal sealed partial class GameplayFixture
         Check(!actor.controlLeft && !actor.controlRight && !actor.controlJump,
             "stopping a sustained terrain route clears its actual input");
 
+        // A fixed work/exploration target spans several straight walking strides.
+        Call(route, "Clear");
+        PutFeet(longStart);
+        actor.velocity = Vector2.Zero;
+        Vector2 walkGoal = MixedFeet(54, longFloor);
+        int stops = 0, walkTicks = 0;
+        string? walking = null;
+        for (; walkTicks < 400; walkTicks++)
+        {
+            walking = AdvanceFixtureRoute(walkGoal);
+            if (walking != "Moving") break;
+            NativeJumpAndCollision();
+            if (actor.Bottom.X > longStart.X + 16 && actor.Bottom.X < walkGoal.X - 32 &&
+                Math.Abs(actor.velocity.X) < .15f) stops++;
+        }
+        Check(walking == "Arrived" && stops == 0 && Vector2.Distance(actor.Bottom, walkGoal) <= 8,
+            $"level work route keeps moving between strides ({walking}, {walkTicks} ticks, {stops} stopped frames)");
+
+        // Approach from the right to exercise the opposite leading edge from LiveTest.
+        for (int h = 1; h <= 3; h++) ConstructionTile(43, longFloor - h, TileID.Dirt);
+        PlaceForFollow(walkGoal, longStart);
+        bool jumpedRunning = false;
+        for (int tick = 0; tick < 100 && actor.Bottom.X > 44 * 16; tick++)
+        {
+            Step();
+            NativeJumpAndCollision();
+            if (actor.velocity.Y < 0)
+            {
+                jumpedRunning = actor.velocity.X < -1 && actor.position.X > 44 * 16;
+                break;
+            }
+        }
+        Check(jumpedRunning, "leftward follow jumps before wall contact with horizontal momentum");
+        Order("停止");
+        Step();
+        Check(!actor.controlLeft && !actor.controlJump, "stop releases a running jump and its horizontal input");
+
         Call(route, "Clear");
         ConstructionTile(410, 175, TileID.Dirt);
         PutFeet(MixedFeet(410, 175));

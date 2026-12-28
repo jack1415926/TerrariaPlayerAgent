@@ -90,6 +90,9 @@ flowchart LR
 ## 三、移动与多模式统一寻路
 
 - **核心链路**：`DemoPlayerSystem.CaptureJumpMovement` 在权威 AI 原生起跳前采集 `NativeMotion`（换代、过帧、液体、坐骑、重力/缓落变化即失效）。返回目标以 `SettleDistance - GroundNavigation.Tolerance` 预留水平收尾距离，保持原到达判据。远距离跟随具备可用冲刺或附近轨道时进入路线比较，冲刺启动以原生负 `dashDelay` 为据，滑行结束偏离预测落点时从实际位置重规划。平地直线跟随采用 `FollowMovement` 滞回与 `GroundNavigation` 减速刹停；穿门经 `NativePlayerInteractions` 驱动原生 `DoorOpeningHelper`。
+- **地面移动衔接**。对照本机 Terraria 1.4.4.9 / tModLoader 2026.10.3.1 的程序集 IL，城镇 `AI_007_TownEntities` 使用行走预测、`StepDown` / `StepUp`、前方净空和转向分支，地面敌怪 `AI_003_Fighters` 的部分分支比较旧位置、累计受阻、逐层检查前方实块再选择跳跃或转向。队友只借鉴提前观察与分级处理。单格台阶交给 `Player.Update`，跟随仍用 64/40 px 滞回与 12 tick 反向确认，返程不延迟转向。受阻仍走 `DemoPlayerSystem.AdjustMovement` 的有限恢复和原有路线回退。
+  - 跟随或返程持有普通水平输入、双方同高且站稳时，`TerrainRoute.RunningJumpPress` 只在接近采样跑速（85%–110%，每帧不超过半格）时按当前横速估算。前探 48 px 检查超过一级台阶的墙，墙跳按四格净高选按键时长，跨沟要求前方 16、32 px 都缺支撑并短按。最多检查 60 帧的身体碰撞、液体、跌落风险、落点左右一格及刹停余量。阈值限定预测适用范围，拒绝时保留原有走法。按键经 `TryGroundJump` 和原生起跳前复核，落地以实际接触为准。
+  - 共享路线仅对直接生成的 96 px 同高直行段，在剩余不超过半段、目标不变且前方连续可走时用 `ExtendMoveTo` 续接。保留冲刺和轨道比较、计划起跳点、门前接近、最终刹停和输入代次检查。跟随末段若旧路点短缺超过到达容差，及时更新，避免先停再补走。
 - **增量运动图与动态扩区（`TerrainRoute`）**：
   - 初始窗口左右 256 px、上下 384 px，按边界证据可扩区最多 6 次（每次水平 +128 px、垂直 +192 px）；单帧软预算 192 工作步 / 0.75 ms，总预算 72,000 工作步 / 1,024 标签 / 180–360 tick；持续跟随按 900 次活跃更新无新 16 px 单元判 `route_no_progress`。
   - 统一融合 `Walk`、`Jump`、`Drop`、`Fall`、`Rope`（`±3` 格含崖边下抓竖井与跳抓悬垂绳）、`ExtraJump`（读取 `ExtraJumpLoader.OrderedJumps`）、`Grapple`（含地面与空中接力，适配 `QuickGrapple`/`AI_007` 与 403 轨道钩）、`Flight`（按实际 `wingTime`/`rocketTime` 与 `empressBrooch` 无限飞行、着陆制动）、`MountMove`（全量原版与 `ModMount` 坐骑及无限悬停）、`Swim`（含浅水有底支撑起跳出岸）、`Dash`、`MinecartBoard`/`Ride`/`Dismount`。

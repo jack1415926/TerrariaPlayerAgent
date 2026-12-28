@@ -120,13 +120,15 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
         float y = 0, vy = 0;
         for (int tick = 1; tick <= 240; tick++)
         {
-            vy = tick <= press ? -JumpSpeed : vy;
-            vy = Math.Min(vy + Gravity, MaxFallSpeed > 0 ? MaxFallSpeed : 10);
+            vy = JumpVelocity(vy, tick, press);
             y += vy;
             if (vy > 0 && y >= -rise) return tick;
         }
         return 240;
     }
+
+    internal float JumpVelocity(float previous, int tick, int press) =>
+        Math.Min((tick <= press ? -JumpSpeed : previous) + Gravity, MaxFallSpeed > 0 ? MaxFallSpeed : 10);
 
     internal float ForwardDistance(float velocity, int ticks)
     {

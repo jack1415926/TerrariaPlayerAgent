@@ -14,7 +14,8 @@ internal sealed partial class TerrainRoute
     private const int UnmeasuredJumpSpan = 64, UnmeasuredJumpRise = 96;
     private enum Motion { Walk, Jump, Drop, Fall, Rope, ExtraJump, Grapple, Swim, Flight, AirLaunch, AirBoost, HookAttach, HookRelease, Dash, MinecartBoard, MinecartRide, MinecartDismount, MountMove }
     private readonly record struct Step(Vector2 Feet, Motion Motion, int Press = 0, Point Anchor = default,
-        bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null, AirState Air = default, Vector2? LandingHint = null);
+        bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null, AirState Air = default,
+        Vector2? LandingHint = null, bool StraightStride = false);
     private Step? running;
     private Vector2 plannedGoal;
     private Vector2 blockedAt, blockedGoal;
@@ -186,7 +187,26 @@ internal sealed partial class TerrainRoute
             if (step.Motion == Motion.Walk && demo.NavigationActive)
             {
                 if (Vector2.DistanceSquared(goal, plannedGoal) < 32 * 32)
+                {
+                    // Refresh only a direct stride, never a planned takeoff or a door approach.
+                    // Require half a stride of travel before renewing the input deadline.
+                    float left = step.Feet.X - feet.X;
+                    float beyond = goal.X - step.Feet.X;
+                    if (step.StraightStride && goal == plannedGoal && left * beyond > 0 &&
+                        Math.Abs(left) <= WalkStride / 2 && contact == Contact.Ground && feet.Y == step.Feet.Y &&
+                        !actor.mount.Active && !NativeDash.CanStartNow(actor) &&
+                        !NativeMinecart.FindNearestTrackTile(feet).HasValue)
+                    {
+                        float dx = Math.Clamp(goal.X - feet.X, -WalkStride, WalkStride);
+                        Vector2 end = feet + new Vector2(dx, 0);
+                        if (CanWalkStraight(actor, feet, dx) && demo.ExtendMoveTo(end.X - actor.width / 2f, 105))
+                        {
+                            running = step with { Feet = end };
+                            demo.RecordRoute("moving", step.Motion.ToString(), goal, end);
+                        }
+                    }
                     return RouteProgress.Moving;
+                }
                 demo.Stop();
                 DiscardPlan();
             }
@@ -320,7 +340,7 @@ internal sealed partial class TerrainRoute
                 (NativeDash.CanStartNow(actor) || NativeMinecart.FindNearestTrackTile(feet).HasValue);
             if (next == null && !skipFirstWalk && !compareTravelModes && Math.Abs(feet.Y - goal.Y) <= vertical &&
                 Math.Abs(offsetX) > horizontal && CanWalkStraight(actor, feet, stepX))
-                next = new(feet + new Vector2(stepX, 0), Motion.Walk);
+                next = new(feet + new Vector2(stepX, 0), Motion.Walk, StraightStride: stepX != offsetX);
             if (next == null && !skipFirstWalk && Math.Abs(offsetX) > horizontal && stepX == offsetX &&
                 goal.Y - feet.Y <= SearchHalfHeight && CanWalkDown(actor, feet, goal))
                 next = new(goal, goal.Y - feet.Y > 48 ? Motion.Fall : Motion.Walk);
@@ -544,6 +564,59 @@ internal sealed partial class TerrainRoute
     internal static bool Standable(Player actor, Vector2 feet) =>
         WorldGen.InWorld((int)(feet.X / 16), (int)(feet.Y / 16), 3) && ClearBody(actor, feet) &&
         LocalTerrain.HasSupport(feet, actor.width - 2);
+
+    // Only anticipate short obstacles on a dry, level run. A rejected prediction
+    // leaves StepUp, automatic doors and the ordinary stalled-walk recovery intact.
+    internal static int RunningJumpPress(Player player, int direction, float runway, NativeMotion motion)
+    {
+        float speed = player.velocity.X * direction;
+        // Near cruise the speed oscillates around the native cap. Faster than
+        // half a tile per sample, or still accelerating, use the normal route.
+        if (!motion.CanPredictJump || speed is <= 0 or > 8 || speed < motion.MaxRunSpeed * .85f ||
+            speed > motion.MaxRunSpeed * 1.1f || !LocalTerrain.Grounded(player)) return 0;
+
+        Vector2 forward = new(direction, 0);
+        Vector2 probe = player.position + forward * 48;
+        bool wall = Collision.SolidCollision(probe, player.width, player.height - 16);
+        if (wall)
+        {
+            // Require a solid lip above step height, not a ceiling or a door.
+            int x = (int)((probe.X + (direction > 0 ? player.width - 1 : 0)) / 16);
+            int y = (int)((player.Bottom.Y - 17) / 16);
+            if (!WorldGen.InWorld(x, y, 3) || !WorldGen.SolidTile(x, y) ||
+                Main.tile[x, y].TileType == Terraria.ID.TileID.ClosedDoor || LocalTerrain.Blocked(player, direction, 32)) return 0;
+        }
+        else
+        {
+            Vector2 edge = player.Bottom + forward * 16;
+            // A single missing sample can be a narrow seam crossed by StepDown.
+            if (LocalTerrain.HasSupport(edge, player.width - 2) ||
+                LocalTerrain.HasSupport(edge + forward * 16, player.width - 2) ||
+                LocalTerrain.HasSupport(edge + Vector2.UnitY * 16, player.width - 2)) return 0;
+        }
+
+        int press = wall ? motion.PressForRise(64) : 1;
+        float peak = motion.PeakRise(press);
+        if (!LocalTerrain.AllowsDryFall(player, player.Bottom - Vector2.UnitY * peak, player.Bottom)) return 0;
+        float vy = 0, height = 0;
+        // One short arc only. Check the body along the flight and leave room
+        // for native speed variation at touchdown and braking before the goal.
+        for (int tick = 1; tick <= 60; tick++)
+        {
+            vy = motion.JumpVelocity(vy, tick, press);
+            height -= vy;
+            float distance = speed * tick;
+            if (distance + GroundNavigation.BrakingDistance(player, speed) > runway) return 0;
+            Vector2 top = player.position + forward * distance - Vector2.UnitY * Math.Max(0, height);
+            if (LiquidAtFeet(player, top + new Vector2(player.width / 2f, player.height)) != null ||
+                Collision.SolidCollision(top, player.width, player.height)) return 0;
+            if (height > 0) continue;
+            Vector2 landing = player.Bottom + forward * distance;
+            return Standable(player, landing - forward * 16) &&
+                CanWalkStraight(player, landing - forward * 16, direction * 32) ? press : 0;
+        }
+        return 0;
+    }
 
     internal static bool CanWalkStraight(Player actor, Vector2 from, float distance)
     {
