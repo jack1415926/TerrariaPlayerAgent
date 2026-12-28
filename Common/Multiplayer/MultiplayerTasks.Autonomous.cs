@@ -168,13 +168,14 @@ public sealed partial class MultiplayerTasks
         if (command is "撤销共享授权" or "share revoke")
         {
             ClearGrants();
-            if (autonomous != null || chestOrder != null || warehouse != null || craftBatch != null) StopGoal();
+            if (autonomous != null || chestOrder != null || warehouse != null || worldWork?.Order is BackpackOrder || craftBatch != null) StopGoal();
             message = "[TPA] 已撤销本会话所有共享授权。";
             return true;
         }
         shared.RemoveAll(grant =>
         {
-            if (WorldChest.Read(grant.Target.Tile) == grant.Target) return false;
+            if (WorldChest.Read(grant.Target.Tile) == grant.Target &&
+                (grant.DepositName == null || grant.DepositName == grant.Target.Name)) return false;
             grant.Revoke();
             return true;
         });
@@ -182,14 +183,14 @@ public sealed partial class MultiplayerTasks
         {
             message = shared.Count == 0 ? "[TPA] 当前无共享授权。" : "[TPA] " +
                 string.Join("；", shared.Select(g => $"{g.Target.Name} " +
-                    (g.Type == 0 ? "仅查看" : $"{Lang.GetItemNameValue(g.Type)}剩余额度 {g.Remaining}")));
+                    (g.DepositName != null ? "仅快速存入" : g.Type == 0 ? "仅查看" : $"{Lang.GetItemNameValue(g.Type)}剩余额度 {g.Remaining}")));
             return true;
         }
 
         string[] args = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (args is ["share", "refresh", _, _] && int.TryParse(args[2], out int rx) && int.TryParse(args[3], out int ry))
         {
-            var allowed = shared.FirstOrDefault(g => g.Active && g.Target.Tile == new Point(rx, ry));
+            var allowed = shared.FirstOrDefault(g => g.Active && g.DepositName == null && g.Target.Tile == new Point(rx, ry));
             if (allowed == null || WorldChest.Read(allowed.Target.Tile) != allowed.Target)
             { message = "[TPA] 无有效的共享查询授权。"; return false; }
             if (InspectionWouldInterrupt) return TryInspectChest(actor, allowed.Target, 0, out message);
@@ -214,7 +215,7 @@ public sealed partial class MultiplayerTasks
             if (!TryNamedGrant(command, actor, out target, out item, out amount, out message)) return false;
         }
         if (target == null || WorldChest.Read(target.Tile) != target || amount > 999999) return false;
-        var previous = shared.FirstOrDefault(g => g.Target == target && g.Type == item);
+        var previous = shared.FirstOrDefault(g => g.DepositName == null && g.Target == target && g.Type == item);
         // Identical grant retries do not refill an allowance. Explicit revocation starts a new grant.
         if (previous != null)
         {
@@ -254,7 +255,7 @@ public sealed partial class MultiplayerTasks
             if (task.Expired) { EndAutonomous("failed", "达到自主制作总时限"); return; }
             if (workPause.Active || Demo.AttackInputActive) return;
             if (task.Advance(Demo, () => autonomous == task && Matches(goal) && CanControlWorker(task.Actor) &&
-                Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, taskGrants ?? shared.ToArray(),
+                Probe.ControllerSlot is int slot and >= 0 && !Main.player[slot].dead, taskGrants ?? shared.Where(g => g.DepositName == null).ToArray(),
                 n => BeginCollection(goal, task.Actor, n, parentDeadline: task.Deadline, deliver: task.RecordHarvest)) is { } terminal)
                 EndAutonomous(terminal.Status, terminal.Reason);
         }

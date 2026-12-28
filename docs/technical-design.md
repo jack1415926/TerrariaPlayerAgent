@@ -119,9 +119,13 @@ flowchart LR
   - 实查 `NPC.ScaleStats` 仅在专家/大师（及旅行 ≥ 2.0×/FTW）按 `GetActivePlayerCount()` 缩放 Boss 血量并透传 `NPCLoader.ApplyDifficultyAndPlayerScaling`。后勤模式保持 `Player.active=true`，仅在 `On_NPC.GetActivePlayerCount`、`IL_Main.StartInvasion`/`CanStartInvasion`、`IL_DD2Event` 与 `IL_DropOneByOne` 中排除该 AI；Boss 战、入侵或持续攻击期间锁定模式切换，永不篡改已存在 Boss 血量。
 - **战斗决策与全武器原生适配（`LocalCombat` / `CombatWeapon` / `NativeCombat`）**：
   - 观察范围统一 480 px（独立自卫警戒 160 px），明确任务绑定 NPC 实例与 `SpawnIdentity` 不自动换同类，支持 1–20 次指定命中；自卫每 12 tick 重评且原目标加权防抖。
+  - [BossTactics](../Common/BossTactics.cs) 是无状态的战术观察。按本机 Terraria 1.4.4.9 `NPC.VanillaAI_Inner` 校对原版类型和 AI 样式。每次决策读取当前 NPC，无跨帧阶段缓存。克眼样式 4 的 `ai[0]` 为 0、1/2、3 时分别处于初形、变身和二形。悬停时按 `ai[2]` 与原生计时（初形 600、专家 210、二形 200）留出最后 48 tick 的走位准备期，`ai[1]` 的 1/2 为普通冲锋准备与执行，二形 3/5 为连冲相关准备、4 为连冲执行。准备期只影响决策，不预判一定命中。
+  - 骷髅王样式 11 的 `ai[1]` 区分悬停、旋转、白昼追击和退场。悬停 800 tick 前同样预留 48 tick。样式 12 的手以 `ai[1]` 核对活动头部，`ai[2]` 的 1/4 表示准备，2/5 表示突击。专家模式手部与头部防御相关，旋转时头部防御下降。伤害以游戏实际事件为准。未知状态、其他 Boss 及 ModNPC 沿用通用评估。
+  - `LocalCombat.TargetScore` 在原候选内考虑正在接近控制者的威胁与可命中的手，自卫保留紧急覆盖与短时锁定。点名按实例绑定，禁止手部请求回退到头部。自由选武在原生弹药、魔力、召唤容量和射程校验上考虑出手周期、最后几发弹药和低魔力，反弹状态避用射弹。变身期有射线时减少往返，冲锋期避免追赶远离的目标。预警和射程均不扩大写权限。
   - 武器按原生伤害类别与注册样本统一识别：覆盖近战挥砍/刺剑/长矛、弓弩（箭/弹/镖/凝胶/木桩弹药族）、枪械、投掷、魔法、鞭子、悠悠球（`NativeYoyo` 适配 `AI_099_2`）、仆从/哨兵（`NativeCombat.Persistent` 适配 `FreeUpPetsAndMinions`、`UpdateMaxTurrets`、`AI_062` 等，校验实际浮点栏位与 `MinionAttackTargetNPC` 集火）、以及链球/魔法飞弹/蓄能炮/智慧之书右键等代表性特殊武器。爆炸与地形破坏武器默认拒绝。
 - **危险预测、生存仲裁与任务协同（16DE `CombatRisk` / `NativeSurvival` / `SurvivalEquipment`）**：
   - `CombatRisk` 仅在 256 px 接触威胁与 384 px 敌对射弹中细查最多 16 发（不调用射弹自定义 AI），评估保持/刹停/横移/原地跳/平台下穿/冲刺躲避；按生命缺口、威胁紧迫度与原生冷却仲裁治疗、补魔与应急食物。
+  - 头骨弹（`ProjectileID.Skull`）会转向，以当前方向和每刻更新数近似未来 8 tick，逐刻重算。冲锋本体须与当前短期轨迹相交才提高避险优先级。射击前用 `CombatRisk.Strafe` 比较直行与横移风险，通过地面、液体、活动边界检查后由 `TerrainRoute` 持有路线，再经 `AttackWhileMoving` 保留移动。守位射击的横向目标距岗位至多 112 px，受击击退可超出。原地跳须有有效原生跳跃采样、净空和当前输入所有权。复杂地形沿用既有路线和冲刺检查，不强制启用飞行、抓钩或冲刺。
   - 明确战斗、采集、箱务、施工、电路液体、工程、钓鱼、自主制作遇险均经统一仲裁暂停或避险；后勤模式共享避险与治疗，永不获攻击权。
 - **Boss 与事件召唤（18B `NativeSummon` / `SummonOrder`）**：
   - 挂载 `On_Player.ItemCheck_OwnerOnlyCode`（仅激活窗口放行事件/Boss 召唤分支）与 `On_Player.ItemCheck_UseEventItems`（补齐专服 `netMode == 2` 下日耀碑牌/血泪/天界符的世界状态同步）。
@@ -145,6 +149,10 @@ flowchart LR
 - **通用制作与装备整备（`Common/Crafting/`）**：
   - `RegisteredRecipes` 绕过依赖 `Main.myPlayer` 与客户端鼠标槽的 `Recipe.Create()`，使用最大流预留背包/授权箱/网络材料，按 AI 自身 `AdjTiles`、液体邻接、炼药桌与受限原生/模组钩子提交事务。
   - `CraftPlan` / `AutonomousCraft` / `CraftBatchOrder`（上限 12 项）支持递归中间件制作、多站接近、最多 16 个材料箱一次性授权、成品穿戴/入箱/地面丢出交接（记 `handoff_pending`）与余料归还。按配方实际落槽保留数量与物品快照，提交前复核。近距丢出后 `MultiplayerInventory.Drop` 同步 `SyncItem` 与领取人的 `ItemOwner`，避免原生就近分配给虚拟角色后等待 300 tick。保留原生拾取与合堆，不写真人背包，不因缺少领取证据重发。
+- **背包管理**。[BackpackOrder](../Common/BackpackOrder.cs) 在现有世界工作槽推进，玩家经 [QueueBackpack](../Common/Multiplayer/MultiplayerTasks.Backpack.cs) 接单，自主候选走同一启动函数。活动任务和复合计划独占物资，暂停期间继续保留。采集或探索结束后，空闲评估直接读取当时的库存，不保存可复活的后勤队列。
+  - 本机 Terraria 1.4.4.9 的 `ItemSorting.SortInventory`、排序优先级和 `ChestUI.QuickStack` 依赖本地玩家或 UI。[WorldChest.Backpack](../Common/WorldChest.Backpack.cs) 使用 AI 自己的伤害修正排列四个武器层，在临时物品数组调用原生分类委托，验证排列完整、原槽和授权再一次提交。版本变动先跑 `backpack` 和专服分类用例。保留原生快捷栏和收藏保护，额外固定手持槽，跳过原生钱币兑换与弹药重排。合堆依次核对前缀、去数量的存档数据、模组堆叠规则和实际转移数量。
+  - 手动存入许可沿用 `SharedChest` 的会话和撤销机制，按实例和箱名限定，不参加共享查询和制作取料。单次确认只绑定当次箱集合与来源快照。每箱复用 `ChestOrder` 接近，交互范围内匹配同类、计算空位及余量，每刻最多通过 `WorldChest.Deposit` 提交一笔。只续存该笔余量，不追加新拾取。总预算 3,600 tick，停止保留已提交成果。
+  - 自主整理与存入沿用驻留、安全门槛、一次许可和冷却。背包剩余至多 4 格时允许少量存入，平时须同类占至少 3 格或候选总量至少 20 件，且可匹配的来源至少 10 件。只在授权箱交互范围内启动，避免为少量材料反复往返。
 - **普通宝箱、智能仓库与 Magic Storage**：
   - `WorldChest` + `ChestOrder` 在 AI 周围 49×25 格（最多 16 箱）提供视线、距离、锁定与 `Chest.UsingChest` 占用保护，事务全在副本当场验证后原子切换。
   - `WarehouseOrder` + `WarehouseLayout` 提供确定性分类、合堆（比较前缀与去数量 `ItemIO`）、改名（同步 `MessageID.ChestName`）、材料入库与授权扩容（至多 3 箱）。
@@ -192,6 +200,13 @@ flowchart LR
 - **内置 C# 运行时（默认）**：`BuiltInAgentSystem` 在后台线程运行 `BuiltInAgentCore` 与 `LlmClient`，通过进程内线程安全队列接入 `MultiplayerAgentBridge.ProcessRequest`；读取服务器本机 `Main.SavePath/TPA/llm.json`（不联机同步），对话记忆按 `(worldSession, actorGeneration, controllerToken)` 隔离。
 - **可选 Python 宿主（兼容）**：同一 Windows 机器与同一用户经 `WindowsAgentPipe`（默认基于 `.local/tModLoader/TPA` 生成管道名）以单连接 UTF-8 JSON 交换请求。
 - **租约（`AgentHostLease`）**：心跳约每 5 秒一次，15 秒断档即失效并递增服务器租约代次；即使同进程复用原 `hostSession` 字符串也无法续回旧任务或旧对话。
+
+### 世界进度与角色成长
+
+- [GrowthAdvisor](../Common/GrowthAdvisor.cs) 在游戏线程按需读取 `Main.hardMode`、`NPC.downed*`、权威 Player 实际属性、功能装备和库存。共享进度位不推断具体击杀者或两种邪恶首领各自的记录。世界阶段用于提出并列路线，不据此伪造已获得资源或绕开配方条件。有可见 Boss 时复用战斗选武，否则按可用武器的伤害与使用周期给出参考。仓储提示只计可交互原箱的当前可用量与共享取用额度的较小值。
+- [GrowthUpgrade](../Common/GrowthUpgrade.cs) 比较现成护甲和机动、生存饰品、基础木甲空槽、木弓与箭、铁镐及铅镐。复用 `SurvivalEquipment`、注册样本与 `CraftPlan.Build` 的普通材料、配方组、可用站及库存约束。镐力增益至少 5 个百分点才投入。优先现成品，按净原料件数和外出补矿成本扣分。探索记忆只影响排序。铁矿预演最多虚拟补足 6 块，预演来源不进入真实取料授权。找矿仍需一次确认，绑定起点、原目标和额度，半径 24 格、60 秒、不开路、不回城。
+- [成长入口](../Common/Multiplayer/MultiplayerTasks.Growth.cs) 把不可变目标和比较基线附到原 `PlanRun`。按需使用探索、采集、准备清单、装备刷新及计划收据。执行前重算缺口，已有更合适装备时跳过，原成品丢失不擅自转为制作。子任务沿用安全暂停，手动暂停位仅由原计划持有，不延长期限。核验实际手持与镐力、功能槽或可用弹药，结果不符保留部分成果。玩家交付复用清单补答和原交付权限。
+- 建议模式沿用现有冷却和去重。自主采矿升级许可绑定具体备料方案，在安全驻留时复核，启动一次后消耗。未新增持久化任务或权限。内置宿主通过 `facts.growth` 获取只读世界和能力摘要，沿用 `prepare_supplies` 等既有提议及服务端校验。
 
 ### 按目标库存准备物资
 

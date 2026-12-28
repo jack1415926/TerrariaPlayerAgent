@@ -25,13 +25,14 @@ internal sealed class CombatRisk
     internal int ExpectedLoss { get; private set; }
     internal bool Overlapping { get; private set; }
     internal bool IncomingShot { get; private set; }
+    internal bool BossRush { get; private set; }
     internal bool Imminent => Contacts > 0;
     internal bool Critical(Player actor) => Imminent && actor.statLife <= ExpectedLoss + actor.statLifeMax2 / 5;
 
     internal void Clear()
     {
         count = Contacts = ExpectedLoss = 0;
-        IncomingShot = Overlapping = false;
+        BossRush = IncomingShot = Overlapping = false;
     }
 
     internal void Observe(Player actor)
@@ -65,7 +66,7 @@ internal sealed class CombatRisk
             bool arrow = p.type == ProjectileID.WoodenArrowHostile && !p.wet;
             bool known = arrow || p.type == ProjectileID.DeathLaser;
             int updates = p.MaxUpdates;
-            int ticks = Math.Min(known ? Horizon : 4, (int)Math.Ceiling((double)p.timeLeft / updates));
+            int ticks = Math.Min(known ? Horizon : p.type == ProjectileID.Skull ? 8 : 4, (int)Math.Ceiling((double)p.timeLeft / updates));
             // AI_001 hostile wooden arrow: +0.07 from ai[0] == 20, per native sub-update.
             var hazard = new Hazard(p.Center - actor.Center, p.velocity * updates, (p.Size + actor.Size) / 2,
                 p.damage, ticks, true, arrow ? Math.Max(0, 19 - p.ai[0]) : float.PositiveInfinity, updates);
@@ -88,7 +89,9 @@ internal sealed class CombatRisk
         if (!npc.active || npc.life <= 0 || npc.friendly || npc.damage <= 0 || npc.type == NPCID.TargetDummy ||
             !actor.WithinRange(npc.Center, 256) || !npc.noTileCollide &&
             !Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height)) return false;
-        return Add(actor, Body(actor, npc));
+        bool impact = Add(actor, Body(actor, npc));
+        if (impact && BossTactics.Read(npc).Rush) BossRush = true;
+        return impact;
     }
 
     private static Hazard Body(Player actor, NPC npc) => new(npc.Center - actor.Center, npc.velocity,
@@ -201,15 +204,37 @@ internal sealed class CombatRisk
         if (grounded && LocalTerrain.TryLandingBelow(actor, feet, feet.Y + 112, true, out var below) &&
             LocalTerrain.AllowsDryFall(actor, feet, below))
             Offer(below, new Vector2(0, Math.Min(below.Y - feet.Y, actor.gravity * Horizon * Horizon / 2)), 3);
-        if (grounded && IncomingShot && motion is { CanPredictJump: true } jump && actor.releaseJump &&
+        if (grounded && (IncomingShot || BossRush) && motion is { CanPredictJump: true } jump && actor.releaseJump &&
             Math.Abs(actor.velocity.X) <= 0.15f && LocalTerrain.UnsupportedGroundMovement(actor) == null)
         {
-            int press = jump.PressForRise(actor.height);
+            int press = BossRush ? jump.MaximumPress : jump.PressForRise(actor.height);
             float rise = MathF.Ceiling(jump.PeakRise(press));
             if (rise <= 160 && !Collision.SolidCollision(actor.position - new Vector2(0, rise), actor.width, (int)rise))
                 Offer(feet, new Vector2(0, -Math.Min(rise, jump.JumpSpeed * Horizon)), 2, press);
         }
         return best;
+    }
+
+    // A committed shot can occupy a whole movement window. Start the safe
+    // stride first, then use AttackWhileMoving without replacing its owner.
+    internal bool Strafe(DemoPlayerSystem demo, Player actor, NPC threat, TerrainRoute route,
+        float anchorX, float limit)
+    {
+        if (IncomingShot || threat.target != actor.whoAmI || !LocalTerrain.Grounded(actor) ||
+            LocalTerrain.UnsupportedGroundMovement(actor) != null || actor.itemAnimation > 0 || demo.AttackInputActive)
+            return false;
+        float gap = threat.Center.X - actor.Center.X;
+        int away = Math.Abs(gap) < 24 && Math.Abs(actor.velocity.X) > 0.5f
+            ? Math.Sign(actor.velocity.X) : gap < 0 ? 1 : -1;
+        if (route.OwnsInput(demo) && demo.NavigationActive && !route.WalkingAway(demo, actor.Bottom, actor.Center.X + away))
+            return true;
+        float dx = Math.Clamp(actor.Bottom.X + away * 112, anchorX - limit, anchorX + limit) - actor.Bottom.X;
+        Vector2 feet = actor.Bottom + new Vector2(dx, 0);
+        if (dx * away < 24 || !demo.CanTargetRouteX(actor, feet.X) ||
+            !TerrainRoute.CanWalkStraight(actor, actor.Bottom, dx)) return false;
+        float travel = demo.CurrentMotion(actor)?.ForwardDistance(away * actor.velocity.X, Horizon) ?? 0;
+        if (Cost(new Vector2(away * Math.Min(Math.Abs(dx), travel), 0)) > Cost(actor.velocity * Horizon)) return false;
+        return route.Advance(demo, actor, feet, 8, 16) == RouteProgress.Moving && route.OwnsInput(demo);
     }
 
     // Compare clearances throughout the short forecast, including nearby hazards outside the current path.

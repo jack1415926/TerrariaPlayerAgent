@@ -94,7 +94,7 @@ public sealed partial class MultiplayerTasks
             result = new("cancelled", "authorization_lost", "任务授权或角色已失效");
         else if (work.Order.Expired)
             result = new("failed", "deadline", work.Order.TimeoutReason);
-        else if (workPause.Active || survivalUse != null)
+        else if (workPause.Active || survivalUse != null || work.Goal.Plan?.GrowthPaused == true)
             return;
         else
         {

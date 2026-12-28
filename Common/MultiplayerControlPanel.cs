@@ -386,6 +386,8 @@ public sealed class MultiplayerControlPanel : ModSystem
             AddButton(inventoryPage, "上一页", 12, 236, 72, 26, () => ChangeInvPage(-1), () => Owner() && invPage > 0);
             AddButton(inventoryPage, "下一页", 90, 236, 72, 26, () => ChangeInvPage(1), () => Owner() && (invPage + 1) * PageSize < visibleItems.Length);
 
+            AddButton(inventoryPage, "整理背包", 176, 236, 96, 26, () => Probe.RequestGoal("整理背包"), Owner);
+            AddButton(inventoryPage, "快速堆叠", 278, 236, 102, 26, () => Probe.RequestGoal("快速堆叠"), Owner);
             AddButton(inventoryPage, "手持", 12, 270, 68, 28, () => ItemAction("hand"), () => CanBagItemAction());
             AddButton(inventoryPage, "穿戴", 86, 270, 68, 28, () => ItemAction("equip"), () => CanBagItemAction());
             AddButton(inventoryPage, "使用", 160, 270, 68, 28, () => ItemAction("use"), () => CanBagItemAction());

@@ -154,7 +154,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (woodCollection is { Expired: false } collection &&
             (!collection.Complete || (craftAndEquip != null || autonomous != null || ActivePlan != null) && collection.Paused))
         {
-            bool danger = usingSurvival || localRisk.Hostile || localRisk.Environment ||
+            bool danger = ActivePlan?.GrowthPaused == true || usingSurvival || localRisk.Hostile || localRisk.Environment ||
                 activeGoal?.Assistance != null && OwnerFighting;
             if (collection.Paused)
             {
@@ -240,10 +240,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (worldWork?.Order is ExplorationOrder exploring)
                 activity = exploring.Activity + (woodCollection == null ? "" : " · " + activity);
             else if (ActivePlan is { Supplies: not null } plan)
-                activity = $"{activeGoal!.text} · {(worldWork == null ? "核对目标" : activity)} · 木材额度余 {plan.WoodRemaining}" +
+                activity = $"{activeGoal!.text} · {(worldWork == null ? "核对目标" : activity)}" +
+                    (plan.Growth == null ? $" · 木材额度余 {plan.WoodRemaining}" : $" · {plan.Growth.Name}") +
                     (plan.Index == 0 ? "" : $" · {plan.PreparationProgress}") +
                     (plan.Reason.Length == 0 ? "" : $" · {plan.Reason}");
             if (woodCollection != null && craftAndEquip != null) activity = $"{craftAndEquip.Activity} · {activity}";
+            if (ActivePlan?.GrowthPaused == true) activity += " · 成长已暂停";
             if (workPause.Active) activity += " · 暂停避险";
             else if (activeGoal != null && Main.GameUpdateCount < resumedUntil && woodCollection is not { Paused: true })
                 activity += " · 已恢复工作";
@@ -294,6 +296,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
+        if (QueueGrowth(sender, text, normalized, actor, out message) is bool growth) return growth;
         if (ConfigureAssistance(sender, text, normalized, actor, out message) is bool configured) return configured;
         if (TryAnswerRoleQuery(text, normalized, actor, out message))
             return true;
@@ -312,6 +315,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
             return false;
         }
+        if (QueueBackpack(text, normalized, sender, actor, out message) is bool pack) return pack;
         // A rejected question is not a replacement goal. Ambiguous reads must not
         // fall through to a fresh model request and evict the original conversation.
         bool preserveQuestion = pendingModel?.goal.Intent != null && IsInspection(normalized);
@@ -805,6 +809,16 @@ public sealed partial class MultiplayerTasks : ModSystem
                 message = "[TPA] 每个战斗目标只能指定一个傀儡或一只蓝史莱姆。";
                 return false;
             }
+            // Match the requested part before the generic name substring search:
+            // a request for a hand must never silently fall back to its head.
+            int bossPart = System.Text.RegularExpressions.Regex.Match(normalized,
+                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|骷髅王(?:的手|之手|手部|头部)?)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
+            {
+                "克苏鲁之眼" or "克眼" => NPCID.EyeofCthulhu,
+                "骷髅王" or "骷髅王头部" => NPCID.SkeletronHead,
+                "骷髅王的手" or "骷髅王之手" or "骷髅王手部" => NPCID.SkeletronHand,
+                _ => 0
+            };
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
             NPC? npc;
             if (repeat)
@@ -821,7 +835,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             else
                 npc = Main.npc.Where(n => n.active && n.life > 0 && actor.WithinRange(n.Center, range) &&
                     (wantsDummy ? n.type == NPCID.TargetDummy : LocalCombat.IsHostile(n) &&
-                     (blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
+                     (bossPart != 0 ? n.type == bossPart : blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
                       normalized.Contains("附近的怪") || normalized.Contains("这只怪") || normalized.Contains("敌怪") ||
                       n.FullName.Length > 0 && text.Contains(n.FullName, StringComparison.OrdinalIgnoreCase))))
                     .OrderByDescending(n => HoldFire && protectedNpc == n.netID ? float.NegativeInfinity :

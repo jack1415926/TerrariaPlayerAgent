@@ -45,6 +45,24 @@
     "limit": 360
   },
   {
+    "id": "boss-eye",
+    "suite": "combat",
+    "command": "攻击附近的怪",
+    "expect": "观察克眼自然变身和冲锋，记录命中、受伤与距离",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 660
+  },
+  {
+    "id": "boss-skull",
+    "suite": "combat",
+    "command": "原地等候",
+    "expect": "骷髅王从悬停进入旋转，自卫区分头手并记录实伤",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 540
+  },
+  {
     "id": "melee",
     "suite": "combat",
     "command": "攻击蓝史莱姆",
@@ -342,6 +360,45 @@
     "entry": "message",
     "setup": "box",
     "limit": 360
+  },
+  {
+    "id": "grow-armor",
+    "suite": "crafting",
+    "command": "为挑战下一个 Boss 做准备。",
+    "expect": "直接用自有木料制作并穿戴一件基础护甲，不触发首领",
+    "expectedInteraction": {"messages": 1, "clarifications": 0, "proposals": 0, "confirmations": 0},
+    "entry": "message",
+    "setup": "grow-armor",
+    "limit": 360
+  },
+  {
+    "id": "grow-ore",
+    "suite": "crafting",
+    "command": "优先提升采矿能力。",
+    "expect": "仅确认一次，找矿实收一块、返程冶炼并手持铁镐",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
+    "entry": "message",
+    "setup": "grow-ore",
+    "limit": 900
+  },
+  {
+    "id": "pack-sort",
+    "suite": "storage",
+    "command": "整理一下你的背包。",
+    "expect": "离线整理保留快捷栏与收藏，木剑先于合堆木材",
+    "entry": "message",
+    "setup": "pack-sort",
+    "limit": 240
+  },
+  {
+    "id": "pack-stack",
+    "suite": "storage",
+    "command": "把背包里的材料快速堆叠到附近箱子。",
+    "expect": "一次限定授权后逐箱合堆，保留收藏和快捷栏",
+    "expectedInteraction": {"messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1},
+    "entry": "message",
+    "setup": "pack-stack",
+    "limit": 480
   },
   {
     "id": "sort",

@@ -432,6 +432,7 @@ public sealed partial class LiveTest : ModSystem
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;
+        if (Case.setup == "boss") EndBoss();
         EndPhysics();
         if (++index == tests.Length) { Done(); return; }
         phase = "join";

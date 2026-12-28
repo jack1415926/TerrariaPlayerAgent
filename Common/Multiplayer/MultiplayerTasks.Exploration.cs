@@ -126,12 +126,13 @@ public sealed partial class MultiplayerTasks
         return ok;
     }
 
-    private string StartExploration(string text, Player actor, ExplorationRequest request, AssistPermit? permit = null)
+    private string StartExploration(string text, Player actor, ExplorationRequest request, AssistPermit? permit = null, GrowthUpgrade? growth = null)
     {
         var plan = new PlanRun(new("explore", request.Ore?.ItemType ?? 0, request.Take, 0), actor.Center)
         {
+            Growth = growth,
             Survey = request,
-            Supplies = request.Products == null ? null : new(request.Products, [], null, null, false, false, false, null)
+            Supplies = request.Products == null ? null : new(request.Products, [], null, null, growth != null, false, false, null)
         };
         Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs, Assistance = permit };
         PlanStep explore = new("explore", request.Take);
@@ -148,7 +149,14 @@ public sealed partial class MultiplayerTasks
         string task = plan.BeginStep();
         if (request.Products != null)
         {
-            int need = IronDeficit(actor, request.Products);
+            int need = plan.Growth is { } growth
+                ? GrowthUpgrade.Choose(actor, false, true, false, out _, growth.Type)?.Ore ?? -1
+                : IronDeficit(actor, request.Products);
+            if (plan.Growth != null && need > request.Take)
+            {
+                CompletePlanStep(goal, plan, task, new("failed", "budget_changed", "铁矿缺口已超过原授权，未扩大采集"));
+                return;
+            }
             if (need <= 0)
             {
                 CompletePlanStep(goal, plan, task, need == 0 ? new("succeeded", "already_supplied", "库存够用，跳过找矿") :

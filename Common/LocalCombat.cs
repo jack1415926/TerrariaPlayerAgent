@@ -75,7 +75,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             ready = true;
             break;
         }
-        return (ready ? 110 : visible ? 0 : -160) + (focused ? 48 : 0) +
+        return BossTactics.Read(npc).Priority(owner, npc, ready) + (ready ? 110 : visible ? 0 : -160) + (focused ? 48 : 0) +
             Math.Clamp(closing * 9, -36, 54) + Math.Min(60, npc.damage) - distance - Math.Abs(delta.Y) * 0.35f;
     }
 
@@ -138,6 +138,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
             return Fail("目标离开本次战斗范围。");
+        var tactics = BossTactics.Read(current);
+        if (tactics.Pattern == AttackPattern.Leaving) return Fail("目标正在脱离战斗，已停止追击。");
         if (actor.MinionAttackTargetNPC != current.whoAmI && NativeCombat.HasSummon(actor))
             NativeCombat.FocusSummons(actor, current);
         if (risk.Critical(actor))
@@ -147,9 +149,14 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         else criticalSince = null;
         bool Space() => !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-            (Reposition(demo, risk, now) || !risk.Critical(actor) && KeepDistance(demo, current));
+            (Reposition(demo, risk, now) || !risk.Critical(actor) && KeepDistance(demo, current, risk));
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
         {
+            // A jump can accompany our own non-channelled swing without cancelling it.
+            if (risk.BossRush && !actor.HeldItem.channel && actor.HeldItem.type == selectedWeapon &&
+                now >= repositionAfter && !demo.MovementInputActive &&
+                risk.Choose(demo, actor, null) is { Press: > 0 } jump && demo.TryGroundJump(jump.Press))
+                repositionAfter = now + 24;
             // TerrainRoute defers new movement during an animation. Only check an owned walk for reversal.
             if (actor.HeldItem.type == selectedWeapon && demo.AttackInputActive && actor.HeldItem.channel)
             {
@@ -214,6 +221,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         AttackForm form = CombatWeapon.Form(item);
         bool ranged = form == AttackForm.Shot;
         bool repositioning = Space();
+        if (tactics.Known && current.reflectsProjectiles && item.shoot > ProjectileID.None)
+            return Fail("目标正在反弹射弹，已停止使用这件武器。");
         if (!form.Summon() && hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
             return Fail($"出招后未确认达到指定的 {requested} 次命中。");
 
@@ -273,7 +282,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
 
         if (repositioning) return null;
-        if (risk.Critical(actor))
+        if (risk.Critical(actor) || tactics.Pressure &&
+            (risk.BossRush || Vector2.Dot(current.velocity, current.Center - actor.Center) > 0 ||
+                form is AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear))
         {
             if (route.OwnsInput(demo)) demo.StopMovement();
             route.Clear();
@@ -342,7 +353,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             repositionGoal = null;
         }
         if (!risk.Imminent || now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0 ||
-            !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
+            !risk.BossRush && !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
                 CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot) return false;
         if (risk.Choose(demo, actor, null) is not { } escape ||
             Math.Abs(escape.Feet.X - origin.X) > MaxHorizontalTravel) return false;
@@ -360,7 +371,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return true;
     }
 
-    private bool KeepDistance(DemoPlayerSystem demo, NPC target)
+    private bool KeepDistance(DemoPlayerSystem demo, NPC target, CombatRisk risk)
     {
         Item item = actor.HeldItem;
         if (CombatWeapon.Form(item) != AttackForm.Shot) return false;
@@ -368,6 +379,17 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         int side = dx < 0 ? -1 : 1;
         float gap = Math.Abs(dx);
         float preferred = StandOff(actor, item);
+        var tactics = BossTactics.Read(target);
+        if (tactics.Pattern == AttackPattern.Transform && InStrikeRange(actor, target, item, side))
+            return false;
+        if (tactics.Pressure && InStrikeRange(actor, target, item, side))
+        {
+            // Cross an overhead windup before the dash locks in. Never run after a passing charge.
+            if (actor.itemAnimation > 0 || demo.AttackInputActive) return route.OwnsInput(demo);
+            bool closing = Vector2.Dot(target.Center - actor.Center, target.velocity) < 0;
+            return (tactics.Pattern == AttackPattern.Windup || closing) && gap < preferred &&
+                risk.Strafe(demo, actor, target, route, origin.X, MaxHorizontalTravel);
+        }
         bool retreating = gap < preferred * 0.70f && Math.Abs(target.Center.Y - actor.Center.Y) < preferred;
         if (!retreating && gap <= preferred * 1.35f ||
             !InStrikeRange(actor, target, item, side)) return false;
@@ -437,7 +459,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return false;
 
         AttackForm form = CombatWeapon.Form(item);
-        if (form == AttackForm.None) return false;
+        if (form == AttackForm.None || npc.reflectsProjectiles && item.shoot > ProjectileID.None &&
+            BossTactics.Read(npc).Known) return false;
         int projectile = item.shoot;
         float speed = item.shootSpeed;
         if (checkResources && !CombatWeapon.TryResources(player, item, out _, out projectile, out speed)) return false;

@@ -24,6 +24,7 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     internal static bool Worn(Player actor, int type) =>
         actor.armor.Take(10).Concat(actor.miscEquips).Any(i => i.type == type && !i.IsAir);
 
+    internal GrowthUpgrade? Growth { get; init; }
     internal bool Preparation { get; init; }
     internal Func<int, AutonomousCraft, string?>? Gather { get; init; }
     private sealed record Parcel(int Slot, Item Expected, int Count, WorldChest? Box, bool Surplus);
@@ -113,6 +114,10 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized() || Expired) return new("cancelled", "authorization_lost", "制作授权失效");
+        if (Growth?.LostProduct(Actor) == true)
+            return new("failed", "growth_product_lost", "原有装备不可用，未改为消耗材料重做");
+        if (Growth is { Supply: false } upgrade && upgrade.Superseded(Actor))
+            return new("failed", "growth_changed", "已有同等或更合适的装备或补给，停止继续投入");
         if (demo.AttackInputActive || Actor.itemAnimation > 0 || Actor.itemTime > 0) return null;
         if ((network?.Invalid() ?? (store != network ? store?.Invalid() : null)) is string invalid)
             return new("failed", "network_changed", invalid);

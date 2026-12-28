@@ -47,6 +47,7 @@ public sealed partial class LiveTest
     private void PrepareBattle(Player p)
     {
         attackInputs.Clear();
+        if (Case.setup == "boss") PrepareBoss(p);
         identity = interruptedWork = null;
         observedSummon = observedProjectile = observedChannel = alternateWeapon = defense = contact = workPaused = workResumed = false;
         hitCount = summonTick = firstDamage = enemyStep = 0;
@@ -113,10 +114,11 @@ public sealed partial class LiveTest
         return true;
     }
 
-    private bool BattleReady(Player p) => Id == "minion" || battleOffset == 0 || SpawnTarget(p, battleOffset);
+    private bool BattleReady(Player p) => Case.setup == "boss" ? SpawnBoss(p) : Id == "minion" || battleOffset == 0 || SpawnTarget(p, battleOffset);
 
     private void BattleEvent(JsonElement e)
     {
+        if (Case.setup == "boss" && received) BossEvent(e);
         if (!received || enemy is not { } target || Demo.Actor is not { } p || Demo.ActorGeneration != battleGeneration ||
             !ReferenceEquals(target, Main.npc[target.whoAmI]) || !ReferenceEquals(identity, target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)) return;
         string? kind = e.GetProperty("kind").GetString();
@@ -150,6 +152,7 @@ public sealed partial class LiveTest
 
     private bool ObserveBattle(Player p)
     {
+        if (Case.setup == "boss") return ObserveBoss(p);
         if (Id is "auto-heal" or "heal-cooldown" or "no-potion")
         {
             // Only introduce the threat after the order has entered the server.

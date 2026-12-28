@@ -173,6 +173,7 @@ public sealed partial class MultiplayerTasks
 
         if (Demo.AttackInputActive || actor.itemAnimation > 0 || actor.itemTime > 0)
         {
+            if (!workRunning && !interruptedWork && !modelWaiting) companion.TryDefenseJump(Demo, actor);
             localDecision.Forced(LocalBehavior.NativeAction, "native_animation_or_cooldown", tick);
             return;
         }

@@ -4,13 +4,14 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.GameContent;
 
 namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class MultiplayerTasks
 {
     // Runtime consent, not a task queue. The admitted goal is the only running job.
-    internal sealed record AssistPermit(LocalBehavior Behavior, ulong Expires, WorldChest? Box = null, string? Name = null)
+    internal sealed record AssistPermit(LocalBehavior Behavior, ulong Expires, WorldChest? Box = null, string? Name = null, GrowthUpgrade? Upgrade = null)
     {
         internal bool Bound => Main.GameUpdateCount < Expires &&
             (Box == null || Box.Name == Name && WorldChest.Read(Box.Tile) == Box);
@@ -36,7 +37,7 @@ public sealed partial class MultiplayerTasks
 
     private Assistance? assistance;
     private const ulong GrantLifetime = 18_000;
-    private const string GrantHelp = "请指定一项：跟随、拾取木箭、补箭、补箭，取料 箱名、整理 箱名、探索、采铁矿。";
+    private const string GrantHelp = "请指定一项：跟随、拾取木箭、补箭、补箭，取料 箱名、整理 箱名、整理背包、快速堆叠 箱名、提升采矿、探索、采铁矿。";
 
     private static string AssistName(LocalBehavior action) => action switch
     {
@@ -44,6 +45,9 @@ public sealed partial class MultiplayerTasks
         LocalBehavior.SupplyArrows => "补箭",
         LocalBehavior.FetchArrows => "拾取木箭",
         LocalBehavior.SortBox => "单箱整理",
+        LocalBehavior.QuickStack => "快速堆叠",
+        LocalBehavior.UpgradePick => "提升采矿",
+        LocalBehavior.SortPack => "整理背包",
         LocalBehavior.Scout => "探索",
         LocalBehavior.MineIron => "采铁矿",
         LocalBehavior.Suggest => "建议",
@@ -115,7 +119,7 @@ public sealed partial class MultiplayerTasks
             return false;
         }
         string option = normalized[4..].Trim().Replace(',', '，');
-        if (option is "整理" or "补箭，取料")
+        if (option is "整理" or "快速堆叠" or "补箭，取料")
         {
             var boxes = WorldChest.Nearby(actor).Where(b => !b.Locked && !b.Busy).Take(17).ToArray();
             if (boxes.Length != 1)
@@ -137,10 +141,14 @@ public sealed partial class MultiplayerTasks
             reply = "[TPA] " + intent.Question;
             return true;
         }
-        string? boxName = option.StartsWith("整理 ", StringComparison.Ordinal) ? option[3..].Trim() :
+        string? boxName = option.StartsWith("快速堆叠 ", StringComparison.Ordinal) ? option[5..].Trim() :
+            option.StartsWith("整理 ", StringComparison.Ordinal) ? option[3..].Trim() :
             option.StartsWith("补箭，取料 ", StringComparison.Ordinal) ? option[6..].Trim() : null;
         LocalBehavior action = option switch
         {
+            "提升采矿" or "提升采矿能力" => LocalBehavior.UpgradePick,
+            "整理背包" => LocalBehavior.SortPack,
+            _ when option.StartsWith("快速堆叠 ", StringComparison.Ordinal) => LocalBehavior.QuickStack,
             "跟随" => LocalBehavior.AssistFollow,
             "拾取木箭" => LocalBehavior.FetchArrows,
             "补箭" => LocalBehavior.SupplyArrows,
@@ -159,12 +167,21 @@ public sealed partial class MultiplayerTasks
             { reply = "[TPA] 请指定唯一、可见、未锁定且无人使用的普通箱。"; return false; }
             box = selected;
         }
+        GrowthUpgrade? upgrade = null;
+        if (action == LocalBehavior.UpgradePick)
+        {
+            upgrade = GrowthUpgrade.Choose(actor, false, true, false, out string gap, prepared: true);
+            if (upgrade == null) { reply = "[TPA] " + gap + "。只用背包现成材料，未授权。"; return false; }
+        }
         string scope = action switch
         {
             LocalBehavior.AssistFollow => "五分钟内空闲时跟随，不允许摔伤",
             LocalBehavior.FetchArrows => "接近并拾取一堆分配给队友的木箭，最多100支",
             LocalBehavior.SupplyArrows => "低箭量时用背包现成材料补至100支木箭" +
                 (box == null ? "" : $"，可从{Label(box)}取木箭和注册配方所需普通材料"),
+            LocalBehavior.UpgradePick => $"只用背包备料制作并手持{upgrade!.Summary}，不采集、不取箱",
+            LocalBehavior.SortPack => "背包拥挤且存在可合堆物资时整理普通槽",
+            LocalBehavior.QuickStack => $"向{Label(box!)}存入同类普通材料，保留快捷栏、手持、收藏和补给",
             LocalBehavior.SortBox => $"只整理{Label(box!)}，保留名称，不扩容",
             LocalBehavior.Scout => "观察附近12格，30秒内尝试返回，不开路不采矿",
             _ => "在附近12格找铁矿，最多采1格并尝试返回，限30秒，不开路"
@@ -175,11 +192,13 @@ public sealed partial class MultiplayerTasks
                 return (false, "[TPA] 模式或授权对象已变化，请重新下令。");
             if (state.Grants.TryGetValue(action, out var prior) && prior.Bound || activeGoal?.Assistance?.Behavior == action)
                 return (false, "[TPA] 已有同类授权或正在执行，未叠加额度。");
-            state.Grants[action] = new(action, Main.GameUpdateCount + GrantLifetime, box, boxName);
+            if (upgrade != null && GrowthUpgrade.Choose(actor, false, true, false, out _, upgrade.Type, true) != upgrade)
+                return (false, "[TPA] 镐力、配方或备料已变化，请重新下令。");
+            state.Grants[action] = new(action, Main.GameUpdateCount + GrantLifetime, box, boxName, upgrade);
             state.NextReview = 0;
             return (true, $"[TPA] 已授权{scope}。五分钟内有效，除跟随外每项只启动一次。");
         }
-        if (box != null || action == LocalBehavior.MineIron)
+        if (box != null || action == LocalBehavior.MineIron || upgrade != null)
         {
             reply = PrepareDirectOffer(sender, actor, text, default, $"空闲时{scope}，五分钟内限一次", Grant);
             return true;
@@ -261,6 +280,9 @@ public sealed partial class MultiplayerTasks
             CraftBatchOrder.Stock(actor, ItemID.StoneBlock, false) > 0;
         if (Ready(LocalBehavior.AssistFollow) && gap > 128 && !companion.Assisting)
             state.Review.Add(new(LocalBehavior.AssistFollow, 35 + (int)Math.Min(30, gap / 16), "与玩家距离较远"));
+        bool full = pack.Count(i => i.IsAir) <= 4;
+        var loose = WorldChest.LooseSlots(actor).Select(s => actor.inventory[s]).ToArray();
+        bool clutter = loose.GroupBy(i => i.type).Any(g => g.Count() >= 3);
         if (camp && !eventRisk && !injured && LocalTerrain.Grounded(actor))
         {
             if (low && Ready(LocalBehavior.FetchArrows))
@@ -279,6 +301,22 @@ public sealed partial class MultiplayerTasks
                 if (CanSupplyArrows(actor, box, out string reason))
                     state.Review.Add(new(LocalBehavior.SupplyArrows, 48 - arrows - (box == null ? 0 : 4), "弓可用，箭不足10支"));
                 else state.Outcome = "补箭等待：" + reason;
+            }
+            // Re-evaluate live stock after gathering or returning, never enqueue work during a plan.
+            if (Ready(LocalBehavior.QuickStack) && state.Grants[LocalBehavior.QuickStack].Box is { } store &&
+                store.Accessible(actor) && (full || clutter || loose.Sum(i => (long)i.stack) >= 20) &&
+                loose.Where(i => store.QuickCapacity(i) > 0).Sum(i => (long)i.stack) >= (full ? 1 : 10))
+                state.Review.Add(new(LocalBehavior.QuickStack, full ? 46 : 36, "驻留在授权箱旁，有同类材料可存"));
+            if (Ready(LocalBehavior.SortPack) && (full || clutter) && loose.Any(a => a.stack < a.maxStack &&
+                loose.Any(b => !ReferenceEquals(a, b) && a.type == b.type && a.prefix == b.prefix &&
+                    WorldChest.SameSavedData(a, b) && Terraria.ModLoader.ItemLoader.CanStack(a, b))))
+                state.Review.Add(new(LocalBehavior.SortPack, 35, "背包拥挤，有可合堆材料"));
+            if (Ready(LocalBehavior.UpgradePick) && state.Grants[LocalBehavior.UpgradePick].Upgrade is { } upgrade)
+            {
+                if (GrowthAdvisor.Pick(actor) >= ContentSamples.ItemsByType[upgrade.Type].pick)
+                    state.Grants.Remove(LocalBehavior.UpgradePick);
+                else if (GrowthUpgrade.Choose(actor, false, true, false, out _, upgrade.Type, true) == upgrade)
+                    state.Review.Add(new(LocalBehavior.UpgradePick, 38, "现有镐力不足，备料和铁砧已就绪"));
             }
             if (Ready(LocalBehavior.SortBox) && state.Grants[LocalBehavior.SortBox].Box is { } bin &&
                 bin.InReach(actor) && !bin.Locked && !bin.Busy && bin.Storage.item.Count(WorldChest.Available) >= 2)
@@ -300,11 +338,16 @@ public sealed partial class MultiplayerTasks
             else if (tick >= state.NextNotice && !state.Reported.Contains(tip) && (advice == null || value > advice.Value.Utility))
                 advice = new(LocalBehavior.Suggest, value, tip);
         }
+        Suggest(full && loose.Length > 0, 24, "背包只剩四格以内，建议回去存东西。");
+        Suggest(!full && clutter, 19, "同类材料占了多格，可以让我整理背包。");
         Suggest(needHeal, 26, "我受伤了，背包没有可用治疗物品。");
         Suggest(low && !hasStock, 23, "箭不足10支，建议补充木材、石块或成品木箭。");
         Suggest(low && hasStock, 23, "箭不足10支，背包有木材和石块，建议到工作台补箭。");
         Suggest(eventRisk, 27, "事件期间外出风险高，我会暂缓自主后勤。");
         Suggest(ore != null && shortage, 18, "记忆里附近有铁矿，可以让我重新找铁矿。");
+        if (!low && !needHeal && !full && !eventRisk && tick >= state.NextNotice &&
+            GrowthAdvisor.Advice(actor, Demo.Role.AllowCombat && !HoldFire) is { Length: > 0 } tip)
+            Suggest(true, 16, tip + "。");
         if (advice.HasValue) state.Review.Add(advice.Value);
     }
 
@@ -364,6 +407,16 @@ public sealed partial class MultiplayerTasks
             case LocalBehavior.SupplyArrows:
                 StartPreparation(title, actor, [new(ItemID.WoodenArrow, 100)], permit.Box == null ? [] : [permit.Box],
                     null, null, false, false, true, 0, null, permit);
+                break;
+            case LocalBehavior.UpgradePick:
+                StartGrowth(title, actor, permit.Upgrade!, permit);
+                break;
+            case LocalBehavior.SortPack:
+                StartBackpack(title, actor, [], [], permit: permit);
+                break;
+            case LocalBehavior.QuickStack:
+                StartBackpack(title, actor, [new(permit.Box!, permit.Name!)],
+                    PackMaterials(actor).Where(m => permit.Box!.QuickCapacity(m.Expected) > 0).ToArray(), permit: permit);
                 break;
             case LocalBehavior.SortBox:
                 SortOneChest(title, actor, permit.Box!, permit);

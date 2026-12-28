@@ -363,6 +363,8 @@ internal sealed partial class GameplayFixture
             Property(tasks, "CurrentGoalId") == null, "late model answer cannot restore an exploration order");
         Order("劳驾帮我处理一下物资");
         var suppliesIntent = ClaimIntent();
+        Check(suppliesIntent.GetProperty("facts").GetProperty("growth").GetProperty("stage").GetString()!.Length > 0,
+            "model receives current growth context before a scoped preparation proposal");
         var suppliesArgs = new { item = "木剑", quantity = 1, second_item = "木弓", second_quantity = 1,
             source_chest = chestChoice, wood_budget = 0, destination = "keep" };
         Check(Accepted(IntentResult(suppliesIntent, "propose", "prepare_supplies", suppliesArgs)) &&

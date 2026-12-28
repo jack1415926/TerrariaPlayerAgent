@@ -12,6 +12,8 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class MultiplayerTasks
 {
     internal object? LiveReceipt => lastWorldWork;
+    internal object? GrowthReceipt(string? goal) => planReceipt is { } receipt &&
+        receipt.Goal.id == goal && receipt.Goal.Plan?.Growth != null ? receipt.Evidence : null;
     internal int LiveGrantCount => shared.Count;
     internal bool LiveGrant(Chest chest) => shared.Any(g => g.Target.Storage == chest && g.Type == ItemID.Wood && g.Remaining == 10);
 }
@@ -22,6 +24,7 @@ public sealed partial class LiveTest
     private object? priorReceipt;
     private bool answered;
     private int priorArrows, priorBows;
+    private Item[] controllerPack = [];
     private static int Dropped(int type) => Main.item.Where(i => i.active && i.type == type).Sum(i => i.stack);
     private int TargetX => X + 3;
     private int TargetY => Y - 1;
@@ -46,7 +49,7 @@ public sealed partial class LiveTest
         answered = false;
         priorArrows = Dropped(ItemID.WoodenArrow);
         priorBows = Dropped(ItemID.WoodenBow);
-        if (Case.setup is "bench" or "multi" or "house")
+        if (Case.setup is "bench" or "grow-armor" or "multi" or "house")
         {
             if (!WorldGen.PlaceObject(X - 2, TargetY, TileID.WorkBenches, mute: true))
                 throw new InvalidOperationException("No workbench");
@@ -66,6 +69,40 @@ public sealed partial class LiveTest
                     Main.chest[boxes[0]].item[i + 8] = new Item(ItemID.CopperPickaxe);
                 }
                 p.inventory[0] = new Item(ItemID.Chest);
+                break;
+            case "grow-armor":
+                p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                p.inventory[1] = new Item(ItemID.Wood, 60);
+                break;
+            case "grow-ore":
+                if (!WorldGen.PlaceObject(X - 3, TargetY, TileID.Furnaces, mute: true) ||
+                    !WorldGen.PlaceObject(X - 1, TargetY, TileID.Anvils, mute: true))
+                    throw new InvalidOperationException("Growth stations unavailable");
+                p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                p.inventory[1] = new Item(ItemID.IronBar, 9);
+                p.inventory[2] = new Item(ItemID.Wood, 3);
+                p.inventory[3] = new Item(ItemID.IronOre, 2);
+                Main.tile[TargetX, TargetY].ResetToType(TileID.Iron);
+                break;
+            case "pack-sort":
+            case "pack-stack":
+                controllerPack = Controller.inventory.Select(item => item.Clone()).ToArray();
+                p.inventory[0] = new Item(ItemID.Wood, 3);
+                p.inventory[19] = new Item(ItemID.Wood, 5) { favorited = true };
+                p.inventory[28] = new Item(ItemID.Wood, 8);
+                p.inventory[36] = new Item(ItemID.Wood, 7);
+                p.inventory[46] = new Item(ItemID.WoodenSword);
+                if (Id == "pack-stack")
+                {
+                    Box(-4, "甲箱", 10);
+                    Box(3, "乙箱", 10);
+                    foreach (int index in boxes)
+                    {
+                        Item[] items = Main.chest[index].item;
+                        items[0].stack = items[0].maxStack - 9;
+                        for (int i = 1; i < items.Length; i++) items[i] = new Item(ItemID.WoodenSword);
+                    }
+                }
                 break;
             case "sort":
                 Box(-4, "原木箱", 10); Box(3, "备用箱", 10);
@@ -160,6 +197,27 @@ public sealed partial class LiveTest
             foreach (var b in WorldChest.Nearby(p))
                 if (!boxes.Contains(b.Index) && b.Tile.Y == TargetY - 1) boxes.Add(b.Index);
         if (age < 15 || Tasks.CurrentGoalId != null) return false;
+        if (Case.setup is "grow-armor" or "grow-ore")
+        {
+            if (Tasks.GrowthReceipt(workId) is not { } record)
+            {
+                if (age < 100 || Tasks.LiveIntent == "confirmation") return false;
+                Finish("FAIL", "No bound growth receipt");
+                return true;
+            }
+            var growth = JsonSerializer.SerializeToElement(record);
+            Log("growth-receipt", record);
+            bool ok = Field(growth, "status") == "succeeded" && Field(growth, "reasonCode") == "growth_confirmed";
+            if (Id == "grow-ore")
+                ok &= confirmed && !Main.tile[TargetX, TargetY].HasTile && Count(p, ItemID.IronOre) == 0 &&
+                    Count(p, ItemID.IronBar) == 0 && Count(p, ItemID.Wood) == 0 && p.HeldItem.type == ItemID.IronPickaxe &&
+                    p.HeldItem.pick > p.inventory[0].pick && growth.GetProperty("receipts").GetArrayLength() == 2;
+            else
+                ok &= !confirmed && p.armor.Take(3).Count(i => !i.IsAir && i.defense > 0) == 1 &&
+                    Count(p, ItemID.Wood) < 60 && !Main.npc.Any(n => n.active && n.boss);
+            if (ok) Pass(); else Finish("FAIL", "Growth outcome or equipment mismatch");
+            return true;
+        }
         if (Id.StartsWith("dash-work") && !sawDash && age > 45 && Stock(0, ItemID.Wood) == 12 && Count(p, ItemID.Wood) == 8)
         { Finish("INCONCLUSIVE", "Chest reached without dash"); return true; }
         if (Id == "dash-work-stop" && stopped > 0)
@@ -183,6 +241,11 @@ public sealed partial class LiveTest
             "box" => ChestTransfer(evidence) && wood == 8 && Stock(0, ItemID.Wood) == 12 && proposals == 0 && confirmations == 0 && !confirmed,
             "expand" => Number(evidence, "built") == 1 && boxes.Count == 2 && Count(p, ItemID.Chest) == 0 && Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.WoodenSword)) == 8 &&
                 Enumerable.Range(0, 2).Sum(i => Stock(i, ItemID.CopperPickaxe)) == 8 && boxes.All(i => Main.chest[i].item.Count(t => !t.IsAir) == 8),
+            "pack-sort" => code == "pack_sorted" && wood == 23 && p.inventory[0].stack == 3 &&
+                p.inventory[19].favorited && p.inventory[10].type == ItemID.WoodenSword && p.inventory[11].stack == 15,
+            "pack-stack" => confirmed && code == "stacked" && wood == 8 && p.inventory[0].stack == 3 &&
+                p.inventory[19].favorited && Number(evidence, "stored") == 15 &&
+                Stock(0, ItemID.Wood) + Stock(1, ItemID.Wood) == 2 * new Item(ItemID.Wood).maxStack - 3,
             "sort" => Number(evidence, "moved") > 0 && Count(p, ItemID.Chest) == 2 && (Stock(0, ItemID.Wood), Stock(1, ItemID.Wood)) is (0, 20) or (20, 0) && wood == 0,
             "bench" when Id == "sword" => Number(evidence, "made") == 1 && Count(p, ItemID.WoodenSword) == 1 && wood == 93 && Count(p, ItemID.StoneBlock) == 10,
             "bench" when Id == "handoff-msg" => Handoff(p, evidence),
@@ -215,6 +278,13 @@ public sealed partial class LiveTest
             receivedTicks = success && valid && ControllerReceived() ? receivedTicks + 1 : 0;
         if (success && valid && (Case.entry != "goal" || accepted == !refusal))
         {
+            if (Case.setup is "pack-sort" or "pack-stack" &&
+                (Controller.inventory == p.inventory || controllerPack.Length != Controller.inventory.Length ||
+                controllerPack.Where((item, slot) => !WorldChest.Equivalent(item, Controller.inventory[slot])).Any()))
+            {
+                Finish("FAIL", "Controller inventory changed during AI backpack operation");
+                return true;
+            }
             if (Id == "handoff-msg" && receivedTicks < 18)
             {
                 if (age < Case.limit - 1) return false;

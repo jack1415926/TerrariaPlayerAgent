@@ -24,6 +24,7 @@ internal static class BuiltInAgentChecks
         CheckChatFaultInjection(r);
         CheckStaleGoalNeverCallsModel(r);
         CheckIntentUsesProposalProtocol(r);
+        CheckGrowthProposal(r);
         CheckReadBatchAndMultiWriteRejection(r);
         CheckPlanSubmitAndReplanning(r);
         CheckUncertainWriteReconcilesWithoutReplay(r);
@@ -296,6 +297,34 @@ internal static class BuiltInAgentChecks
 
         core.RunGoalTickAsync(CancellationToken.None).GetAwaiter().GetResult();
         r.Check("stopRevision mismatch acks stale without calling LLM", ackStatus == "stale");
+    }
+
+    private static void CheckGrowthProposal(CheckRunner r)
+    {
+        JsonElement proposal = default;
+        var core = new BuiltInAgentCore((request, _) =>
+        {
+            string command = request.GetProperty("command").GetString()!;
+            if (command == "intent-result") proposal = request;
+            return Task.FromResult(command switch
+            {
+                "host-poll" => ToJson(new { accepted = true, intentReady = true }),
+                "intent-poll" => ToJson(new { accepted = true, intent = new { id = "growth", round = 0,
+                    text = "帮自己换一把好点的镐", facts = new { growth = new { stage = "困难模式前", pick = 35 } } } }),
+                "intent-result" => ToJson(new { accepted = true }),
+                _ => throw new InvalidOperationException("Unexpected write from growth interpretation")
+            });
+        }, (request, _) =>
+        {
+            using var input = JsonDocument.Parse(request.Messages.Last().Content!);
+            r.Check("growth facts reach model context without action tools", request.Tools == null &&
+                input.RootElement.GetProperty("facts").GetProperty("growth").GetProperty("pick").GetInt32() == 35);
+            return Task.FromResult(new LlmReply("""{"outcome":"propose","skill":"prepare_supplies","arguments":{"item":"铁镐","quantity":1,"destination":"equip","wood_budget":0,"source_chest":0}}""", [], null));
+        }, () => ReadySettings(), _ => null);
+        core.RunGoalTickAsync(CancellationToken.None).GetAwaiter().GetResult();
+        r.Check("growth response remains a server proposal", proposal.GetProperty("skill").GetString() == "prepare_supplies" &&
+            proposal.GetProperty("outcome").GetString() == "propose" &&
+            proposal.GetProperty("arguments").GetProperty("source_chest").GetInt32() == 0);
     }
 
     private static void CheckIntentUsesProposalProtocol(CheckRunner r)

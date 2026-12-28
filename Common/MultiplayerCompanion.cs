@@ -185,6 +185,7 @@ internal sealed class MultiplayerCompanion
             return new(new(LocalBehavior.Defend, urgent ? 90 : 40 - cost,
                 urgent ? "imminent_strike" : "strike_in_place", Urgent: urgent), threat, slot);
         }
+        if (BossTactics.Read(threat).Pressure) return Rejected("avoid_rush");
         if (!Following || owner.dead || gap > 96 || !threat.WithinRange(owner.Center, 128) ||
             LocalTerrain.UnsupportedGroundMovement(actor) != null)
             return Rejected("holding_position");
@@ -224,12 +225,15 @@ internal sealed class MultiplayerCompanion
         Item item = actor.inventory[slot];
         if (!LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 aim)) return false;
         if (slot != actor.selectedItem && !demo.SelectItem(slot)) return false;
-        defenseRoute.Clear();
+        bool strafe = guardPoint is Vector2 post && !stationary && CombatWeapon.Form(item) == AttackForm.Shot &&
+            BossTactics.Read(threat).Rush && Vector2.Dot(threat.velocity, actor.Center - threat.Center) > 0 &&
+            Risk.Strafe(demo, actor, threat, defenseRoute, post.X, 112);
+        if (!strafe) defenseRoute.Clear();
         var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         long revision = demo.StopRevision;
         string? owner = probe.ControllerToken;
         int pressTicks = CombatWeapon.PressTicks(CombatWeapon.Form(item));
-        demo.Attack(direction, pressTicks, NativeCombat.IsAimed(item) ? aim : null, ready: () =>
+        bool Ready()
         {
             if (!probe.ControllerValid || probe.ControllerToken != owner || demo.StopRevision != revision ||
                 !NativeCombat.IsAuthoritativeActor(actor) || !ReferenceEquals(actor.HeldItem, item) ||
@@ -239,16 +243,29 @@ internal sealed class MultiplayerCompanion
                 !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed, !demo.OwnsWeaponUse(item))) return false;
             if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(refreshed);
             return true;
-        });
+        }
+        Vector2? shotAim = NativeCombat.IsAimed(item) ? aim : null;
+        if (strafe) demo.AttackWhileMoving(direction, pressTicks, shotAim, Ready);
+        else demo.Attack(direction, pressTicks, shotAim, Ready);
         NativeCombat.FocusSummons(actor, threat);
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
         defenseInputSequence = demo.AttackSequence;
         defenseInputEpoch = demo.InputSequence;
         demo.RecordAttackStart(direction, pressTicks, "defense");
+        TryDefenseJump(demo, actor);
         waypoint = null;
         terrainRoute.Clear();
         DefenseDecision = "target_found";
         return true;
+    }
+
+    // Guard may jump in place, but Stay, idle and a later input owner must remain untouched.
+    internal void TryDefenseJump(DemoPlayerSystem demo, Player actor)
+    {
+        if (!Risk.BossRush || !demo.Role.AllowCombat || stationary || !(Following || Returning || guardPoint.HasValue) ||
+            defenseInputEpoch != demo.InputSequence || defenseInputSequence != demo.AttackSequence ||
+            demo.MovementInputActive || actor.HeldItem.channel || !actor.releaseJump || !LocalTerrain.Grounded(actor)) return;
+        if (Risk.Choose(demo, actor, null) is { Press: > 0 } escape) demo.TryGroundJump(escape.Press);
     }
 
     internal BehaviorCandidate ConsiderRetreat(DemoPlayerSystem demo, Player actor, Player owner, Perception sense,
@@ -258,8 +275,8 @@ internal sealed class MultiplayerCompanion
         ulong now = Main.GameUpdateCount;
         BehaviorCandidate Reject(string why) => new(LocalBehavior.Retreat, 0, why, false);
         if (!sense.Hostile || !(Following || Returning || workPaused)) return Reject("retreat_not_applicable");
-        bool urgent = Risk.IncomingShot || Risk.Contacts > 1 || Risk.Critical(actor);
-        if (defenseAvailable && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
+        bool urgent = Risk.BossRush || Risk.IncomingShot || Risk.Contacts > 1 || Risk.Critical(actor);
+        if (defenseAvailable && !Risk.BossRush && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
         if (retreatGoal is { } previous && now < retreatUntil &&
             (OwnsRetreatInput(demo) || retreatRoute.Planning))
         {

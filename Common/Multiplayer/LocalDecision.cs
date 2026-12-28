@@ -6,7 +6,7 @@ using System.Linq;
 namespace TerrariaPlayerAgent.Common;
 
 internal enum LocalBehavior { Wait, Follow, Return, Guard, Work, Model, Defend, Pursue, Retreat, Survival, NativeAction, SafetyWait,
-    AssistFollow, SupplyArrows, FetchArrows, SortBox, Scout, MineIron, Suggest }
+    AssistFollow, SupplyArrows, FetchArrows, SortBox, Scout, MineIron, Suggest, QuickStack, SortPack, UpgradePick }
 
 internal readonly record struct BehaviorCandidate(LocalBehavior Behavior, int Utility, string Reason,
     bool Allowed = true, bool Urgent = false);

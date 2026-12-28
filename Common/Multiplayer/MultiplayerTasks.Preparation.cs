@@ -19,7 +19,7 @@ public sealed partial class MultiplayerTasks
     }
 
     private string StartPreparation(string text, Player actor, CraftPlan.Target[] targets, WorldChest[] sources,
-        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy, AssistPermit? permit = null)
+        WorldChest? destination, Player? recipient, bool equip, bool returnStock, bool prepared, int budget, PurchaseGrant? buy, AssistPermit? permit = null, GrowthUpgrade? growth = null)
     {
         // A retained raw stack is reserved by slot. Let recipes use its excess before
         // reserving the balance, otherwise a single large stack can trigger needless chopping.
@@ -27,6 +27,7 @@ public sealed partial class MultiplayerTasks
             targets = targets.OrderBy(t => CraftPlan.OrdinaryMaterial(t.Type)).ToArray();
         var plan = new PlanRun(new("prepare", 0, targets.Length, budget), actor.Center)
         {
+            Growth = growth,
             Supplies = new(targets, sources, destination, recipient, equip, returnStock, prepared, buy)
         };
         Goal goal = CreateGoal(text, "") with { Plan = plan, Deadline = plan.DeadlineMs, Assistance = permit };
@@ -39,6 +40,7 @@ public sealed partial class MultiplayerTasks
         plan.Install(Guid.NewGuid().ToString("N"), "", steps.ToArray());
         StopGoal();
         activeGoal = goal;
+        if (growth != null) return $"[TPA {goal.id[..6]}] 已接成长计划。";
         return $"[TPA {goal.id[..6]}] 已接准备清单 {targets.Length} 项，按缺口执行，拾取和补采共限 {budget} 木材。";
     }
 
@@ -46,6 +48,13 @@ public sealed partial class MultiplayerTasks
     {
         if (!plan.HasMore)
         {
+            if (plan.Growth is { } upgrade)
+            {
+                bool verified = upgrade.Verified(actor, out string evidence);
+                EndActivePlan(verified ? "succeeded" : "partial", verified ? "growth_confirmed" : "growth_unverified",
+                    (verified ? "成长已核验：" : "未核实预期提升：") + evidence);
+                return;
+            }
             EndActivePlan("succeeded", "goal_confirmed", plan.PreparationSummary);
             return;
         }
@@ -111,7 +120,7 @@ public sealed partial class MultiplayerTasks
             Attach(new CraftBatchOrder(task, actor, supplies.Targets, supplies.Sources, supplies.Destination,
                 supplies.Recipient, supplies.Equip, supplies.ReturnStock, supplies.PreparedOnly, replenish: true)
             {
-                Preparation = true, Gather = plan.Grant.woodBudget > 0 ? Gather : null
+                Preparation = true, Growth = plan.Growth, Gather = plan.Grant.woodBudget > 0 ? Gather : null
             });
         }
         catch (Exception ex)

@@ -40,6 +40,8 @@ public sealed partial class MultiplayerTasks
         internal string ReasonCode { get; set; } = "";
         internal int Version { get; set; }
         internal int Index { get; set; }
+        internal GrowthUpgrade? Growth { get; init; }
+        internal bool GrowthPaused { get; set; }
         internal ExplorationRequest? Survey { get; init; }
         internal Preparation? Supplies { get; init; }
         internal int WoodSpent { get; set; }
@@ -98,7 +100,7 @@ public sealed partial class MultiplayerTasks
 
         internal object Snapshot(string goalId, bool paused) => new
         {
-            id, goalId, version = Version, status = paused && Status == "executing" ? "paused" : Status,
+            id, goalId, version = Version, status = (paused || GrowthPaused) && Status == "executing" ? "paused" : Status,
             reasonCode = ReasonCode, description = Reason, observationTick = ObservationTick,
             deadlineTick = DeadlineTick, submissionId = SubmissionId, woodRemaining = WoodRemaining,
             step = HasMore ? Index + 1 : (int?)null, taskId = TaskId,
@@ -343,10 +345,15 @@ public sealed partial class MultiplayerTasks
     private void AdvancePlan()
     {
         if (activeGoal is not { Plan: { Status: "executing", IsWaiting: true } plan } goal ||
-            !OwnsPlan(goal, plan) || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
+            !OwnsPlan(goal, plan) || plan.GrowthPaused || SafetyOwnsInputs || Demo.Actor is not { itemTime: 0, itemAnimation: 0 } actor)
             return;
         if (UnsafeForPlan(actor) || goal.Assistance != null && OwnerFighting) return;
 
+        if (plan.Growth is { } upgrade && plan.HasMore && upgrade.Superseded(actor))
+        {
+            EndActivePlan("succeeded", "already_supplied", "已有同等或更合适的装备或补给，跳过本次升级");
+            return;
+        }
         if (plan.Survey is { } survey && plan.HasMore && plan.NextSkill == "explore")
         {
             StartSurveyStep(goal, plan, survey, actor);
@@ -538,7 +545,7 @@ public sealed partial class MultiplayerTasks
             string summary = plan.PreparationSummary;
             if (summary.Length > 0)
                 description = summary.EndsWith(description, StringComparison.Ordinal) ? summary : description + "。" + summary;
-            description += $"。木材额度余 {plan.WoodRemaining}";
+            if (plan.Growth == null) description += $"。木材额度余 {plan.WoodRemaining}";
         }
         string cleanDesc = CleanBody(description);
         plan.Reason = description;

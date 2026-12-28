@@ -40,7 +40,7 @@ dotnet run --project tools/Gameplay.SelfCheck -c Release
 if ($LASTEXITCODE) { throw 'Gameplay checks failed' }
 ```
 
-可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`storage`、`survival`、`navigation`、`pickup-harvest`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`summon`、`engineering`。
+可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`backpack`、`storage`、`survival`、`navigation`、`pickup-harvest`、`growth`、`boss`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`summon`、`engineering`。
 
 2. **纯 C# 零游戏依赖自检（共 10 个套件）**：
 
@@ -148,6 +148,7 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - **后勤禁攻与切换锁定**：后勤模式下三入口及 `/tpamp attack` 均拒攻且不自动切模式，保留撤步避险、受伤治疗与非战斗工作；Boss 战/入侵/持续攻击期间打开角色设置确认锁定模式切换且不改当前 Boss 血量；战后战斗→后勤切换清理战斗射弹并保留非战斗宠物与非战斗任务；三入口自然语言询问当前模式/是否打怪/Boss 人数均准确只读回复。
 
 ### 3. 战斗、生存、召唤与钓鱼（16ABC / 16DE / 17AB / 17C）
+- **Boss 阶段战术**。程序集 `--suite boss,combat,survival,role,mobility,intent`。隔离专服 `./scripts/live-test.ps1 -Case boss-eye,boss-skull` 在夜间平地使用相同火枪、弹药、大剑、治疗药水及 400 生命。仅测试布场设置克眼初始生命为 45% 或骷髅王悬停计时为 720，之后由原生 AI 运行。核对 `events.jsonl` 中 `boss-state` 与 `boss-metrics` 的阶段、归因命中、头手伤害、受伤、近身刻数、换向和消耗。通过条件验证关键阶段和实际输出，效果对照另看数据。双端另验专家连冲、真实头骨弹、平台与飞行抓钩、两真人协防、长战换令和后勤禁攻。
 - **基础战斗与选武（16ABC）**：私聊「用铜短剑攻击蓝史莱姆三次」核对台阶追击、次数与目标死亡不换同类；面板发「用木弓攻击蓝史莱姆」核对近身退射、拉远跟进与短墙换位；「攻击蓝史莱姆」打光弹药后自动换武，强制指定武器不偷换；追击中发「停止」结束追击保留自卫，「停手」强制全局禁攻。
 - **战斗生存与任务协同（16DE）**：真实敌对弹幕下观察自动起跳/走位/冲刺闪避与低血原生治疗；采集、施工、制作或钓鱼途中引近敌怪，确认暂停→自卫/避险→安全 90 tick 后恢复原单且不重复扣料，后勤助手遇敌仅避险/治疗后复工。
 - **原生召唤与特殊武器（17AB）**：测试仆从（含双子魔眼/史莱姆法杖）、哨兵（冰霜九头蛇）、鞭子集火、链球/魔法飞弹/蓄能炮/悠悠球/智慧之书右键的双端显示与伤害隔离；验证换装降容退场、普通停止保留仆从、「解除召唤」/「停手」/后勤切换清退召唤物。
@@ -174,6 +175,11 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - **回城、坐骑与宠物（12）**：魔镜/回忆药水（含动画中断不重复扣）回城；兔/史莱姆坐骑切换与解除续行；狗哨 + 暗影珠/瓶中精灵/仙灵铃铛暗处照明、死亡重生无重复及重进保留五槽。
 - **批量施工（13）**：12×6 或 13×7 框选「在选区里建木屋，取料 工料箱，允许制作」，用游戏原生住房查询交叉核对；屋顶单行平台桥停止后重发仅补空格。
 
+#### 背包管理实机验收
+
+- `./scripts/live-test.ps1 -Case pack-sort,pack-stack` 覆盖离线消息、整理零确认、跨两箱一次确认、收藏与快捷栏、控制者库存隔离。程序集定向运行 `--suite backpack,storage,assistance,intent`。
+- 双端检查物品页按钮、任务进行中保留预留物资、采集或探索返程后的一次自主存入，以及自定义 ModItem 数据不同或拒绝合堆时的数量与附加数据。复核远处授权箱路线受阻时的反馈。
+
 #### 自主行为实机验收
 
 - 无 Key 进入游戏，检查总览模式按钮、普通和测试面板布局。按[逐项授权](guide.md#自主行为与逐项授权)设置低箭量场景，先观察建议去重及未授权时材料不变，再授权并让队友在工作台旁补箭。记录确认次数、取料箱、原料变化与实际箭量。
@@ -185,6 +191,12 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - 在隔离世界选择带岔路、可见矿和墙后矿的洞口，按[使用指南](guide.md)下达有界探索。检查观察范围、暂停自卫、路线受阻换向、低血量回溯及实际返回位置。记下进度和探索记忆，重进后核对历史仍可读且无任务自动恢复。
 - 只找矿时观察零破坏，明确授权后核对镐力、实际破坏数和实收入包。准备两件铁甲及部分原料，确认组合任务只补缺口。途中插入查询、拒绝其他提议、停止或换令，分别记录澄清次数、确认次数和最终物资。
 - 在可控回程阻断场景检查原生回城实际落点、物品消耗和两端同步，未授权时不得传送。真实模型只提议观察，核对确认前无移动和旧回复被拒。
+
+#### 世界进度与角色成长实机验收
+
+- 程序集选择 `--suite growth,pickup-harvest,intent,assistance,plan,storage`，内置模型宿主选 Unit 的 `--suite agent`。模拟模型只验证上下文和提议协议。
+- `./scripts/live-test.ps1 -Case grow-armor,grow-ore` 核对无额外确认的木甲穿戴，以及已有铜镐、铁锭 9、铁矿 2、木材 3 和附近熔炉、铁砧时只确认一次、采一块铁矿、返回并手持铁镐。验收绑定本单计划收据、实际库存、矿格、装备属性及交互次数。
+- 双端补查后期存档的进度提示、长距离找矿中暂停和交战恢复、多人接管与自用/交付区分。真实模型另经授权后验证开放式需求、确认和迟到响应处理。
 
 #### 复合准备实机验收
 

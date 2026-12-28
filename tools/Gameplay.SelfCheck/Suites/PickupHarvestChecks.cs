@@ -442,6 +442,24 @@ internal sealed partial class GameplayFixture
         Check(Stock(ItemID.IronChainmail) == 1 && Stock(ItemID.IronHelmet) == 1 && Stock(ItemID.IronGreaves) == 1 &&
             Stock(ItemID.IronBar) == 0 && Stock(ItemID.IronOre) == 0 && Property(tasks, "CurrentGoalId") == null,
             $"surveyed ore funds smelting and missing armor only: {Call(tasks, "DescribeActivity")}");
+        ResetHarvest(ItemID.CopperPickaxe);
+        EnsureContentSamples(ItemID.IronPickaxe, ItemID.LeadPickaxe, ItemID.Wood);
+        Check(WorldGen.PlaceObject(97, 141, TileID.Furnaces, mute: true) &&
+            WorldGen.PlaceObject(99, 141, TileID.Anvils, mute: true), "growth furnace and anvil");
+        var pickRecipe = Terraria.Main.recipe.Take(Recipe.numRecipes).First(r => r.createItem.type == ItemID.IronPickaxe);
+        actor.inventory[1] = new Item(ItemID.IronBar, pickRecipe.requiredItem.Single(i => i.type == ItemID.IronBar).stack - 1);
+        actor.inventory[2] = new Item(ItemID.Wood, 10);
+        actor.inventory[3] = new Item(ItemID.IronOre, 2);
+        ConstructionTile(103, 141, TileID.Iron);
+        Check(Goal("优先提升采矿能力", out string grow) is true && grow.Contains("最多采1格") &&
+            Property(tasks, "CurrentGoalId") == null, $"growth requests only missing ore: {grow}");
+        string growOffer = OfferId();
+        Order("确认 " + growOffer[..8]);
+        TickHarvest(260);
+        Check(actor.HeldItem.type == ItemID.IronPickaxe && actor.HeldItem.pick > actor.inventory[0].pick &&
+            Stock(ItemID.IronBar) == 0 && Stock(ItemID.IronOre) == 0 && Property(tasks, "CurrentGoalId") == null &&
+            Call(tasks, "DescribeActivity")!.ToString()!.Contains("成长已核验"),
+            $"ore receipt, smelt, craft, actual pick gain: {Call(tasks, "DescribeActivity")}");
         ResetHarvest(ItemID.GoldPickaxe);
         for (int y = 137; y < 142; y++)
         {

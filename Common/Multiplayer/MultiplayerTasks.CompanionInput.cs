@@ -80,6 +80,7 @@ public sealed partial class MultiplayerTasks
             return "[TPA] " + DescribePendingQuestion();
         if (normalized is "你还剩多少血" or "你还有多少血" or "你剩多少血" or "你现在在做什么" or "你现在怎么样" or "状态")
             return $"[TPA] 生命 {actor.statLife}/{actor.statLifeMax2}（{Demo.Role.DisplayName}）。{DescribeActivity()}。";
+        if (QueueGrowth(sender, text, normalized, actor, out string growth) != null) return growth;
         if (ConfigureAssistance(sender, text, normalized, actor, out string config) != null) return config;
         if (normalized == "探索记忆") return FacilityMemory.Current.Exploration.Describe();
         if (TryAnswerRoleQuery(text, normalized, actor, out string roleReply))
@@ -157,6 +158,7 @@ public sealed partial class MultiplayerTasks
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) && !IsOpenContainerOrder(text, normalized))
             return ModContent.GetInstance<MultiplayerAgentBridge>().QueueConversation(sender, text, recordPlayer: false);
 
+        if (QueueBackpack(text, normalized, sender, actor, out string packReply) != null) return packReply;
         if (QueueExploration(text, normalized, sender, actor, out string survey) != null) return survey;
         if (Regex.IsMatch(normalized, @"^(?:请)?(?:帮我)?(?:战前准备|准备(?:今晚)?(?:打\s*(?:boss|首领)\s*(?:所需的?)?(?:装备和补给|物资)|建房(?:需要的)?(?:木材、墙壁和家具|材料)|物资))$", RegexOptions.IgnoreCase))
             return AskLocalCraftSource(actor, text, "准备", "");
@@ -406,13 +408,15 @@ public sealed partial class MultiplayerTasks
         return DescribeOffer(goal, goal.Intent.Offer);
     }
 
-    private string AskLocalCraftSource(Player actor, string text, string normalizedBase, string family)
+    private string AskLocalCraftSource(Player actor, string text, string normalizedBase, string family, bool forPlayer = false)
     {
         if (pendingModel?.goal.Intent != null) ClearPending();
         Goal goal = LocalIntentGoal(text, default, actor, null);
         var intent = goal.Intent!;
         intent.LocalCraftBase = normalizedBase;
-        intent.Question = normalizedBase == "准备"
+        intent.ForPlayer = forPlayer;
+        intent.Question = forPlayer ? "要交给你哪些装备？请一次说明物品、数量和来源，例如「清单 木弓、木箭*100，只用备料」。" :
+            normalizedBase == "准备"
             ? "请用「清单 木弓、木箭*100，只用备料」补充物品、数量和材料来源。要穿戴或交付请一并说明。不会召唤首领。"
             : $"制作{family}甲的材料来源？只用备料、仓库取料，还是随便？";
         intent.WaitingForAnswer = true;
@@ -443,6 +447,7 @@ public sealed partial class MultiplayerTasks
         if (baseCmd == "准备")
         {
             string details = Regex.Replace(MultiplayerLocalGoals.Normalize(answer), @"^(?:改成|改为)?清单\s*", "");
+            if (intent.ForPlayer && !details.EndsWith("交给我", StringComparison.Ordinal)) details += "，交给我";
             string command = "准备 " + details;
             if (QueueCraftBatch(command, command, sender, actor, out reply, companionMessage: true) == true)
                 return true;

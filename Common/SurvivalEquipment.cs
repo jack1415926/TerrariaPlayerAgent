@@ -177,10 +177,12 @@ internal static class SurvivalEquipment
     internal static int WeaponSlot(Player actor, NPC target, bool conserveArrows = false)
     {
         int direction = target.Center.X < actor.Center.X ? -1 : 1;
+        var tactics = BossTactics.Read(target);
         return Enumerable.Range(0, 50).Where(i =>
         {
             Item item = actor.inventory[i];
             return NativeCombat.CanAttack(actor, item, out var ammo) &&
+                !(tactics.Known && target.reflectsProjectiles && item.shoot > ProjectileID.None) &&
                 (!conserveArrows || ammo == null || MultiplayerPickup.Count(actor, ammo.type) > 1);
         })
             .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i], direction))
@@ -196,9 +198,9 @@ internal static class SurvivalEquipment
                 if (form == AttackForm.Whip && NativeCombat.HasSummon(actor)) damagePerSecond *= 1.5f;
                 float switchCost = actor.selectedItem == i ? 1.15f : 1f;
                 bool shot = CombatWeapon.Form(item) == AttackForm.Shot;
-                float rangeFit = shot && distance < LocalCombat.StandOff(actor, item) * 0.45f ? 0.6f : 1f;
+                float rangeFit = !tactics.Pressure && shot && distance < LocalCombat.StandOff(actor, item) * 0.45f ? 0.6f : 1f;
                 if (!shot && item.mana == 0 && !item.consumable) rangeFit *= 1.25f;
-                return damagePerSecond * switchCost * rangeFit / (1f + actor.GetManaCost(item) * 0.04f);
+                return damagePerSecond * switchCost * rangeFit * tactics.WeaponFit(actor, item, form, cycle) / (1f + actor.GetManaCost(item) * 0.04f);
             })
             .ThenByDescending(i => actor.CanAutoReuseItem(actor.inventory[i]))
             .DefaultIfEmpty(-1).First();

@@ -33,6 +33,7 @@ public sealed partial class MultiplayerTasks
         internal string Question { get; set; } = "";
         internal string? AssistQuestion { get; set; }
         internal string? LocalSurvey { get; set; }
+        internal bool ForPlayer { get; set; }
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
         internal List<string> Answers { get; } = [];
@@ -205,6 +206,14 @@ public sealed partial class MultiplayerTasks
                             parameters = s.Parameters.Select(p => p.Describe()).ToArray() }).ToArray(),
                     facts = new
                     {
+                        growth = new
+                        {
+                            stage = GrowthAdvisor.Stage, world = GrowthAdvisor.World(), routes = GrowthAdvisor.Routes(),
+                            life = actor.statLife, maxLife = actor.statLifeMax2, mana = actor.statMana, maxMana = actor.statManaMax2,
+                            armor = actor.armor.Take(10).Select(i => i.type).ToArray(), arrows = GrowthAdvisor.Arrows(actor),
+                            pick = GrowthAdvisor.Pick(actor), defense = (int)actor.statDefense,
+                            advice = GrowthAdvisor.Advice(actor, Demo.Role.AllowCombat && !HoldFire)
+                        },
                         role = new
                         {
                             mode = Demo.Role.ModeKey,
