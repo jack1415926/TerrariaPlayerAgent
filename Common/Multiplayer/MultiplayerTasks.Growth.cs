@@ -11,6 +11,11 @@ public sealed partial class MultiplayerTasks
     {
         reply = "";
         bool combat = Demo.Role.AllowCombat && !HoldFire;
+        if (command is "机械骷髅王怎么打" or "机骷怎么打" or "双子魔眼怎么打" or "南瓜月怎么打" or "霜月怎么打" or "下矿带什么")
+        {
+            reply = GrowthAdvisor.FieldAdvice(actor, command, combat);
+            return true;
+        }
         if (command is "世界进度" or "世界进度怎么样" or "我们打过哪些Boss")
         {
             reply = $"[TPA] {GrowthAdvisor.World()}。{GrowthAdvisor.Routes()}。";

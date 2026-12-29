@@ -109,6 +109,41 @@ internal static class GrowthAdvisor
         return $"{supply}，{heal}{space}。";
     }
 
+    internal static string FieldAdvice(Player actor, string command, bool combat)
+    {
+        var pack = actor.inventory.Take(50);
+        var tips = new List<string>();
+        if (!combat) tips.Add("当前禁攻，需要你保护");
+        else if (!pack.Any(i => !i.IsAir && NativeCombat.CanAttack(actor, i)) && !NativeCombat.HasSummon(actor))
+            tips.Add("没有可用武器或弹药");
+        if (command == "下矿带什么")
+        {
+            if (Pick(actor) == 0) tips.Add("缺镐");
+            if (!pack.Any(i => WorldChest.Available(i) && i.createTile == TileID.Torches)) tips.Add("带些火把");
+            if (!pack.Any(i => WorldChest.Available(i) && i.createTile == TileID.Rope) && actor.miscEquips[4].IsAir)
+                tips.Add("准备绳索或抓钩");
+            if (!pack.Any(i => WorldChest.Available(i) && i.healLife > 0)) tips.Add("备好治疗药水");
+            return "[TPA] 下矿前：" + (tips.Count == 0 ? "基本工具和补给齐备" : string.Join("，", tips)) +
+                "。先找有退路的洞口，开荒至少带把短剑。";
+        }
+        bool wave = command is "南瓜月怎么打" or "霜月怎么打";
+        if (wave)
+        {
+            if (!NPC.downedPlantBoss) tips.Add("建议先击败世纪之花");
+            if (!actor.noKnockback) tips.Add("优先补防击退饰品");
+            tips.Add(command == "霜月怎么打" ? "保留机动空间，减速时及时脱离近敌" : "搭宽平台，优先清掉挤压退路的敌群");
+        }
+        else
+        {
+            if (actor.wingsLogic == 0 && !NativeMotion.CanFlyMount(actor)) tips.Add("准备翅膀或飞行坐骑");
+            tips.Add(NPC.downedMechBoss1 ? "射手可用巨兽鲨配水晶子弹" : "射手可先准备困难模式连弩和箭");
+            tips.Add(command == "双子魔眼怎么打" ? "留长跑道，边移动边集中攻击一只" : "搭多层长平台，旋转时拉开距离，别守死一个点");
+        }
+        if (!actor.HasBuff(BuffID.Ironskin) || !actor.HasBuff(BuffID.Regeneration) || !actor.HasBuff(BuffID.Swiftness))
+            tips.Add("检查铁皮、再生和敏捷增益");
+        return $"[TPA] {Stage}，防御{(int)actor.statDefense}。{CombatReadiness(actor)}{string.Join("，", tips)}。";
+    }
+
     internal static string Advice(Player actor, bool combat)
     {
         var pack = actor.inventory.Take(50);

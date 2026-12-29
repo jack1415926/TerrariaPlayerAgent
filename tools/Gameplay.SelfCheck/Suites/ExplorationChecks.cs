@@ -122,9 +122,15 @@ internal sealed partial class GameplayFixture
         Step(545);
         Check(!Active() && Result().GetProperty("description").GetString()!.Contains("返程时间"),
             "elapsed time reserves a return window rather than renewing exploration");
-        Check(Goal("探索附近，范围41格", out _) is false && Goal("找铁矿，允许开路5块", out _) is false &&
-            Goal("探索附近，限时121秒", out _) is false && !Active(), "range, cover and time caps reject invalid grants");
+        Check(Goal("探索附近，范围161格", out _) is false && Goal("找铁矿，允许开路5块", out _) is false &&
+            Goal("探索附近，限时181秒", out _) is false && !Active(), "range, cover and time caps reject invalid grants");
         PutFeet(origin);
+        Order("探索地下，范围128格，限时150秒");
+        Tick(2);
+        Check(Active(), "explicit long survey accepts the requested envelope");
+        Order("停止");
+        Check(!Active() && Goal("找铁矿并制作铁甲，范围128格", out _) is false,
+            "long survey does not enlarge a crafting grant");
         actor.inventory[9] = new Item(ItemID.MagicMirror);
         Order("探索附近，允许回城");
         var pending = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
@@ -175,6 +181,27 @@ internal sealed partial class GameplayFixture
         actor.wet = false;
         actor.breath = actor.breathMax;
         Call(map, "Clear");
+        // Failure injection only: a weapon loss during a survey is not a normal mining loadout.
+        PutFeet(origin);
+        actor.velocity = Vector2.Zero;
+        actor.statLife = actor.statLifeMax2;
+        Order("探索附近");
+        Walk(32);
+        var originalItems = actor.inventory.ToArray();
+        for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+        threat.position = actor.Center + new Vector2(24, 0) - threat.Size / 2;
+        threat.velocity = Vector2.Zero;
+        threat.active = true;
+        Tick(65);
+        Check(Active() && Activity().Contains("返回起点") && Activity().Contains("暂停") &&
+            !actor.controlUseItem, $"weapon loss marks a retreat without taking over defense: {Activity()}");
+        threat.active = false;
+        Array.Copy(originalItems, actor.inventory, originalItems.Length);
+        Walk(280);
+        Check(!Active() && Math.Abs(actor.Bottom.X - origin.X) <= 8 &&
+            Result().GetProperty("description").GetString()!.Contains("无法有效自卫"),
+            "survey resumes toward home, not the earlier frontier");
+        Call(map, "Clear");
         var kind = map.GetType().GetNestedType("Kind", all)!;
         void Note(Point p, string feature, int type = 0) => Call(map, "Note", p, Enum.Parse(kind, feature), type);
         var support = new Point(96, 140);
@@ -195,6 +222,29 @@ internal sealed partial class GameplayFixture
         Check(Call(map, "Hint", new Point(99, 140)) == null && Call(map, "Hint", new Point(102, 140)) != null &&
             Call(map, "Hint", new Point(100, 139)) != null && Call(map, "Hint", support) != null,
             "reload expires temporary obstruction independently of frontier, door and ore");
+        Point a = new(80, 140), b = new(89, 140), c = new(98, 140);
+        Note(a, "Waypoint");
+        Note(b, "Waypoint");
+        Note(c, "Waypoint");
+        Call(map, "RememberLeg", a, b);
+        Call(map, "RememberLeg", b, c);
+        Call(map, "Restore", Call(map, "Save")!);
+        Dictionary<Point, int> Routes(Point ore) => (Dictionary<Point, int>)Call(map, "StepsTo", ore, a, 40)!;
+        Check(Routes(new(105, 140)).GetValueOrDefault(a, -1) == 2 && !Routes(new(73, 140)).ContainsKey(c),
+            "confirmed legs survive reload without implying a reverse route");
+        Check(!((Dictionary<Point, int>)Call(map, "StepsTo", new Point(105, 140), a, 10)!).ContainsKey(a),
+            "historical route cannot direct a short order beyond the granted area");
+        var routeArchive = (TagCompound)Call(map, "Save")!;
+        foreach (var edge in routeArchive.GetList<TagCompound>("links"))
+            edge["seen"] = DateTime.UtcNow.AddDays(-2).Ticks;
+        Call(map, "Restore", routeArchive);
+        Check(Routes(new(105, 140)).Count == 0 && Call(map, "Hint", b) != null,
+            "expired movement links do not remove longer-lived observations");
+        Call(map, "RememberLeg", a, b);
+        Call(map, "RememberLeg", b, c);
+        Call(map, "Invalidate", b, true);
+        Check(!Routes(new(105, 140)).ContainsKey(a), "lost support breaks the historical chain");
+        Call(map, "Clear");
         object passage = Enum.Parse(map.GetType().GetNestedType("Kind", all)!, "Passage");
         for (int i = 0; i < 1000; i++) Call(map, "Note", new Point(20 + i % 100, 30 + i / 100), passage, 0);
         Check((int)Property(map, "Count")! == 512 && ((TagCompound)Call(map, "Save")!).GetList<TagCompound>("cells").Count == 512,

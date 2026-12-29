@@ -264,8 +264,9 @@ public sealed partial class LiveTest : ModSystem
     }
 
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
-    private int X => Id is "special-duke" or "boss-duke" ? 250 : Main.spawnTileX;
-    private int Y => Id == "survey-mine" ? (int)Main.rockLayer + 40 :
+    private int X => Id is "special-duke" or "boss-duke" ? 250 :
+        PrimeArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
+    private int Y => Id is "survey-mine" or "survey-long" ? (int)Main.rockLayer + 40 :
         Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
@@ -273,7 +274,7 @@ public sealed partial class LiveTest : ModSystem
         ResetFixture(p);
         foreach (int slot in boxes) Main.chest[slot] = null!;
         boxes.Clear();
-        for (int x = X - 25; x <= X + 110; x++)
+        for (int x = X - 25; x <= X + (Id == "survey-long" ? 136 : 110); x++)
             for (int y = Y - 30; y <= Y + 20; y++)
             {
                 var t = Main.tile[x, y];
@@ -283,7 +284,8 @@ public sealed partial class LiveTest : ModSystem
         p.Bottom = new Vector2(X * 16 + 8, Y * 16);
         p.velocity = Vector2.Zero;
         p.fallStart = p.fallStart2 = Y;
-        foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir();
+        // A shallow TurnToAir leaves wingSlot and other accessory fields on the item.
+        foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir(true);
         p.mount.Dismount(p);
         p.ConsumedLifeCrystals = p.ConsumedLifeFruit = p.ConsumedManaCrystals = 0;
         p.statLife = p.statLifeMax = 100;
@@ -301,8 +303,12 @@ public sealed partial class LiveTest : ModSystem
             if (!WorldGen.PlaceObject(X + 3, Y - 1, TileID.WorkBenches, mute: true))
             { Finish("BLOCKED", "Station unavailable"); return; }
             FacilityMemory.Current.Survey(p);
-            Main.tile[X + 2, Y].ResetToType(TileID.Iron);
-            FacilityMemory.Current.Exploration.Note(new(X + 2, Y), ExplorationMemory.Kind.Ore, TileID.Iron);
+            FacilityMemory.Current.Exploration.Clear();
+            for (int y = Y - 5; y < Y; y++) Main.tile[X - 7, y].ResetToType(TileID.Stone);
+            Main.tile[X + 17, Y].ResetToType(TileID.Iron);
+            p.inventory[2] = new Item(ItemID.CopperShortsword);
+            p.inventory[3] = new Item(ItemID.CopperPickaxe);
+            diskSurveySent = false;
         }
         Equipment(p);
         PreparePhysics(p);
@@ -411,8 +417,8 @@ public sealed partial class LiveTest : ModSystem
             Log("after-reconnect", new { Tasks.LiveGrantCount, Tasks.LiveIntent, restoredBox });
             if (File.ReadAllText(PathOf("checkpoint.json")) == JsonSerializer.Serialize(ProfileState(p)) &&
                p.statLifeMax == 120 && p.statManaMax == 40 && restoredBox >= 0 &&
-               Main.tile[X + 2, Y].HasTile && Main.tile[X + 2, Y].TileType == TileID.Iron &&
-               FacilityMemory.Current.Exploration.Hint(new(X + 2, Y)) is { Feature: ExplorationMemory.Kind.Ore, Type: TileID.Iron } &&
+               Main.tile[X + 17, Y].HasTile && Main.tile[X + 17, Y].TileType == TileID.Iron &&
+               SurveyRestored() &&
                Main.chest[restoredBox].item[0].type == ItemID.Wood && Main.chest[restoredBox].item[0].stack == 20 &&
                Tasks.LiveGrantCount == 0 && Tasks.LatestGoalId == null && Tasks.LiveIntent == "none" &&
                Main.tile[X + 3, Y - 1].HasTile && Main.tile[X + 3, Y - 1].TileType == TileID.WorkBenches)
@@ -428,6 +434,11 @@ public sealed partial class LiveTest : ModSystem
         }
         if (phase == "join")
         {
+            if (Controller.dead)
+            {
+                if (age >= 1190) Finish("BLOCKED", "Controller still awaiting native respawn");
+                return;
+            }
             File.WriteAllText(PathOf("current-case"), Id);
             Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
             if (enemy != null && ReferenceEquals(Main.npc[enemy.whoAmI], enemy)) enemy.active = false;

@@ -24,6 +24,9 @@ internal sealed partial class GameplayFixture
         string Token() => (string)Property(Property(tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!, "goal")!, "id")!;
         void Tick(int n) { for (int i = 0; i < n; i++) { Step(); Call(tasks, "ObserveEquipmentUpdate", actor); } }
         string? Id() => (string?)Property(tasks, "CurrentGoalId");
+        Check(Speak("下矿带什么？").Contains("火把") && Speak("机骷怎么打？").Contains("多层长平台") &&
+            Speak("霜月怎么打？").Contains("机动空间") && Id() == null && !Terraria.Main.snowMoon,
+            "read-only field checks do not initiate a trip, fight or event");
         Check(Speak("你现在的装备怎么样？").Contains("镐力35%") && Speak("我们下一步应该做什么？").Contains("护甲"),
             "fresh character recognizes armor gaps and current tool");
         bool hard = Terraria.Main.hardMode, eye = NPC.downedBoss1;

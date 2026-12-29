@@ -19,6 +19,9 @@ public sealed partial class LiveTest
     private readonly HashSet<int> attackInputs = new();
     private int weaponType, battleGeneration, hitCount, manaBefore, manaLow, summonTick, enemyStep, firstDamage;
     private int nextGroup, lastHit, waveHits, targetWave;
+    private bool MoonField => Id is "pumpkin-field" or "frost-field";
+    private int fieldHits, fieldDamage, fieldHurt;
+    private int FieldGroup => Id == "pumpkin-field" ? -2 : -1;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
     private string? interruptedWork;
@@ -78,9 +81,9 @@ public sealed partial class LiveTest
             "missile" => ItemID.MagicMissile,
             "charge" => ItemID.ChargedBlasterCannon,
             "channel" => ItemID.BookStaff,
-            "guard-pumpkin" => ItemID.TerraBlade,
+            "guard-pumpkin" or "pumpkin-field" or "frost-field" => ItemID.TerraBlade,
             "throw-star" => ItemID.Shuriken,
-            "guard-night" or "fish-defense" or "survey-defense" => ItemID.FieryGreatsword,
+            "mp2-defense" or "guard-night" or "fish-defense" or "survey-defense" => ItemID.FieryGreatsword,
             _ => 0
         };
         if (weaponType != 0)
@@ -88,25 +91,34 @@ public sealed partial class LiveTest
             Item w = new Item(weaponType);
             p.inventory[Id == "fish-defense" ? 1 : 0] = w;
             if (Id == "throw-star") w.stack = 10;
-            if (Id == "guard-pumpkin")
+            if (MoonField || Id == "guard-pumpkin")
             {
                 Main.dayTime = false;
                 Main.time = 1200;
-                Main.startPumpkinMoon();
-                // Isolate the transition from a full-night endurance run. Only the
-                // initial score is seeded; NPC kills must advance the actual wave.
-                NPC.waveKills = NPC.MoonEventRequiredPointsPerWaveLookup[1] - 2;
+                if (Id == "frost-field") Main.startSnowMoon();
+                else Main.startPumpkinMoon();
+                if (MoonField)
+                {
+                    fieldHits = fieldDamage = fieldHurt = 0;
+                    PrepareArena(p);
+                    p.ConsumedLifeFruit = 20;
+                    p.armor[4] = new Item(ItemID.LightningBoots);
+                    p.armor[5] = new Item(ItemID.Hoverboard);
+                    p.armor[6] = new Item(ItemID.WarriorEmblem);
+                    p.armor[7] = new Item(ItemID.CharmofMyths);
+                }
+                else NPC.waveKills = NPC.MoonEventRequiredPointsPerWaveLookup[1] - 2;
                 Log("wave-start", new { NPC.waveNumber, NPC.waveKills });
                 waveHits = 0;
                 p.ConsumedLifeCrystals = 15;
-                p.statLife = p.statLifeMax = 400;
+                p.statLife = p.statLifeMax = MoonField ? 500 : 400;
                 p.inventory[1] = new Item(ItemID.GreaterHealingPotion, 3);
                 p.armor[0] = new Item(ItemID.BeetleHelmet);
                 p.armor[1] = new Item(ItemID.BeetleShell);
                 p.armor[2] = new Item(ItemID.BeetleLeggings);
                 p.armor[3] = new Item(ItemID.ObsidianShield);
             }
-            if (Id == "guard-night")
+            if (Id is "guard-night" or "mp2-defense")
             {
                 Main.dayTime = false;
                 Main.time = 1200;
@@ -155,6 +167,21 @@ public sealed partial class LiveTest
     private void BattleEvent(JsonElement e)
     {
         if (Case.setup == "boss" && received) BossEvent(e);
+        if (MoonField && received && Demo.Actor is { } fighter && battleGeneration == Demo.ActorGeneration)
+        {
+            var action = e.GetProperty("kind").GetString();
+            if (action == "hurt" && e.GetProperty("victim").GetInt32() == fighter.whoAmI)
+                fieldHurt += e.GetProperty("damage").GetInt32();
+            if (action is "item-hit" or "projectile-hit" && e.GetProperty("attacker").GetInt32() == fighter.whoAmI &&
+                (action != "projectile-hit" || e.GetProperty("projectileOwner").GetInt32() == fighter.whoAmI) &&
+                NPC.GetNPCInvasionGroup(e.GetProperty("npcType").GetInt32()) == FieldGroup &&
+                e.GetProperty("damage").GetInt32() is int dealt and > 0)
+            {
+                fieldHits++;
+                fieldDamage += dealt;
+            }
+            return;
+        }
         if (!received || enemy is not { } target || Demo.Actor is not { } p || Demo.ActorGeneration != battleGeneration ||
             !ReferenceEquals(target, Main.npc[target.whoAmI]) || !ReferenceEquals(identity, target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)) return;
         string? kind = e.GetProperty("kind").GetString();
@@ -171,7 +198,7 @@ public sealed partial class LiveTest
             bool defensive = e.GetProperty("source").GetString() == "defense";
             defense |= defensive;
             if (!defensive && e.GetProperty("item").GetInt32() != weaponType) alternateWeapon = true;
-            if (defensive == (Id is "fish-defense" or "survey-defense" or "guard-night" or "guard-pumpkin") && e.GetProperty("item").GetInt32() == weaponType)
+            if (defensive == (Id is "fish-defense" or "survey-defense" or "mp2-defense" or "guard-night" or "guard-pumpkin") && e.GetProperty("item").GetInt32() == weaponType)
                 attackInputs.Add(sequence);
             return;
         }
@@ -191,6 +218,19 @@ public sealed partial class LiveTest
     private bool ObserveBattle(Player p)
     {
         if (Case.setup == "boss") return ObserveBoss(p);
+        if (MoonField)
+        {
+            bool terminal = p.dead || Controller.dead || accepted == false || age >= 3600;
+            if (terminal || age % 600 == 0)
+                Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldDamage,
+                    fieldHurt, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
+            if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}");
+            if (p.dead || Controller.dead) Finish("INCONCLUSIVE", "Death cut observation short, see field score");
+            else if (accepted != true || !Tasks.LiveFollowing) Finish("FAIL", "Lost active support");
+            else if (fieldHits == 0 || NPC.totalInvasionPoints <= 0) Finish("INCONCLUSIVE", "No attributable hits or wave progress");
+            else Pass();
+            return true;
+        }
         if (Id == "guard-pumpkin")
         {
             if (age % 60 == 0) Log("wave", new { NPC.waveNumber, NPC.waveKills, Main.invasionProgressWave, hitCount, waveHits });
@@ -325,7 +365,8 @@ public sealed partial class LiveTest
 
     private void EndBattle()
     {
-        if (Id == "guard-pumpkin") Main.pumpkinMoon = false;
+        if (Id == "mp2-defense") Main.bloodMoon = false;
+        if (Id == "guard-pumpkin" || MoonField) Main.pumpkinMoon = Main.snowMoon = false;
         identity = null;
     }
 }

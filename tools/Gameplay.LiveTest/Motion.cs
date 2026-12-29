@@ -85,7 +85,7 @@ public sealed partial class LiveTest
         ownerMoving = fixtureChanged = discontinuity = sawDash = sawRope = sawCart = sawFlight = false;
         searchesAtStart = Demo.LiveSearches;
         previousFeet = p.Bottom;
-        if (Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin")
+        if (Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin" or "pumpkin-field" or "frost-field")
         {
             // Put the real client within pickup range before work starts. Delivery is still native.
             runner = Main.player[Probe.ControllerSlot];
@@ -213,7 +213,7 @@ public sealed partial class LiveTest
 
     private bool PhysicsReady(Player p)
     {
-        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin"
+        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin" or "pumpkin-field" or "frost-field"
             or "teleport-wormhole" or "assist-mode-readonly" or "assist-supply-arrows" or "assist-sort-chest") &&
             (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
             desiredMount >= 0 && (!p.mount.Active || p.mount.Type != desiredMount)))

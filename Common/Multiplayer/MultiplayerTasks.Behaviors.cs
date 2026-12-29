@@ -13,6 +13,7 @@ public sealed partial class MultiplayerTasks
         internal ulong SafeAfter { get; private set; }
         internal string? Reason { get; private set; }
         internal bool Active => started.HasValue;
+        internal ulong Elapsed(ulong now) => started.HasValue ? now - started.Value : 0;
 
         internal bool Hold(string reason, ulong tick)
         {
@@ -101,7 +102,16 @@ public sealed partial class MultiplayerTasks
         ulong now = Main.GameUpdateCount;
         if (danger != null)
         {
-            if (!workPause.Hold(danger, now)) return;
+            bool entered = workPause.Hold(danger, now);
+            if (worldWork?.Order is ExplorationOrder survey && localRisk.Hostile)
+            {
+                if (companion.Risk.Critical(worker))
+                    survey.RequestSafetyReturn("生命不足以承受当前威胁");
+                else if (workPause.Elapsed(now) >= 45 && now % 15 == 0 &&
+                    (!Demo.Role.AllowCombat || HoldFire || !HasSurveyDefense(worker)))
+                    survey.RequestSafetyReturn("持续遇险且无法有效自卫");
+            }
+            if (!entered) return;
             worldWork?.Order.ResetRoute();
             autonomous?.Pause();
             craftAndEquip?.Pause();
@@ -115,6 +125,13 @@ public sealed partial class MultiplayerTasks
             RecordSafetyResume();
             autonomous?.Resume(elapsed);
         }
+    }
+
+    private static bool HasSurveyDefense(Player worker)
+    {
+        for (int i = 0; i < 50; i++)
+            if (!worker.inventory[i].IsAir && NativeCombat.CanAttack(worker, worker.inventory[i])) return true;
+        return NativeCombat.HasSummon(worker);
     }
 
     private void EndUnsupportedEnvironment()
@@ -196,7 +213,8 @@ public sealed partial class MultiplayerTasks
             interruptedWork && activeGoal?.Assistance == null || modelWaiting, gap);
         CombatRisk.Escape retreatGoal = default;
         var retreat = workRunning ? new BehaviorCandidate(LocalBehavior.Retreat, 0, "active_input_owner", false) :
-            companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork || modelWaiting, defense.Candidate.Allowed, out retreatGoal);
+            companion.ConsiderRetreat(Demo, actor, owner, localRisk, interruptedWork || modelWaiting, defense.Candidate.Allowed, out retreatGoal,
+                workPause.Active && worldWork?.Order is ExplorationOrder survey ? survey.RetreatAnchor : null);
         ReviewAssistance(actor, owner, gap, tick);
         LocalBehavior choice = localDecision.Choose(primary, defense.Candidate, retreat, tick);
         if (choice is LocalBehavior.Defend or LocalBehavior.Pursue && companion.ExecuteDefense(Demo, Probe, actor, defense))

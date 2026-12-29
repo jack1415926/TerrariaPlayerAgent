@@ -27,11 +27,13 @@ internal sealed class CombatRisk
     internal bool Overlapping { get; private set; }
     internal bool IncomingShot { get; private set; }
     internal bool BossRush { get; private set; }
+    private int armParent = -1;
     internal bool Imminent => Contacts > 0;
     internal bool Critical(Player actor) => Imminent && actor.statLife <= ExpectedLoss + actor.statLifeMax2 / 5;
 
     internal void Clear()
     {
+        armParent = -1;
         bodiesStart = count = Contacts = ExpectedLoss = 0;
         BossRush = IncomingShot = Overlapping = false;
     }
@@ -110,6 +112,10 @@ internal sealed class CombatRisk
             !Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height)) return false;
         bool impact = Add(actor, Body(actor, npc));
         if (impact && BossTactics.Read(npc).Rush) BossRush = true;
+        if (impact && npc.ModNPC == null && npc.type is NPCID.PrimeSaw or NPCID.PrimeVice &&
+            npc.ai[1] >= 0 && npc.ai[1] < Main.maxNPCs && npc.ai[1] == (int)npc.ai[1] &&
+            Main.npc[(int)npc.ai[1]] is { active: true, type: NPCID.SkeletronPrime })
+            armParent = (int)npc.ai[1];
         return impact;
     }
 
@@ -163,12 +169,69 @@ internal sealed class CombatRisk
         return impact;
     }
 
-    internal readonly record struct Escape(Vector2 Feet, int Press = 0, bool Brake = false, int DashDirection = 0);
+    internal readonly record struct Escape(Vector2 Feet, int Press = 0, bool Brake = false, int DashDirection = 0)
+    {
+        internal bool ChangeLevel { get; init; }
+    }
+
+    // The fist and saw can catch a running player long before the head arrives.
+    // Jump over an incoming arm only when the current runway also supports landing.
+    internal bool JumpArm(DemoPlayerSystem demo, Player actor, NPC head, float originX, float leash)
+    {
+        if (head.whoAmI != armParent || head.type != NPCID.SkeletronPrime || !actor.releaseJump ||
+            !LocalTerrain.Grounded(actor) || !LocalTerrain.IsPlatform(actor, actor.Bottom) ||
+            demo.CurrentMotion(actor) is not { CanPredictJump: true } motion) return false;
+        int press = motion.PressForRise(actor.height + 24);
+        float rise = MathF.Ceiling(motion.PeakRise(press));
+        int direction = Math.Sign(actor.velocity.X);
+        float travel = motion.ForwardDistance(Math.Abs(actor.velocity.X), motion.LandingTicks(0, press)) * direction;
+        float end = actor.Bottom.X + travel;
+        if (rise > 160 || Math.Abs(travel) > 240 || Math.Abs(end - originX) > leash ||
+            !demo.CanTargetRouteX(actor, end) || !TerrainRoute.CanWalkStraight(actor, actor.Bottom, travel) ||
+            Collision.SolidCollision(actor.position + new Vector2(Math.Min(0, travel), -rise),
+                actor.width + (int)Math.Ceiling(Math.Abs(travel)), actor.height + (int)rise)) return false;
+        Vector2 run = actor.velocity * Horizon;
+        return Cost(run - new Vector2(0, Math.Min(rise, motion.JumpSpeed * Horizon))) < Cost(run) &&
+            demo.TryGroundJump(press);
+    }
+
+    // A pursuing head can pin the actor against the end of a runway. Start
+    // crossing layers before contact, while a grounded launch is still possible.
+    internal Escape? PlatformExit(Player actor, NPC threat, float originX, float leash)
+    {
+        if (threat.target != actor.whoAmI || BossTactics.Read(threat).Pattern != AttackPattern.Pursuit ||
+            !LocalTerrain.Grounded(actor) || !LocalTerrain.IsPlatform(actor, actor.Bottom) ||
+            LocalTerrain.UnsupportedGroundMovement(actor) != null || !actor.WithinRange(threat.Center, 320) ||
+            Vector2.Dot(threat.velocity, actor.Center - threat.Center) <= 0) return null;
+        Vector2 feet = actor.Bottom;
+        // Prefer a clear escape lane until the short forecast shows an intersection.
+        int away = threat.Center.X < actor.Center.X ? 1 : -1;
+        float remaining = leash - (feet.X - originX) * away;
+        bool turning = remaining < 144 && actor.velocity.X * away >= 0;
+        if (!turning && !BossRush && TerrainRoute.CanWalkStraight(actor, feet, away * 96)) return null;
+        if (threat.Center.Y <= actor.Center.Y &&
+            LocalTerrain.TryLandingBelow(actor, feet, feet.Y + 192, true, out var below) &&
+            below.Y - feet.Y >= 64 && LocalTerrain.IsPlatform(actor, below) &&
+            LocalTerrain.AllowsDryFall(actor, feet, below) && Cost(new(0, 36)) <= Cost(actor.velocity * Horizon))
+            return new Escape(below) { ChangeLevel = true };
+        if ((!turning && threat.Center.Y < actor.Center.Y) || NativeMotion.PropulsionTicks(actor) == 0 &&
+            NativeMotion.AvailableExtraJumps(actor) == 0 && NativeGrapple.Range(actor) <= 0) return null;
+        for (int tiles = 4; tiles <= 12; tiles++)
+        {
+            // At the outer edge lift toward the inside of the runway. The
+            // native route must still validate the flight, hook or jump arc.
+            Vector2 landing = feet + new Vector2(turning ? -away * 112 : 0, -tiles * 16);
+            if (LocalTerrain.IsPlatform(actor, landing) && TerrainRoute.Standable(actor, landing) &&
+                Cost(new(turning ? -away * 24 : 0, -48)) <= Cost(actor.velocity * Horizon))
+                return new Escape(landing) { ChangeLevel = true };
+        }
+        return null;
+    }
 
     internal Escape? Choose(DemoPlayerSystem demo, Player actor, Player? owner) =>
         ChooseEscape(demo, actor, owner, null);
 
-    internal Escape? ChooseEscape(DemoPlayerSystem demo, Player actor, Player? owner, Vector2? post)
+    internal Escape? ChooseEscape(DemoPlayerSystem demo, Player actor, Player? owner, Vector2? post, Vector2? returnAnchor = null)
     {
         if (!Imminent || actor.gravDir != 1 || actor.stoned || actor.frozen) return null;
         Vector2 feet = actor.Bottom;
@@ -183,7 +246,11 @@ internal sealed class CombatRisk
             if (post is Vector2 anchor && (dashDirection != 0 || Math.Abs(goal.Y - anchor.Y) > 16 ||
                 Math.Abs(goal.X - anchor.X) > 112)) return;
             if (owner != null && Vector2.Distance(goal, owner.Bottom) > Math.Max(144, Vector2.Distance(feet, owner.Bottom))) return;
+            // Break ties between safer escapes toward a confirmed return leg.
+            // Never make a dangerous path win on distance alone.
             float candidate = Cost(predicted) + effort;
+            if (returnAnchor is Vector2 home && Vector2.DistanceSquared(goal, home) > Vector2.DistanceSquared(feet, home))
+                candidate += 8;
             if (candidate + 0.5f >= score) return;
             score = candidate;
             best = new(goal, press, false, dashDirection);
@@ -257,7 +324,7 @@ internal sealed class CombatRisk
     // A committed shot can occupy a whole movement window. Start the safe
     // stride first, then use AttackWhileMoving without replacing its owner.
     internal bool Strafe(DemoPlayerSystem demo, Player actor, NPC threat, TerrainRoute route,
-        float anchorX, float limit)
+        float anchorX, float limit, int runwayDirection = 0)
     {
         if (IncomingShot || threat.target != actor.whoAmI || !LocalTerrain.Grounded(actor) ||
             LocalTerrain.UnsupportedGroundMovement(actor) != null || actor.itemAnimation > 0 || demo.AttackInputActive)
@@ -265,9 +332,21 @@ internal sealed class CombatRisk
         float gap = threat.Center.X - actor.Center.X;
         int away = Math.Abs(gap) < 24 && Math.Abs(actor.velocity.X) > 0.5f
             ? Math.Sign(actor.velocity.X) : gap < 0 ? 1 : -1;
-        if (route.OwnsInput(demo) && demo.NavigationActive && !route.WalkingAway(demo, actor.Bottom, actor.Center.X + away))
-            return true;
-        float dx = Math.Clamp(actor.Bottom.X + away * 112, anchorX - limit, anchorX + limit) - actor.Bottom.X;
+        if (runwayDirection != 0) away = runwayDirection;
+        bool continuing = route.OwnsInput(demo) && demo.NavigationActive &&
+            !route.WalkingAway(demo, actor.Bottom, actor.Center.X + away);
+        if (continuing && runwayDirection == 0) return true;
+        // Keep the endpoint stable so Advance can extend the current stride
+        // before braking. Validate the next stride, not the entire arena.
+        float end = runwayDirection == 0 ? Math.Clamp(actor.Bottom.X + away * 112, anchorX - limit, anchorX + limit)
+            : anchorX + away * limit;
+        float dx = end - actor.Bottom.X;
+        float travel = demo.CurrentMotion(actor)?.ForwardDistance(away * actor.velocity.X, Horizon) ?? 0;
+        if (runwayDirection != 0 && dx * away > 96 && demo.CanTargetRouteX(actor, end) &&
+            TerrainRoute.CanWalkStraight(actor, actor.Bottom, away * 96) &&
+            (continuing || Cost(new Vector2(away * Math.Min(96, travel), 0)) <= Cost(actor.velocity * Horizon)))
+            return route.Advance(demo, actor, new Vector2(end, actor.Bottom.Y), 8, 16) == RouteProgress.Moving && route.OwnsInput(demo);
+        dx = Math.Clamp(dx, -112, 112);
         // A full seven-tile strafe often fails near an arena wall. Shorten it
         // without reversing into the boss, leaving the original leash intact.
         while (dx * away >= 24 && (!demo.CanTargetRouteX(actor, actor.Bottom.X + dx) ||
@@ -275,7 +354,6 @@ internal sealed class CombatRisk
         if (dx * away < 24) return false;
         Vector2 feet = actor.Bottom + new Vector2(dx, 0);
         if (!BossTactics.AllowsStation(actor, threat, feet)) return false;
-        float travel = demo.CurrentMotion(actor)?.ForwardDistance(away * actor.velocity.X, Horizon) ?? 0;
         if (Cost(new Vector2(away * Math.Min(Math.Abs(dx), travel), 0)) > Cost(actor.velocity * Horizon)) return false;
         return route.Advance(demo, actor, feet, 8, 16) == RouteProgress.Moving && route.OwnsInput(demo);
     }

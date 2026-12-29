@@ -149,12 +149,36 @@ internal sealed partial class GameplayFixture
         Terraria.Main.worldSurface = surface;
         duke.active = false;
         var prime = Spawn(76, NPCID.SkeletronPrime, 32, 128);
+        prime.boss = true;
         prime.ai[2] = 551;
         Check(Pattern(prime) == "Hover", "Prime does not anticipate too early");
         prime.ai[2]++;
         Check(Pattern(prime) == "Windup", "Prime anticipates its own rotation timer");
         prime.ai[1] = 1;
         Check(Pattern(prime) == "Pursuit", "Prime tracks active spin");
+        Order("攻击机械骷髅王");
+        Check(Property(tasks, "CurrentGoalId") != null, "explicit Prime command binds the active mechanical head");
+        Order("停止");
+        Order("击败机械骷髅王");
+        var sustained = Property(tasks, "CurrentGoalId");
+        Step(1210);
+        prime.Center = actor.Center + new Vector2(570, 0);
+        Step();
+        Check(Activity().Contains("等待原目标") && !actor.controlUseItem && !actor.controlRight,
+            "out-of-range boss does not receive attack or chase input");
+        prime.Center = actor.Center + new Vector2(128, 0);
+        Step(30);
+        Check(!Activity().Contains("等待原目标") && sustained != null && Equals(sustained, Property(tasks, "CurrentGoalId")),
+            "explicit boss defeat continues beyond one short engagement");
+        Order("停止");
+        Step();
+        Check(Property(tasks, "CurrentGoalId") == null, "stop cancels sustained combat without banning independent defense");
+        Order("击败机械骷髅王");
+        prime.Center = actor.Center + new Vector2(560, 0);
+        Step();
+        Step(120);
+        Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("离开本次战斗范围"),
+            "out-of-range wait expires and does not substitute another hostile");
         prime.ai[1] = 3;
         Check(Pattern(prime) == "Leaving", "Prime withdrawal stops pursuit");
         prime.active = false;

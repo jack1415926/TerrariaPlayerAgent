@@ -220,6 +220,16 @@ public sealed partial class LiveTest
         e.GetProperty("npcSlot").GetInt32() == merchant.whoAmI && e.GetProperty("itemType").GetInt32() == ItemID.Torch &&
         e.GetProperty("completed").GetInt32() == 5 && Coins(p) - 10000 == e.GetProperty("coinsDeltaCopper").GetInt32();
 
+    private bool diskSurveySent;
+    private bool SurveyRestored()
+    {
+        var map = FacilityMemory.Current.Exploration;
+        var origin = new Microsoft.Xna.Framework.Point(X, Y);
+        var ore = new Microsoft.Xna.Framework.Point(X + 17, Y);
+        return map.Hint(ore) is { Feature: ExplorationMemory.Kind.Ore, Type: TileID.Iron } &&
+            map.StepsTo(ore, origin, 24).ContainsKey(origin);
+    }
+
     private object ProfileState(Player p) => new
     {
         actor = ModContent.GetInstance<MultiplayerProfile>().ActorId,
@@ -246,7 +256,21 @@ public sealed partial class LiveTest
             Finish("BLOCKED", "Did not establish pending proposal and grant before saving");
             return true;
         }
-        if (conversationStep == 0) Turn("授权从补给箱取最多十个木材", "goal");
+        if (!diskSurveySent)
+        {
+            diskSurveySent = true;
+            Send("goal", "找铁矿，范围24格");
+            return true;
+        }
+        if (conversationStep == 0)
+        {
+            if (Tasks.CurrentGoalId != null || !SurveyRestored()) return true;
+            var survey = JsonSerializer.SerializeToElement(Tasks.LiveReceipt);
+            if (Field(survey, "reasonCode") != "explored" || Math.Abs(p.Center.X - start) > GroundNavigation.Tolerance)
+            { Finish("FAIL", "No verified survey return before checkpoint"); return true; }
+            Log("survey", survey);
+            Turn("授权从补给箱取最多十个木材", "goal");
+        }
         else if (conversationStep == 1 && Tasks.LiveGrant(Main.chest[boxes[0]])) Turn("整理仓库");
         if (conversationStep != 2 || Tasks.LiveIntent != "confirmation" || !Tasks.LiveGrant(Main.chest[boxes[0]])) return true;
         Log("before-exit", new { Tasks.LiveGrantCount, Tasks.LiveIntent, box = Stock(0, ItemID.Wood) });

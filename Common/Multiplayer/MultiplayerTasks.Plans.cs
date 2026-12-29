@@ -318,15 +318,17 @@ public sealed partial class MultiplayerTasks
 
     private bool OwnsPlan(Goal goal, PlanRun plan) => ReferenceEquals(activeGoal, goal) && ReferenceEquals(goal.Plan, plan) &&
         !plan.Expired && !plan.IsClosing && Matches(goal) && HostValid(goal) &&
-        Demo.Actor is { } actor && CanOrderChest(Probe.ControllerSlot, actor) && InPlanRange(plan, actor.Center) &&
-        (plan.Survey == null || Math.Abs(actor.Center.X - plan.Origin.X) <= plan.Survey.Radius * 16 &&
-            Math.Abs(actor.Center.Y - plan.Origin.Y) <= plan.Survey.Radius * 16);
+        Demo.Actor is { } actor && CanOrderChest(Probe.ControllerSlot, actor) && InPlanRange(plan, actor.Center);
 
     private static bool InPlanRange(PlanRun plan, Vector2 point) =>
-        InPlanRange(plan.Origin, point);
+        InPlanRange(plan.Origin, point, plan.Survey?.Radius);
 
-    internal static bool InPlanRange(Vector2 origin, Vector2 point) =>
-        Math.Abs(point.X - origin.X) <= PlanRadiusPixels && Math.Abs(point.Y - origin.Y) <= PlanRadiusPixels;
+    internal static bool InPlanRange(Vector2 origin, Vector2 point, int? surveyRadius = null)
+    {
+        if (surveyRadius is < 8 or > ExplorationOrder.MaxRadius) return false;
+        int pixels = surveyRadius.HasValue ? surveyRadius.Value * 16 : PlanRadiusPixels;
+        return Math.Abs(point.X - origin.X) <= pixels && Math.Abs(point.Y - origin.Y) <= pixels;
+    }
 
     private static bool PlanAllows(PlanRun plan, string skill) => plan.Trigger == null && plan.Survey == null && plan.Supplies == null && (skill == "collect_wood" ||
         (plan.Grant.kind == "wood" ? skill == "pickup_item" : skill == "craft_item"));

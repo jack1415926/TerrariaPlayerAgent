@@ -18,7 +18,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         RegexOptions.CultureInvariant);
     private readonly TerrainRoute route = new();
     private readonly Vector2 origin = actor.Bottom;
-    private readonly ulong deadline = Main.GameUpdateCount + 1200;
+    // A player explicitly asking for a boss defeat can span multiple attack
+    // cycles. Keep the original target, leash, stop revision and outer goal lifetime.
+    internal static bool Sustained(NPC npc, string instruction, int? hits) =>
+        npc.boss && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
+    private readonly ulong deadline = Main.GameUpdateCount + (Sustained(target, instruction, requestedHits) ? 4800UL : 1200UL);
     private readonly int? hitLimit = requestedHits ?? (target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
         instruction.Contains("一箭") || IsRetreatOrder(instruction) ? 1 : (int?)null);
     private readonly bool retreat = IsRetreatOrder(instruction);
@@ -36,8 +40,10 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private Vector2? failedStation;
     internal bool Evading => repositionGoal.HasValue;
     private ulong retryStationAfter;
-    private ulong? criticalSince;
-    private int attackDirection;
+    private ulong? criticalSince, outsideSince;
+    internal bool WaitingForTarget => outsideSince.HasValue;
+    private int attackDirection, runwayDirection;
+    private ulong nextArmJump;
     private bool positioned, equipped;
     private Vector2? retreatFrom;
     internal int HitCount { get; private set; }
@@ -146,8 +152,25 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             if (target.life > 0 || HitCount == 0) return Fail("目标已失效，无法继续攻击。");
             return hitLimit is int count ? Fail($"目标已击败，未达到指定的 {count} 次命中。") : HitSummary() + "目标已击败。";
         }
-        if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel || !actor.WithinRange(current.Center, 544))
+        if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel)
             return Fail("目标离开本次战斗范围。");
+        if (!actor.WithinRange(current.Center, 544))
+        {
+            // A boss can briefly fly beyond sight while turning. Release the old
+            // input, never pursue outside the original range or refresh the deadline.
+            if (!Sustained(current, instruction, requestedHits) || outsideSince is ulong left && now - left >= 120)
+                return Fail("目标离开本次战斗范围。");
+            if (outsideSince == null)
+            {
+                outsideSince = now;
+                demo.Stop();
+                route.Clear();
+                repositionGoal = null;
+            }
+            if (risk.Imminent) Reposition(demo, risk, now);
+            return null;
+        }
+        outsideSince = null;
         var tactics = BossTactics.Read(current);
         if (tactics.Pattern == AttackPattern.Leaving) return Fail("目标正在脱离战斗，已停止追击。");
         if (actor.MinionAttackTargetNPC != current.whoAmI && NativeCombat.HasSummon(actor))
@@ -162,6 +185,10 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (Reposition(demo, risk, now) || !risk.Critical(actor) && KeepDistance(demo, current, risk));
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
         {
+            if (now >= nextArmJump && !retreatBeforeShot && actor.HeldItem.type == selectedWeapon &&
+                !actor.HeldItem.channel && (!demo.MovementInputActive || route.OwnsInput(demo)) &&
+                risk.JumpArm(demo, actor, current, origin.X, MaxHorizontalTravel))
+                nextArmJump = now + 30;
             // A jump can accompany our own non-channelled swing without cancelling it.
             if (risk.BossRush && !actor.HeldItem.channel && actor.HeldItem.type == selectedWeapon &&
                 now >= repositionAfter && !demo.MovementInputActive &&
@@ -259,7 +286,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim))
         {
-            if (repositioning && !route.OwnsInput(demo)) return null;
+            if (repositioning && (!route.OwnsInput(demo) || repositionGoal is { ChangeLevel: true })) return null;
             if (!repositioning) route.Clear();
             blockedSince = 0;
             attackDirection = direction;
@@ -358,16 +385,18 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     {
         if (repositionGoal is { } previous)
         {
-            if (risk.Imminent && now < repositionAfter && (route.OwnsInput(demo) || route.Planning) &&
+            if ((risk.Imminent || previous.ChangeLevel) && now < repositionAfter && (route.OwnsInput(demo) || route.Planning) &&
                 route.Evade(demo, actor, previous) == RouteProgress.Moving) return true;
             if (route.OwnsInput(demo)) demo.StopMovement();
             route.Clear();
             repositionGoal = null;
         }
-        if (!risk.Imminent || now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0 ||
+        if (now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0) return false;
+        var layer = WaitingForTarget ? null : risk.PlatformExit(actor, target, origin.X, MaxHorizontalTravel);
+        if (layer == null && (!risk.Imminent ||
             !risk.BossRush && !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
-                CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot) return false;
-        if (risk.Choose(demo, actor, null) is not { } escape ||
+                CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot)) return false;
+        if ((layer ?? risk.Choose(demo, actor, null)) is not { } escape ||
             Math.Abs(escape.Feet.X - origin.X) > MaxHorizontalTravel) return false;
         if (escape.Brake)
         {
@@ -375,7 +404,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             route.Clear();
             return true;
         }
-        repositionAfter = now + 30;
+        repositionAfter = now + (escape.ChangeLevel ? 75u : 30u);
         if (route.OwnsInput(demo)) demo.StopMovement();
         route.Clear();
         if (route.Evade(demo, actor, escape) != RouteProgress.Moving) return false;
@@ -392,6 +421,21 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         float gap = Math.Abs(dx);
         float preferred = StandOff(actor, item);
         var tactics = BossTactics.Read(target);
+        if (target.type == NPCID.SkeletronPrime && tactics.Known &&
+            tactics.Pattern is AttackPattern.Hover or AttackPattern.Windup or AttackPattern.Pursuit &&
+            LocalTerrain.IsPlatform(actor, actor.Bottom) && InStrikeRange(actor, target, item, side))
+        {
+            if (actor.itemAnimation > 0 || demo.AttackInputActive) return route.OwnsInput(demo);
+            // Regain runway during hover. Once the head is spinning, hold the
+            // crossing direction instead of reversing each time it passes overhead.
+            float displacement = actor.Bottom.X - origin.X;
+            const int margin = 96;
+            if (runwayDirection == 0 || displacement * runwayDirection > MaxHorizontalTravel - margin ||
+                gap > 320 && side != runwayDirection)
+                runwayDirection = Math.Abs(displacement) > margin ? -Math.Sign(displacement) : -side;
+            if (risk.Strafe(demo, actor, target, route, origin.X, MaxHorizontalTravel - 32, runwayDirection))
+                return true;
+        }
         if (tactics.Pattern == AttackPattern.Transform && InStrikeRange(actor, target, item, side))
             return false;
         if (tactics.Pressure && InStrikeRange(actor, target, item, side))
@@ -515,6 +559,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             {
                 CombatWeapon.Path.Homing => 0,
                 CombatWeapon.Path.Returning => 2,
+                // Predict only the intact crystal bullet, never its fragments.
+                CombatWeapon.Path.Splitting when BossTactics.Read(npc).Rush => 12,
                 CombatWeapon.Path.Splitting => 3,
                 _ => 4
             };

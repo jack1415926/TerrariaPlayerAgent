@@ -13,6 +13,12 @@
     }
   },
   {
+    "id": "mp2-defense", "suite":"mp2", "handler":"mp2", "requires":"mp2-late-join",
+    "command":"血月来了，协助我战斗", "entry":"goal", "setup":"flat", "limit":850,
+    "expect":"访客干预被拒，控制者血月协防保持，同一队友持续归因命中",
+    "contract":{"requireAttributedHit":true,"requireVisitorDenied":true,"requireVisitorMirror":true}
+  },
+  {
     "id": "mp2-observer-denied",
     "suite": "mp2",
     "handler": "mp2",

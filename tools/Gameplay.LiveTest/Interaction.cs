@@ -16,9 +16,16 @@ public sealed partial class LiveTest
     private string outcome = "", skill = "";
     private bool confirmed;
 
-    internal static void Accepted(bool ok)
+    internal static void Accepted(int sender, bool ok)
     {
-        if (current is { } r) { r.accepted = ok; r.Log("accepted", ok); }
+        if (current is not { } r) return;
+        if (sender != Probe.ControllerSlot)
+        {
+            r.Log("visitor-accepted", new { sender, ok });
+            return;
+        }
+        r.accepted = ok;
+        r.Log("accepted", ok);
     }
 
     internal static void Intent(string type, string name)

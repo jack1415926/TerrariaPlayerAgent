@@ -273,7 +273,7 @@ internal sealed class MultiplayerCompanion
     }
 
     internal BehaviorCandidate ConsiderRetreat(DemoPlayerSystem demo, Player actor, Player owner, Perception sense,
-        bool workPaused, bool defenseAvailable, out CombatRisk.Escape destination)
+        bool workPaused, bool defenseAvailable, out CombatRisk.Escape destination, Vector2? returnAnchor = null)
     {
         destination = default;
         ulong now = Main.GameUpdateCount;
@@ -282,7 +282,7 @@ internal sealed class MultiplayerCompanion
             (!demo.MovementInputActive || defenseRoute.OwnsInput(demo) || retreatRoute.OwnsInput(demo));
         if (!sense.Hostile || !(Following || Returning || workPaused || defendPost)) return Reject("retreat_not_applicable");
         bool urgent = Risk.BossRush || Risk.IncomingShot || Risk.Contacts > 1 || Risk.Critical(actor);
-        if (defenseAvailable && !Risk.BossRush && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
+        if (!returnAnchor.HasValue && defenseAvailable && !Risk.BossRush && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
         if (retreatGoal is { } previous && now < retreatUntil &&
             (OwnsRetreatInput(demo) || retreatRoute.Planning))
         {
@@ -290,7 +290,7 @@ internal sealed class MultiplayerCompanion
             return new(LocalBehavior.Retreat, 96, "continue_retreat", Urgent: true);
         }
         if (now < nextRetreat || retreats >= 3) return Reject("retreat_budget");
-        if (Risk.ChooseEscape(demo, actor, Following || Returning ? owner : null, defendPost ? guardPoint : null) is not { } escape)
+        if (Risk.ChooseEscape(demo, actor, Following || Returning ? owner : null, defendPost ? guardPoint : null, returnAnchor) is not { } escape)
             return Reject("no_safer_station");
         destination = escape;
         return new(LocalBehavior.Retreat, urgent ? 96 : 66, Risk.IncomingShot ? "evade_shot" : "avoid_contact", Urgent: true);

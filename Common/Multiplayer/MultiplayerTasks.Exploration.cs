@@ -11,7 +11,7 @@ public sealed partial class MultiplayerTasks
 {
     private static readonly Regex SurveyCommand = new(
         @"^(?:请(?:你)?)?(?:帮我)?(?<goal>探索(?:附近未探索区域|附近|地下|洞穴)?|调查附近地下资源|(?:寻找|找)(?:地下)?洞穴入口|(?:寻找|找)(?:钓鱼点|水域)|(?:寻找|找)(?<ore>[^，,；;？?]*?矿(?:石)?)(?<craft>并制作(?:一套)?铁甲)?)(?:\s*(?<amount>\d+)(?<unit>格|秒)(?:后返回)?)?$");
-    private const string SurveyHelp = "[TPA] 可说「找铁矿，范围24格，限时60秒，最多挖3块」。范围 8–40 格，时间 15–120 秒，默认只标记并返回起点。";
+    private const string SurveyHelp = "[TPA] 可说「找铁矿，范围24格，限时60秒，最多挖3块」。范围 8–160 格，时间 15–180 秒，组合制作限 40 格和 120 秒，默认只标记并返回起点。";
 
     private static SurfaceMining? NamedOre(string name, Player actor)
     {
@@ -48,7 +48,12 @@ public sealed partial class MultiplayerTasks
         string[] parts = normalized.Split(['，', ','], StringSplitOptions.TrimEntries);
         Match match = SurveyCommand.Match(parts[0]);
         if (!match.Success || NpcBuyPattern.IsMatch(normalized)) return null;
-        if (!CanOrderChest(sender, actor) || MultiplayerLocalGoals.BlocksWrite(text, normalized)) return false;
+        if (!CanOrderChest(sender, actor))
+        {
+            reply = "[TPA] 控制者和队友都需要存活且可接单，未开始探索。";
+            return false;
+        }
+        if (MultiplayerLocalGoals.BlocksWrite(text, normalized)) return false;
         if (ActivePlan?.Survey != null && activeGoal?.text == text) { reply = "[TPA] " + Activity; return true; }
         string goal = match.Groups["goal"].Value;
         int radius = 0, seconds = 0, take = 0, open = 0;
@@ -74,7 +79,8 @@ public sealed partial class MultiplayerTasks
         }
         if (radius == 0) radius = 24;
         if (seconds == 0) seconds = 60;
-        if (radius is < 8 or > 40 || seconds is < 15 or > 120 || take > WoodCollectionPolicy.MaxQuantity ||
+        if (radius is < 8 or > ExplorationOrder.MaxRadius || seconds is < 15 or > 180 ||
+            match.Groups["craft"].Success && (radius > 40 || seconds > 120) || take > WoodCollectionPolicy.MaxQuantity ||
             open > SurfaceMining.MaxOpening) return false;
         string name = match.Groups["ore"].Value;
         SurfaceMining? ore = name.Length == 0 ? null : NamedOre(name, actor);
@@ -140,7 +146,7 @@ public sealed partial class MultiplayerTasks
             [explore, new("prepare_batch", request.Products.Length)]);
         StopGoal();
         activeGoal = goal;
-        return $"[TPA] 已接{request.Purpose}，起点横纵各 {request.Radius} 格，限 {request.Seconds} 秒，低风险，" +
+        return $"[TPA] 已接{request.Purpose}，起点横纵各 {request.Radius} 格，限 {request.Seconds} 秒，" +
             (request.Take > 0 ? $"最多采矿 {request.Take} 格" : "不采矿") + "，预留返程时间。";
     }
 

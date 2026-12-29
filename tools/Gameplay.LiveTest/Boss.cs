@@ -12,6 +12,28 @@ public sealed partial class LiveTest
 {
     private int bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks;
     private float rangeSum;
+    private bool PrimeArena => Id is "boss-prime" or "boss-prime-post" or "boss-prime-long";
+    private int damageAtExit, spinExit;
+    private static readonly int[] ArenaSupplies = [ItemID.IronskinPotion, ItemID.RegenerationPotion,
+        ItemID.SwiftnessPotion, ItemID.EndurancePotion, ItemID.PumpkinPie];
+
+    private void PrepareArena(Player p)
+    {
+        // Start on the middle runway with a lower catch platform.
+        for (int x = X - 75; x <= X + 75; x++)
+        for (int y = Y - 36; y < Y + 20; y++)
+        {
+            var tile = Main.tile[x, y];
+            tile.ClearEverything();
+            if (y == Y || y == Y - 10 || y == Y + 10) tile.ResetToType(TileID.Platforms);
+        }
+        // Isolated test starts after preparation. Use vanilla buff IDs and durations.
+        foreach (int type in ArenaSupplies)
+        {
+            var item = new Item(type);
+            p.AddBuff(item.buffType, item.buffTime);
+        }
+    }
     private bool changedPhase, sawRush, sawHands;
     private double oldTime;
     private bool oldDay;
@@ -31,7 +53,7 @@ public sealed partial class LiveTest
         p.inventory[1] = new Item(ItemID.FieryGreatsword);
         p.inventory[54] = new Item(ItemID.MusketBall, 60);
         p.inventory[2] = new Item(ItemID.HealingPotion, 2);
-        if (Id is "boss-prime" or "boss-duke")
+        if (PrimeArena || Id == "boss-duke")
         {
             p.armor[0] = new Item(ItemID.AdamantiteMask);
             p.armor[1] = new Item(ItemID.AdamantiteBreastplate);
@@ -40,17 +62,36 @@ public sealed partial class LiveTest
             p.armor[4] = new Item(ItemID.ObsidianShield);
             p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 2);
         }
+        if (PrimeArena)
+        {
+            spinExit = damageAtExit = 0;
+            p.inventory[0] = new Item(ItemID.Megashark);
+            p.inventory[1].TurnToAir();
+            p.inventory[54] = new Item(ItemID.CrystalBullet, 999);
+            p.armor[3] = new Item(ItemID.LightningBoots);
+            p.armor[5] = new Item(ItemID.HarpyWings);
+            p.armor[6] = new Item(ItemID.RangerEmblem);
+            p.armor[7] = new Item(ItemID.CharmofMyths);
+            PrepareArena(p);
+        }
     }
 
     private bool SpawnBoss(Player p)
     {
+        if (PrimeArena)
+        {
+            Log("arena", new { gear = p.armor.Take(8).Select(i => i.type).ToArray(), p.statDefense,
+                p.wingsLogic, p.noKnockback, buffs = p.buffType.Where(i => i > 0).ToArray() });
+            if (!p.noKnockback || p.wingsLogic == 0 || ArenaSupplies.Any(type => !p.HasBuff(new Item(type).buffType)))
+            { Finish("BLOCKED", "Missing native arena preparation"); return false; }
+        }
         bool eye = Id == "boss-eye";
         int type = Id switch
         {
             "boss-duke" => NPCID.DukeFishron,
             "boss-laser" => NPCID.Retinazer,
             "boss-flame" => NPCID.Spazmatism,
-            "boss-prime" => NPCID.SkeletronPrime,
+            "boss-prime" or "boss-prime-post" or "boss-prime-long" => NPCID.SkeletronPrime,
             _ => eye ? NPCID.EyeofCthulhu : NPCID.SkeletronHead
         };
         if (NPC.AnyNPCs(type)) { Finish("BLOCKED", "Boss already present"); return false; }
@@ -63,7 +104,7 @@ public sealed partial class LiveTest
         // Seed only the starting condition. Native AI owns transformation, hand spawns and rushes.
         if (eye || type == NPCID.DukeFishron) enemy.life = enemy.lifeMax * 45 / 100;
         else if (type is NPCID.Retinazer or NPCID.Spazmatism) enemy.life = enemy.lifeMax / 3;
-        else enemy.ai[2] = type == NPCID.SkeletronPrime ? 520 : 720;
+        else if (!PrimeArena) enemy.ai[2] = 720;
         initialLife = enemy.life;
         Log("boss-start", new { slot, enemy.type, initialLife, Main.expertMode });
         return true;
@@ -97,6 +138,16 @@ public sealed partial class LiveTest
 
     private bool ObserveBoss(Player p)
     {
+        if (Id == "boss-prime-long" && (p.dead || enemy is not { active: true } || age > 30 && Tasks.CurrentGoalId == null || age >= Case.limit - 30))
+        {
+            Log("boss-metrics", new { bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks,
+                turns, distance, airborne, changedPhase, sawRush, sawHands, spinExit, remaining = enemy?.life,
+                ammo = Count(p, ItemID.CrystalBullet), potions = Count(p, ItemID.GreaterHealingPotion) });
+            if (!p.dead && accepted == true && bodyDamage >= initialLife && enemy is { life: <= 0 } defeated &&
+                ReferenceEquals(identity, defeated.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)) Pass();
+            else Finish("FAIL", $"Defeat not confirmed: dead={p.dead}, remaining={enemy?.life}, age={age}");
+            return true;
+        }
         if (enemy is not { active: true } n || !ReferenceEquals(n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
             p.dead || accepted == false)
         { Finish("FAIL", "Rejected, dead or encounter lost"); return true; }
@@ -109,6 +160,11 @@ public sealed partial class LiveTest
         bool duke = n.type == NPCID.DukeFishron;
         changedPhase |= duke ? n.ai[0] >= 5 : eye ? n.ai[0] == 3 : n.ai[1] == 1;
         sawRush |= duke ? n.ai[0] == 6 && n.velocity.LengthSquared() > 1 : eye ? n.ai[0] == 3 && n.ai[1] is 2 or 4 : n.ai[1] == 1 && n.velocity.LengthSquared() > 1;
+        if (PrimeArena && sawRush && n.ai[1] == 0 && spinExit == 0)
+        {
+            spinExit = age;
+            damageAtExit = bodyDamage;
+        }
         bool barrage = twin && BossTactics.Read(n).Pattern == AttackPattern.Barrage;
         sawHands |= !eye && Main.npc.Any(Hand);
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
@@ -116,8 +172,10 @@ public sealed partial class LiveTest
         if (age < Case.limit - 30) return true;
         Log("boss-metrics", new { bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks,
             meanRange = rangeSum / observedTicks, turns, distance, airborne, changedPhase, sawRush, sawHands,
-            ammo = Count(p, ItemID.MusketBall), potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) });
+            spinExit, damageAtExit, ammo = Count(p, PrimeArena ? ItemID.CrystalBullet : ItemID.MusketBall), potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) });
         if (!changedPhase || !(sawRush || barrage) || !duke && !eye && !sawHands) Finish("INCONCLUSIVE", "Missing native phases");
+        else if (PrimeArena && (spinExit == 0 || Id == "boss-prime" && bodyDamage <= damageAtExit))
+            Finish("FAIL", "No completed spin or no renewed head damage");
         else if (accepted != true || bossHits == 0 || bodyDamage + handDamage <= 0) Finish("FAIL", "No attributed damage");
         else Pass();
         return true;

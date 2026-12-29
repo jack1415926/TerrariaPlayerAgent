@@ -16,7 +16,7 @@ public sealed partial class LiveTest
         if (Environment.GetEnvironmentVariable("TPA_LIVE_CLIENT") == "visitor" && data?.Player != null &&
             !data.Player.name.EndsWith("_v2", StringComparison.Ordinal))
             data.Player.name += "_v2";
-        return data;
+        return data!;
     }
 
     private int mp2Step, mp2JoinTick, mp2OldGameMode = -1;
@@ -74,6 +74,23 @@ public sealed partial class LiveTest
         {
             Finish("BLOCKED", "Visitor client not connected");
             return true;
+        }
+        if (Id == "mp2-defense")
+        {
+            if (mp2Step == 0 && age >= 45) { mp2StartRev = Demo.StopRevision; SendVisitor("status", ""); mp2Step++; }
+            if (mp2Step == 1 && age >= 120) { SendVisitor("action", "stop"); mp2Step++; }
+            if (mp2Step == 2 && age >= 180) { SendVisitor("goal", "向右走三秒"); mp2Step++; }
+            if (mp2Step == 3 && age >= 240) { SendVisitor("action", "remove"); mp2Step++; }
+            if (age > 60 && (!Tasks.LiveFollowing || p.dead || Controller.dead || Demo.StopRevision != mp2StartRev))
+            { Finish("FAIL", "Controller defense interrupted"); return true; }
+            if (age >= nextGroup && enemy is not { active: true })
+            {
+                if (!SpawnTarget(p, -2)) return true;
+                nextGroup += 210;
+            }
+            if (age >= 600 && defense && hitCount >= 2 && lastHit > 260 && mp2Step == 4 && accepted == true)
+            { Pass(); return true; }
+            return WaitFor($"mp2-defense: {hitCount} hits, last {lastHit}, visitor stage {mp2Step}");
         }
         if (Id == "mp2-observer-denied")
         {

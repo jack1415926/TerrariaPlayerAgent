@@ -49,6 +49,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
     internal string? ParentTaskId { get; init; }
     internal ulong? ParentDeadline { get; init; }
     internal Vector2? PlanOrigin { get; init; }
+    internal int? SurveyRadius { get; init; }
     private ulong Deadline => Math.Min(deadline, ParentDeadline ?? ulong.MaxValue);
     internal Point Origin { get; } = miningArea?.Center ?? actor.Bottom.ToTileCoordinates();
     internal bool Delegated { get; init; }
@@ -81,7 +82,7 @@ internal sealed class WoodCollection(string id, Player actor, int requested, Sur
 
     private bool InScope(Vector2 point) =>
         Math.Abs(point.X - originX) <= TaskRadius * 16 + 64 &&
-        (PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, point));
+        (PlanOrigin is not { } origin || MultiplayerTasks.InPlanRange(origin, point, SurveyRadius));
 
     private bool TargetStillValid() => coverFor is Point goal
         ? miningArea?.AllowsCover(tree, goal) == true

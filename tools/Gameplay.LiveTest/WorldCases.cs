@@ -43,6 +43,8 @@ public sealed partial class LiveTest
         if (wood > 0) b.item[0] = new Item(ItemID.Wood, wood);
     }
 
+    private int SurveyEnd => Id == "survey-long" ? 118 : 36;
+
     private void PrepareWorld(Player p)
     {
         ResetWorkEvidence();
@@ -57,19 +59,24 @@ public sealed partial class LiveTest
         switch (Case.setup)
         {
             case "survey":
-                for (int x = X - 3; x <= X + 42; x++)
+                for (int x = X - 3; x <= X + SurveyEnd + 6; x++)
                     Main.tile[x, Y - 5].ResetToType(TileID.Stone);
                 for (int y = Y - 4; y < Y; y++)
                     Main.tile[X - 3, y].ResetToType(TileID.Stone);
-                if (Id == "survey-mine")
+                if (Id is "survey-mine" or "survey-long")
                 {
                     p.inventory[0] = new Item(ItemID.CopperPickaxe);
-                    p.inventory[1] = new Item(ItemID.FieryGreatsword);
-                    p.inventory[2] = new Item(ItemID.HealingPotion, 3);
+                    p.inventory[1] = new Item(ItemID.CopperShortsword);
+                    p.inventory[2] = new Item(ItemID.LesserHealingPotion, 3);
+                    p.inventory[3] = new Item(ItemID.Torch, 30);
+                    p.inventory[4] = new Item(ItemID.Rope, 50);
+                    p.armor[0] = new Item(ItemID.WoodHelmet);
+                    p.armor[1] = new Item(ItemID.WoodBreastplate);
+                    p.armor[2] = new Item(ItemID.WoodGreaves);
                     for (int y = Y - 4; y < Y; y++)
-                        Main.tile[X + 42, y].ResetToType(TileID.Stone);
+                        Main.tile[X + SurveyEnd + 6, y].ResetToType(TileID.Stone);
                     Main.tile[X + 12, Y - 1].ResetToType(TileID.Iron);
-                    Main.tile[X + 36, Y - 1].ResetToType(TileID.Iron);
+                    Main.tile[X + SurveyEnd, Y - 1].ResetToType(TileID.Iron);
                 }
                 else Main.tile[X + 36, Y].ResetToType(TileID.Iron);
                 break;
@@ -200,6 +207,7 @@ public sealed partial class LiveTest
     {
         if (Case.setup == "survey")
         {
+            if (accepted == false) { Finish("FAIL", "Survey rejected at ingress"); return true; }
             NoteWorkGoal();
             if (Id == "survey-defense" && workId != null && Tasks.CurrentGoalId == workId)
             {
@@ -211,12 +219,12 @@ public sealed partial class LiveTest
                 return WaitFor($"survey: workId={workId ?? "none"}, goal={Tasks.CurrentGoalId ?? "none"}, paused={workPaused}, resumed={workResumed}");
             var receipt = JsonSerializer.SerializeToElement(Tasks.LiveReceipt);
             Log("survey", receipt);
-            bool mined = Id == "survey-mine";
+            bool mined = Id is "survey-mine" or "survey-long";
             if ((Id != "survey-defense" || workResumed) && Field(receipt, "parentTaskId") == workId && Field(receipt, "reasonCode") == "explored" &&
                 Field(receipt, "status") == "succeeded" && receipt.TryGetProperty("evidence", out var survey) &&
-                Number(survey, "farthest") is >= 27 and <= 40 && Number(survey, "scans") >= 4 &&
+                (Id == "survey-long" ? Number(survey, "farthest") is >= 109 and <= 128 : Number(survey, "farthest") is >= 27 and <= 40) && Number(survey, "scans") >= 4 &&
                 (mined ? Number(survey, "spent") == 2 && Number(survey, "received") == 2 &&
-                    Count(p, ItemID.IronOre) == 2 && !Main.tile[X + 12, Y - 1].HasTile && !Main.tile[X + 36, Y - 1].HasTile :
+                    Count(p, ItemID.IronOre) == 2 && !Main.tile[X + 12, Y - 1].HasTile && !Main.tile[X + SurveyEnd, Y - 1].HasTile :
                     Number(survey, "spent") == 0 && Main.tile[X + 36, Y].HasTile && Main.tile[X + 36, Y].TileType == TileID.Iron &&
                     FacilityMemory.Current.Exploration.Hint(new(X + 36, Y))?.Feature == ExplorationMemory.Kind.Ore) &&
                 Math.Abs(p.Center.X - start) <= GroundNavigation.Tolerance && Math.Abs(p.Bottom.Y - Y * 16) <= 10 &&

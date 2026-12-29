@@ -17,7 +17,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     Action<SurfaceMining, ulong> gather) : WorldWorkOrder(actor, (ulong)request.Seconds * 60)
 {
     private const int Sight = 9, Height = 7, Width = Sight * 2 + 1, Samples = Width * (Height * 2 + 1);
-    internal const int Slice = 24, MaxLegs = 48;
+    internal const int Slice = 24, MaxLegs = 48, MaxRadius = 160;
     private readonly TerrainRoute route = new();
     private readonly List<Vector2> trail = [home];
     private readonly HashSet<Point> attempts = [];
@@ -30,6 +30,8 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private readonly ulong turnAt = accepted + (ulong)request.Seconds * 36;
     private ExplorationMemory Map => FacilityMemory.Current.Exploration;
     private Point eye, leg;
+    private Point? departure;
+    private int guidedLegs;
     private Vector2? destination;
     private ulong legUntil;
     private int cursor, legs, failures, scans, spent, opened, received, peak, backtracks;
@@ -53,7 +55,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
 
     internal override object Evidence(WorldWorkResult result) => new
     {
-        request.Purpose, request.Radius, request.Seconds, request.Take, request.Open, legs, failures, scans, peak, farthest,
+        request.Purpose, request.Radius, request.Seconds, request.Take, request.Open, legs, failures, scans, peak, farthest, guidedLegs,
         spent, opened, received, found, returning, reason, lastFailure, backtracks, pathNodes = trail.Count,
         observations = discoveries.Values.ToArray(), receipts = receipts.ToArray()
     };
@@ -69,20 +71,44 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     internal override void ResetRoute()
     {
         route.Clear();
+        departure = null;
         cursor = 0;
         legUntil = 0;
     }
 
     private void Turn(DemoPlayerSystem demo, string why)
     {
+        SetReturn(why);
+        demo.Stop();
+    }
+
+    // Safety owns the inputs until the quiet window expires. Only mark the
+    // order for return here; do not stop a potion, defense or newer movement.
+    internal void RequestSafetyReturn(string why)
+    {
+        if (!returning) SetReturn(why);
+    }
+
+    private void SetReturn(string why)
+    {
         returning = true;
         reason = why;
         destination = null;
         ResetRoute();
-        demo.Stop();
     }
 
-    internal bool AbortMining => mining && Retreat() != null;
+    internal Vector2? RetreatAnchor
+    {
+        get
+        {
+            if (!returning) return null;
+            for (int i = trail.Count - 1; i >= 0; i--)
+                if (Vector2.DistanceSquared(Actor.Bottom, trail[i]) >= 24 * 24) return trail[i];
+            return null;
+        }
+    }
+
+    internal bool AbortMining => mining && (returning || Retreat() != null);
 
     private string? Retreat()
     {
@@ -197,7 +223,11 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private WorldWorkResult? Travel(DemoPlayerSystem demo)
     {
         Vector2 goal = destination!.Value;
-        if (legUntil == 0) legUntil = Main.GameUpdateCount + 240;
+        if (legUntil == 0)
+        {
+            legUntil = Main.GameUpdateCount + 240;
+            if (LocalTerrain.Grounded(Actor)) departure = Feet;
+        }
         bool back = returning || retracing;
         if (!Near(goal) && Main.GameUpdateCount < legUntil &&
             (back || TerrainRoute.Standable(Actor, goal)) &&
@@ -205,6 +235,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
             return null;
         demo.Stop();
         bool reached = Near(goal);
+        if (reached && departure is Point start) Map.RememberLeg(start, Feet);
         if (!reached)
         {
             failures++;
@@ -323,6 +354,9 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         Point? direction = target;
         if (direction == null && historical is Point known && Map.Hint(known) is { Feature: Ore } vein && vein.Type == request.Ore?.TileType &&
             !dug.Contains(known)) direction = known;
+        var steps = target == null && direction is Point ore
+            ? Map.StepsTo(ore, home.ToTileCoordinates(), request.Radius) : null;
+        bool guided = false;
         // Screen the return climb too. Rope, hook and flight feasibility belongs to the route graph.
         float lift = motion is { CanPredictJump: true } sample
             ? sample.PeakRise(sample.MaximumPress) + sample.ExtraRise(Actor) : 48;
@@ -344,9 +378,13 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
             if (Map.Hint(new(p.X + ahead * 3, p.Y)) == null) score += 8;
             if (ahead != 0 && heading.X != 0 && ahead != Math.Sign(heading.X)) score -= 12;
             if (direction is Point resource) score -= 5 * Distance(resource, p);
+            bool closer = steps != null && steps.TryGetValue(Feet, out int here) &&
+                steps.TryGetValue(p, out int there) && there < here && hint?.Feature != Blocked;
+            if (closer) score += 48;
             if (hazards.Any(h => Distance(h, p) <= 4)) score -= 18;
-            if (score > best) { best = score; choice = p; }
+            if (score > best) { best = score; choice = p; guided = closer; }
         }
+        if (guided) guidedLegs++;
         foreach (var p in stands)
             if (Map.Hint(p) == null) Map.Note(p, Passage);
         return choice;

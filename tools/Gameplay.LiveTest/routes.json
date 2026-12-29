@@ -1,5 +1,11 @@
 [
   {
+    "id":"survey-long", "suite":"mobility", "handler":"world", "entry":"goal", "setup":"survey",
+    "command":"找铁矿，范围128格，限时150秒，最多挖2块", "limit":6200,
+    "expect":"开荒装备地下走廊，采收12与118格处铁矿并安全回到起点",
+    "contract":{"requireReceipt":"succeeded"}
+  },
+  {
     "id": "follow-mixed",
     "suite": "mobility",
     "command": "跟随我",

@@ -16,12 +16,55 @@ internal sealed class ExplorationMemory
     internal sealed record Observation(Point Tile, Kind Feature, int Type, long Seen, int Failures);
     private readonly Dictionary<Point, Observation> cells = [];
     private readonly Queue<Point> fifo = [];
+    // Directed, confirmed legs only. A descent never proves the reverse climb.
+    private readonly List<(Point From, Point To, long Seen)> links = [];
+    private const int LinkLimit = 128;
+    private const long LinkLifetime = TimeSpan.TicksPerDay;
+
+    internal void RememberLeg(Point from, Point to)
+    {
+        if (!ValidLeg(from, to)) return;
+        links.RemoveAll(e => e.From == from && e.To == to);
+        if (links.Count == LinkLimit) links.RemoveAt(0);
+        links.Add((from, to, DateTime.UtcNow.Ticks));
+    }
+
+    private static bool ValidLeg(Point a, Point b) => a != b && WorldGen.InWorld(a.X, a.Y, 3) &&
+        WorldGen.InWorld(b.X, b.Y, 3) && Math.Abs(a.X - b.X) <= 10 && Math.Abs(a.Y - b.Y) <= 10;
+
+    private void ForgetStand(Point tile)
+    {
+        for (int i = links.Count - 1; i >= 0; i--)
+            if (links[i].From == tile || links[i].To == tile) links.RemoveAt(i);
+    }
+
+    // Reverse breadth-first traversal over known legs, never over world tiles.
+    // Results are scores for currently visible stands, not execution waypoints.
+    internal Dictionary<Point, int> StepsTo(Point ore, Point origin, int radius)
+    {
+        long now = DateTime.UtcNow.Ticks;
+        bool Inside(Point p) => Math.Abs(p.X - origin.X) <= radius && Math.Abs(p.Y - origin.Y) <= radius;
+        var previous = links.Where(e => now - e.Seen <= LinkLifetime && Inside(e.From) && Inside(e.To))
+            .ToLookup(e => e.To, e => e.From);
+        var steps = new Dictionary<Point, int>();
+        var queue = new Queue<Point>();
+        foreach (var group in previous)
+            if (Math.Abs(group.Key.X - ore.X) <= 9 && Math.Abs(group.Key.Y - ore.Y) <= 7)
+            {
+                steps[group.Key] = 0;
+                queue.Enqueue(group.Key);
+            }
+        while (queue.TryDequeue(out Point next))
+            foreach (var from in previous[next])
+                if (steps.TryAdd(from, steps[next] + 1)) queue.Enqueue(from);
+        return steps;
+    }
     // Moving NPCs are session-only sightings. Never use a historical NPC slot as a target.
     private readonly Dictionary<int, (Point Tile, string Name, ulong Tick)> residents = [];
     internal void SeeResident(NPC npc) =>
         residents[npc.whoAmI] = (npc.Center.ToTileCoordinates(), npc.TypeName, Main.GameUpdateCount);
     internal int Count => cells.Values.Count(o => o.Seen != 0);
-    internal void Clear() { cells.Clear(); fifo.Clear(); residents.Clear(); }
+    internal void Clear() { cells.Clear(); fifo.Clear(); residents.Clear(); links.Clear(); }
 
     internal Observation? Hint(Point p) => cells.TryGetValue(p, out var cell) &&
         DateTime.UtcNow.Ticks - cell.Seen <= Lifetime(cell.Feature) ? cell : null;
@@ -51,6 +94,7 @@ internal sealed class ExplorationMemory
 
     internal void Note(Point p, Kind feature, int type = 0)
     {
+        if (feature is Kind.Blocked or Kind.Hazard or Kind.Lava) ForgetStand(p);
         int failures = feature == Kind.Blocked ? Math.Min(8, (Hint(p)?.Failures ?? 0) + 1) : 0;
         var previous = Hint(p)?.Feature;
         if (feature is Kind.Passage or Kind.Frontier && previous is Kind.Blocked or Kind.Waypoint) return;
@@ -72,8 +116,11 @@ internal sealed class ExplorationMemory
     internal void Invalidate(Point p, bool empty = false)
     {
         var feature = Hint(p)?.Feature;
-        if (empty && feature != null)
+        if (empty)
         {
+            // Link and cell eviction are independent.
+            ForgetStand(p);
+            if (feature == null) return;
             // Keep the bounded FIFO slot, but drop the obsolete support immediately.
             cells[p] = cells[p] with { Seen = 0 };
         }
@@ -107,6 +154,9 @@ internal sealed class ExplorationMemory
     internal TagCompound Save() => new()
     {
         ["version"] = 1, ["source"] = "actor_survey",
+        ["links"] = links.Where(e => DateTime.UtcNow.Ticks - e.Seen <= LinkLifetime).Select(e =>
+            new TagCompound { ["x"] = e.From.X, ["y"] = e.From.Y, ["toX"] = e.To.X,
+                ["toY"] = e.To.Y, ["seen"] = e.Seen }).ToList(),
         ["cells"] = fifo.Select(p => cells[p]).Where(o => o.Type < TileID.Count && Hint(o.Tile) != null).Select(o =>
             new TagCompound { ["x"] = o.Tile.X, ["y"] = o.Tile.Y, ["kind"] = (int)o.Feature,
                 ["type"] = o.Type, ["seen"] = o.Seen, ["failures"] = o.Failures }).ToList()
@@ -117,6 +167,14 @@ internal sealed class ExplorationMemory
         Clear();
         if (data.GetInt("version") != 1 || data.GetString("source") != "actor_survey") return;
         long now = DateTime.UtcNow.Ticks;
+        if (data.ContainsKey("links"))
+            foreach (var row in data.GetList<TagCompound>("links").Take(LinkLimit))
+            {
+                Point from = new(row.GetInt("x"), row.GetInt("y")), to = new(row.GetInt("toX"), row.GetInt("toY"));
+                long when = row.GetLong("seen");
+                if (when > 0 && when <= now && now - when <= LinkLifetime && ValidLeg(from, to))
+                    links.Add((from, to, when));
+            }
         foreach (var tag in data.GetList<TagCompound>("cells").Take(Capacity))
         {
             Point p = new(tag.GetInt("x"), tag.GetInt("y"));

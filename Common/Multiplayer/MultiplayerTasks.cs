@@ -231,6 +231,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when craftAndEquip != null => craftAndEquip.Activity,
                 _ when autonomous != null => autonomous.Activity,
                 _ when worldWork != null => worldWork.Order.Activity,
+                _ when localCombat is { WaitingForTarget: true } => "首领暂时离开范围，等待原目标返回",
                 _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
@@ -817,9 +818,10 @@ public sealed partial class MultiplayerTasks : ModSystem
             // Match the requested part before the generic name substring search:
             // a request for a hand must never silently fall back to its head.
             int bossPart = System.Text.RegularExpressions.Regex.Match(normalized,
-                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|骷髅王(?:的手|之手|手部|头部)?)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
+                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
             {
                 "克苏鲁之眼" or "克眼" => NPCID.EyeofCthulhu,
+                "机械骷髅王" or "机械骷髅王头部" or "机骷" => NPCID.SkeletronPrime,
                 "骷髅王" or "骷髅王头部" => NPCID.SkeletronHead,
                 "骷髅王的手" or "骷髅王之手" or "骷髅王手部" => NPCID.SkeletronHand,
                 _ => 0
@@ -899,7 +901,8 @@ public sealed partial class MultiplayerTasks : ModSystem
             goalTarget = target;
             lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
             localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
-            message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。";
+            message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。" +
+                (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? "本次最多战斗约80秒，超出范围停止追击，等原目标最多2秒。" : "");
             return true;
         }
         return false;
@@ -961,7 +964,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         return woodCollection = new WoodCollection(taskId ?? (deliver == null ? goal.id : Guid.NewGuid().ToString("N")), actor, requested, mining)
         {
             Delegated = delegated, ParentTaskId = deliver == null ? null : goal.id, ParentDeadline = parentDeadline,
-            PlanOrigin = harvestOrigin
+            PlanOrigin = harvestOrigin, SurveyRadius = mining?.Observed != null ? goal.Plan?.Survey?.Radius : null
         };
     }
 

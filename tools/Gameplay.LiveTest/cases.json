@@ -54,7 +54,16 @@
     "id": "boss-flame", "suite":"combat", "command":"原地等候", "expect":"魔焰眼自然变身，观察喷射期或冲锋并核实伤害", "entry":"goal", "setup":"boss", "limit":650
   },
   {
-    "id": "boss-prime", "suite":"combat", "command":"原地等候", "expect":"机械骷髅王进入旋转追击，核对头部和机械臂", "entry":"goal", "setup":"boss", "limit":520
+    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"同一指令、满血机械骷髅王，独立核实击杀，不以短时存活替代", "entry":"goal", "setup":"boss", "limit":4900,
+    "contract":{"requireAttributedHit":true}
+  },
+  {
+    "id": "boss-prime", "suite":"combat", "handler":"boss", "command":"攻击机械骷髅王", "expect":"毁灭者后射手在三层平台主动攻击，撑过旋转并恢复输出", "entry":"goal", "setup":"boss", "limit":1150,
+    "contract":{"requireAttributedHit":true}
+  },
+  {
+    "id": "boss-prime-post", "suite":"combat", "handler":"boss", "command":"原地等候", "expect":"相同射手准备下的限域守卫对照，核实接触风险及实际输出", "entry":"goal", "setup":"boss", "limit":1150,
+    "contract":{"requireAttributedHit":true}
   },
   {
     "id": "boss-eye",
