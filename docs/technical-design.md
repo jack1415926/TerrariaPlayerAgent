@@ -66,7 +66,8 @@ flowchart LR
 | **施工、电路、液体与工程**<br>[Construction/](../Common/Construction/)（`ConstructionWand`、`WorldConstruction`、`ConstructionBatch`、`NativeWiring`、`WiringPolicy`、`NativeLiquid`、`WiringAndLiquidOrder`、`EngineeringOrder`、`EngineeringPolicy`、`TemporaryFacilities`） | 统一经 `WorldWorkOrder` 推进；单格/批量施工复用 `ConstructionOrder`，电路/液体走 `WiringAndLiquidOrder`，长工程走 `EngineeringOrder`。 | 新工程保持逐格原生破坏/放置、硬度与保护核验；电路检测不得将超预算未完检当成安全。 |
 | **NPC 商店、容器与传送**<br>[WorldNpcShop](../Common/WorldNpcShop.cs)、[NpcShopOrder](../Common/NpcShopOrder.cs)、[NativeContainer](../Common/NativeContainer.cs)、[ContainerOrder](../Common/ContainerOrder.cs)、[NativeSurvival](../Common/NativeSurvival.cs) | `NpcShopOrder` 与 `ContainerOrder` 走 `WorldWorkOrder`，传送复用 `NativeSurvival` 与 `MultiplayerTasks.Survival`。 | 依赖 `Main.LocalPlayer` 的原生钩子仅在游戏线程窄窗口映射哨兵槽并还原；严禁将 Boss 召唤物当容器开启。 |
 | **AI 宿主、技能、计划与环境反应**<br>[BuiltInAgent/](../Common/BuiltInAgent/)、[MultiplayerAgentBridge](../Common/Multiplayer/MultiplayerAgentBridge.cs)、[MultiplayerTasks.Skills](../Common/Multiplayer/MultiplayerTasks.Skills.cs)、[MultiplayerTasks.IntentSkills](../Common/Multiplayer/MultiplayerTasks.IntentSkills.cs)、[MultiplayerTasks.Plans](../Common/Multiplayer/MultiplayerTasks.Plans.cs)、[AmbientReactions](../Common/AmbientReactions.cs)、[agent/run.py](../agent/run.py) | `BuiltInAgentSystem` 与 `WindowsAgentPipe` 异步收发，租约由 `AgentHostLease` 管理；服务端目录掌握全部技能与计划权限。 | 后台线程严禁触碰游戏对象；新技能先复用本地执行器，再注册服务端参数与权限校验。 |
-| **持久化与会话**<br>[MultiplayerProfile](../Common/MultiplayerProfile.cs)、[WorldSession](../Common/WorldSession.cs) | `MultiplayerProfile` 绑定世界 GUID 与 `WorldFileMetadata.Revision`，使用 `ItemIO` / `TagCompound` 存取角色数据与设施记忆。 | 扩展格式保持旧档兼容；运行时连接令牌、租约与共享箱授权永不落盘。 |
+| **持久化与会话**<br>[MultiplayerProfile](../Common/MultiplayerProfile.cs)、[WorldSession](../Common/WorldSession.cs) | `MultiplayerProfile` 绑定世界 GUID 与 `WorldFileMetadata.Revision`，使用 `ItemIO` / `TagCompound` 存取角色数据、设施记忆与第三方扩展饰品栏（含卸载防丢溢出槽）。 | 扩展格式保持旧档兼容；运行时连接令牌、租约与共享箱授权永不落盘。 |
+| **第三方 MOD 生态兼容**<br>[Compat/](../Common/Compat/)（`ModCompatRegistry`、`ModAccessorySlots`、`ModProgressionCatalog`、`ModCompatLogic`） | `ModCompatRegistry` 在 `PostSetupContent`/`PostAddRecipes` 统一探测已加载生态 MOD 与接口签名；`ModAccessorySlots` 经 tML `AccessorySlotLoader` 通用适配第三方饰品栏；`ModProgressionCatalog` 经 `BossChecklist`/`FargowiltasSouls` 官方 `Mod.Call` 接入动态 Boss 进度与召唤物注册。 | 零编译期强依赖与 fail-closed 降级；优先复用 `SurvivalEquipment`、`GrowthAdvisor`、`NativeSummon`、`MagicNetwork` 与 `MultiplayerProfile`，不新建平行执行器。 |
 
 ### 扩展示例
 
@@ -168,7 +169,7 @@ flowchart LR
 - **普通宝箱、智能仓库与 Magic Storage**：
   - `WorldChest` + `ChestOrder` 在 AI 周围 49×25 格（最多 16 箱）提供视线、距离、锁定与 `Chest.UsingChest` 占用保护，事务全在副本当场验证后原子切换。
   - `WarehouseOrder` + `WarehouseLayout` 提供确定性分类、合堆（比较前缀与去数量 `ItemIO`）、改名（同步 `MessageID.ChestName`）、材料入库与授权扩容（至多 3 箱）。
-  - `MagicNetwork` 运行时按版本绑定 **Magic Storage 0.7.0.11**（无硬 DLL 依赖），校验 `SecuritySystem` 与网络拓扑，支持观察、存取、网络工作台环境与 `HandleCraftWithdrawAndDeposit` 扣料。
+  - `MagicNetwork` 经 `ModCompatRegistry.TryGetMagicStorage` 按最低版本（`>= 0.7.0.0`）与一次性反射签名核验绑定 **Magic Storage**（无硬 DLL 依赖，签名变更即安全降级），校验 `SecuritySystem` 与网络拓扑，支持观察、存取、网络工作台环境与 `HandleCraftWithdrawAndDeposit` 扣料。
 - **NPC 商店、容器与传送（15A / 15B / 15C / 第十二批）**：
   - `WorldNpcShop` / `NpcShopOrder` 在窄窗口将专服哨兵 `Main.player[255]` 映射给 AI 以运行 `SetupShop`/`GetChat`/`ModifyActiveShop`，走原生价格/找零/满包回滚，拒特殊货币与自定义 UI。
   - `NativeContainer` / `ContainerOrder` 经 `BossBag`/`IsFishingCrate`/`OpenableBag`/`ItemDropsDB`/`CanRightClick` 通用识别容器，锁盒预检钥匙，克隆掉落经 `Player.GetItem` 入包、溢出留在地面并同步。

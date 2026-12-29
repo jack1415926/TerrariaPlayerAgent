@@ -112,28 +112,61 @@ internal static class SurvivalEquipment
         (item.headSlot >= 0 || item.bodySlot >= 0 || item.legSlot >= 0 || item.accessory);
     internal static bool Equippable(Item item) => Handheld(item) || Wearable(item);
 
+    internal static Item SlotItem(Player actor, int slot) =>
+        ModAccessorySlots.IsModSlot(slot)
+            ? ModAccessorySlots.GetFunctionalItem(actor, slot)
+            : slot is >= 0 and < 10 ? actor.armor[slot] : new Item();
+
     internal static bool Legal(Player actor, Item item, int slot)
     {
-        if (!Wearable(item) || !actor.IsItemSlotUnlockedAndUsable(slot) ||
-            item.expertOnly && !Main.expertMode || item.master && !Main.masterMode) return false;
+        if (!Wearable(item) || item.expertOnly && !Main.expertMode || item.master && !Main.masterMode) return false;
+        if (ModAccessorySlots.IsModSlot(slot))
+            return ModAccessorySlots.CanEquip(actor, item, slot);
+        if (!actor.IsItemSlotUnlockedAndUsable(slot)) return false;
         if (slot < 3) return slot switch
         {
             0 => item.headSlot >= 0, 1 => item.bodySlot >= 0, 2 => item.legSlot >= 0, _ => false
         };
+        bool allowMultiWings = ModCompatRegistry.AllowMultipleWings();
         return slot < 10 && item.accessory && ItemLoader.CanEquipAccessory(actor, item, slot, false) &&
             Enumerable.Range(3, 7).Where(i => i != slot && !actor.armor[i].IsAir)
                 .All(i => actor.armor[i].type != item.type &&
-                    (actor.armor[i].wingSlot <= 0 || item.wingSlot <= 0) &&
-                    ItemLoader.CanAccessoryBeEquippedWith(actor, actor.armor[i], item));
+                    (allowMultiWings || actor.armor[i].wingSlot <= 0 || item.wingSlot <= 0) &&
+                    ItemLoader.CanAccessoryBeEquippedWith(actor, actor.armor[i], item)) &&
+            !ModAccessorySlots.ConflictsWithModSlots(actor, item, slot);
     }
 
-    internal static int Destination(Player actor, Item item, int? requested = null) =>
-        Enumerable.Range(0, 10).Where(i => (!requested.HasValue || requested == i) &&
-            !actor.armor[i].favorited && Legal(actor, item, i))
-        .OrderBy(i => actor.armor[i].IsAir ? 0 : 1).DefaultIfEmpty(-1).First();
+    internal static int Destination(Player actor, Item item, int? requested = null)
+    {
+        if (requested.HasValue)
+        {
+            int target = requested.Value;
+            return !SlotItem(actor, target).favorited && Legal(actor, item, target) ? target : -1;
+        }
+        if (item.accessory)
+        {
+            int specializedEmpty = ModAccessorySlots.ChooseModDestination(actor, item, specializedOnly: true, emptyOnly: true);
+            if (specializedEmpty >= 0) return specializedEmpty;
+            int vanillaEmpty = Enumerable.Range(3, 7)
+                .FirstOrDefault(i => actor.armor[i].IsAir && !actor.armor[i].favorited && Legal(actor, item, i), -1);
+            if (vanillaEmpty >= 0) return vanillaEmpty;
+            int generalEmpty = ModAccessorySlots.ChooseModDestination(actor, item, specializedOnly: false, emptyOnly: true);
+            if (generalEmpty >= 0) return generalEmpty;
+            int specializedReplace = ModAccessorySlots.ChooseModDestination(actor, item, specializedOnly: true, emptyOnly: false);
+            if (specializedReplace >= 0) return specializedReplace;
+            int vanillaReplace = Enumerable.Range(3, 7)
+                .FirstOrDefault(i => !actor.armor[i].favorited && Legal(actor, item, i), -1);
+            if (vanillaReplace >= 0) return vanillaReplace;
+            return ModAccessorySlots.ChooseModDestination(actor, item, specializedOnly: false, emptyOnly: false);
+        }
+        return Enumerable.Range(0, 3).Where(i => !actor.armor[i].favorited && Legal(actor, item, i))
+            .OrderBy(i => actor.armor[i].IsAir ? 0 : 1).DefaultIfEmpty(-1).First();
+    }
 
     internal static bool TryWear(Player actor, int source, int slot, Item item)
     {
+        if (ModAccessorySlots.IsModSlot(slot))
+            return ModAccessorySlots.TrySwapWithInventory(actor, source, slot, item);
         if (source is < 0 or >= 50 || item.stack != 1 || !WorldChest.Available(item) ||
             !ReferenceEquals(actor.inventory[source], item) || slot is < 0 or >= 10 || actor.armor[slot].favorited ||
             !Legal(actor, item, slot)) return false;
@@ -143,6 +176,8 @@ internal static class SurvivalEquipment
 
     internal static bool TryRemove(Player actor, int slot)
     {
+        if (ModAccessorySlots.IsModSlot(slot))
+            return ModAccessorySlots.TryRemoveToInventory(actor, slot);
         if (slot is < 0 or >= 10 || !WorldChest.Available(actor.armor[slot])) return false;
         int empty = Array.FindIndex(actor.inventory, 0, 50, item => item.IsAir);
         if (empty < 0) return false;
@@ -158,7 +193,7 @@ internal static class SurvivalEquipment
         for (int i = 0; i < 50; i++)
         {
             Item item = actor.inventory[i];
-            if (!WorldChest.Available(item) || item.ModItem != null || item.accessory || !Wearable(item)) continue;
+            if (!WorldChest.Available(item) || item.accessory || !Wearable(item)) continue;
             int slot = Destination(actor, item);
             if (slot is < 0 or >= 3 || item.defense - actor.armor[slot].defense <= gain) continue;
             gain = item.defense - actor.armor[slot].defense;
@@ -173,20 +208,26 @@ internal static class SurvivalEquipment
         for (int i = 0; i < 50; i++)
         {
             Item item = actor.inventory[i];
-            if (!WorldChest.Available(item) || !item.accessory || item.ModItem != null) continue;
-            int score = (travel, item.type) switch
-            {
-                (true, ItemID.HermesBoots or ItemID.CloudinaBottle) => 2,
-                (true, ItemID.Aglet) => 1,
-                (false, ItemID.ObsidianShield or ItemID.CobaltShield or ItemID.AnkhShield) when !actor.noKnockback => 4 + item.defense,
-                (false, ItemID.ManaRegenerationBand) when actor.HeldItem.mana > 0 => 3,
-                (false, ItemID.BandofRegeneration) => 2,
-                (false, ItemID.Shackle) => 1,
-                _ => 0
-            };
+            if (!WorldChest.Available(item) || !item.accessory) continue;
+            int score = item.ModItem == null
+                ? (travel, item.type) switch
+                {
+                    (true, ItemID.HermesBoots or ItemID.CloudinaBottle) => 2,
+                    (true, ItemID.Aglet) => 1,
+                    (false, ItemID.ObsidianShield or ItemID.CobaltShield or ItemID.AnkhShield) when !actor.noKnockback => 4 + item.defense,
+                    (false, ItemID.ManaRegenerationBand) when actor.HeldItem.mana > 0 => 3,
+                    (false, ItemID.BandofRegeneration) => 2,
+                    (false, ItemID.Shackle) => 1,
+                    _ => 0
+                }
+                : 0;
+            if (item.wingSlot > 0 && actor.wingsLogic <= 0)
+                score = Math.Max(score, travel ? 5 : 3);
+            else if (item.ModItem != null && item.defense > 0)
+                score = Math.Max(score, 1 + Math.Min(3, item.defense / 2));
             if (score <= priority) continue;
             int target = Destination(actor, item);
-            if (target < 0 || !actor.armor[target].IsAir) continue;
+            if (target < 0 || !SlotItem(actor, target).IsAir) continue;
             priority = score;
             best = i;
         }
@@ -267,10 +308,11 @@ internal sealed class EquipmentCheck(Player actor, int slot, Item expected, bool
                     "宠物增益与所属实体未完整确认";
             return;
         }
-        Confirmed = ReferenceEquals(actor.armor[slot], expected) &&
+        Item current = SurvivalEquipment.SlotItem(actor, slot);
+        Confirmed = (expected.IsAir ? current.IsAir : ReferenceEquals(current, expected)) &&
             (expected.IsAir || SurvivalEquipment.Legal(actor, expected, slot));
         Reply = Confirmed
-            ? $"已确认{(expected.IsAir ? "卸下" : "穿戴")}，装备槽 {slot}，更新后防御 {(int)actor.statDefense}" +
+            ? $"已确认{(expected.IsAir ? "卸下" : "穿戴")}，{ModAccessorySlots.SlotLabel(actor, slot)}，更新后防御 {(int)actor.statDefense}" +
                 (string.IsNullOrWhiteSpace(actor.setBonus) ? "" : $"，套装效果 {actor.setBonus}")
             : "装备变化已提交，原生角色更新后未确认目标槽和物品";
     }

@@ -39,10 +39,21 @@ internal static class GrowthAdvisor
         Add(NPC.downedFrost, "雪人军团");
         Add(Terraria.GameContent.Events.DD2Event.DownedInvasionT1 || Terraria.GameContent.Events.DD2Event.DownedInvasionT2 ||
             Terraria.GameContent.Events.DD2Event.DownedInvasionT3, "旧日军团");
-        return $"{Stage}，世界已记录：{(done.Count == 0 ? "暂无所列首领或入侵记录" : string.Join("、", done))}";
+        string? modMode = ModCompatRegistry.ModeSummary();
+        string stageText = string.IsNullOrWhiteSpace(modMode) ? Stage : $"{Stage}（{modMode}）";
+        string[] moddedDone = ModProgressionCatalog.DownedModdedLabels();
+        if (moddedDone.Length > 0) done.AddRange(moddedDone);
+        return $"{stageText}，世界已记录：{(done.Count == 0 ? "暂无所列首领或入侵记录" : string.Join("、", done))}";
     }
 
     internal static string Routes()
+    {
+        string vanilla = VanillaRoutes();
+        string[] moddedNext = ModProgressionCatalog.NextModdedTargets(ModProgressionCatalog.CurrentVanillaProgression(), 3);
+        return moddedNext.Length == 0 ? vanilla : $"{vanilla}；MOD 后续可选：{string.Join("、", moddedNext)}";
+    }
+
+    private static string VanillaRoutes()
     {
         if (NPC.downedMoonlord) return "可补齐收藏或优化职业套装";
         if (NPC.downedAncientCultist) return "可推进天界柱，或先补给再挑战月亮领主";
@@ -84,8 +95,11 @@ internal static class GrowthAdvisor
             $"{weapon.AffixName()}（{weapon.DamageType.DisplayName.Value}，伤害{actor.GetWeaponDamage(weapon)}，周期{CombatWeapon.Cycle(actor, weapon)}刻）";
         string Names(IEnumerable<Item> items) => string.Join("、", items.Where(i => !i.IsAir).Select(i => i.AffixName()).DefaultIfEmpty("无"));
         int Count(Func<Item, bool> filter) => pack.Where(i => WorldChest.Available(i) && filter(i)).Sum(i => i.stack);
+        Item[] modAccessories = ModAccessorySlots.Enumerate(actor, enabledOnly: true)
+            .Select(e => e.Item).Where(i => !i.IsAir).ToArray();
+        string modAccText = modAccessories.Length == 0 ? "" : $"，扩展饰品{Names(modAccessories)}";
         return $"生命{actor.statLife}/{actor.statLifeMax2}，魔力{actor.statMana}/{actor.statManaMax2}，防御{(int)actor.statDefense}。" +
-            $"{arm}，护甲{Names(actor.armor.Take(3))}，饰品{Names(actor.armor.Skip(3).Take(7))}" +
+            $"{arm}，护甲{Names(actor.armor.Take(3))}，饰品{Names(actor.armor.Skip(3).Take(7))}{modAccText}" +
             (string.IsNullOrEmpty(actor.setBonus) ? "" : "，套装：" + actor.setBonus) +
             $"。镐力{Pick(actor)}%，斧力{pack.Where(NativeMining.SupportedAxe).Select(i => i.axe * 5).DefaultIfEmpty().Max()}%，" +
             $"跑速{actor.maxRunSpeed:F1}，飞行余量{NativeMotion.PropulsionTicks(actor)}刻，抓钩{Names(actor.miscEquips.Skip(4).Take(1))}。" +

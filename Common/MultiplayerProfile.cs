@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Terraria;
 using Terraria.ID;
@@ -11,6 +12,7 @@ public sealed class MultiplayerProfile : ModSystem
 {
     private const int Format = 1;
     private TagCompound? checkpoint;
+    private readonly List<TagCompound> modAccessoryOverflow = [];
     private Guid actorId;
     private string? problem;
     internal CompanionRoleConfig RestoredRole { get; private set; } = CompanionRoleConfig.Default;
@@ -40,7 +42,7 @@ public sealed class MultiplayerProfile : ModSystem
             try
             {
                 TagCompound saved = checkpoint ?? throw new InvalidOperationException("Missing checkpoint.");
-                Restore(actor, saved);
+                RestoreWithModSlots(actor, saved, modAccessoryOverflow, Mod.Logger);
                 RestoredRole = ReadRole(saved);
                 var demo = ModContent.GetInstance<DemoPlayerSystem>();
                 foreach (int slot in saved.GetList<int>("craftedSlots"))
@@ -99,6 +101,8 @@ public sealed class MultiplayerProfile : ModSystem
                     .Where(i => !actor.dead && SaveBuff(actor.buffType[i]) && actor.buffTime[i] > 0)
                     .Select(i => new TagCompound { ["id"] = actor.buffType[i], ["ticks"] = actor.buffTime[i] }).ToList()
             };
+            var modSlots = ModAccessorySlots.CaptureTag(actor, modAccessoryOverflow);
+            if (modSlots.Count > 0) checkpoint["modAccessorySlots"] = modSlots;
         }
         catch (Exception ex)
         {
@@ -107,7 +111,9 @@ public sealed class MultiplayerProfile : ModSystem
         }
     }
 
-    private static void Restore(Player actor, TagCompound data)
+    private static void Restore(Player actor, TagCompound data) => RestoreWithModSlots(actor, data, []);
+
+    private static void RestoreWithModSlots(Player actor, TagCompound data, List<TagCompound> overflow, log4net.ILog? logger = null)
     {
         Item[] Read(string key, int length)
         {
@@ -162,6 +168,21 @@ public sealed class MultiplayerProfile : ModSystem
             ? CompanionAppearanceNative.LoadTag(data.GetCompound("appearance"))
             : CompanionAppearance.Default;
         CompanionAppearanceNative.ApplyTo(actor, appearance);
+        overflow.Clear();
+        if (data.ContainsKey("modAccessorySlots"))
+        {
+            try
+            {
+                ModAccessorySlots.RestoreTag(actor, data.GetList<TagCompound>("modAccessorySlots"),
+                    overflow, out int restored, out int returnedToBag);
+                if (restored > 0 || returnedToBag > 0 || overflow.Count > 0)
+                    logger?.Info($"[TPA-MP] Mod accessory slots restored={restored}, returnedToBag={returnedToBag}, overflow={overflow.Count}");
+            }
+            catch (Exception ex)
+            {
+                logger?.Warn($"[TPA-MP] Mod accessory slots restore warning: {ex.Message}");
+            }
+        }
     }
 
     private static bool SaveBuff(int id) => id > 0 && id < BuffID.Count &&
@@ -212,6 +233,7 @@ public sealed class MultiplayerProfile : ModSystem
     public override void ClearWorld()
     {
         checkpoint = null;
+        modAccessoryOverflow.Clear();
         actorId = Guid.Empty;
         problem = null;
         RestoredRole = CompanionRoleConfig.Default;

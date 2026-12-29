@@ -22,7 +22,9 @@ internal sealed class CraftBatchOrder(string id, Player actor, CraftPlan.Target[
     }
 
     internal static bool Worn(Player actor, int type) =>
-        actor.armor.Take(10).Concat(actor.miscEquips).Any(i => i.type == type && !i.IsAir);
+        actor.armor.Take(10).Concat(actor.miscEquips)
+            .Concat(ModAccessorySlots.Enumerate(actor, enabledOnly: false).Select(e => e.Item))
+            .Any(i => i.type == type && !i.IsAir);
 
     internal GrowthUpgrade? Growth { get; init; }
     internal bool Preparation { get; init; }

@@ -25,8 +25,10 @@ internal sealed record GrowthUpgrade(int Type, int Count, int Slot, int Before, 
             return current > target || current == target && CraftBatchOrder.Stock(actor, Type, false) == 0;
         }
         if (Supply) return GrowthAdvisor.Arrows(actor) >= Count;
-        return Slot >= 0 && !actor.armor[Slot].IsAir && actor.armor[Slot].type != Type &&
-            (actor.armor[Slot].defense >= ContentSamples.ItemsByType[Type].defense || actor.armor[Slot].favorited ||
+        if (Slot < 0) return false;
+        Item worn = SurvivalEquipment.SlotItem(actor, Slot);
+        return !worn.IsAir && worn.type != Type &&
+            (worn.defense >= ContentSamples.ItemsByType[Type].defense || worn.favorited ||
              !string.IsNullOrEmpty(actor.setBonus));
     }
 
@@ -49,8 +51,9 @@ internal sealed record GrowthUpgrade(int Type, int Count, int Slot, int Before, 
         }
         if (Slot >= 0)
         {
-            result = $"{Name}，功能槽 {Slot}，当前防御 {(int)actor.statDefense}";
-            return actor.armor[Slot].type == Type && !actor.armor[Slot].IsAir;
+            Item worn = SurvivalEquipment.SlotItem(actor, Slot);
+            result = $"{Name}，{ModAccessorySlots.SlotLabel(actor, Slot)}，当前防御 {(int)actor.statDefense}";
+            return worn.type == Type && !worn.IsAir;
         }
         result = $"{Name}，武器伤害 {actor.GetWeaponDamage(actor.HeldItem)}";
         return actor.HeldItem.type == Type && NativeCombat.CanAttack(actor, actor.HeldItem);
@@ -74,8 +77,12 @@ internal sealed record GrowthUpgrade(int Type, int Count, int Slot, int Before, 
             if (only != 0 && only != type || !ContentSamples.ItemsByType.TryGetValue(type, out var sample)) return;
             bool tool = sample.pick > 0;
             if (tool && (sample.pick - pick < 5 || !NativeMining.SupportedPickaxe(sample))) return;
-            if (slot >= 0 && (SurvivalEquipment.Destination(actor, sample) != slot ||
-                !actor.armor[slot].IsAir && (actor.armor[slot].defense >= sample.defense || !string.IsNullOrEmpty(actor.setBonus)))) return;
+            if (slot >= 0)
+            {
+                Item worn = SurvivalEquipment.SlotItem(actor, slot);
+                if (SurvivalEquipment.Destination(actor, sample) != slot ||
+                    !worn.IsAir && (worn.defense >= sample.defense || !string.IsNullOrEmpty(actor.setBonus))) return;
+            }
             int need = type == ItemID.WoodenArrow ? count - actor.inventory.Skip(54).Take(4)
                 .Where(i => WorldChest.Available(i) && i.type == type).Sum(i => i.stack) : count;
             bool owned = CraftBatchOrder.Stock(actor, type, false) >= need;
@@ -128,7 +135,7 @@ internal sealed record GrowthUpgrade(int Type, int Count, int Slot, int Before, 
             {
                 if (!ContentSamples.ItemsByType.TryGetValue(id, out var piece)) continue;
                 int slot = SurvivalEquipment.Destination(actor, piece);
-                if (slot >= 0 && actor.armor[slot].IsAir && piece.defense > 0)
+                if (slot >= 0 && SurvivalEquipment.SlotItem(actor, slot).IsAir && piece.defense > 0)
                     Consider(id, 70 + piece.defense * 10 + (boss ? 20 : 0), slot);
             }
         }

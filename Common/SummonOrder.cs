@@ -107,7 +107,7 @@ internal sealed partial class SummonOrder : WorldWorkOrder
         if (!check.CanUseNow) return;
 
         // Snapshot real world state right before issuing the single native item press.
-        before = CaptureWorld();
+        before = CaptureWorldFor(descriptor.ExpectedBossNpcTypes);
         previousSlot = player.selectedItem;
         player.selectedItem = slot;
         player.releaseUseItem = true;
@@ -274,14 +274,17 @@ internal sealed partial class SummonOrder : WorldWorkOrder
         }
     }
 
-    private static WorldSnapshot CaptureWorld()
+    private static WorldSnapshot CaptureWorld() => CaptureWorldFor(null);
+
+    private static WorldSnapshot CaptureWorldFor(int[]? extraBossTypes)
     {
         var bosses = new Dictionary<int, (int Type, object? SpawnId)>();
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC npc = Main.npc[i];
             if (npc == null || !npc.active || npc.life <= 0) continue;
-            if (npc.boss || IsTrackedBossType(npc.type))
+            if (npc.boss || IsTrackedBossType(npc.type) ||
+                extraBossTypes != null && Array.IndexOf(extraBossTypes, npc.type) >= 0)
             {
                 object? spawnId = npc.TryGetGlobalNPC(out CombatHitProbe probe) ? probe.SpawnIdentity : null;
                 bosses[i] = (npc.type, spawnId);
@@ -319,7 +322,10 @@ internal sealed partial class SummonOrder : WorldWorkOrder
         {
             NPC npc = Main.npc[i];
             if (npc == null || !npc.active || npc.life <= 0) continue;
-            if (Array.IndexOf(descriptor.ExpectedBossNpcTypes, npc.type) < 0) continue;
+            bool expectedBoss = descriptor.ExpectedBossNpcTypes.Length > 0
+                ? Array.IndexOf(descriptor.ExpectedBossNpcTypes, npc.type) >= 0
+                : descriptor.IsModAdapter && npc.boss;
+            if (!expectedBoss) continue;
             object? spawnId = npc.TryGetGlobalNPC(out CombatHitProbe probe) ? probe.SpawnIdentity : null;
             if (before.BossNpcs.TryGetValue(i, out var prev) && prev.Type == npc.type && ReferenceEquals(prev.SpawnId, spawnId))
                 continue;

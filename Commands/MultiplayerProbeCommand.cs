@@ -11,7 +11,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
 {
     public override string Command => "tpamp";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/tpamp spawn [new] | status | llm [reload|test|preset <name>] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
+    public override string Usage => "/tpamp spawn [new] | status | compat | llm [reload|test|preset <name>] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
     public override string Description => "多人联机 AI 队友指令（生成/恢复、状态、模型配置、目标、聊天与控制）。";
 
     public override void Action(CommandCaller caller, string input, string[] args)
@@ -111,7 +111,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
             return;
         }
         int value = 0;
-        bool valid = action is "spawn" or "status" or "stop" or "remove" or "combat"
+        bool valid = action is "spawn" or "status" or "compat" or "stop" or "remove" or "combat"
             ? args.Length == 1
             : args.Length == 2 && int.TryParse(args[1], out value) &&
                 (action == "team" ? value is >= 0 and <= 5 :

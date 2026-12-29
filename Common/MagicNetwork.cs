@@ -53,13 +53,7 @@ internal sealed partial class MagicNetwork
         out string message, bool list = false)
     {
         network = null;
-        message = "[TPA] 未启用魔法存储（Magic Storage）模组。";
-        if (!ModLoader.TryGetMod("MagicStorage", out var mod)) return false;
-        if (mod.Version != new Version(0, 7, 0, 11))
-        {
-            message = $"[TPA] 未验证的魔法存储版本 {mod.Version}，当前仅支持 0.7.0.11。";
-            return false;
-        }
+        if (!ModCompatRegistry.TryGetMagicStorage(out var mod, out message) || mod == null) return false;
         var origin = actor.Center.ToTileCoordinates();
         var found = new List<(ModTileEntity Access, ModTileEntity Core)>();
         var labels = new List<string>();
@@ -181,7 +175,7 @@ internal sealed partial class MagicNetwork
     private List<Item> StationItems => (List<Item>)access.GetType().GetField("stations")!.GetValue(access)!;
 
     internal static bool IsCampfire(Condition condition) =>
-        ModLoader.TryGetMod("MagicStorage", out var mod) && mod.Version == new Version(0, 7, 0, 11) &&
+        ModCompatRegistry.TryGetMagicStorage(out var mod, out _) && mod != null &&
         ReferenceEquals(condition, mod.Call("Get Campfire Condition"));
 
     internal bool Meets(Condition c)

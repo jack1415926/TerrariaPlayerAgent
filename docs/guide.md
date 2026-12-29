@@ -92,7 +92,7 @@ $env:NUGET_PACKAGES = "$PWD\.local\nuget"
 | `/tpamp goal <文本>` / `stop` | 控制者下达目标或取消当前任务（普通停止仍允许服从禁攻约束的自卫） |
 | `/tpamp chat <文本>` | 查询状态/模式，或发起只读自然对话（不清除已有待确认任务） |
 | `/tpamp llm` / `llm reload` / `llm test` / `llm preset <预设>` | 查看 `llm.json` 路径、脱敏配置与语法诊断 / 热重载 / 后台最小连通探活 / 切换服务商预设（仅房主/管理员） |
-| `/tpamp status` / `diag` / `combat` | 查看服务端状态 / 客户端镜像统计 / 开启 20 秒选敌与姿势诊断 |
+| `/tpamp status` / `compat` / `diag` / `combat` | 查看服务端状态 / 已识别第三方 MOD 兼容摘要 / 客户端镜像统计 / 开启 20 秒选敌与姿势诊断 |
 | `/tpamp team 0-5` | 设置原生队伍颜色编号 |
 | `/tpamp left/right 1-10` | 手动定向移动（整数秒） |
 | `/tpamp attack left/right [1]` | 调试短攻击（受禁攻与后勤模式约束） |

@@ -33,6 +33,7 @@
     <Compile Include="..\..\Common\BuiltInAgent\LlmConfig.cs" Link="Shared\LlmConfig.cs" />
     <Compile Include="..\..\Common\BuiltInAgent\LlmClient.cs" Link="Shared\LlmClient.cs" />
     <Compile Include="..\..\Common\BuiltInAgent\BuiltInAgentCore.cs" Link="Shared\BuiltInAgentCore.cs" />
+    <Compile Include="..\..\Common\Compat\ModCompatLogic.cs" Link="Shared\ModCompatLogic.cs" />
   </ItemGroup>
 
 </Project>

@@ -183,7 +183,7 @@ public sealed partial class MultiplayerTasks
                 return false;
             }
             StopKeepingFollow();
-            equipmentCheck = new(actor, slot, actor.armor[slot]);
+            equipmentCheck = new(actor, slot, SurvivalEquipment.SlotItem(actor, slot));
             message = "[TPA] 已移回背包，等待原生装备刷新。";
             return true;
         }

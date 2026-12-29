@@ -48,6 +48,7 @@ static int RunCli(string[] args)
         ("special", fx => fx.RunSpecial()),
         ("summon", fx => fx.RunSummon()),
         ("engineering", fx => fx.RunEngineering()),
+        ("compat", fx => fx.RunCompat()),
     };
 
     if (args is ["--list"])
