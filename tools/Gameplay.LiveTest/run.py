@@ -1,6 +1,6 @@
 import argparse
 import evidence
-from analysis_report import enrich
+from analysis_report import enrich, render_brief
 from lifecycle import Job
 import hashlib
 import json
@@ -19,21 +19,258 @@ TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 BASE = ROOT / '.local/live-tests'
 MOD = 'TerrariaPlayerAgent'
+VALID_ENTRIES = {'goal', 'message', 'panel', 'mention', 'named', 'private', 'action', 'edit'}
+INTERACTION_KEYS = {'messages', 'clarifications', 'proposals', 'confirmations'}
+CACHE_LIMIT = 5
 
 
 def read(path):
     return json.loads(path.read_text('utf-8-sig'))
 
 
+def is_slow(case):
+    return case.get('limit', 0) >= 1500 or case.get('suite') == 'soak'
+
+
+def validate_catalog_row(row, ids):
+    key = row.get('id')
+    if not isinstance(key, str) or not re.fullmatch('[a-z0-9-]+', key) or key in ids:
+        raise ValueError('Duplicate or unsafe ID: ' + str(key))
+    if row.get('requires') and row['requires'] not in ids:
+        raise ValueError('Invalid dependency for ' + key + ': ' + str(row['requires']))
+    for field in ('suite', 'command', 'expect', 'setup'):
+        if not isinstance(row.get(field), str) or not row[field].strip():
+            raise ValueError(f'Missing or empty {field} in {key}')
+    if row.get('entry') not in VALID_ENTRIES:
+        raise ValueError(f'Invalid entry in {key}: {row.get("entry")}')
+    if type(row.get('limit')) is not int or row['limit'] <= 0:
+        raise ValueError(f'Invalid limit in {key}: {row.get("limit")}')
+    if 'expectedInteraction' in row:
+        exp = row['expectedInteraction']
+        if not isinstance(exp, dict) or set(exp) != INTERACTION_KEYS or any(
+                type(v) is not int or v < 0 for v in exp.values()):
+            raise ValueError(f'Invalid expectedInteraction in {key}')
+
+
 def catalog_rows():
     rows=[row for path in sorted(TOOLS.glob('*.json')) for row in read(path)]
     ids=set()
     for row in rows:
-        key=row['id']
-        if not re.fullmatch('[a-z0-9-]+',key) or key in ids or row.get('requires') and row['requires'] not in ids:
-            raise ValueError('Duplicate, unsafe ID or invalid dependency: '+key)
-        ids.add(key)
+        validate_catalog_row(row, ids)
+        ids.add(row['id'])
     return rows
+
+
+def source_files():
+    files = {}
+    for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
+        base_dir = ROOT / item
+        if base_dir.is_dir():
+            for f in base_dir.rglob('*'):
+                if f.is_file():
+                    files[f.relative_to(ROOT).as_posix()] = f
+    for item in ('build.txt', 'description.txt', MOD + '.cs', MOD + '.csproj'):
+        f = ROOT / item
+        if f.is_file():
+            files[item] = f
+    for f in TOOLS.glob('*.cs'):
+        files['Common/' + f.name] = f
+    return files
+
+
+def compute_source_hash(files=None):
+    files = source_files() if files is None else files
+    digest = hashlib.sha256()
+    for rel in sorted(files):
+        digest.update(rel.encode())
+        digest.update(files[rel].read_bytes())
+    return digest.hexdigest()
+
+
+def tml_fingerprint(tml):
+    resolved = Path(tml).resolve()
+    digest = hashlib.sha256()
+    digest.update(str(resolved).lower().encode())
+    for name in ('tModLoader.dll', 'tMLMod.targets'):
+        path = resolved / name
+        if path.is_file():
+            st = path.stat()
+            digest.update(f'{name}:{st.st_size}:{st.st_mtime_ns}'.encode())
+    return digest.hexdigest()
+
+
+def cache_dir_for(base, source_hash, tml_fp):
+    return Path(base) / '.cache' / f'{source_hash[:16]}-{tml_fp[:12]}'
+
+
+def load_cached_tmod(cache_dir, source_hash, tml_fp):
+    meta_path = cache_dir / 'meta.json'
+    tmod_path = cache_dir / (MOD + '.tmod')
+    if not meta_path.is_file() or not tmod_path.is_file():
+        return None
+    try:
+        meta = read(meta_path)
+    except (OSError, ValueError):
+        return None
+    if meta.get('sourceHash') != source_hash or meta.get('tmlFingerprint') != tml_fp:
+        return None
+    actual_sha = hashlib.sha256(tmod_path.read_bytes()).hexdigest()
+    if actual_sha != meta.get('sha256'):
+        return None
+    try:
+        os.utime(meta_path, None)
+    except OSError:
+        pass
+    return tmod_path, actual_sha
+
+
+def save_cached_tmod(cache_dir, tmod_path, build_log, source_hash, tml_fp, sha256, build_seconds, limit=CACHE_LIMIT):
+    cache_root = cache_dir.parent
+    cache_root.mkdir(parents=True, exist_ok=True)
+    tmp_dir = cache_root / f'.tmp-{uuid.uuid4().hex[:8]}'
+    tmp_dir.mkdir(parents=True)
+    try:
+        shutil.copy2(tmod_path, tmp_dir / (MOD + '.tmod'))
+        if build_log.is_file():
+            shutil.copy2(build_log, tmp_dir / 'build.log')
+        meta = dict(sourceHash=source_hash, tmlFingerprint=tml_fp, sha256=sha256,
+                    builtAt=datetime.now().isoformat(), buildSeconds=build_seconds)
+        evidence.atomic(tmp_dir / 'meta.json', json.dumps(meta, ensure_ascii=False))
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        os.replace(tmp_dir, cache_dir)
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    entries = [d for d in cache_root.iterdir() if d.is_dir() and not d.name.startswith('.tmp-') and (d / 'meta.json').is_file()]
+    entries.sort(key=lambda d: (d / 'meta.json').stat().st_mtime, reverse=True)
+    for stale in entries[limit:]:
+        shutil.rmtree(stale, ignore_errors=True)
+
+
+_CHANGED_RULES = [
+    (r'(?:BossTactics|Combat|MultiplayerAttackPolicy|MultiplayerTasks\.Survival|NativeYoyo|Battle\.cs|Boss\.cs)', {'combat', 'survival'}),
+    (r'(?:TerrainRoute|GroundNavigation|LocalTerrain|FollowMovement|NativeDash|NativeGrapple|NativeMinecart|NativeMotion|Motion\.cs|Physics\.cs)', {'follow', 'mobility', 'movement'}),
+    (r'(?:Exploration)', {'mobility'}),
+    (r'(?:Growth)', {'growth', 'crafting'}),
+    (r'(?:WorldEvents|SpecialTrigger|CritterCapture|Summon|Special\.cs)', {'special', 'event', 'boss'}),
+    (r'(?:Fishing)', {'fishing'}),
+    (r'(?:Chest|Warehouse|Backpack|SharedChest|MultiplayerInventory|MagicNetwork|MagicStorage)', {'storage'}),
+    (r'(?:Crafting/|CraftBatch|Preparation)', {'crafting'}),
+    (r'(?:Construction/|Construction|WorldConstruction)', {'construction'}),
+    (r'(?:Wiring|NativeWiring)', {'wiring'}),
+    (r'(?:NativeLiquid)', {'liquid'}),
+    (r'(?:Engineering|TemporaryFacilities)', {'engineering'}),
+    (r'(?:NpcShop)', {'shop'}),
+    (r'(?:Container)', {'container'}),
+    (r'(?:SurvivalEquipment|NativeSurvival|Starting)', {'gear', 'survival', 'teleport'}),
+    (r'(?:CompanionAppearance|CompanionRole|DisplaySync|AvatarPose|HeldItemWire)', {'sync', 'gear'}),
+    (r'(?:MultiplayerProfile|FacilityMemory|Session\.cs)', {'profile'}),
+    (r'(?:Interaction|Clarification|ChestLanguage|Intent|Ambient|CompanionSpeech|Dialogue\.cs)', {'dialogue', 'control'}),
+    (r'(?:WoodCollection|SurfaceMining|NativeMining|ResourceTiles|Pickup)', {'harvest'}),
+    (r'(?:Recovery\.cs)', {'fault', 'control', 'shop', 'container', 'teleport'}),
+    (r'(?:WorkFixtures\.cs|WorkEvidence\.cs|WorldCases\.cs)', {'storage', 'crafting', 'construction', 'wiring', 'liquid', 'engineering'}),
+    (r'(?:DemoPlayerSystem|MultiplayerProbe|MultiplayerTasks\.cs|MultiplayerTasks\.Behaviors|MultiplayerTasks\.Plans|MultiplayerTasks\.Skills|MultiplayerTasks\.WorldWork|LocalDecision|MultiplayerCompanion|WorldWorkOrder|LiveTest\.cs)',
+     {'control', 'movement', 'combat', 'storage', 'dialogue', 'sync'}),
+]
+_PROTOCOL_RE = re.compile(r'(?:BuiltInAgent|AgentHostLease|MultiplayerAgentBridge|WindowsAgentPipe|LiveHttp\.cs)')
+
+
+def _git_changed_paths():
+    out = sp.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True, encoding='utf8', errors='replace')
+    paths = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        raw = line[3:].strip()
+        if ' -> ' in raw:
+            raw = raw.split(' -> ', 1)[1]
+        paths.append(raw.strip('"').replace('\\', '/'))
+    return paths
+
+
+def _git_diff_json_ids(rel_paths):
+    json_paths = [p for p in rel_paths if p.startswith('tools/Gameplay.LiveTest/') and p.endswith('.json')]
+    if not json_paths:
+        return set()
+    try:
+        diff = sp.check_output(['git', 'diff', '--', *json_paths], cwd=ROOT, text=True, encoding='utf8', errors='replace')
+    except sp.SubprocessError:
+        return set()
+    return set(re.findall(r'^\+.*?"id"\s*:\s*"([a-z0-9-]+)"', diff, flags=re.MULTILINE))
+
+
+def changed_selection(catalog, changed_paths=None, json_ids=None):
+    paths = _git_changed_paths() if changed_paths is None else [p.replace('\\', '/') for p in changed_paths]
+    if not paths:
+        return [], ['No uncommitted changes detected. Pass -Suite or -Case explicitly.']
+    suites, case_ids, notes = set(), set(), []
+    protocol_hit = False
+    catalog_by_id = {c['id']: c for c in catalog}
+    if json_ids is None:
+        json_ids = _git_diff_json_ids(paths)
+    for cid in json_ids:
+        if cid in catalog_by_id:
+            if catalog_by_id[cid]['suite'] == 'protocol':
+                protocol_hit = True
+            elif catalog_by_id[cid]['suite'] not in ('model', 'soak'):
+                case_ids.add(cid)
+    for path in paths:
+        if not (path.startswith('Common/') or path.startswith('Commands/') or path.startswith('tools/Gameplay.LiveTest/')):
+            continue
+        if _PROTOCOL_RE.search(path):
+            protocol_hit = True
+        for pattern, mapped in _CHANGED_RULES:
+            if re.search(pattern, path):
+                suites.update(mapped)
+    selected = {c['id'] for c in catalog if c['suite'] in suites or c['id'] in case_ids}
+    for case in reversed(catalog):
+        if case['id'] in selected and case.get('requires'):
+            selected.add(case['requires'])
+    if protocol_hit:
+        notes.append('Protocol/agent host files also changed; run separately: ./scripts/live-test.ps1 -Suite protocol')
+    if not selected and protocol_hit:
+        return [c for c in catalog if c['suite'] == 'protocol'], notes
+    return [c for c in catalog if c['id'] in selected], notes
+
+
+def validate_environment(args, catalog=None):
+    errors, warnings = [], []
+    try:
+        catalog = catalog_rows() if catalog is None else catalog
+    except Exception as exc:
+        return [f'Catalog error: {exc}'], warnings, {}
+    tml = Path(args.tml).resolve()
+    for req in (tml / 'tModLoader.dll', tml / 'tMLMod.targets', tml / 'dotnet/dotnet.exe'):
+        if not req.is_file():
+            errors.append(f'Missing tModLoader file: {req}')
+    for sub, name, ext in (('Worlds', args.world, 'wld'), ('Players', args.player, 'plr')):
+        if not name or Path(name).name != name or ':' in name:
+            errors.append(f'Invalid {sub} save name: {name}')
+            continue
+        for suffix in (ext, 't' + ext):
+            save_file = ROOT / '.local/tModLoader' / sub / f'{name}.{suffix}'
+            if not save_file.is_file():
+                errors.append(f'Missing save file: {save_file}')
+    slow_ids = [c['id'] for c in catalog if is_slow(c)]
+    suites = sorted({c['suite'] for c in catalog})
+    summary = dict(totalCases=len(catalog), suites=len(suites), slowCases=len(slow_ids),
+                   world=args.world, player=args.player, tml=str(tml))
+    return errors, warnings, summary
+
+
+def diagnose(args):
+    target = (run_folder(args.from_run) / 'report.json' if getattr(args, 'from_run', None)
+              else max(BASE.glob('*/report.json'), key=lambda p: p.stat().st_mtime, default=None))
+    if not target:
+        raise ValueError('No completed report')
+    folder = target.parent
+    report = read(target)
+    traces = [e for e in evidence.records(folder / 'events.jsonl') if e]
+    client_rows = [e for e in evidence.records(folder / 'client-events.jsonl') if e]
+    case_ids = args.case.split(',') if getattr(args, 'case', None) else None
+    print(render_brief(report, traces, client_rows, case_ids=case_ids), end='')
+    return 0
 
 
 def run_folder(name):
@@ -81,14 +318,24 @@ def select(args):
         if not args.case:
             print('Nothing to retry')
             return []
+    if getattr(args, 'changed', False) and not args.case:
+        selected_cases, notes = changed_selection(catalog)
+        for note in notes:
+            print('Note:', note)
+        if getattr(args, 'fast', False):
+            selected_cases = [c for c in selected_cases if not is_slow(c)]
+        return selected_cases
     field = 'id' if args.case else 'suite'
     names = set((args.case or args.suite).split(','))
     if not args.case and names == {'all'}:
-        return [c for c in catalog if c["suite"] not in ("model","soak","protocol")]
+        chosen = [c for c in catalog if c["suite"] not in ("model","soak","protocol")]
+        return [c for c in chosen if not (getattr(args, 'fast', False) and is_slow(c))]
     unknown = names - {c[field] for c in catalog}
     if unknown:
         raise ValueError(unknown)
     selected = {c['id'] for c in catalog if c[field] in names}
+    if not args.case and getattr(args, 'fast', False):
+        selected = {c['id'] for c in catalog if c['id'] in selected and not is_slow(c)}
     for case in reversed(catalog):
         if case['id'] in selected and case.get('requires'):
             selected.add(case['requires'])
@@ -219,24 +466,37 @@ def run(args, cases):
 
     phase, state, reason = 'build', 'ERROR', 'Missing result'
     try:
-        for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
-            shutil.copytree(ROOT / item, src / item)
-        for item in ('build.txt', 'description.txt', MOD+'.cs', MOD+'.csproj'):
-            shutil.copy2(ROOT / item, src)
-        for f in TOOLS.glob('*.cs'):
-            shutil.copy2(f, src / 'Common')
-        digest=hashlib.sha256()
-        for f in sorted(src.rglob('*')):
-            if f.is_file():
-                digest.update(f.relative_to(src).as_posix().encode())
-                digest.update(f.read_bytes())
-        report['sourceHash']=digest.hexdigest()
-        with (folder / 'build.log').open('wb') as log:
-            sp.run(['dotnet', 'build', src / (MOD+'.csproj'), f'-p:TmlInstallPath={tml}', '-p:DefineConstants=TPA_LIVE'],
-                   cwd=ROOT, env=env, stdout=log, stderr=sp.STDOUT, timeout=120, check=True)
+        files = source_files()
+        source_hash = compute_source_hash(files)
+        report['sourceHash'] = source_hash
+        tml_fp = tml_fingerprint(tml)
+        cache_dir = cache_dir_for(BASE, source_hash, tml_fp)
+        cached = None if getattr(args, 'no_cache', False) else load_cached_tmod(cache_dir, source_hash, tml_fp)
+        package = server / 'Mods' / (MOD + '.tmod')
+        if cached:
+            cached_tmod, cached_sha = cached
+            package.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cached_tmod, package)
+            report['sha256'] = cached_sha
+            report['buildCached'] = True
+            report['buildSeconds'] = 0.0
+            (folder / 'build.log').write_text(f'Cached build hit: {source_hash}\nsha256: {cached_sha}\n', 'utf8')
+        else:
+            for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
+                shutil.copytree(ROOT / item, src / item)
+            for item in ('build.txt', 'description.txt', MOD+'.cs', MOD+'.csproj'):
+                shutil.copy2(ROOT / item, src)
+            for f in TOOLS.glob('*.cs'):
+                shutil.copy2(f, src / 'Common')
+            build_t0 = time.monotonic()
+            with (folder / 'build.log').open('wb') as log:
+                sp.run(['dotnet', 'build', src / (MOD+'.csproj'), f'-p:TmlInstallPath={tml}', '-p:DefineConstants=TPA_LIVE'],
+                       cwd=ROOT, env=env, stdout=log, stderr=sp.STDOUT, timeout=120, check=True)
+            report['buildCached'] = False
+            report['buildSeconds'] = round(time.monotonic() - build_t0, 2)
+            report['sha256'] = hashlib.sha256(package.read_bytes()).hexdigest()
+            save_cached_tmod(cache_dir, package, folder / 'build.log', source_hash, tml_fp, report['sha256'], report['buildSeconds'])
         phase = 'profile'
-        package = server / 'Mods' / (MOD+'.tmod')
-        report['sha256'] = hashlib.sha256(package.read_bytes()).hexdigest()
         (client / 'Mods').mkdir(parents=True)
         shutil.copy2(package, client / 'Mods')
         for profile, sub, name, ext in ((server, 'Worlds', args.world, 'wld'), (client, 'Players', args.player, 'plr')):
@@ -316,10 +576,10 @@ def run(args, cases):
     report.update(diagnostics=diagnostics,phase=phase,runState=('completed' if (folder/'done').exists() and not (folder/'error.txt').exists() else state),runReason=reason,
                   seconds=round((datetime.now()-start).total_seconds(),2))
     evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
-    return publish(folder,report,cases,args.baseline)
+    return publish(folder,report,cases,args.baseline,brief=getattr(args,'brief',False))
 
 
-def publish(folder,report,cases,baseline,rebuild=False):
+def publish(folder,report,cases,baseline,rebuild=False,brief=False):
     state,phase,reason=report.get('runState','ERROR'),report.get('phase','interrupted'),report.get('runReason','Missing result')
     if state=='completed': state='ERROR'
     start,online=report['start'],report['online']
@@ -370,10 +630,12 @@ def publish(folder,report,cases,baseline,rebuild=False):
     report.setdefault('seconds',None)
     summary=enrich(report,traces,folder,baseline)
     stem='recovered' if rebuild else 'report'
+    brief_stem = 'recovered-brief' if rebuild else 'brief'
     evidence.atomic(folder/(stem+'.json'),json.dumps(report, ensure_ascii=False, indent=2))
-    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
+    build_tag = 'cached' if report.get('buildCached') else (f"build {report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'build n/a')
+    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s ({build_tag})", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
     lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']}",
-                  f'Evidence: [events](events.jsonl) · [report]({stem}.json)', ''])
+                  f'Evidence: [brief]({brief_stem}.md) · [events](events.jsonl) · [report]({stem}.json)', ''])
     lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
     lines.extend(summary)
     for r in results:
@@ -386,7 +648,9 @@ def publish(folder,report,cases,baseline,rebuild=False):
         if r.get('replies'):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     evidence.atomic(folder/(stem+'.md'),'\n'.join(lines))
-    print('\n'.join(lines))
+    brief_text = render_brief(report, traces, [e for e in client_rows if e])
+    evidence.atomic(folder/(brief_stem+'.md'), brief_text)
+    print(brief_text if brief else '\n'.join(lines), end='' if brief else '\n')
     return exit_code(results)
 
 
@@ -399,7 +663,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-online', action='store_true')
     parser.add_argument('--retry', action='store_true')
     parser.add_argument('--report', action='store_true')
-    for option in ('reverse','new-only','list','stop'):
+    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','fast','changed'):
         parser.add_argument('--'+option,action='store_true')
     parser.add_argument('--baseline')
     parser.add_argument('--clean')
@@ -411,13 +675,24 @@ if __name__ == '__main__':
     if args.clean:
         clean(args.clean)
         raise SystemExit(0)
+    if args.validate:
+        errors, warnings, summary = validate_environment(args)
+        if summary:
+            print(f"LiveTest preflight: {summary['totalCases']} cases / {summary['suites']} suites ({summary['slowCases']} slow) · {summary['world']}/{summary['player']}")
+        for w in warnings:
+            print('WARN:', w)
+        for e in errors:
+            print('ERROR:', e)
+        raise SystemExit(2 if errors else 0)
+    if args.diagnose:
+        raise SystemExit(diagnose(args))
     if args.recover:
         folder=run_folder(args.recover)
         lease=Job(BASE)
         try:
             manifest=read(folder/'manifest.json')
             if manifest.get('runId')!=folder.name: parser.error('Wrong run')
-            raise SystemExit(publish(folder,manifest,read(folder/'cases.json'),None,True))
+            raise SystemExit(publish(folder,manifest,read(folder/'cases.json'),None,True,brief=args.brief))
         finally:
             lease.close()
     if args.stop:
@@ -426,8 +701,13 @@ if __name__ == '__main__':
         (max(active,key=lambda p:p.stat().st_mtime).parent/'stop').touch()
         raise SystemExit(0)
     if args.list:
-        for c in catalog_rows():
-            print(c['suite'],c['id'],c['expect'])
+        if args.changed or args.case or args.fast or (args.suite and args.suite != 'all'):
+            rows = select(args)
+        else:
+            rows = catalog_rows()
+        for c in rows:
+            tag = ' [slow]' if is_slow(c) else ''
+            print(c['suite'], c['id'] + tag, c['expect'])
         raise SystemExit(0)
     if args.baseline:
         path=Path(args.baseline)

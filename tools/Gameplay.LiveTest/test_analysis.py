@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from analysis_report import enrich
+from analysis_report import enrich, render_brief
 
 
 def scenario(name, status='PASS', **data):
@@ -113,6 +113,46 @@ class AnalysisTests(unittest.TestCase):
         self.assertFalse(new['comparison']['metricDelta'])
         self.assertFalse(new['comparison']['unstableCandidates'])
         json.dumps(new)
+
+    def test_render_brief_compacts_failures_collapses_blocked_and_extracts_metrics(self):
+        boss_pass = scenario('boss-eye', 'PASS', entry='goal', phase='execution', ticks=620,
+                             after=dict(life=355, max=400, tileX=100.0, tileY=50.0, Activity='战斗中'))
+        fail_case = scenario('throw-star', 'TIMEOUT', entry='goal', phase='execution', ticks=425,
+                             reason='Pending: throw-star: projectileHit=True, shuriken=8 (expected 9)',
+                             pending='throw-star: projectileHit=True, shuriken=8 (expected 9)',
+                             replies='[TPA] 命中\n[TPA] 命中\n[TPA] 命中',
+                             before=dict(life=100, max=100, tileX=10.0, tileY=50.0, bag=[dict(type=42, stack=10)]),
+                             after=dict(life=100, max=100, tileX=10.2, tileY=50.0, Activity='待命', bag=[dict(type=42, stack=8)]))
+        blocked1 = scenario('b1', 'BLOCKED', entry='goal', phase='reset', ticks=180, reason='Stop not acknowledged')
+        blocked2 = scenario('b2', 'BLOCKED', entry='goal', phase='reset', ticks=180, reason='Stop not acknowledged')
+        rep = report(boss_pass, fail_case, blocked1, blocked2)
+        rep.update(runId='20261229-110000-deadbeef', seconds=42.5, buildCached=True, buildSeconds=0.0,
+                   commit='abcdef123456', summary=dict(PASS=1, TIMEOUT=1, BLOCKED=2))
+        traces = [
+            dict(id='boss-eye', tick=10, time='2026-12-29T00:00:01Z', kind='boss-metrics',
+                 data=dict(bossHits=15, bodyDamage=500, handDamage=0, injuries=1, lostLife=20, closeTicks=10, meanRange=180.2, turns=2, potions=2)),
+            dict(id='throw-star', tick=1, time='2026-12-29T00:00:02Z', kind='before', data=fail_case['before']),
+            dict(id='throw-star', tick=5, time='2026-12-29T00:00:03Z', kind='position', data=dict(x=1, y=2)),
+            dict(id='throw-star', tick=8, time='2026-12-29T00:00:04Z', kind='combat', data=dict(kind='attack-input')),
+            dict(id='throw-star', tick=12, time='2026-12-29T00:00:05Z', kind='combat',
+                 data=dict(kind='projectile-hit', damage=9, npcType=1, targetLifeAfter=16)),
+            dict(id='throw-star', tick=426, time='2026-12-29T00:00:06Z', kind='result',
+                 data=dict(status='TIMEOUT', reason=fail_case['reason'])),
+        ]
+        brief = render_brief(rep, traces)
+        self.assertIn('build cached', brief)
+        self.assertIn('### TIMEOUT throw-star', brief)
+        self.assertIn('#42:10→8', brief)
+        self.assertIn('[TPA] 命中 (×3)', brief)
+        self.assertIn('combat summary: inputs=1, hits=1', brief)
+        self.assertNotIn('position:', brief)
+        self.assertIn('Collapsed 1 identical BLOCKED: b2', brief)
+        self.assertIn('## 关键指标', brief)
+        self.assertIn('boss-eye', brief)
+        # Explicit case_ids filter isolates a single case cleanly.
+        single = render_brief(rep, traces, case_ids=['throw-star'])
+        self.assertIn('throw-star', single)
+        self.assertNotIn('Collapsed', single)
 
 
 if __name__ == '__main__':

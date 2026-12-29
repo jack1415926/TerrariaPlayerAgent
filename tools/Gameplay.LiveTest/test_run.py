@@ -66,6 +66,62 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(run.exit_code([dict(status='PASS')]), 0)
         self.assertEqual(run.exit_code([dict(status='ERROR')]), 2)
 
+    def test_build_cache_hit_corrupt_and_lru_eviction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / 'TerrariaPlayerAgent.tmod'
+            pkg.write_bytes(b'fake-tmod-payload')
+            log = root / 'build.log'
+            log.write_text('ok', 'utf8')
+            sha = run.hashlib.sha256(pkg.read_bytes()).hexdigest()
+            c1 = run.cache_dir_for(root, 'a' * 64, '1' * 64)
+            run.save_cached_tmod(c1, pkg, log, 'a' * 64, '1' * 64, sha, 12.3, limit=2)
+            hit = run.load_cached_tmod(c1, 'a' * 64, '1' * 64)
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[1], sha)
+            self.assertIsNone(run.load_cached_tmod(c1, 'b' * 64, '1' * 64))
+            # Corrupt cached payload must invalidate cache.
+            (c1 / 'TerrariaPlayerAgent.tmod').write_bytes(b'corrupted')
+            self.assertIsNone(run.load_cached_tmod(c1, 'a' * 64, '1' * 64))
+            # LRU eviction keeps newest limit entries.
+            c2 = run.cache_dir_for(root, 'c' * 64, '1' * 64)
+            c3 = run.cache_dir_for(root, 'd' * 64, '1' * 64)
+            run.save_cached_tmod(c2, pkg, log, 'c' * 64, '1' * 64, sha, 1.0, limit=2)
+            run.os.utime(c1 / 'meta.json', (100, 100))
+            run.os.utime(c2 / 'meta.json', (200, 200))
+            run.save_cached_tmod(c3, pkg, log, 'd' * 64, '1' * 64, sha, 1.0, limit=2)
+            self.assertFalse(c1.exists())
+            self.assertTrue(c2.exists() and c3.exists())
+
+    def test_fast_and_changed_selection(self):
+        catalog = run.catalog_rows()
+        self.args.suite = 'combat'
+        self.args.fast = True
+        fast_combat = run.select(self.args)
+        self.assertTrue(all(not run.is_slow(c) for c in fast_combat))
+        self.assertNotIn('guard-night', {c['id'] for c in fast_combat})
+        cases, notes = run.changed_selection(catalog, changed_paths=['Common/FishingOrder.cs'], json_ids=set())
+        self.assertEqual({c['suite'] for c in cases}, {'fishing'})
+        self.assertFalse(notes)
+        cases2, notes2 = run.changed_selection(
+            catalog,
+            changed_paths=['Common/FishingOrder.cs', 'Common/BuiltInAgent/BuiltInAgentSystem.cs'],
+            json_ids={'boss-laser'}
+        )
+        self.assertIn('boss-laser', {c['id'] for c in cases2})
+        self.assertNotIn('protocol', {c['suite'] for c in cases2})
+        self.assertTrue(any('-Suite protocol' in n for n in notes2))
+
+    def test_validate_catalog_row_catches_schema_errors(self):
+        base = dict(id='sample-one', suite='combat', command='x', expect='y', entry='goal', setup='flat', limit=100)
+        run.validate_catalog_row(base, set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, entry='bogus'), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, expectedInteraction=dict(messages=1)), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, limit=0), set())
+
 
 if __name__ == '__main__':
     unittest.main()

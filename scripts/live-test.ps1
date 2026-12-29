@@ -1,7 +1,8 @@
-#requires -Version 7
+﻿#requires -Version 7
 param([string[]]$Suite='all',[string[]]$Case,[switch]$RetryFailed,[switch]$Report,[switch]$AllowOnline,
     [string]$World='放松苔原',[string]$Player='t',[string]$Baseline,[string]$FromRun,[string]$Recover,[string]$CleanRun,[switch]$Reverse,[switch]$List,
-    [switch]$NewOnly,[switch]$Stop,[switch]$Soak,[int]$MaxRequests=4,[int]$MaxCases=1,
+    [switch]$NewOnly,[switch]$Stop,[switch]$Soak,[switch]$NoCache,[switch]$Brief,[switch]$Diagnose,[switch]$Validate,[switch]$Fast,[switch]$Changed,
+    [int]$MaxRequests=4,[int]$MaxCases=1,
     [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=1200)
 if($Soak){$Suite='soak'}
 $options=@('--suite',($Suite -join ','),'--world',$World,'--player',$Player,'--tml',$TmlPath,'--timeout',$Timeout,'--max-requests',$MaxRequests,'--max-cases',$MaxCases)
@@ -17,5 +18,11 @@ if($List){$options+='--list'}
 if($Reverse){$options+='--reverse'}
 if($NewOnly){$options+='--new-only'}
 if($Stop){$options+='--stop'}
+if($NoCache){$options+='--no-cache'}
+if($Brief){$options+='--brief'}
+if($Diagnose){$options+='--diagnose'}
+if($Validate){$options+='--validate'}
+if($Fast){$options+='--fast'}
+if($Changed){$options+='--changed'}
 python -X utf8 "$PSScriptRoot/../tools/Gameplay.LiveTest/run.py" @options
 exit $LASTEXITCODE

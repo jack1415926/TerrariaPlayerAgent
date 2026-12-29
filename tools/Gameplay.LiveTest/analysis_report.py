@@ -168,6 +168,279 @@ def _metrics(case):
             **{k: motion.get(k) for k in ('meanPxPerTick', 'firstNear', 'searchCalls', 'maxBeyond')}}
 
 
+def _domain_metrics(case, events):
+    boss = next((e['data'] for e in reversed(events) if e.get('kind') == 'boss-metrics' and isinstance(e.get('data'), dict)), None)
+    if boss:
+        return dict(kind='boss', hits=boss.get('bossHits'), bodyDmg=boss.get('bodyDamage'),
+                    handDmg=boss.get('handDamage'), injuries=boss.get('injuries'),
+                    lostLife=boss.get('lostLife'), closeTicks=boss.get('closeTicks'),
+                    meanRange=round(boss['meanRange'], 1) if isinstance(boss.get('meanRange'), (int, float)) else None,
+                    turns=boss.get('turns'), potions=boss.get('potions'))
+    guard = next((e['data'] for e in reversed(events) if e.get('kind') == 'guard-metrics' and isinstance(e.get('data'), dict)), None)
+    if guard:
+        return dict(kind='guard', hits=guard.get('hitCount'), lastHit=guard.get('lastHit'),
+                    damage=guard.get('damage'), life=guard.get('statLife'), potions=guard.get('potions'))
+    survey_ev = next((e['data'] for e in reversed(events) if e.get('kind') == 'survey' and isinstance(e.get('data'), dict)), None)
+    if survey_ev and isinstance(survey_ev.get('evidence'), dict):
+        sv = survey_ev['evidence']
+        return dict(kind='survey', ticks=case.get('ticks'), farthest=sv.get('farthest'),
+                    scans=sv.get('scans'), spent=sv.get('spent'), received=sv.get('received'))
+    if case.get('suite') in ('follow', 'movement', 'mobility'):
+        m = _metrics(case)
+        if any(m.get(k) is not None for k in ('firstNear', 'stalls', 'meanPxPerTick')):
+            return dict(kind='motion', ticks=m.get('ticks'), firstNear=m.get('firstNear'),
+                        stalls=m.get('stalls'), turns=m.get('turns'),
+                        meanPx=round(m['meanPxPerTick'], 2) if isinstance(m.get('meanPxPerTick'), (int, float)) else None,
+                        searches=m.get('searchCalls'))
+    return None
+
+
+def _metrics_table(results):
+    rows = [(r['id'], r['status'], r['metrics']) for r in results if isinstance(r.get('metrics'), dict)]
+    if not rows:
+        return []
+    lines = ['', '## 关键指标', '', '|用例|状态|类型|指标|', '|---|---|---|---|']
+    for cid, status, m in rows:
+        kind = m.get('kind', '-')
+        parts = [f'{k}={v}' for k, v in m.items() if k != 'kind' and v is not None]
+        lines.append(f"|{cid}|{status}|{kind}|{', '.join(parts)}|")
+    return lines
+
+
+def _bag_counts(snap):
+    counts = Counter()
+    for item in (snap or {}).get('bag') or []:
+        if isinstance(item, dict) and 'type' in item and 'stack' in item:
+            counts[item['type']] += item['stack']
+    return counts
+
+
+def _state_diff(case, events):
+    before = case.get('before') or next((e.get('data') for e in events if e.get('kind') == 'before'), None)
+    after = case.get('after')
+    if not isinstance(after, dict):
+        return []
+    parts = []
+    if isinstance(before, dict):
+        if before.get('life') != after.get('life') or before.get('max') != after.get('max'):
+            parts.append(f"HP {before.get('life')}/{before.get('max')}→{after.get('life')}/{after.get('max')}")
+        else:
+            parts.append(f"HP {after.get('life')}/{after.get('max')}")
+        if all(isinstance(d.get(k), (int, float)) for d in (before, after) for k in ('tileX', 'tileY')):
+            dx = after['tileX'] - before['tileX']
+            dy = after['tileY'] - before['tileY']
+            parts.append(f"pos ({before['tileX']:.1f},{before['tileY']:.1f})→({after['tileX']:.1f},{after['tileY']:.1f}) [Δ{dx:+.1f},{dy:+.1f}]")
+        if before.get('StopRevision') != after.get('StopRevision'):
+            parts.append(f"stopRev {before.get('StopRevision')}→{after.get('StopRevision')}")
+        b_bag, a_bag = _bag_counts(before), _bag_counts(after)
+        bag_diffs = []
+        for item_id in sorted(b_bag.keys() | a_bag.keys()):
+            if b_bag[item_id] != a_bag[item_id]:
+                bag_diffs.append(f"#{item_id}:{b_bag[item_id]}→{a_bag[item_id]}")
+        if bag_diffs:
+            parts.append('bag ' + ', '.join(bag_diffs[:6]) + ('…' if len(bag_diffs) > 6 else ''))
+    else:
+        parts.append(f"HP {after.get('life')}/{after.get('max')}")
+        if isinstance(after.get('tileX'), (int, float)) and isinstance(after.get('tileY'), (int, float)):
+            parts.append(f"pos ({after['tileX']:.1f},{after['tileY']:.1f})")
+    if after.get('dead'):
+        parts.append('DEAD')
+    if after.get('Activity'):
+        parts.append(f"act={after['Activity']}")
+    if after.get('CurrentGoalId'):
+        parts.append(f"goal={after['CurrentGoalId']}")
+    if after.get('intent') and after.get('intent') != 'none':
+        parts.append(f"intent={after['intent']}")
+    if after.get('damage') or after.get('enemyLife') is not None:
+        parts.append(f"dmg={after.get('damage', 0)} enemyHP={after.get('enemyLife')}")
+    return parts
+
+
+def _dedupe_replies(text, limit=6):
+    lines = [line.strip() for line in (text or '').splitlines() if line.strip()]
+    if not lines:
+        return []
+    counts = Counter(lines)
+    seen, out = set(), []
+    for line in lines:
+        if line in seen:
+            continue
+        seen.add(line)
+        snippet = line[:140] + ('…' if len(line) > 140 else '')
+        out.append(f'{snippet} (×{counts[line]})' if counts[line] > 1 else snippet)
+        if len(out) >= limit:
+            remaining = len(counts) - len(out)
+            if remaining > 0:
+                out.append(f'…(+{remaining} more distinct replies)')
+            break
+    return out
+
+
+_PIVOTAL_KINDS = {
+    'before', 'received', 'accepted', 'stage', 'proposal', 'reply', 'work-start', 'fault',
+    'boss-start', 'boss-metrics', 'guard-metrics', 'survey', 'special-receipt', 'growth-receipt',
+    'terrain-change', 'wet', 'bite', 'host-result', 'intent-arrival', 'spawn', 'before-resume',
+    'before-exit', 'after-reconnect', 'result'
+}
+
+
+def _timeline_slice(events, limit=15):
+    if not events:
+        return []
+    t0 = events[0].get('tick', 0)
+    rows = []
+    combat_inputs = 0
+    combat_hits = 0
+    combat_hurts = []
+    first_hit = last_hit = None
+    for ev in events:
+        kind = ev.get('kind')
+        dt = (ev.get('tick') - t0) if isinstance(ev.get('tick'), int) and isinstance(t0, int) else 0
+        data = ev.get('data')
+        if kind == 'combat' and isinstance(data, dict):
+            ck = data.get('kind')
+            if ck == 'attack-input':
+                combat_inputs += 1
+            elif ck in ('item-hit', 'projectile-hit'):
+                combat_hits += 1
+                item = f"+{dt}t combat:{ck} dmg={data.get('damage')} npc={data.get('npcType')} after={data.get('targetLifeAfter')}"
+                if first_hit is None:
+                    first_hit = item
+                last_hit = item
+            elif ck in ('hurt', 'death', 'respawn'):
+                bits = [f"{k}={data[k]}" for k in ('damage', 'life', 'npc', 'victim') if data.get(k) is not None]
+                combat_hurts.append(f"+{dt}t combat:{ck} " + ' '.join(bits))
+            continue
+        if kind not in _PIVOTAL_KINDS:
+            continue
+        if kind == 'before':
+            summary = f"HP={data.get('life')}/{data.get('max')} x={data.get('tileX'):.1f}" if isinstance(data, dict) and isinstance(data.get('tileX'), (int, float)) else ''
+        elif kind == 'received' and isinstance(data, dict):
+            summary = f"seq={data.get('sequence')} text={data.get('text')!r}"
+        elif kind == 'stage' and isinstance(data, dict):
+            summary = f"goal={data.get('goal')} intent={data.get('intent')} act={data.get('activity')} ctrl={data.get('controls')}"
+        elif kind == 'reply':
+            s = str(data).strip()
+            summary = s[:100] + ('…' if len(s) > 100 else '')
+        elif kind == 'result' and isinstance(data, dict):
+            summary = f"{data.get('status')} {data.get('reason') or ''}".strip()
+        else:
+            raw = json.dumps(data, ensure_ascii=False)
+            summary = raw[:120] + ('…' if len(raw) > 120 else '')
+        rows.append(f'+{dt}t {kind}: {summary}'.rstrip(': '))
+    if combat_inputs or combat_hits or combat_hurts:
+        combat_note = f"combat summary: inputs={combat_inputs}, hits={combat_hits}, hurts/deaths={len(combat_hurts)}"
+        insert_at = max(0, len(rows) - 1)
+        extras = [combat_note]
+        if first_hit:
+            extras.append(first_hit)
+        if last_hit and last_hit != first_hit:
+            extras.append(last_hit)
+        extras.extend(combat_hurts[:3])
+        rows[insert_at:insert_at] = extras
+    if len(rows) > limit:
+        head = limit // 2
+        tail = limit - head - 1
+        rows = rows[:head] + [f'…({len(rows) - head - tail} events omitted)'] + rows[-tail:]
+    return rows
+
+
+def render_brief(report, traces, client_rows=None, case_ids=None):
+    """Render an ultra-compact token-efficient summary & failure diagnosis."""
+    by_case = defaultdict(list)
+    for ev in traces or []:
+        if ev and 'id' in ev:
+            by_case[ev['id']].append(ev)
+    results = report.get('results') or []
+    wanted = set(case_ids) if case_ids else None
+    scoped = [r for r in results if not wanted or r['id'] in wanted]
+    for r in scoped:
+        if 'metrics' not in r:
+            m = _domain_metrics(r, by_case[r['id']])
+            if m:
+                r = dict(r, metrics=m)
+    run_id = report.get('runId') or report.get('start', 'unknown')
+    build_info = 'cached' if report.get('buildCached') else (f"{report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'n/a')
+    commit = (report.get('commit') or '')[:7]
+    summary = report.get('summary') or {}
+    summary_str = ', '.join(f'{k}={v}' for k, v in summary.items())
+    lines = [
+        f"# Brief {run_id} | {summary_str or 'empty'} | {report.get('seconds')}s (build {build_info}) | {commit}",
+        f"World: {report.get('world')}/{report.get('player')} · transport={report.get('transport', 'off')} · truncated={bool(report.get('truncated'))}"
+    ]
+    if wanted:
+        missing = sorted(wanted - {r['id'] for r in scoped})
+        if missing:
+            lines.append(f"Not in run: {', '.join(missing)}")
+    non_pass = [r for r in scoped if r.get('status') != 'PASS']
+    if not non_pass and not wanted:
+        lines.append(f"All {len(scoped)} cases passed. Full report: report.md")
+        enriched_scoped = [dict(r, metrics=r.get('metrics') or _domain_metrics(r, by_case[r['id']])) for r in scoped]
+        lines.extend(_metrics_table(enriched_scoped))
+        return '\n'.join(lines) + '\n'
+
+    targets = scoped if wanted else non_pass
+    collapsed_groups = defaultdict(list)
+    detailed = []
+    for r in targets:
+        status = r.get('status')
+        if not wanted and status in ('BLOCKED', 'SKIP'):
+            key = (status, r.get('phase'), (r.get('reason') or '').splitlines()[0] if r.get('reason') else '')
+            collapsed_groups[key].append(r)
+            if len(collapsed_groups[key]) == 1:
+                detailed.append(r)
+        else:
+            detailed.append(r)
+
+    if not wanted:
+        passed_n = sum(r.get('status') == 'PASS' for r in scoped)
+        if passed_n:
+            lines.append(f"Passed: {passed_n} | Non-pass: {len(non_pass)}")
+    for r in detailed:
+        cid = r['id']
+        ev = by_case[cid]
+        reason = (r.get('reason') or '').splitlines()[0][:200] if r.get('reason') else ''
+        ticks = r.get('ticks') if r.get('ticks') is not None else 'cross-session'
+        lines.append('')
+        lines.append(f"### {r.get('status')} {cid} ({r.get('suite')}, {r.get('entry')}, {r.get('phase')}, {ticks} ticks)")
+        if reason:
+            lines.append(f"- Reason: {reason}")
+        pending = r.get('pending')
+        if pending and pending not in reason:
+            lines.append(f"- Pending: {pending}")
+        state = _state_diff(r, ev)
+        if state:
+            lines.append('- State: ' + ' | '.join(state))
+        m = r.get('metrics') or _domain_metrics(r, ev)
+        if m:
+            m_parts = [f'{k}={v}' for k, v in m.items() if k != 'kind' and v is not None]
+            lines.append(f"- Metrics ({m.get('kind')}): " + ', '.join(m_parts))
+        rep_lines = _dedupe_replies(r.get('replies'))
+        if rep_lines:
+            lines.append('- Replies: ' + ' / '.join(rep_lines))
+        timeline = _timeline_slice(ev)
+        if timeline:
+            lines.append('- Timeline:')
+            lines.extend(f'  - {row}' for row in timeline)
+        retry = {'model': '-Suite model -AllowOnline', 'protocol': '-Suite protocol', 'soak': '-Soak'}.get(r.get('suite'), '-Case ' + cid)
+        lines.append(f"- Rerun: `./scripts/live-test.ps1 {retry}`")
+        if not wanted and r.get('status') in ('BLOCKED', 'SKIP'):
+            key = (r.get('status'), r.get('phase'), (r.get('reason') or '').splitlines()[0] if r.get('reason') else '')
+            siblings = [x['id'] for x in collapsed_groups[key][1:]]
+            if siblings:
+                lines.append(f"- Collapsed {len(siblings)} identical {r.get('status')}: {', '.join(siblings)}")
+
+    if report.get('runtimeExceptions'):
+        lines.append('')
+        lines.append('### Runtime Exceptions')
+        for g in report['runtimeExceptions']:
+            cases_txt = ', '.join(f'{k}×{v}' for k, v in (g.get('cases') or {}).items())
+            lines.append(f"- {g.get('side')} {g.get('exception')} ×{g.get('count')} @ {g.get('frame')} ({cases_txt or 'unassigned'})")
+    enriched_scoped = [dict(r, metrics=r.get('metrics') or _domain_metrics(r, by_case[r['id']])) for r in scoped]
+    lines.extend(_metrics_table(enriched_scoped))
+    return '\n'.join(lines) + '\n'
+
+
 def _version(report):
     match = re.search(r'Starting tModLoader client (\S+)', report.get('client') or '')
     return match[1] if match else None
@@ -238,6 +511,9 @@ def enrich(report, traces, folder, baseline=None):
         events = by_case[name]
         case['interaction'] = interaction_metrics(case, events, clients[name])
         case['mirror'] = _mirror(events, clients[name])
+        metrics = _domain_metrics(case, events)
+        if metrics:
+            case['metrics'] = metrics
     report['coverage'] = dict(matrix)
     report['issueGroups'] = dict(groups)
     lines = ['', '## 领域矩阵', '', '用例数只表示本次选集。对照和新增按报告中的场景编号统计。', '',
@@ -245,6 +521,7 @@ def enrich(report, traces, folder, baseline=None):
     for suite, row in sorted(matrix.items()):
         previous = f"{row['baseline']}|{row['added']}" if baseline else '—|—'
         lines.append(f"|{suite}|{previous}|{row['selected']}|" + '|'.join(str(row[s]) for s in STATUS) + '|')
+    lines.extend(_metrics_table(results))
     if baseline:
         diff = report['comparison'] = _compare(report, baseline)
         lines += ['', '## 基线对照', '', f"对照运行 {diff['baseline']}。整轮耗时差 {diff.get('secondsDelta', '未知')} 秒。"
