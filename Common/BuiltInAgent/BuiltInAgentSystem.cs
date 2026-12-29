@@ -22,6 +22,7 @@ public sealed class BuiltInAgentSystem : ModSystem
         CancellationToken CancellationToken);
 
     private readonly ConcurrentQueue<PendingExchange> queue = new();
+    private readonly ConcurrentQueue<(int Sender, string Text)> adminReplies = new();
 #if TPA_LIVE
     private readonly OpenAiCompatibleClient httpClient = new(new System.Net.Http.HttpClient(new LiveHttp()));
 #else
@@ -31,6 +32,7 @@ public sealed class BuiltInAgentSystem : ModSystem
     private BuiltInAgentCore? core;
     private CancellationTokenSource? runCts;
     private string tpaDirectory = "";
+    private int probeInFlight;
 
     internal void EnsureStarted(string directory)
     {
@@ -111,6 +113,72 @@ public sealed class BuiltInAgentSystem : ModSystem
         return $"[TPA] {settings.StatusSummary(configLoader.ConfigPath)} 当前状态：{lease}。";
     }
 
+    internal string ApplyPreset(string presetName)
+    {
+        if (Main.netMode != NetmodeID.Server) return "[TPA] 仅服务端持有模型配置。";
+        if (LlmConfigLoader.BuiltInDisabledByEnv)
+            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭（外部宿主模式）。";
+        if (configLoader == null)
+            EnsureStarted(Path.Combine(Main.SavePath, "TPA"));
+        if (configLoader == null) return "[TPA] 内置模型配置尚未初始化。";
+
+        bool ok = configLoader.ApplyPreset(presetName, out LlmSettings updated, out string message);
+        if (ok)
+        {
+            core?.ResetConversationMemory();
+            if (updated.IsReady && core != null && runCts is { IsCancellationRequested: false })
+                _ = Task.Run(() => core.HeartbeatOnceAsync(runCts.Token), runCts.Token);
+        }
+        return message;
+    }
+
+    internal string StartConnectivityProbe(int sender)
+    {
+        if (Main.netMode != NetmodeID.Server) return "[TPA] 仅服务端持有模型配置。";
+        if (LlmConfigLoader.BuiltInDisabledByEnv)
+            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭（外部宿主模式）。";
+        if (configLoader == null)
+            EnsureStarted(Path.Combine(Main.SavePath, "TPA"));
+        if (configLoader == null) return "[TPA] 内置模型配置尚未初始化。";
+
+        LlmSettings settings = configLoader.Load(force: true);
+        if (!settings.IsReady)
+            return $"[TPA] 无法检测连通性：{settings.ValidateIssue() ?? "配置未就绪"}。";
+        if (Interlocked.CompareExchange(ref probeInFlight, 1, 0) != 0)
+            return "[TPA] 已有模型连通测试正在进行中，请稍候。";
+
+        CancellationToken token = runCts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                LlmProbeResult result = await httpClient.ProbeAsync(settings, token).ConfigureAwait(false);
+                adminReplies.Enqueue((sender, "[TPA] " + result.Message));
+            }
+            catch (Exception ex)
+            {
+                adminReplies.Enqueue((sender, $"[TPA] 模型连通测试异常：{ex.Message}"));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref probeInFlight, 0);
+            }
+        }, token);
+        return $"[TPA] 正在后台检测模型连通性（{settings.Model} @ {settings.BaseUrl}）…";
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (Main.netMode != NetmodeID.Server || adminReplies.IsEmpty) return;
+        MultiplayerProbe? probe = ModContent.GetInstance<MultiplayerProbe>();
+        int sent = 0;
+        while (sent < 8 && adminReplies.TryDequeue(out var item))
+        {
+            sent++;
+            probe?.SendAdminReply(item.Sender, item.Text);
+        }
+    }
+
     public override void OnWorldUnload() => StopRuntime();
     public override void Unload() => StopRuntime();
 
@@ -167,6 +235,8 @@ public sealed class BuiltInAgentSystem : ModSystem
         }
         while (queue.TryDequeue(out PendingExchange? item))
             item.Completion.TrySetCanceled();
+        while (adminReplies.TryDequeue(out _)) { }
+        Interlocked.Exchange(ref probeInFlight, 0);
         core?.ResetConversationMemory();
         core = null;
     }

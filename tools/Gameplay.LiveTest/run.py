@@ -1,5 +1,6 @@
 import argparse
 import evidence
+import mods
 from analysis_report import enrich, render_brief
 from lifecycle import Job
 import hashlib
@@ -281,8 +282,15 @@ def validate_environment(args, catalog=None):
                 errors.append(f'Missing save file: {save_file}')
     slow_ids = [c['id'] for c in catalog if is_slow(c)]
     suites = sorted({c['suite'] for c in catalog})
+    extra_names = [n for n in (getattr(args, 'extra_mods', None) or '').split(',') if n.strip()]
+    resolved_mods = []
+    if extra_names:
+        try:
+            resolved_mods = mods.resolve_extra_mods(extra_names, tml, ROOT)
+        except Exception as exc:
+            errors.append(f'Extra mods error: {exc}')
     summary = dict(totalCases=len(catalog), suites=len(suites), slowCases=len(slow_ids),
-                   world=args.world, player=args.player, tml=str(tml))
+                   world=args.world, player=args.player, tml=str(tml), extraMods=resolved_mods)
     return errors, warnings, summary
 
 
@@ -492,6 +500,9 @@ def run(args, cases):
     processes = []
     report = dict(online=online, mp2=mp2, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
                   commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
+    extra_names = [n for n in (getattr(args, 'extra_mods', None) or '').split(',') if n.strip()]
+    extra_mods = mods.resolve_extra_mods(extra_names, tml, ROOT) if extra_names else []
+    report['extraMods'] = [dict(name=m['name'], version=m['version'], tmlVersion=m['tmlVersion'], sha256=m['sha256'], autoDep=m['autoDep']) for m in extra_mods]
 
     report['runId']=folder.name
     report['transport']=env['TPA_LIVE_TRANSPORT']
@@ -566,23 +577,36 @@ def run(args, cases):
         phase = 'profile'
         (client / 'Mods').mkdir(parents=True)
         shutil.copy2(package, client / 'Mods')
+        enabled_mods = [MOD, *(m['name'] for m in extra_mods)]
+        for extra in extra_mods:
+            extra_src = Path(extra['path'])
+            for target_mods in (server / 'Mods', client / 'Mods'):
+                dst = target_mods / (extra['name'] + '.tmod')
+                shutil.copy2(extra_src, dst)
+                if hashlib.sha256(dst.read_bytes()).hexdigest() != extra['sha256']:
+                    raise RuntimeError('Extra mod copy mismatch: ' + extra['name'])
         for profile, sub, name, ext in ((server, 'Worlds', args.world, 'wld'), (client, 'Players', args.player, 'plr')):
             if not name or Path(name).name != name or ':' in name:
                 raise ValueError('Invalid save name')
             (profile / sub).mkdir(exist_ok=True)
             for suffix in (ext, 't'+ext):
                 shutil.copy2(ROOT / '.local/tModLoader' / sub / f'{name}.{suffix}', profile / sub)
-            (profile / 'Mods/enabled.json').write_text(json.dumps([MOD]))
+            (profile / 'Mods/enabled.json').write_text(json.dumps(enabled_mods))
         client_cfg = json.dumps(dict(Language='zh-Hans', Fullscreen=False, DisplayWidth=800,
             DisplayHeight=600, UseRazerRGB=False, UseCorsairRGB=False, UseLogitechRGB=False, UseSteelSeriesRGB=False, LastLaunchedVersion=279, LastLaunchedTModLoaderVersion="2026.10.3.1", VolumeMusic=0, VolumeSound=0, VolumeAmbient=0, AutoSave=False))
         (client / 'config.json').write_text(client_cfg)
         if mp2:
             (client2 / 'Mods').mkdir(parents=True)
             shutil.copy2(package, client2 / 'Mods')
+            for extra in extra_mods:
+                dst = client2 / 'Mods' / (extra['name'] + '.tmod')
+                shutil.copy2(Path(extra['path']), dst)
+                if hashlib.sha256(dst.read_bytes()).hexdigest() != extra['sha256']:
+                    raise RuntimeError('Visitor extra mod copy mismatch: ' + extra['name'])
             (client2 / 'Players').mkdir(exist_ok=True)
             for suffix in ('plr', 'tplr'):
                 shutil.copy2(ROOT / '.local/tModLoader/Players' / f'{args.player}.{suffix}', client2 / 'Players')
-            (client2 / 'Mods/enabled.json').write_text(json.dumps([MOD]))
+            (client2 / 'Mods/enabled.json').write_text(json.dumps(enabled_mods))
             (client2 / 'config.json').write_text(client_cfg)
             if hashlib.sha256((client2 / 'Mods' / package.name).read_bytes()).hexdigest() != report['sha256']:
                 raise RuntimeError('Visitor package copy mismatch')
@@ -725,6 +749,9 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
     lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']}",
                   f'Evidence: [brief]({brief_stem}.md) · [events](events.jsonl) · [report]({stem}.json)', ''])
     lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
+    if report.get('extraMods'):
+        mods_txt = ', '.join(f"{m['name']} {m['version']}{'(dep)' if m.get('autoDep') else ''}" for m in report['extraMods'])
+        lines.append('Extra mods: ' + mods_txt)
     lines.extend(summary)
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
@@ -744,7 +771,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    for opt in ('suite', 'case', 'world', 'player'):
+    for opt in ('suite', 'case', 'world', 'player', 'extra-mods'):
         parser.add_argument('--'+opt)
     parser.add_argument('--tml', type=Path, required=True)
     parser.add_argument('--timeout', type=int, required=True)
@@ -771,6 +798,8 @@ if __name__ == '__main__':
         errors, warnings, summary = validate_environment(args)
         if summary:
             print(f"LiveTest preflight: {summary['totalCases']} cases / {summary['suites']} suites ({summary['slowCases']} slow) · {summary['world']}/{summary['player']}")
+            if summary.get('extraMods'):
+                print('Extra mods:', ', '.join(f"{m['name']} {m['version']}{'(dep)' if m['autoDep'] else ''}" for m in summary['extraMods']))
         for w in warnings:
             print('WARN:', w)
         for e in errors:

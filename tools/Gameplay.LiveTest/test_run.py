@@ -149,6 +149,45 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue((base / '20261229-010000-aaaaaaaa' / 'report.json').is_file())
             self.assertTrue((base / '20261229-030000-cccccccc' / run.MOD / 'bin').is_dir())
 
+    def test_tmod_reader_and_extra_mods_dependency_resolution(self):
+        import struct
+        import mods
+
+        def w7(text):
+            raw = text.encode('utf8')
+            n, out = len(raw), bytearray()
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                out.append(b | (0x80 if n else 0))
+                if not n:
+                    break
+            return bytes(out) + raw
+
+        def make_tmod(path, name, ver, tml_ver, refs=()):
+            info = bytearray()
+            if refs:
+                info += w7('modReferences')
+                for ref in refs:
+                    info += w7(ref)
+                info += w7('')
+            info += w7('')
+            buf = bytearray(b'TMOD') + w7(tml_ver) + bytes(20 + 256 + 4) + w7(name) + w7(ver)
+            buf += struct.pack('<i', 1) + w7('Info') + struct.pack('<ii', len(info), len(info)) + info
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(buf)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_tmod(root / 'dep/BaseLib.tmod', 'BaseLib', '1.0.0', '2025.7.3.0')
+            make_tmod(root / 'old/CoolMod.tmod', 'CoolMod', '0.5.0', '2022.9.47.0')  # legacy 1.4.3 skipped
+            make_tmod(root / 'new/CoolMod.tmod', 'CoolMod', '2.1.0', '2026.10.3.1', refs=['BaseLib@1.0.0'])
+            resolved = mods.resolve_extra_mods(['CoolMod'], root, root, mod_roots=[root])
+            self.assertEqual([(m['name'], m['autoDep']) for m in resolved], [('BaseLib', True), ('CoolMod', False)])
+            self.assertEqual(resolved[1]['version'], '2.1.0')
+            with self.assertRaises(FileNotFoundError):
+                mods.resolve_extra_mods(['MissingMod'], root, root, mod_roots=[root])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -31,6 +31,12 @@ public sealed record LlmReply(
     IReadOnlyList<LlmToolCall> ToolCalls,
     string? FinishReason);
 
+public sealed record LlmProbeResult(
+    bool Ok,
+    long ElapsedMs,
+    string Message,
+    LlmErrorKind? ErrorKind = null);
+
 public enum LlmErrorKind
 {
     AuthFailed,
@@ -130,10 +136,36 @@ public sealed class OpenAiCompatibleClient
         }
         catch (HttpRequestException ex)
         {
-            throw new LlmException(LlmErrorKind.NetworkError, "无法连接到模型服务，请检查网络或 baseUrl。", ex.Message, ex);
+            string msg = req.Settings.IsLocalEndpoint
+                ? $"无法连接到本地模型服务，请确认服务已启动且地址为 {req.Settings.BaseUrl}。"
+                : $"无法连接到模型服务，请检查网络、代理或 baseUrl（{req.Settings.BaseUrl}）。";
+            throw new LlmException(LlmErrorKind.NetworkError, msg, ex.Message, ex);
         }
 
         return ParseResponse(body);
+    }
+
+    public async Task<LlmProbeResult> ProbeAsync(LlmSettings settings, CancellationToken cancellationToken)
+    {
+        if (!settings.IsReady)
+            return new LlmProbeResult(false, 0, $"配置未就绪：{settings.ValidateIssue() ?? "请检查 llm.json"}。", LlmErrorKind.AuthFailed);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            int timeoutSec = Math.Clamp(Math.Min(settings.TimeoutSeconds, 15), 5, 15);
+            var req = new LlmRequest(settings, [new LlmMessage("user", "Reply OK.")], MaxTokens: 4, TimeoutOverrideSeconds: timeoutSec);
+            await SendAsync(req, cancellationToken).ConfigureAwait(false);
+            sw.Stop();
+            return new LlmProbeResult(true, sw.ElapsedMilliseconds,
+                $"模型连通测试成功（{sw.ElapsedMilliseconds} ms，{settings.Model} @ {settings.BaseUrl}）。");
+        }
+        catch (LlmException ex)
+        {
+            sw.Stop();
+            return new LlmProbeResult(false, sw.ElapsedMilliseconds,
+                $"模型连通测试失败（{sw.ElapsedMilliseconds} ms）：{ex.UserMessage}", ex.Kind);
+        }
     }
 
     public static string SerializeRequest(LlmRequest req)

@@ -60,8 +60,8 @@ $env:NUGET_PACKAGES = "$PWD\.local\nuget"
 
 ### 1. 内置 C# 宿主（默认，免 Python）
 1. 进入多人世界后输入 `/tpamp llm`（仅限房主/服务端管理员），查看本机私有配置文件路径 `Main.SavePath/TPA/llm.json`（**永不同步给其他联机玩家**）。
-2. 编辑 `llm.json`，填入兼容 OpenAI `/chat/completions` 格式的 `baseUrl`、`model` 与 `apiKey`（本机 Ollama 等环回地址可免 Key）。
-3. 保存后等待自动热加载，或执行 `/tpamp llm reload` 立即生效。
+2. 可用 `/tpamp llm preset <deepseek|openai|ollama|openrouter|siliconflow>` 一键切换常见服务商的 `baseUrl` 与默认 `model`（保留已有 `apiKey`），或本机编辑 `llm.json` 填入兼容 OpenAI `/chat/completions` 格式的配置（本机 Ollama 等环回地址可免 Key）。
+3. 保存后等待自动热加载，或执行 `/tpamp llm reload` 立即生效；随后可用 `/tpamp llm test` 在后台做一次最小连通性检测并查看耗时或中文排错提示。
 4. 提示词默认随 `.tmod` 内置；在 `Main.SavePath/TPA/prompts/` 下放置同名文件（如 `chat.md`）可免编译热覆写。
 
 ### 2. 可选外部 Python 宿主（开发调试兼容）
@@ -91,7 +91,7 @@ $env:NUGET_PACKAGES = "$PWD\.local\nuget"
 | `/tpamp spawn new` / `spawn` / `remove` | 新世界建档 / 恢复既有 AI 档案 / 收起 AI（保留档案与重生倒计时） |
 | `/tpamp goal <文本>` / `stop` | 控制者下达目标或取消当前任务（普通停止仍允许服从禁攻约束的自卫） |
 | `/tpamp chat <文本>` | 查询状态/模式，或发起只读自然对话（不清除已有待确认任务） |
-| `/tpamp llm` / `llm reload` | 查看本机 `llm.json` 路径与脱敏配置 / 立即热重载（仅房主/管理员） |
+| `/tpamp llm` / `llm reload` / `llm test` / `llm preset <预设>` | 查看 `llm.json` 路径、脱敏配置与语法诊断 / 热重载 / 后台最小连通探活 / 切换服务商预设（仅房主/管理员） |
 | `/tpamp status` / `diag` / `combat` | 查看服务端状态 / 客户端镜像统计 / 开启 20 秒选敌与姿势诊断 |
 | `/tpamp team 0-5` | 设置原生队伍颜色编号 |
 | `/tpamp left/right 1-10` | 手动定向移动（整数秒） |

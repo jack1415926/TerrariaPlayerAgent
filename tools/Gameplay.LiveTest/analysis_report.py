@@ -399,6 +399,8 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None):
         f"# Brief {run_id} | {summary_str or 'empty'} | {report.get('seconds')}s (build {build_info}) | {commit}",
         f"World: {report.get('world')}/{report.get('player')} · transport={report.get('transport', 'off')} · truncated={bool(report.get('truncated'))}"
     ]
+    if report.get('extraMods'):
+        lines.append('ExtraMods: ' + ', '.join(f"{m['name']} {m['version']}{'(dep)' if m.get('autoDep') else ''}" for m in report['extraMods']))
     if wanted:
         missing = sorted(wanted - {r['id'] for r in scoped})
         if missing:
@@ -491,7 +493,8 @@ def _compare(report, baseline):
     same_source = bool(source and source == (baseline.get('sourceHash') or baseline.get('sha256')))
     same_env = bool(_version(report) and _version(report) == _version(baseline) and
                     all(report.get(k) is not None and report[k] == baseline.get(k)
-                        for k in ('os', 'world', 'player', 'terraria', 'online', 'tml')))
+                        for k in ('os', 'world', 'player', 'terraria', 'online', 'tml')) and
+                    (report.get('extraMods') or []) == (baseline.get('extraMods') or []))
     compare = dict(baseline=baseline.get('start'), baselineCount=len(old), added=sorted(new.keys() - old.keys()),
                    removed=sorted(removed), unselected=sorted(missing - removed), regressions=[], recovered=[],
                    persistent=[], reasonChanged=[], unstableCandidates=[], statusChanges={}, metricDelta={},

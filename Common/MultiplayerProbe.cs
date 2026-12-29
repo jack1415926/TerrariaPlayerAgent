@@ -312,6 +312,13 @@ public sealed class MultiplayerProbe : ModSystem
         if (ControllerValid) SendReply(controller, text);
     }
 
+    internal void SendAdminReply(int recipient, string text)
+    {
+        if (Main.netMode == NetmodeID.Server && recipient >= 0 && recipient < Main.maxPlayers &&
+            Netplay.Clients[recipient].State != 0 && IsServerAdmin(recipient))
+            SendReply(recipient, text);
+    }
+
     internal void SendConfirmation(string token)
     {
         if (Main.netMode != NetmodeID.Server || !ControllerValid) return;
@@ -574,13 +581,23 @@ public sealed class MultiplayerProbe : ModSystem
                     reply += $"{ownerLabel} {tasks.DescribeActivity()}。";
                 }
             }
-            else if (action is "llm_status" or "llm_reload")
+            else if (action is "llm_status" or "llm_reload" or "llm_test" ||
+                action.StartsWith("llm_preset:", StringComparison.Ordinal))
             {
                 if (!IsServerAdmin(sender))
-                    reply = "[TPA] 仅房主或服务端本机管理员可查看或重载模型配置。";
+                    reply = "[TPA] 仅房主或服务端本机管理员可查看、检测或修改模型配置。";
                 else
-                    reply = ModContent.GetInstance<BuiltInAgentSystem>()?.DescribeStatus(action == "llm_reload")
-                        ?? "[TPA] 内置模型系统未加载。";
+                {
+                    BuiltInAgentSystem? builtIn = ModContent.GetInstance<BuiltInAgentSystem>();
+                    if (builtIn == null)
+                        reply = "[TPA] 内置模型系统未加载。";
+                    else if (action == "llm_test")
+                        reply = builtIn.StartConnectivityProbe(sender);
+                    else if (action.StartsWith("llm_preset:", StringComparison.Ordinal))
+                        reply = builtIn.ApplyPreset(action["llm_preset:".Length..]);
+                    else
+                        reply = builtIn.DescribeStatus(action == "llm_reload");
+                }
             }
             else if (action is "spawn" or "spawn_new")
             {

@@ -11,7 +11,7 @@ public sealed class MultiplayerProbeCommand : ModCommand
 {
     public override string Command => "tpamp";
     public override CommandType Type => CommandType.Chat;
-    public override string Usage => "/tpamp spawn [new] | status | llm [reload] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
+    public override string Usage => "/tpamp spawn [new] | status | llm [reload|test|preset <name>] | goal <text> | chat <text> | diag | combat | team 0-5 | left/right 1-10 | attack left/right [1] | equip iron/wood | stop | remove";
     public override string Description => "多人联机 AI 队友指令（生成/恢复、状态、模型配置、目标、聊天与控制）。";
 
     public override void Action(CommandCaller caller, string input, string[] args)
@@ -69,7 +69,25 @@ public sealed class MultiplayerProbeCommand : ModCommand
                 ModContent.GetInstance<MultiplayerProbe>().Request("llm_reload");
                 return;
             }
-            caller.Reply("[TPA] 用法：/tpamp llm [reload]");
+            if (args.Length == 2 && args[1].Equals("test", StringComparison.OrdinalIgnoreCase))
+            {
+                ModContent.GetInstance<MultiplayerProbe>().Request("llm_test");
+                return;
+            }
+            if (args[1].Equals("preset", StringComparison.OrdinalIgnoreCase))
+            {
+                if (args.Length == 2)
+                {
+                    caller.Reply($"[TPA] 用法：/tpamp llm preset <{Common.BuiltInAgent.LlmSettings.PresetNamesText}>");
+                    return;
+                }
+                if (args.Length == 3 && args[2].Length <= 32)
+                {
+                    ModContent.GetInstance<MultiplayerProbe>().Request("llm_preset:" + args[2].Trim().ToLowerInvariant());
+                    return;
+                }
+            }
+            caller.Reply($"[TPA] 用法：/tpamp llm [reload | test | preset <{Common.BuiltInAgent.LlmSettings.PresetNamesText}>]");
             return;
         }
         if (action == "equip")

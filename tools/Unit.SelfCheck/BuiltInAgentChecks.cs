@@ -71,6 +71,53 @@ internal static class BuiltInAgentChecks
             r.Check("remote key is ready and masked safely",
                 remote.IsReady && remote.MaskedKey == "sk-1…cdef" && !remote.StatusSummary(loader.ConfigPath).Contains("1234567890", StringComparison.Ordinal));
 
+            // Preset switching preserves existing apiKey and updates baseUrl + model cleanly
+            r.Check("ApplyPreset updates endpoint while preserving apiKey",
+                loader.ApplyPreset("openrouter", out LlmSettings switched, out string presetMsg) &&
+                switched.BaseUrl == "https://openrouter.ai/api/v1" &&
+                switched.Model == "deepseek/deepseek-chat" &&
+                switched.ApiKey == "sk-1234567890abcdef" &&
+                !presetMsg.Contains("1234567890", StringComparison.Ordinal));
+            r.Check("ApplyPreset rejects unknown preset cleanly",
+                !loader.ApplyPreset("nonexistent", out _, out string badPresetMsg) && badPresetMsg.Contains("未知模型预设", StringComparison.Ordinal));
+
+            // Malformed JSON surfaces explicit syntax error instead of silently disabling
+            File.WriteAllText(loader.ConfigPath, """{"enabled": true, "baseUrl": "https://api.deepseek.com", }""");
+            File.SetLastWriteTimeUtc(loader.ConfigPath, DateTime.UtcNow.AddSeconds(15));
+            LlmSettings broken = loader.Load(force: true);
+            r.Check("malformed llm.json reports JSON syntax issue",
+                !broken.IsReady && broken.ValidateIssue()!.Contains("JSON 语法错误", StringComparison.Ordinal) &&
+                broken.StatusSummary(loader.ConfigPath).Contains("JSON 语法错误", StringComparison.Ordinal));
+
+            // Placeholder API key and bad URL scheme are rejected explicitly
+            File.WriteAllText(loader.ConfigPath, """{"enabled":true,"baseUrl":"https://api.deepseek.com","apiKey":"your-api-key","model":"deepseek-chat"}""");
+            File.SetLastWriteTimeUtc(loader.ConfigPath, DateTime.UtcNow.AddSeconds(20));
+            LlmSettings placeholder = loader.Load(force: true);
+            r.Check("placeholder key rejected explicitly",
+                !placeholder.IsReady && placeholder.ValidateIssue()!.Contains("占位符", StringComparison.Ordinal));
+
+            File.WriteAllText(loader.ConfigPath, """{"enabled":true,"baseUrl":"ftp://example.com","apiKey":"sk-real-key-12345","model":"deepseek-chat"}""");
+            File.SetLastWriteTimeUtc(loader.ConfigPath, DateTime.UtcNow.AddSeconds(25));
+            LlmSettings badUrl = loader.Load(force: true);
+            r.Check("invalid URL scheme rejected explicitly",
+                !badUrl.IsReady && badUrl.ValidateIssue()!.Contains("baseUrl", StringComparison.Ordinal));
+
+            // Connectivity probe returns structured success/failure without leaking keys
+            using var okHttp = new HttpClient(new StubHttpHandler((_, _) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"choices":[{"finish_reason":"stop","message":{"content":"OK"}}]}""")
+                })));
+            LlmProbeResult okProbe = new OpenAiCompatibleClient(okHttp).ProbeAsync(remote, CancellationToken.None).GetAwaiter().GetResult();
+            r.Check("ProbeAsync reports success with timing", okProbe.Ok && okProbe.Message.Contains("成功", StringComparison.Ordinal));
+
+            using var localFailHttp = new HttpClient(new StubHttpHandler((_, _) => throw new HttpRequestException("refused")));
+            LlmProbeResult localFail = new OpenAiCompatibleClient(localFailHttp)
+                .ProbeAsync(new LlmSettings(true, "http://127.0.0.1:11434/v1", "", "qwen2.5", 15, 6, 8), CancellationToken.None)
+                .GetAwaiter().GetResult();
+            r.Check("ProbeAsync local loopback error hints local service",
+                !localFail.Ok && localFail.ErrorKind == LlmErrorKind.NetworkError && localFail.Message.Contains("本地模型服务", StringComparison.Ordinal));
+
             Environment.SetEnvironmentVariable("TPA_BUILTIN_AGENT", "0");
             r.Check("TPA_BUILTIN_AGENT=0 disables built-in agent", !loader.Load(force: true).IsReady);
         }
