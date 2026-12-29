@@ -581,6 +581,10 @@ public sealed class MultiplayerProbe : ModSystem
                     reply += $"{ownerLabel} {tasks.DescribeActivity()}。";
                 }
             }
+            else if (action == "compat")
+            {
+                reply = ModCompatRegistry.DescribeSummary();
+            }
             else if (action is "llm_status" or "llm_reload" or "llm_test" ||
                 action.StartsWith("llm_preset:", StringComparison.Ordinal))
             {
