@@ -12,12 +12,12 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class LiveTest : ModSystem
 {
-    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null);
+    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null);
     private readonly System.Collections.Generic.HashSet<string> passed = [];
     private static LiveTest? current;
     private string root = "";
     private Test[] tests = [];
-    private int serial, index, ticks, age, stopped, moving, damage;
+    private int serial, visitorSerial, index, ticks, age, stopped, moving, damage;
     private long revision;
     private float start, stopX;
     private bool received, sentCreate;
@@ -29,6 +29,50 @@ public sealed partial class LiveTest : ModSystem
     private bool WaitFor(string note) { pending = note; return false; }
     private Test Case => tests[index];
     private string Id => Case.id;
+    private string Handler => Case.handler ?? ResolveHandler(Case);
+    private static string ResolveHandler(Test t) => t.suite switch
+    {
+        "soak" => "soak",
+        "sync" => "sync",
+        "protocol" or "model" => "protocol",
+        "mp2" => "mp2",
+        "assistance" => "extended",
+        "fishing" => "fishing",
+        "special" when t.setup != "flat" => "special",
+        "special" => "battle",
+        "follow" => "motion",
+        "mobility" when t.setup == "follow" => "motion",
+        "mobility" when t.setup == "survey" => "world",
+        "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering" => "world",
+        _ when t.setup == "boss" => "boss",
+        _ when t.id is "flat" or "walk-speed" or "mount-slime-movement" or "step" or "potion" => "physics",
+        _ when t.id is "guard-night" or "guard-pumpkin" or "auto-heal" or "heal-cooldown" or "no-potion"
+            or "melee" or "ranged" or "throw-star" or "melee-step" or "ranged-retreat" or "ranged-chase"
+            or "ranged-cover" or "single-hit" or "no-ammo" => "battle",
+        _ when t.id is "pick-combined" or "pick-revise" or "keep-moving" or "cancel-offer"
+            or "query-offer" or "double-confirm" or "replace-offer" || t.id.StartsWith("colloquial-") => "dialogue",
+        _ when t.id is "mention" or "private" or "bridge-cancel" or "replace" or "death" or "clarify"
+            or "social" or "stale" or "box-change" or "mine" or "crate" or "favorite" or "shop"
+            or "recall" or "day-eye" or "cancel-eye" or "night-eye" or "event-supply" or "goblins" => "recovery",
+        _ when t.id is "restore" or "life" or "life-id" or "life-msg" or "fruit" or "cancel" or "disk-reload" => "core",
+        _ => "interaction"
+    };
+    private int SampleInterval => Handler switch
+    {
+        "soak" => 300,
+        "sync" or "mp2" => 12,
+        _ when Id == "handoff-msg" => 12,
+        "motion" or "battle" or "boss" or "fishing" or "physics" => 30,
+        _ => 60
+    };
+    private int PositionInterval => Handler switch
+    {
+        "soak" => 0,
+        "sync" or "mp2" => 6,
+        _ when Id == "handoff-msg" => 6,
+        "motion" or "battle" or "boss" or "fishing" or "physics" => 12,
+        _ => 0
+    };
     private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
     private static DemoPlayerSystem Demo => ModContent.GetInstance<DemoPlayerSystem>();
     private static MultiplayerTasks Tasks => ModContent.GetInstance<MultiplayerTasks>();
@@ -39,7 +83,8 @@ public sealed partial class LiveTest : ModSystem
         string? dir = Environment.GetEnvironmentVariable("TPA_LIVE_DIR");
         if (dir == null || !Program.LaunchParameters.ContainsKey("-tpatest") ||
             !File.Exists(Path.Combine(dir, "cases.json"))) return;
-        string expected = Main.dedServ ? "TerrariaPlayerAgent/.local/tModLoader" : "client";
+        isVisitor = Environment.GetEnvironmentVariable("TPA_LIVE_CLIENT") == "visitor";
+        string expected = Main.dedServ ? "TerrariaPlayerAgent/.local/tModLoader" : isVisitor ? "client2" : "client";
         if (!Path.GetFullPath(Path.Combine(dir, expected)).Equals(Path.GetFullPath(Main.SavePath), StringComparison.OrdinalIgnoreCase)) return;
         root = dir;
         tests = JsonSerializer.Deserialize<Test[]>(File.ReadAllText(PathOf("cases.json")))!;
@@ -52,8 +97,18 @@ public sealed partial class LiveTest : ModSystem
         }
     }
 
+    public override void Load()
+    {
+        if (!Main.dedServ && Environment.GetEnvironmentVariable("TPA_LIVE_CLIENT") == "visitor")
+            On_Player.LoadPlayer += RenameVisitor;
+    }
+
     public override void OnWorldUnload() { current = client = null; root = ""; }
-    public override void Unload() => current = client = null;
+    public override void Unload()
+    {
+        On_Player.LoadPlayer -= RenameVisitor;
+        current = client = null;
+    }
 
     private void Log(string kind, object data) =>
         File.AppendAllText(PathOf("events.jsonl"), JsonSerializer.Serialize(new
@@ -148,6 +203,7 @@ public sealed partial class LiveTest : ModSystem
     private void Client()
     {
         if (!Main.LocalPlayer.active || Main.gameMenu) return;
+        if (isVisitor) { VisitorClient(); return; }
         if (++ticks == 45) Probe.Request("spawn");
         Mirror();
         string request = PathOf($"request{suffix}-{serial + 1}");
@@ -200,6 +256,13 @@ public sealed partial class LiveTest : ModSystem
         File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
 
+    private void SendVisitor(string entry, string command)
+    {
+        Log("send-visitor", new { serial = visitorSerial + 1, entry, command });
+        File.WriteAllLines(PathOf("next-visitor"), [entry, command, Id]);
+        File.Move(PathOf("next-visitor"), PathOf($"request-visitor-{++visitorSerial}"));
+    }
+
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
     private int X => Id is "special-duke" or "boss-duke" ? 250 : Main.spawnTileX;
     private int Y => Id == "survey-mine" ? (int)Main.rockLayer + 40 :
@@ -244,7 +307,14 @@ public sealed partial class LiveTest : ModSystem
         Equipment(p);
         PreparePhysics(p);
         PrepareDialogue(p);
-        try { PrepareWorld(p); PrepareRecovery(p); if (TriggerCase) PrepareSpecial(p); }
+        try
+        {
+            PrepareWorld(p);
+            PrepareRecovery(p);
+            if (Handler == "special") PrepareSpecial(p);
+            if (Handler == "extended") PrepareExtended(p);
+            if (Handler == "mp2") PrepareMp2(p);
+        }
         catch (InvalidOperationException ex) { Finish("BLOCKED", ex.Message); return; }
         received = false;
         pending = "";
@@ -358,6 +428,7 @@ public sealed partial class LiveTest : ModSystem
         }
         if (phase == "join")
         {
+            File.WriteAllText(PathOf("current-case"), Id);
             Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
             if (enemy != null && ReferenceEquals(Main.npc[enemy.whoAmI], enemy)) enemy.active = false;
             enemy = null;
@@ -410,23 +481,55 @@ public sealed partial class LiveTest : ModSystem
         phase = "execution";
         Stage(p);
         if (Restart(p)) return;
-        if (Case.suite == "soak" ? age % 300 == 0 : Main.GameUpdateCount % 12 == 0) Log("sample", Sample(p));
-        if (Case.suite != "soak" && Main.GameUpdateCount % 6 == 0)
+        int sampleEvery = SampleInterval;
+        if (sampleEvery > 0 && (Handler == "soak" ? age % sampleEvery == 0 : Main.GameUpdateCount % (ulong)sampleEvery == 0))
+            Log("sample", Sample(p));
+        int posEvery = PositionInterval;
+        if (posEvery > 0 && Main.GameUpdateCount % (ulong)posEvery == 0)
             Log("position", new { x = p.Center.X, y = p.Bottom.Y, p.statLife, p.statMana, p.dead, p.hair, role = Demo.RoleMode.ToString() });
         float dx = p.Center.X - start;
         if (p.velocity.X > .1f) moving++;
-        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || TriggerCase && ObserveSpecial(p) || ObserveWorld(p)) return;
+        TrackPhysics(p);
+        if (DispatchVerdict(p, dx)) return;
+        if (age >= 45 && replies.Contains("请指定普通背包里唯一")) { phase = "item-resolution"; Finish("FAIL", "Unique item rejected"); return; }
+        if (age >= Case.limit) Finish("TIMEOUT", pending != "" ? "Pending: " + pending : "Expected change absent");
+    }
+
+    private bool DispatchVerdict(Player p, float dx) => Handler switch
+    {
+        "soak" => Soak(p),
+        "sync" => Sync(p),
+        "protocol" => ModelConversation(p, TrackProposal()),
+        "dialogue" => ObserveDialogue(p),
+        "motion" => ObserveMotion(p),
+        "boss" => ObserveBoss(p),
+        "battle" => ObserveBattle(p),
+        "fishing" => ObserveFishing(p),
+        "physics" => ObservePhysicsOnly(p),
+        "recovery" => ObserveRecovery(p) || AutoConfirm(p),
+        "special" => AutoConfirm(p) || ObserveSpecial(p),
+        "world" => AutoConfirm(p) || ObserveWorld(p),
+        "extended" => ObserveExtended(p),
+        "mp2" => ObserveMp2(p),
+        "core" => ObserveCore(p, dx),
+        _ => ObserveInteraction(p)
+    };
+
+    private bool ObserveCore(Player p, float dx)
+    {
         switch (Id)
         {
             case "restore" when age >= 45 && p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && Count(p, ItemID.LifeCrystal) == 0:
                 phase = "remove";
                 Send("action", "remove");
-                return;
-            case "life" or "life-id" or "life-msg" when p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && p.inventory.All(i => i.type != ItemID.LifeCrystal): Pass(); return;
+                return true;
+            case "life" or "life-id" or "life-msg" when p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && p.inventory.All(i => i.type != ItemID.LifeCrystal):
+                Pass();
+                return true;
             case "fruit" when age >= 60:
                 if (replies.Contains("生命果需要") && p.ConsumedLifeFruit == 0 && p.inventory[0].type == ItemID.LifeFruit && p.inventory[0].stack == 1) Pass();
                 else Finish("FAIL", "Expected prerequisite rejection and unchanged fruit");
-                return;
+                return true;
             case "cancel":
                 if (stopped == 0 && dx > 70 && moving > 15)
                 {
@@ -438,13 +541,12 @@ public sealed partial class LiveTest : ModSystem
                 {
                     if (age >= stopped + 30 && stopX == 0) stopX = p.Center.X;
                     if (age > stopped + 30 && (Math.Abs(p.Center.X - stopX) > 2 || Math.Abs(p.velocity.X) > .1f))
-                    { Finish("FAIL", "Movement resumed"); return; }
-                    if (age >= stopped + 135 && dx < 240) { Pass(); return; }
+                    { Finish("FAIL", "Movement resumed"); return true; }
+                    if (age >= stopped + 135 && dx < 240) { Pass(); return true; }
                 }
-                break;
+                return WaitFor($"cancel: dx={dx:F1}, stopped={stopped}, rev={Demo.StopRevision}/{revision}, vx={p.velocity.X:F2}");
         }
-        if (age >= 45 && replies.Contains("请指定普通背包里唯一")) { phase = "item-resolution"; Finish("FAIL", "Unique item rejected"); return; }
-        if (age >= Case.limit) Finish("TIMEOUT", pending != "" ? "Pending: " + pending : "Expected change absent");
+        return false;
     }
 
     private void Pass() => Finish("PASS", "");
@@ -461,8 +563,10 @@ public sealed partial class LiveTest : ModSystem
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;
-        if (Case.setup == "boss") EndBoss();
-        if (TriggerCase) EndSpecial();
+        if (Handler == "boss") EndBoss();
+        if (Handler == "special") EndSpecial();
+        if (Handler == "extended") EndExtended();
+        if (Handler == "mp2") EndMp2();
         EndPhysics();
         if (++index == tests.Length) { Done(); return; }
         replies = "";

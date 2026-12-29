@@ -12,6 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 public sealed partial class LiveTest
 {
     private static LiveTest? client;
+    private bool isVisitor, visitorMarked;
     private string clientCase = "";
     private TagCompound? memory;
     private ulong inputTick;
@@ -19,6 +20,7 @@ public sealed partial class LiveTest
     private string lastStage = "";
     private int samples;
     private string suffix => Environment.GetEnvironmentVariable("TPA_LIVE_RELOAD") == "1" ? "-reload" : "";
+    private string ClientLogFile => isVisitor ? "client2-events.jsonl" : "client-events.jsonl";
 
     private static object DeliveryInventory(Player p) => new
     {
@@ -30,10 +32,11 @@ public sealed partial class LiveTest
 
     private void ClientEvent(string kind, object data)
     {
-        if (clientCase == "") return;
-        File.AppendAllText(PathOf("client-events.jsonl"), JsonSerializer.Serialize(new
+        string activeCase = clientCase != "" ? clientCase : isVisitor ? ReadCurrentCaseId() : "";
+        if (activeCase == "") return;
+        File.AppendAllText(PathOf(ClientLogFile), JsonSerializer.Serialize(new
         {
-            id = clientCase,
+            id = activeCase,
             time = DateTime.UtcNow,
             tick = Main.GameUpdateCount,
             kind,
@@ -41,18 +44,47 @@ public sealed partial class LiveTest
         }) + "\n");
     }
 
+    private string ReadCurrentCaseId()
+    {
+        string path = PathOf("current-case");
+        if (!File.Exists(path)) return "";
+        try { return File.ReadAllText(path).Trim(); }
+        catch (IOException) { return ""; }
+    }
+
     internal static void Sent(long sequence, string text, bool automatic) =>
         client?.ClientEvent("sent", new { sequence, text, automatic });
 
+    internal static void ClientReply(string text) =>
+        client?.ClientEvent("client-reply", new { text, canControl = Probe.CanControlActor });
+
+    private int MirrorInterval()
+    {
+        if (isVisitor) return 6;
+        if (clientCase == "soak-motion") return 120;
+        if (clientCase == "handoff-msg") return 6;
+        Test? match = tests.FirstOrDefault(t => t.id == clientCase);
+        if (match == null) return 30;
+        return ResolveHandler(match) switch
+        {
+            "sync" or "mp2" => 6,
+            "motion" or "battle" or "boss" or "fishing" or "physics" => 30,
+            _ => 60
+        };
+    }
+
     private void Mirror()
     {
-        if (clientCase == "" || ticks % (clientCase == "soak-motion" ? 120 : 6) != 0) return;
-        if (clientCase == "handoff-msg") ClientEvent("inventory", DeliveryInventory(Main.LocalPlayer));
+        if (!isVisitor && clientCase == "") return;
+        int every = MirrorInterval();
+        if (ticks % every != 0) return;
+        if (!isVisitor && clientCase == "handoff-msg") ClientEvent("inventory", DeliveryInventory(Main.LocalPlayer));
         var p = Probe.LiveMirror;
         ClientEvent("mirror", new
         {
             serverTick = Probe.LiveTick,
             exists = p != null,
+            canControl = Probe.CanControlActor,
             x = p?.Center.X,
             y = p?.Bottom.Y,
             mount = p?.mount.Type,
@@ -73,6 +105,39 @@ public sealed partial class LiveTest
             entities = p == null ? null : Main.projectile.Where(q => q.active && q.owner == p.whoAmI)
                 .Take(20).Select(q => new { q.type, q.bobber, q.minion, q.sentry, q.identity }).ToArray()
         });
+    }
+
+    private void VisitorClient()
+    {
+        ticks++;
+        if (!visitorMarked && ticks >= 15)
+        {
+            visitorMarked = true;
+            File.WriteAllText(PathOf("visitor-joined"), Main.myPlayer.ToString());
+        }
+        string cur = ReadCurrentCaseId();
+        if (cur != "") clientCase = cur;
+        Mirror();
+        string request = PathOf($"request-visitor-{serial + 1}");
+        if (ticks % 2 != 0 || !File.Exists(request)) return;
+        string[] cmd;
+        try { cmd = File.ReadAllLines(request); }
+        catch (IOException) { return; }
+        serial++;
+        if (cmd.Length > 2 && cmd[2] != "") clientCase = cmd[2];
+        ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1], visitor = true });
+        if (cmd[0] == "action") Probe.Request(cmd[1]);
+        else if (cmd[0] == "goal")
+        {
+            string input = "/tpamp goal " + cmd[1];
+            ModContent.GetInstance<Commands.MultiplayerProbeCommand>().Action(new Caller(), input, input.Split(' ')[1..]);
+        }
+        else if (cmd[0] == "status")
+        {
+            string input = "/tpamp status";
+            ModContent.GetInstance<Commands.MultiplayerProbeCommand>().Action(new Caller(), input, ["status"]);
+        }
+        else if (cmd[0] == "message") Probe.RequestCompanionMessage(cmd[1]);
     }
 
     private void ResetFixture(Player p)

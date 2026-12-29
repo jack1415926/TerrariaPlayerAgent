@@ -1,0 +1,288 @@
+[
+  {
+    "id": "assist-mode-readonly",
+    "suite": "assistance",
+    "handler": "extended",
+    "command": "自主协助模式",
+    "expect": "未逐项授权时不消耗材料，自主诊断返回无待用授权",
+    "entry": "message",
+    "setup": "assist",
+    "limit": 300,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 0,
+      "confirmations": 0
+    },
+    "contract": {
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "assist-supply-arrows",
+    "suite": "assistance",
+    "handler": "extended",
+    "command": "自主协助模式",
+    "expect": "逐项授权补箭后自动识别低箭量并一次性补足至 100 支木箭",
+    "entry": "message",
+    "setup": "assist",
+    "limit": 540,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 0,
+      "confirmations": 0
+    },
+    "contract": {
+      "gainItem": {"type": 40, "exact": 100},
+      "consumeItem": {"type": 9, "exact": 4}
+    }
+  },
+  {
+    "id": "assist-sort-chest",
+    "suite": "assistance",
+    "handler": "extended",
+    "command": "自主协助模式",
+    "expect": "授权单箱整理需一次确认，完成后仅合堆目标箱且不动备用箱",
+    "entry": "message",
+    "setup": "assist",
+    "limit": 600,
+    "expectedInteraction": {
+      "messages": 3,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    }
+  },
+  {
+    "id": "prep-wood-sword-local",
+    "suite": "crafting",
+    "handler": "extended",
+    "command": "准备 木剑，只用备料",
+    "expect": "零澄清零确认直接制成木剑并耗木 7",
+    "entry": "message",
+    "setup": "prep",
+    "limit": 360,
+    "expectedInteraction": {
+      "messages": 1,
+      "clarifications": 0,
+      "proposals": 0,
+      "confirmations": 0
+    },
+    "contract": {
+      "consumeItem": {"type": 9, "exact": 7},
+      "gainItem": {"type": 24, "exact": 1}
+    }
+  },
+  {
+    "id": "prep-already-have",
+    "suite": "crafting",
+    "handler": "extended",
+    "command": "准备 木剑，只用备料",
+    "expect": "背包已有木剑时跳过制作，木材零消耗",
+    "entry": "message",
+    "setup": "prep",
+    "limit": 240,
+    "expectedInteraction": {
+      "messages": 1,
+      "clarifications": 0,
+      "proposals": 0,
+      "confirmations": 0
+    },
+    "contract": {
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "prep-buy-and-craft",
+    "suite": "crafting",
+    "handler": "extended",
+    "command": "准备 火把*5，去商人那里买5个火把",
+    "expect": "钱币不足时先向商人买部分火把再按缺口制作补足至 5 支",
+    "entry": "message",
+    "setup": "prep",
+    "limit": 540,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    },
+    "contract": {
+      "gainItem": {"type": 8, "minDelta": 5}
+    }
+  },
+  {
+    "id": "shop-sell",
+    "suite": "shop",
+    "handler": "extended",
+    "command": "把背包里的3把木剑卖给商人",
+    "expect": "确认后卖出 3 把普通木剑获币，收藏木剑完好保留",
+    "entry": "message",
+    "setup": "shop",
+    "limit": 420,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    },
+    "contract": {
+      "consumeItem": {"type": 24, "exact": 3}
+    }
+  },
+  {
+    "id": "shop-wrong-npc",
+    "suite": "shop",
+    "handler": "extended",
+    "command": "去护士那里买5个火把",
+    "expect": "向非商店 NPC 购买被拒绝，货币不变",
+    "entry": "goal",
+    "setup": "shop",
+    "limit": 240,
+    "contract": {
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "container-boss-bag",
+    "suite": "container",
+    "handler": "extended",
+    "command": "打开克苏鲁之眼宝藏袋",
+    "expect": "宝藏袋经一次确认后消耗并实收多件掉落",
+    "entry": "message",
+    "setup": "container",
+    "limit": 420,
+    "expectedInteraction": {
+      "messages": 2,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 1
+    },
+    "contract": {
+      "requireReceipt": "succeeded"
+    }
+  },
+  {
+    "id": "container-lockbox-denied",
+    "suite": "container",
+    "handler": "extended",
+    "command": "打开金锁盒",
+    "expect": "无金钥匙时拒绝开启金锁盒且保留原物",
+    "entry": "goal",
+    "setup": "container",
+    "limit": 240,
+    "contract": {
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "container-overflow",
+    "suite": "container",
+    "handler": "extended",
+    "command": "把背包里的1个克苏鲁之眼宝藏袋打开",
+    "expect": "满包开启宝藏袋消耗一枚并在收据中记录溢出掉落",
+    "entry": "goal",
+    "setup": "container",
+    "limit": 360,
+    "contract": {
+      "requireReceipt": "succeeded"
+    }
+  },
+  {
+    "id": "teleport-mirror",
+    "suite": "teleport",
+    "handler": "extended",
+    "command": "使用魔镜回家",
+    "expect": "魔镜传送回出生点且不消耗魔镜",
+    "entry": "goal",
+    "setup": "teleport",
+    "limit": 300,
+    "contract": {
+      "minTravelPx": 200,
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "teleport-shellphone",
+    "suite": "teleport",
+    "handler": "extended",
+    "command": "切换贝壳电话到海洋",
+    "expect": "原地切换贝壳电话为海洋模式",
+    "entry": "goal",
+    "setup": "teleport",
+    "limit": 240
+  },
+  {
+    "id": "teleport-conch-offer",
+    "suite": "teleport",
+    "handler": "extended",
+    "command": "使用恶魔海螺",
+    "expect": "高风险恶魔海螺在口语入口先提议确认，确认前不传送不耗物",
+    "entry": "message",
+    "setup": "teleport",
+    "limit": 240,
+    "expectedInteraction": {
+      "messages": 1,
+      "clarifications": 0,
+      "proposals": 1,
+      "confirmations": 0
+    },
+    "contract": {
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "teleport-wormhole",
+    "suite": "teleport",
+    "handler": "extended",
+    "command": "使用虫洞药水",
+    "expect": "无队伍时拒传不耗药，同队后消耗一瓶并传送到控制者身边",
+    "entry": "goal",
+    "setup": "teleport",
+    "limit": 360,
+    "contract": {
+      "minTravelPx": 300
+    }
+  },
+  {
+    "id": "engineer-recycle",
+    "suite": "engineering",
+    "handler": "extended",
+    "command": "回收本次临时设施",
+    "expect": "仅拆未改动临时平台，跳过已接线临时平台并保留原建筑",
+    "entry": "goal",
+    "setup": "recycle",
+    "limit": 480,
+    "contract": {
+      "requireReceipt": "succeeded"
+    }
+  },
+  {
+    "id": "pickup-drop",
+    "suite": "harvest",
+    "handler": "extended",
+    "command": "拾取木材",
+    "expect": "走近并拾取地面 12 个木材入包，地面净清零",
+    "entry": "goal",
+    "setup": "pickup",
+    "limit": 420,
+    "contract": {
+      "gainItem": {"type": 9, "exact": 12},
+      "requireReceipt": "succeeded"
+    }
+  },
+  {
+    "id": "grapple-ledge",
+    "suite": "mobility",
+    "handler": "motion",
+    "command": "跟随我",
+    "expect": "装备抓钩，原生发射抓钩登至 9 格高台并站稳",
+    "entry": "goal",
+    "setup": "follow",
+    "limit": 650,
+    "contract": {
+      "minTravelPx": 160
+    }
+  }
+]

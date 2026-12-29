@@ -1,0 +1,55 @@
+[
+  {
+    "id": "mp2-late-join",
+    "suite": "mp2",
+    "handler": "mp2",
+    "command": "查看整备",
+    "expect": "第二客户端晚加入后观察到已穿戴且骑乘的 AI 镜像且无控制权",
+    "entry": "goal",
+    "setup": "slime",
+    "limit": 2400,
+    "contract": {
+      "requireVisitorMirror": true
+    }
+  },
+  {
+    "id": "mp2-observer-denied",
+    "suite": "mp2",
+    "handler": "mp2",
+    "requires": "mp2-late-join",
+    "command": "查看整备",
+    "expect": "非控制者只读状态可用，写入/停止/移除全部被服务端拒绝",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 300,
+    "contract": {
+      "requireVisitorDenied": true
+    }
+  },
+  {
+    "id": "mp2-private-isolation",
+    "suite": "mp2",
+    "handler": "mp2",
+    "requires": "mp2-late-join",
+    "command": "查看整备",
+    "expect": "控制者私聊回复仅发给控制者，第二客户端零泄漏",
+    "entry": "private",
+    "setup": "flat",
+    "limit": 240,
+    "contract": {
+      "requireVisitorPrivateSilence": true,
+      "preserveBag": true
+    }
+  },
+  {
+    "id": "mp2-boss-scaling",
+    "suite": "mp2",
+    "handler": "mp2",
+    "requires": "mp2-late-join",
+    "command": "查看整备",
+    "expect": "双真人同服专家 Boss 缩放：战斗队友按 3P 缩放，后勤助手按 2P 缩放",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 360
+  }
+]

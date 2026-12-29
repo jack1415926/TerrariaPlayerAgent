@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -31,7 +32,7 @@ public sealed partial class LiveTest
     private static void ControlRunner(string cmd) =>
         Main.LocalPlayer.GetModPlayer<LiveRunner>().Remaining = cmd == "start" ? 100 : 1;
 
-    private bool enteredPool, jumpedAfterPool;
+    private bool enteredPool, jumpedAfterPool, sawGrapple;
     private bool followingCase, ownerMoving, fixtureChanged, discontinuity, sawDash, sawRope, sawCart, sawFlight;
     private int settleTicks, elapsedMotion, searchesAtStart, desiredMount, rightPresses, firstNear, legSamples;
     private float maxBeyond, movingGap, legDistance;
@@ -53,6 +54,7 @@ public sealed partial class LiveTest
         sawRope,
         sawCart,
         sawFlight,
+        sawGrapple,
         enteredPool,
         jumpedAfterPool,
         discontinuity,
@@ -75,7 +77,7 @@ public sealed partial class LiveTest
 
     private void PrepareMotion(Player p)
     {
-        enteredPool = jumpedAfterPool = false;
+        enteredPool = jumpedAfterPool = sawGrapple = false;
         followingCase = Case.setup == "follow";
         rightPresses = settleTicks = elapsedMotion = firstNear = legSamples = 0;
         legDistance = maxBeyond = movingGap = 0;
@@ -105,6 +107,7 @@ public sealed partial class LiveTest
             "rail" or "rail-mech" => 44,
             "follow-mixed" => 58,
             "rope-near" => 4,
+            "grapple-ledge" => 12,
             "rope-up" or "wings" or "soaring" or "ufo" => 14,
             _ => 32
         };
@@ -178,12 +181,21 @@ public sealed partial class LiveTest
                 p.armor[3] = new Item(ItemID.AngelWings);
                 if (Id == "soaring") p.armor[4] = new Item(ItemID.EmpressFlightBooster);
                 break;
+            case "grapple-ledge":
+                p.miscEquips[4] = new Item(ItemID.GrapplingHook);
+                break;
         }
         if (Id == "rope-near")
         {
             rise = 11;
             for (int x = 3; x <= 6; x++) Pillar(x, rise);
             for (int k = 1; k <= rise + 4; k++) Main.tile[X + 1, Y - k].ResetToType(TileID.Rope);
+        }
+        if (Id == "grapple-ledge")
+        {
+            rise = 9;
+            for (int x = 10; x <= 16; x++) Main.tile[X + x, Y - rise].ResetToType(TileID.Platforms);
+            Main.tile[X + 11, Y - rise - 8].ResetToType(TileID.Stone);
         }
         if (Id is "rope-up" or "wings" or "soaring" or "ufo")
         {
@@ -201,7 +213,9 @@ public sealed partial class LiveTest
 
     private bool PhysicsReady(Player p)
     {
-        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin") && (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
+        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin"
+            or "teleport-wormhole" or "assist-mode-readonly" or "assist-supply-arrows" or "assist-sort-chest") &&
+            (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
             desiredMount >= 0 && (!p.mount.Active || p.mount.Type != desiredMount)))
         {
             if (age == 40 && runner != null && !runner.dead && Vector2.Distance(runner.Bottom, ownerStart) > 12)
@@ -231,14 +245,6 @@ public sealed partial class LiveTest
 
     private bool ObserveMotion(Player p)
     {
-        elapsedMotion++;
-        if (p.controlRight) rightPresses++;
-        // Wide discontinuity threshold to reject position corrections, not normal jumps/dashes.
-        if (Vector2.Distance(previousFeet, p.Bottom) > 48) discontinuity = true;
-        previousFeet = p.Bottom;
-        sawDash |= NativeDash.IsDashing(p);
-        if (Id.StartsWith("dash-work") && sawDash && Id == "dash-work-stop" && stopped == 0)
-        { stopped = age; revision = Demo.StopRevision; Send("action", "stop"); }
         if (!followingCase || runner == null) return false;
         bool dynamicTarget = Id is "follow-moving" or "slime-moving";
         if (dynamicTarget && !ownerMoving && age >= 12)
@@ -256,6 +262,7 @@ public sealed partial class LiveTest
         maxBeyond = Math.Max(maxBeyond, -gap);
         sawDash |= p.dashDelay < 0;
         sawRope |= p.pulley;
+        sawGrapple |= p.grapCount > 0 || Main.projectile.Any(q => q.active && q.owner == p.whoAmI && q.aiStyle == ProjAIStyleID.Hook);
         if (Id == "follow-mixed")
         {
             enteredPool |= p.wet;
@@ -326,6 +333,7 @@ public sealed partial class LiveTest
             "rope-up" or "rope-near" => sawRope,
             "rail" or "rail-mech" => sawCart,
             "wings" => sawFlight,
+            "grapple-ledge" => sawGrapple && Y * 16 - p.Bottom.Y >= 120,
             "follow-mixed" => jumpedAfterPool && !p.wet && LocalTerrain.Grounded(p),
             "soaring" => sawFlight && p.empressBrooch,
             "slime-equipped" => !p.mount.Active && p.miscEquips[3].type == ItemID.SlimySaddle,

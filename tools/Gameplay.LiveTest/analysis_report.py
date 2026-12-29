@@ -345,7 +345,38 @@ def _timeline_slice(events, limit=15):
     return rows
 
 
-def render_brief(report, traces, client_rows=None, case_ids=None):
+_SERVER_NOISE_RE = re.compile(
+    r'^(?:正在加载世界数据|正在安置液体|查找模组|加载程序集|初始化|自动加载中|增容中|特殊调整内容|完成最后步骤|添加合成配方|键入“帮助”|泰拉瑞亚服务器)'
+)
+
+
+def _log_tail_notes(folder, limit=8):
+    if not folder:
+        return []
+    notes = []
+    for name in ('server-reload.log', 'server.log'):
+        path = folder / name
+        if not path.is_file():
+            continue
+        lines = [line.strip() for line in path.read_text('utf8', errors='replace').splitlines()
+                 if line.strip() and not _SERVER_NOISE_RE.match(line.strip())]
+        if lines:
+            notes.append((name, [s[:160] for s in lines[-limit:]]))
+            break
+    client_errs = []
+    for name in ('client.log', 'client2.log'):
+        path = folder / name
+        if not path.is_file():
+            continue
+        for line in path.read_text('utf8', errors='replace').splitlines():
+            if ('/ERROR]' in line or 'Exception:' in line) and 'Finding Mods' not in line:
+                client_errs.append(f'{name}: {line.strip()[:160]}')
+    if client_errs:
+        notes.append(('client-errors', client_errs[-4:]))
+    return notes
+
+
+def render_brief(report, traces, client_rows=None, case_ids=None, folder=None):
     """Render an ultra-compact token-efficient summary & failure diagnosis."""
     by_case = defaultdict(list)
     for ev in traces or []:
@@ -436,6 +467,11 @@ def render_brief(report, traces, client_rows=None, case_ids=None):
         for g in report['runtimeExceptions']:
             cases_txt = ', '.join(f'{k}×{v}' for k, v in (g.get('cases') or {}).items())
             lines.append(f"- {g.get('side')} {g.get('exception')} ×{g.get('count')} @ {g.get('frame')} ({cases_txt or 'unassigned'})")
+    if folder and any(r.get('status') in ('TIMEOUT', 'BLOCKED', 'ERROR') for r in non_pass):
+        for label, tail_lines in _log_tail_notes(folder):
+            lines.append('')
+            lines.append(f'### Log Tail ({label})')
+            lines.extend(f'- {s}' for s in tail_lines)
     enriched_scoped = [dict(r, metrics=r.get('metrics') or _domain_metrics(r, by_case[r['id']])) for r in scoped]
     lines.extend(_metrics_table(enriched_scoped))
     return '\n'.join(lines) + '\n'

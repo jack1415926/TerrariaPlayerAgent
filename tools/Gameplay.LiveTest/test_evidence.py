@@ -119,3 +119,49 @@ class EvidenceGate(unittest.TestCase):
         rows=run.catalog_rows()
         self.assertEqual(len(rows),len(set(c['id'] for c in rows)))
         self.assertTrue(all(c['limit']>0 for c in rows))
+
+    def test_declarative_contract_gates(self):
+        # preserveBag fails if bag changed
+        case = dict(self.case, id='custom-readonly', contract=dict(preserveBag=True))
+        evidence.validate(case, self.trace, self.client)
+        self.assertEqual(case['status'], 'ERROR')
+        # consumeItem / gainItem check
+        self.after['bag'] = [dict(type=40, stack=100)]
+        case2 = dict(self.case, id='custom-craft', contract=dict(consumeItem=dict(type=29, exact=1), gainItem=dict(type=40, exact=100)))
+        evidence.validate(case2, self.trace, self.client)
+        self.assertEqual(case2['status'], 'PASS')
+        case3 = dict(self.case, id='custom-craft-bad', contract=dict(gainItem=dict(type=40, exact=50)))
+        evidence.validate(case3, self.trace, self.client)
+        self.assertEqual(case3['status'], 'ERROR')
+        # Auto attributed hit gate catches boss-* without combat hit event
+        boss_case = dict(self.case, id='boss-eye')
+        evidence.validate(boss_case, self.trace, self.client)
+        self.assertEqual(boss_case['status'], 'ERROR')
+        self.trace.insert(-1, dict(kind='combat', tick=20, data=dict(kind='projectile-hit', damage=25)))
+        boss_ok = dict(self.case, id='boss-eye')
+        evidence.validate(boss_ok, self.trace, self.client)
+        self.assertEqual(boss_ok['status'], 'PASS')
+
+    def test_mp2_visitor_evidence_gates(self):
+        self.trace[1]['time'] = '01'
+        self.trace[-1]['time'] = '09'
+        self.after.update(name='AI', hair=1, mounted=True, mount=3, gear=[0, 0, 0, 0, 84])
+        # Visitor mirror must exist, have canControl=False, and match authoritative state across >=2 samples
+        mirror = dict(exists=True, canControl=False, name='AI', hair=1, mounted=True, mount=3, gear=[0, 0, 0, 0, 84])
+        visitor = [dict(kind='mirror', time='02', data=mirror), dict(kind='mirror', time='04', data=mirror)]
+        c_mirror = dict(self.case, id='mp2-late-join', contract=dict(requireVisitorMirror=True))
+        evidence.validate(c_mirror, self.trace, self.client, visitor=visitor)
+        self.assertEqual(c_mirror['status'], 'PASS')
+        visitor[1]['data'] = dict(mirror, canControl=True)
+        c_mirror_bad = dict(self.case, id='mp2-late-join', contract=dict(requireVisitorMirror=True))
+        evidence.validate(c_mirror_bad, self.trace, self.client, visitor=visitor)
+        self.assertEqual(c_mirror_bad['status'], 'FAIL')
+        # Private reply isolation fails if visitor sees any client-reply
+        self.client.append(dict(kind='client-reply', time='03', data=dict(text='[TPA] 功能装备：无')))
+        c_priv = dict(self.case, id='mp2-private-isolation', contract=dict(requireVisitorPrivateSilence=True))
+        evidence.validate(c_priv, self.trace, self.client, visitor=[])
+        self.assertEqual(c_priv['status'], 'PASS')
+        c_priv_leak = dict(self.case, id='mp2-private-isolation', contract=dict(requireVisitorPrivateSilence=True))
+        evidence.validate(c_priv_leak, self.trace, self.client,
+                          visitor=[dict(kind='client-reply', time='03', data=dict(text='leaked'))])
+        self.assertEqual(c_priv_leak['status'], 'FAIL')

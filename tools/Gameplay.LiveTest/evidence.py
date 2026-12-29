@@ -1,6 +1,8 @@
 """Offline evidence gate. Never infer success from the process exit code."""
 import json
+import math
 import os
+from collections import Counter
 
 from analysis_report import interaction_metrics
 
@@ -128,11 +130,104 @@ def delivery_defect(trace, client):
     return None
 
 
-def validate(r, trace, client):
+def _bag_map(s):
+    totals = Counter()
+    for item in (s or {}).get('bag') or []:
+        totals[item['type']] += item['stack']
+    return totals
+
+
+def _auto_attributed_hit(case_id, suite):
+    if case_id in ('melee', 'ranged', 'melee-step', 'ranged-retreat', 'ranged-chase', 'ranged-cover',
+                   'single-hit', 'throw-star', 'guard-night', 'guard-pumpkin',
+                   'minion', 'sentry', 'whip', 'yoyo', 'flail', 'missile', 'charge', 'channel'):
+        return True
+    return case_id.startswith('boss-')
+
+
+def contract_defect(r, trace, client, visitor=None):
+    by = lambda kind: [e for e in trace if e['kind'] == kind]
+    before = by('before')[0]['data']
+    after = r['after']
+    contract = dict(r.get('contract') or {})
+    if _auto_attributed_hit(r['id'], r.get('suite')) and 'requireAttributedHit' not in contract:
+        contract['requireAttributedHit'] = True
+    if contract.get('requireAttributedHit'):
+        hits = [e['data'] for e in by('combat') if e['data'].get('kind') in ('item-hit', 'projectile-hit') and e['data'].get('damage', 0) > 0]
+        if not hits:
+            return 'ERROR', 'evidence', 'missing attributed combat hit'
+    if 'requireReceipt' in contract:
+        allowed = contract['requireReceipt']
+        allowed = [allowed] if isinstance(allowed, str) else list(allowed)
+        receipt = r.get('receipt')
+        if not receipt or receipt.get('acceptedTick', -1) < r['inputTick'] or receipt.get('status') not in allowed:
+            return 'ERROR', 'evidence', 'missing or mismatched work receipt'
+        if not contract.get('allowActiveGoal') and after.get('CurrentGoalId'):
+            return 'ERROR', 'evidence', 'goal still active after terminal receipt'
+    if contract.get('requireCleanStop'):
+        if abs(after.get('vx', 0)) > .1 or after.get('StopRevision', 0) <= before.get('StopRevision', 0) or after.get('CurrentGoalId'):
+            return 'ERROR', 'evidence', 'incomplete stop state'
+    if 'minTravelPx' in contract:
+        dx = after.get('x', 0) - before.get('x', 0)
+        dy = after.get('y', 0) - before.get('y', 0)
+        if math.hypot(dx, dy) < contract['minTravelPx']:
+            return 'ERROR', 'evidence', 'insufficient travel distance'
+    if 'consumeItem' in contract:
+        spec = contract['consumeItem']
+        delta = count(before, spec['type']) - count(after, spec['type'])
+        if 'exact' in spec and delta != spec['exact'] or 'minDelta' in spec and delta < spec['minDelta']:
+            return 'ERROR', 'evidence', f"item #{spec['type']} consumption mismatch (delta={delta})"
+    if 'gainItem' in contract:
+        spec = contract['gainItem']
+        delta = count(after, spec['type']) - count(before, spec['type'])
+        if 'exact' in spec and delta != spec['exact'] or 'minDelta' in spec and delta < spec['minDelta']:
+            return 'ERROR', 'evidence', f"item #{spec['type']} gain mismatch (delta={delta})"
+    if contract.get('preserveBag') and _bag_map(before) != _bag_map(after):
+        return 'ERROR', 'evidence', 'bag changed on read-only or refused operation'
+    if contract.get('requireVisitorMirror'):
+        v = visitor or []
+        start = next(e['time'] for e in trace if e['kind'] == 'received')
+        end = next(e['time'] for e in trace if e['kind'] == 'result')
+        frames = [e['data'] for e in v if e['kind'] == 'mirror' and start <= e['time'] <= end and e['data'].get('exists')]
+        if len(frames) < 2:
+            return 'INCONCLUSIVE', 'client-sync', 'Too few visitor mirror samples'
+        if not all(f.get('canControl') is False and f.get('name') == after.get('name') and f.get('hair') == after.get('hair') and
+                   f.get('mounted') == after.get('mounted') and f.get('mount') == after.get('mount') and
+                   (f.get('gear') or [0]*5)[4] == (after.get('gear') or [0]*5)[4] for f in frames[-2:]):
+            return 'FAIL', 'client-sync', 'Visitor mirror disagrees with authoritative state'
+    if contract.get('requireVisitorPrivateSilence'):
+        v = visitor or []
+        start = next(e['time'] for e in trace if e['kind'] == 'received')
+        end = next(e['time'] for e in trace if e['kind'] == 'result')
+        primary_replies = [e['data'].get('text', '') for e in client if e['kind'] == 'client-reply' and start <= e['time'] <= end]
+        visitor_replies = [e['data'].get('text', '') for e in v if e['kind'] == 'client-reply' and start <= e['time'] <= end]
+        if not any('功能装备' in t for t in primary_replies):
+            return 'INCONCLUSIVE', 'client-sync', 'Controller client did not observe private reply'
+        if visitor_replies:
+            return 'FAIL', 'client-sync', 'Visitor client leaked private reply'
+    if contract.get('requireVisitorDenied'):
+        v = visitor or []
+        start = next(e['time'] for e in trace if e['kind'] == 'received')
+        end = next(e['time'] for e in trace if e['kind'] == 'result')
+        dispatches = [e['data'] for e in v if e['kind'] == 'dispatch' and start <= e['time'] <= end]
+        vreplies = [e['data'].get('text', '') for e in v if e['kind'] == 'client-reply' and start <= e['time'] <= end]
+        if len(dispatches) < 3:
+            return 'INCONCLUSIVE', 'client-sync', 'Visitor did not dispatch expected probe commands'
+        if not any('只有当前控制者' in t for t in vreplies):
+            return 'FAIL', 'client-sync', 'Visitor did not receive controller-only denial'
+    return None
+
+
+def validate(r, trace, client, visitor=None):
     if r['status']!='PASS':
         return
     try:
         problem=defect(r,trace,client)
+        if not problem:
+            contract_fail = contract_defect(r, trace, client, visitor)
+            if contract_fail:
+                r.update(status=contract_fail[0], phase=contract_fail[1], reason=contract_fail[2])
+                return
         if not problem and 'expectedInteraction' in r:
             expected = r['expectedInteraction']
             keys = {'messages', 'clarifications', 'proposals', 'confirmations'}

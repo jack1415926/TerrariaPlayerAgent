@@ -21,6 +21,15 @@ BASE = ROOT / '.local/live-tests'
 MOD = 'TerrariaPlayerAgent'
 VALID_ENTRIES = {'goal', 'message', 'panel', 'mention', 'named', 'private', 'action', 'edit'}
 INTERACTION_KEYS = {'messages', 'clarifications', 'proposals', 'confirmations'}
+VALID_HANDLERS = {
+    'soak', 'sync', 'protocol', 'dialogue', 'motion', 'boss', 'battle', 'fishing',
+    'physics', 'recovery', 'special', 'world', 'extended', 'mp2', 'core', 'interaction'
+}
+VALID_CONTRACT_KEYS = {
+    'requireAttributedHit', 'requireReceipt', 'allowActiveGoal', 'requireCleanStop',
+    'minTravelPx', 'consumeItem', 'gainItem', 'preserveBag',
+    'requireVisitorMirror', 'requireVisitorPrivateSilence', 'requireVisitorDenied'
+}
 CACHE_LIMIT = 5
 
 
@@ -50,6 +59,12 @@ def validate_catalog_row(row, ids):
         if not isinstance(exp, dict) or set(exp) != INTERACTION_KEYS or any(
                 type(v) is not int or v < 0 for v in exp.values()):
             raise ValueError(f'Invalid expectedInteraction in {key}')
+    if 'handler' in row and row['handler'] not in VALID_HANDLERS:
+        raise ValueError(f'Invalid handler in {key}: {row["handler"]}')
+    if 'contract' in row:
+        c = row['contract']
+        if not isinstance(c, dict) or not set(c) <= VALID_CONTRACT_KEYS:
+            raise ValueError(f'Invalid contract keys in {key}')
 
 
 def catalog_rows():
@@ -166,6 +181,8 @@ _CHANGED_RULES = [
     (r'(?:SurvivalEquipment|NativeSurvival|Starting)', {'gear', 'survival', 'teleport'}),
     (r'(?:CompanionAppearance|CompanionRole|DisplaySync|AvatarPose|HeldItemWire)', {'sync', 'gear'}),
     (r'(?:MultiplayerProfile|FacilityMemory|Session\.cs)', {'profile'}),
+    (r'(?:MultiplayerTasks\.Assistance|MultiplayerTasks\.Autonomous)', {'assistance'}),
+    (r'(?:Extended\.cs)', {'assistance', 'crafting', 'shop', 'container', 'teleport', 'engineering', 'harvest'}),
     (r'(?:Interaction|Clarification|ChestLanguage|Intent|Ambient|CompanionSpeech|Dialogue\.cs)', {'dialogue', 'control'}),
     (r'(?:WoodCollection|SurfaceMining|NativeMining|ResourceTiles|Pickup)', {'harvest'}),
     (r'(?:Recovery\.cs)', {'fault', 'control', 'shop', 'container', 'teleport'}),
@@ -174,6 +191,7 @@ _CHANGED_RULES = [
      {'control', 'movement', 'combat', 'storage', 'dialogue', 'sync'}),
 ]
 _PROTOCOL_RE = re.compile(r'(?:BuiltInAgent|AgentHostLease|MultiplayerAgentBridge|WindowsAgentPipe|LiveHttp\.cs)')
+_MP2_RE = re.compile(r'(?:CompanionDifficultyScaling|MultiplayerProbe|Mp2\.cs)')
 
 
 def _git_changed_paths():
@@ -206,6 +224,7 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
         return [], ['No uncommitted changes detected. Pass -Suite or -Case explicitly.']
     suites, case_ids, notes = set(), set(), []
     protocol_hit = False
+    mp2_hit = False
     catalog_by_id = {c['id']: c for c in catalog}
     if json_ids is None:
         json_ids = _git_diff_json_ids(paths)
@@ -213,6 +232,8 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
         if cid in catalog_by_id:
             if catalog_by_id[cid]['suite'] == 'protocol':
                 protocol_hit = True
+            elif catalog_by_id[cid]['suite'] == 'mp2':
+                mp2_hit = True
             elif catalog_by_id[cid]['suite'] not in ('model', 'soak'):
                 case_ids.add(cid)
     for path in paths:
@@ -220,6 +241,8 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
             continue
         if _PROTOCOL_RE.search(path):
             protocol_hit = True
+        if _MP2_RE.search(path):
+            mp2_hit = True
         for pattern, mapped in _CHANGED_RULES:
             if re.search(pattern, path):
                 suites.update(mapped)
@@ -229,8 +252,12 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
             selected.add(case['requires'])
     if protocol_hit:
         notes.append('Protocol/agent host files also changed; run separately: ./scripts/live-test.ps1 -Suite protocol')
+    if mp2_hit:
+        notes.append('Multiplayer probe/scaling files changed; run separately: ./scripts/live-test.ps1 -Suite mp2')
     if not selected and protocol_hit:
         return [c for c in catalog if c['suite'] == 'protocol'], notes
+    if not selected and mp2_hit:
+        return [c for c in catalog if c['suite'] == 'mp2'], notes
     return [c for c in catalog if c['id'] in selected], notes
 
 
@@ -269,7 +296,7 @@ def diagnose(args):
     traces = [e for e in evidence.records(folder / 'events.jsonl') if e]
     client_rows = [e for e in evidence.records(folder / 'client-events.jsonl') if e]
     case_ids = args.case.split(',') if getattr(args, 'case', None) else None
-    print(render_brief(report, traces, client_rows, case_ids=case_ids), end='')
+    print(render_brief(report, traces, client_rows, case_ids=case_ids, folder=folder), end='')
     return 0
 
 
@@ -280,6 +307,40 @@ def run_folder(name):
     if not path.is_dir() or path.resolve()!=path.absolute():
         raise ValueError('Run folder missing or redirected')
     return path
+
+
+def prune_runs(keep=10):
+    if keep < 0:
+        raise ValueError('keep must be >= 0')
+    lease = Job(BASE)
+    cleaned, freed = 0, 0
+    try:
+        candidates = []
+        for d in sorted(BASE.iterdir(), reverse=True):
+            if not d.is_dir() or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{8}', d.name):
+                continue
+            if not (d / 'manifest.json').is_file() or not (d / 'report.json').is_file():
+                continue
+            try:
+                if read(d / 'manifest.json').get('runId') != d.name:
+                    continue
+            except (OSError, ValueError):
+                continue
+            candidates.append(d)
+        for folder in candidates[keep:]:
+            removed_here = False
+            for sub in ('bin', 'obj'):
+                target = folder / MOD / sub
+                if target.is_dir() and target.absolute() == target.resolve():
+                    freed += sum(f.stat().st_size for f in target.rglob('*') if f.is_file())
+                    shutil.rmtree(target)
+                    removed_here = True
+            if removed_here:
+                cleaned += 1
+    finally:
+        lease.close()
+    print(f'Pruned bin/obj from {cleaned} completed v2 runs (kept newest {keep}), freed {freed / (1024 * 1024):.1f} MB')
+    return cleaned, freed
 
 
 def clean(name):
@@ -328,7 +389,7 @@ def select(args):
     field = 'id' if args.case else 'suite'
     names = set((args.case or args.suite).split(','))
     if not args.case and names == {'all'}:
-        chosen = [c for c in catalog if c["suite"] not in ("model","soak","protocol")]
+        chosen = [c for c in catalog if c["suite"] not in ("model","soak","protocol","mp2")]
         return [c for c in chosen if not (getattr(args, 'fast', False) and is_slow(c))]
     unknown = names - {c[field] for c in catalog}
     if unknown:
@@ -401,8 +462,11 @@ def own_listener(process, port):
 def run(args, cases):
     online = model_enabled(args, cases)
     protocol = any(c['suite']=='protocol' for c in cases)
+    mp2 = any(c['suite']=='mp2' for c in cases)
     if protocol and (args.suite!='protocol' or [c['id'] for c in cases]!=['protocol-late','protocol-take','protocol-limit']):
         raise ValueError('Offline fixture requires the complete ordered -Suite protocol')
+    if mp2 and any(c['suite']!='mp2' for c in cases):
+        raise ValueError('Run mp2 dual-client suite separately (-Suite mp2)')
     if any(c['suite']=='soak' for c in cases) and len(cases)!=1:
         raise ValueError('Run stability separately')
     if online and not (1<=len(cases)<=args.max_cases<=20 and 1<=args.max_requests<=50):
@@ -416,6 +480,7 @@ def run(args, cases):
     src = folder / MOD
     server = src / '.local/tModLoader'
     client = folder / 'client'
+    client2 = folder / 'client2'
     tml = args.tml.resolve()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TPA_', 'DEEPSEEK_', 'OPENAI_'))}
     env.update(TPA_LIVE_DIR=str(folder), TPA_MP_TEST_CONTROLS='1')
@@ -425,7 +490,7 @@ def run(args, cases):
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
     processes = []
-    report = dict(online=online, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
+    report = dict(online=online, mp2=mp2, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
                   commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
 
     report['runId']=folder.name
@@ -438,10 +503,12 @@ def run(args, cases):
     reload=False
     diagnostics={'server':[],'client':[]}
 
-    def launch(name, profile, *options):
+    def launch(name, profile, *options, extra_env=None):
         cmd = [tml / 'dotnet/dotnet.exe', 'tModLoader.dll', '-tmlsavedirectory', profile,
                '-port', port, '-lang', '7', '-tpatest', *options]
         child_env = env.copy()
+        if extra_env:
+            child_env.update(extra_env)
         if reload: child_env['TPA_LIVE_RELOAD']='1'
         if name == 'server' and online:
             for key in ('TPA_API_KEY','TPA_API_BASE_URL','TPA_MODEL'):
@@ -506,8 +573,19 @@ def run(args, cases):
             for suffix in (ext, 't'+ext):
                 shutil.copy2(ROOT / '.local/tModLoader' / sub / f'{name}.{suffix}', profile / sub)
             (profile / 'Mods/enabled.json').write_text(json.dumps([MOD]))
-        (client / 'config.json').write_text(json.dumps(dict(Language='zh-Hans', Fullscreen=False, DisplayWidth=800,
-            DisplayHeight=600, UseRazerRGB=False, UseCorsairRGB=False, UseLogitechRGB=False, UseSteelSeriesRGB=False, LastLaunchedVersion=279, LastLaunchedTModLoaderVersion="2026.10.3.1", VolumeMusic=0, VolumeSound=0, VolumeAmbient=0, AutoSave=False)))
+        client_cfg = json.dumps(dict(Language='zh-Hans', Fullscreen=False, DisplayWidth=800,
+            DisplayHeight=600, UseRazerRGB=False, UseCorsairRGB=False, UseLogitechRGB=False, UseSteelSeriesRGB=False, LastLaunchedVersion=279, LastLaunchedTModLoaderVersion="2026.10.3.1", VolumeMusic=0, VolumeSound=0, VolumeAmbient=0, AutoSave=False))
+        (client / 'config.json').write_text(client_cfg)
+        if mp2:
+            (client2 / 'Mods').mkdir(parents=True)
+            shutil.copy2(package, client2 / 'Mods')
+            (client2 / 'Players').mkdir(exist_ok=True)
+            for suffix in ('plr', 'tplr'):
+                shutil.copy2(ROOT / '.local/tModLoader/Players' / f'{args.player}.{suffix}', client2 / 'Players')
+            (client2 / 'Mods/enabled.json').write_text(json.dumps([MOD]))
+            (client2 / 'config.json').write_text(client_cfg)
+            if hashlib.sha256((client2 / 'Mods' / package.name).read_bytes()).hexdigest() != report['sha256']:
+                raise RuntimeError('Visitor package copy mismatch')
         evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
         (server / 'TPA').mkdir(exist_ok=True)
         (server / 'TPA/llm.json').write_text(json.dumps(
@@ -515,11 +593,13 @@ def run(args, cases):
         if hashlib.sha256((client/'Mods'/package.name).read_bytes()).hexdigest()!=report['sha256']:
             raise RuntimeError('Package copy mismatch')
         phase = 'startup'
+        max_players = '4' if mp2 else '2'
         launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
-               '-ip', '127.0.0.1', '-maxplayers', '2')
+               '-ip', '127.0.0.1', '-maxplayers', max_players)
         deadline = time.monotonic() + args.timeout
         heartbeat=time.monotonic()
         size=-1
+        visitor_started = False
         while not (folder / 'done').exists():
             if (folder / 'stop').exists():
                 raise KeyboardInterrupt
@@ -536,7 +616,7 @@ def run(args, cases):
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1',0))
                     port=str(sock.getsockname()[1])
-                launch('server',server,'-server','-world',server/f'Worlds/{args.world}.wld','-noupnp','-ip','127.0.0.1','-maxplayers','2')
+                launch('server',server,'-server','-world',server/f'Worlds/{args.world}.wld','-noupnp','-ip','127.0.0.1','-maxplayers',max_players)
                 heartbeat=time.monotonic()
                 continue
             if any(p.poll() is not None for p in processes):
@@ -547,6 +627,12 @@ def run(args, cases):
             if len(processes)==1 and (folder/('ready-reload' if reload else 'ready')).exists() and own_listener(processes[0],port):
                 phase = 'join'
                 launch('client', client, '-join', '127.0.0.1', '-player', client / f'Players/{args.player}.plr')
+            if mp2 and not visitor_started and len(processes)==2 and (folder/'ready-visitor').exists() and own_listener(processes[0],port):
+                visitor_started = True
+                phase = 'join-visitor'
+                launch('client2', client2, '-join', '127.0.0.1', '-player', client2 / f'Players/{args.player}.plr',
+                       extra_env={'TPA_LIVE_CLIENT': 'visitor'})
+                heartbeat = time.monotonic()
             if (folder/'events.jsonl').exists():
                 new_size=(folder/'events.jsonl').stat().st_size
                 if new_size!=size:
@@ -604,11 +690,13 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
     events = folder / 'events.jsonl'
     raw=evidence.records(events)
     client_rows=evidence.records(folder/'client-events.jsonl')
-    report['truncated']=None in raw or None in client_rows
+    visitor_rows=evidence.records(folder/'client2-events.jsonl')
+    report['truncated']=None in raw or None in client_rows or None in visitor_rows
     traces=[e for e in raw if e]
     for r in results:
         trace = [e for e in traces if e['id'] == r['id']]
-        evidence.validate(r,trace,[e for e in client_rows if e and e['id']==r['id']])
+        evidence.validate(r,trace,[e for e in client_rows if e and e['id']==r['id']],
+                          visitor=[e for e in visitor_rows if e and e['id']==r['id']])
         if trace:
             r['input'] = next((e['data']['text'] for e in trace if e['kind']=='received'), None)
             r['ticks'] = None if r['id']=='disk-reload' else trace[-1]['tick'] - trace[0]['tick']
@@ -640,7 +728,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
     lines.extend(summary)
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
-        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak'}.get(r['suite'],'-Case '+r['id'])
+        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak','mp2':'-Suite mp2'}.get(r['suite'],'-Case '+r['id'])
         lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 {retry}")
         if r.get('after'):
             a = r['after']
@@ -648,7 +736,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
         if r.get('replies'):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     evidence.atomic(folder/(stem+'.md'),'\n'.join(lines))
-    brief_text = render_brief(report, traces, [e for e in client_rows if e])
+    brief_text = render_brief(report, traces, [e for e in client_rows if e], folder=folder)
     evidence.atomic(folder/(brief_stem+'.md'), brief_text)
     print(brief_text if brief else '\n'.join(lines), end='' if brief else '\n')
     return exit_code(results)
@@ -663,8 +751,9 @@ if __name__ == '__main__':
     parser.add_argument('--allow-online', action='store_true')
     parser.add_argument('--retry', action='store_true')
     parser.add_argument('--report', action='store_true')
-    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','fast','changed'):
+    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','fast','changed','prune'):
         parser.add_argument('--'+option,action='store_true')
+    parser.add_argument('--keep',type=int,default=10)
     parser.add_argument('--baseline')
     parser.add_argument('--clean')
     parser.add_argument('--from-run')
@@ -672,6 +761,9 @@ if __name__ == '__main__':
     parser.add_argument('--max-requests',type=int,default=4)
     parser.add_argument('--max-cases',type=int,default=1)
     args = parser.parse_args()
+    if args.prune:
+        prune_runs(args.keep)
+        raise SystemExit(0)
     if args.clean:
         clean(args.clean)
         raise SystemExit(0)

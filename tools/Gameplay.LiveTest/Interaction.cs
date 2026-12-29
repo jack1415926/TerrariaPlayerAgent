@@ -50,14 +50,34 @@ public sealed partial class LiveTest
         }
     }
 
-    private bool Interaction(Player p)
+    private bool AutoConfirm(Player p)
     {
+        TrackProposal();
         if (age >= (Id == "social" ? 70 : 30) && !confirmed && Tasks.LiveIntent == "confirmation")
         {
             confirmed = true;
             Send("message", "确认");
             return true;
         }
+        return false;
+    }
+
+    private bool CheckReadOnly(Player p)
+    {
+        bool asking = TrackProposal();
+        bool readOnly = Case.command is "查看整备" or "已知设施" or "记忆库存 木材" or "查询永夜刃配方" or
+            "你有什么装备？" or "看看你的背包" or "gear status";
+        if (!readOnly) return false;
+        unexpectedReadChange |= Inventory(p) != inventoryBefore || Tasks.CurrentGoalId != null;
+        if (unexpectedReadChange || asking)
+        { Finish("FAIL", "Read-only query requested confirmation or changed inventory/task"); return true; }
+        return false;
+    }
+
+    private bool ObserveInteraction(Player p)
+    {
+        if (CheckReadOnly(p)) return true;
+        if (AutoConfirm(p)) return true;
         bool ok = Case.command switch
         {
             "查看整备" or "gear status" => replies.Contains("功能装备") && replies.Contains("防御") && replies.Contains("生命"),

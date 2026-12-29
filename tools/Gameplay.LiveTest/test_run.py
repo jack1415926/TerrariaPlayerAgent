@@ -121,6 +121,33 @@ class RunnerTests(unittest.TestCase):
             run.validate_catalog_row(dict(base, expectedInteraction=dict(messages=1)), set())
         with self.assertRaises(ValueError):
             run.validate_catalog_row(dict(base, limit=0), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, handler='nonexistent'), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, contract=dict(unknownKey=True)), set())
+
+    def test_mp2_isolated_from_all_and_prune_runs(self):
+        all_cases = run.select(self.args)
+        self.assertFalse(any(c['suite'] == 'mp2' for c in all_cases))
+        self.args.suite = 'mp2'
+        mp2_cases = run.select(self.args)
+        self.assertGreaterEqual(len(mp2_cases), 4)
+        self.assertTrue(all(c['suite'] == 'mp2' for c in mp2_cases))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'BASE', Path(tmp)):
+            base = Path(tmp)
+            for idx, name in enumerate(('20261229-010000-aaaaaaaa', '20261229-020000-bbbbbbbb', '20261229-030000-cccccccc')):
+                d = base / name
+                (d / run.MOD / 'bin').mkdir(parents=True)
+                (d / run.MOD / 'obj').mkdir(parents=True)
+                (d / run.MOD / 'bin' / 'a.dll').write_bytes(b'12345')
+                (d / 'manifest.json').write_text(json.dumps(dict(runId=name)), 'utf8')
+                (d / 'report.json').write_text('{}', 'utf8')
+            cleaned, freed = run.prune_runs(keep=1)
+            self.assertEqual(cleaned, 2)
+            self.assertGreaterEqual(freed, 10)
+            self.assertFalse((base / '20261229-010000-aaaaaaaa' / run.MOD / 'bin').exists())
+            self.assertTrue((base / '20261229-010000-aaaaaaaa' / 'report.json').is_file())
+            self.assertTrue((base / '20261229-030000-cccccccc' / run.MOD / 'bin').is_dir())
 
 
 if __name__ == '__main__':

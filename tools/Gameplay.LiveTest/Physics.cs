@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
@@ -59,7 +60,7 @@ public sealed partial class LiveTest
         return catches.Length > 0 && catches.All(group => Count(p, group.Key) == group.Sum(c => c.GetProperty("Received").GetInt32()));
     }
 
-    private bool ObservePhysics(Player p)
+    private void TrackPhysics(Player p)
     {
         float vx = p.velocity.X;
         int now = Math.Abs(vx) < .05f ? 0 : Math.Sign(vx);
@@ -70,7 +71,17 @@ public sealed partial class LiveTest
         peak = Math.Max(peak, Math.Abs(vx));
         airborne |= !LocalTerrain.Grounded(p);
         lostMount |= Case.setup == "slime" && !p.mount.Active;
-        if (ObserveMotion(p) || ObserveBattle(p)) return true;
+        elapsedMotion++;
+        if (p.controlRight) rightPresses++;
+        if (Vector2.Distance(previousFeet, p.Bottom) > 48) discontinuity = true;
+        previousFeet = p.Bottom;
+        sawDash |= NativeDash.IsDashing(p);
+        if (Id == "dash-work-stop" && sawDash && stopped == 0)
+        { stopped = age; revision = Demo.StopRevision; Send("action", "stop"); }
+    }
+
+    private bool ObservePhysicsOnly(Player p)
+    {
         if (Id is "flat" or "walk-speed" or "mount-slime-movement" or "step" && age >= 175)
         {
             if (discontinuity || accepted != true || rightPresses < 60) Finish("INCONCLUSIVE", "Movement input or continuity not observed");
@@ -83,8 +94,12 @@ public sealed partial class LiveTest
         }
         if (Id == "potion" && accepted == true && p.statLife >= 95 && p.potionDelay > 0 && Count(p, ItemID.LesserHealingPotion) == 0)
         { Pass(); return true; }
+        return WaitFor($"physics: age={age}, dx={p.Center.X - start:F1}, moving={moving}, life={p.statLife}");
+    }
 
-        if (Case.suite != "fishing") return false;
+    private bool ObserveFishing(Player p)
+    {
+        if (Id == "fish-defense" && ObserveBattle(p)) return true;
         bool active = false;
         foreach (Projectile b in Main.ActiveProjectiles)
         {
@@ -113,6 +128,6 @@ public sealed partial class LiveTest
             Tasks.CurrentGoalId == null && accepted == true && FishingSettled(p)) { Pass(); return true; }
         if (age >= Case.limit && wet && !bite && Id == "fish-catch")
         { Finish("INCONCLUSIVE", "No bite observed"); return true; }
-        return false;
+        return WaitFor($"fishing: wet={wet}, bite={bite}, active={active}, stopped={stopped}, workResumed={workResumed}");
     }
 }

@@ -878,6 +878,9 @@ public sealed class MultiplayerProbe : ModSystem
         else if (Main.netMode == NetmodeID.MultiplayerClient && kind == ReplyKind)
         {
             string reply = reader.ReadString();
+#if TPA_LIVE
+            LiveTest.ClientReply(reply);
+#endif
             // Keep task IDs in receipts and diagnostics, not in the ordinary chat line.
             string shown = reply.StartsWith("[TPA ", StringComparison.Ordinal) && reply.IndexOf(']') == 11
                 ? "[TPA] " + CompanionSpeech.StripTpaPrefix(reply) : reply;

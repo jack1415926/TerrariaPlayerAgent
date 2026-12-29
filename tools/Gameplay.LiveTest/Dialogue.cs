@@ -47,16 +47,21 @@ public sealed partial class LiveTest
         Send(entry, text);
     }
 
-    private bool Conversation(Player p)
+    private bool TrackProposal()
     {
-        if (Case.suite == "soak") return Soak(p);
-        if (Case.suite == "sync") return Sync(p);
         bool asking = Tasks.LiveIntent == "confirmation";
         if (asking && !initialOffer)
         {
             initialOffer = true;
             Log("proposal", new { age });
         }
+        return asking;
+    }
+
+    private bool ObserveDialogue(Player p)
+    {
+        bool asking = TrackProposal();
+        if (CheckReadOnly(p)) return true;
         if (Id is "pick-combined" or "pick-revise" or "keep-moving")
         {
             if (age >= Case.limit) { Finish("TIMEOUT", "Dialogue did not settle"); return true; }
@@ -90,15 +95,6 @@ public sealed partial class LiveTest
                 Number(taken, "x") == Main.chest[boxes[0]].x && Stock(0, ItemID.Wood) == 7 &&
                 Stock(1, ItemID.Wood) == 10 && Count(p, ItemID.Wood) == 3) Pass();
             return true;
-        }
-        if (Case.suite is "protocol" or "model") return ModelConversation(p, asking);
-        bool readOnly = Case.command is "查看整备" or "已知设施" or "记忆库存 木材" or "查询永夜刃配方" or
-            "你有什么装备？" or "看看你的背包" or "gear status";
-        if (readOnly)
-        {
-            unexpectedReadChange |= Inventory(p) != inventoryBefore || Tasks.CurrentGoalId != null;
-            if (unexpectedReadChange || asking)
-            { Finish("FAIL", "Read-only query requested confirmation or changed inventory/task"); return true; }
         }
         if (Id is "cancel-offer" or "query-offer" or "double-confirm" or "replace-offer")
         {

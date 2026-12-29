@@ -153,6 +153,15 @@ class AnalysisTests(unittest.TestCase):
         single = render_brief(rep, traces, case_ids=['throw-star'])
         self.assertIn('throw-star', single)
         self.assertNotIn('Collapsed', single)
+        # Server log tail filters progress noise and surfaces kicks/errors on TIMEOUT/BLOCKED/ERROR.
+        (self.folder / 'server.log').write_text('正在加载世界数据： 50%\n服务器已启动\n127.0.0.1已踢出：已在此服务器上。\n', 'utf8')
+        (self.folder / 'client2.log').write_text('[14:00:00] [Main Thread/DEBUG] [tML]: Skipped Mod\n[14:00:01] [Main Thread/ERROR] [tML]: Connect failed\n', 'utf8')
+        with_logs = render_brief(rep, traces, folder=self.folder)
+        self.assertIn('### Log Tail (server.log)', with_logs)
+        self.assertIn('已踢出：已在此服务器上', with_logs)
+        self.assertNotIn('正在加载世界数据', with_logs)
+        self.assertIn('Connect failed', with_logs)
+        self.assertNotIn('Skipped Mod', with_logs)
 
 
 if __name__ == '__main__':

@@ -82,11 +82,14 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ./scripts/live-test.ps1 -Suite all -Baseline 20261227-035401-8fe8dc60
 ./scripts/live-test.ps1 -NewOnly -Baseline 20261226-115110-cec95680
 ./scripts/live-test.ps1 -Suite dialogue,sync
+./scripts/live-test.ps1 -Suite assistance,shop,container,teleport
+./scripts/live-test.ps1 -Suite mp2 -Brief
 ./scripts/live-test.ps1 -Suite protocol
 ./scripts/live-test.ps1 -Soak
 ./scripts/live-test.ps1 -RetryFailed
 ./scripts/live-test.ps1 -Report
 ./scripts/live-test.ps1 -Diagnose
+./scripts/live-test.ps1 -Prune
 python -B -m unittest discover -s tools/Gameplay.LiveTest
 ```
 
@@ -106,7 +109,8 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 - 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun` 与 `-Case` 只读提炼非 PASS 用例的卡点、状态差值、去重回复与关键事件时间线。
 - `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
-- `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
+- `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
+- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-Prune`（默认 `-Keep 10`）批量清理旧已完成 v2 运行的副本 `bin`/`obj`，保留报告、精简摘要、事件与存档。
 
 **运行与恢复**
 
