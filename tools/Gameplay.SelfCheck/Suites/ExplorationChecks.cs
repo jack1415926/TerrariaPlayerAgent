@@ -249,5 +249,67 @@ internal sealed partial class GameplayFixture
         for (int i = 0; i < 1000; i++) Call(map, "Note", new Point(20 + i % 100, 30 + i / 100), passage, 0);
         Check((int)Property(map, "Count")! == 512 && ((TagCompound)Call(map, "Save")!).GetList<TagCompound>("cells").Count == 512,
             "long surveys bound live and serialized observations");
+
+        // Phase 2 exploration deepening: scaled leg budget, deep flood avoidance, vertical stratification,
+        // and broken return waypoint invalidation + memory detour links.
+        Call(map, "Clear");
+        for (int i = 0; i < 200; i++)
+            Call(map, "RememberLeg", new Point(40 + i % 80, 130 + i / 80), new Point(45 + i % 80, 130 + i / 80));
+        var bigLinkArchive = (TagCompound)Call(map, "Save")!;
+        Check(bigLinkArchive.GetList<TagCompound>("links").Count > 128,
+            "expanded route memory retains more than 128 directed legs for multi-branch surveys");
+        Call(map, "Clear");
+        PutFeet(origin);
+        actor.velocity = Vector2.Zero;
+        actor.statLife = actor.statLifeMax2;
+        Order("探索地下，范围128格，限时150秒");
+        Tick(2);
+        Check(Activity().Contains("/96 段"), $"large authorized survey scales leg budget cleanly ({Activity()})");
+        Order("停止");
+        // Dynamic deep water ahead (3+ tiles deep without Flippers/Gills) stops forward walk into flood pit.
+        PutFeet(origin);
+        for (int x = 102; x <= 105; x++)
+        {
+            var top = Terraria.Main.tile[x, 140]; top.HasTile = false;
+            for (int y = 139; y <= 142; y++)
+            {
+                var wt = Terraria.Main.tile[x, y];
+                wt.HasTile = false;
+                wt.LiquidType = LiquidID.Water;
+                wt.LiquidAmount = 255;
+            }
+        }
+        Order("探索附近，范围16格");
+        Tick(18);
+        Walk(12);
+        Check(Active() && actor.Bottom.X < 102 * 16, $"explorer avoids walking blindly into a 3-tile deep flooded pit ({actor.Bottom.X / 16:F1})");
+        Order("停止");
+        for (int x = 102; x <= 105; x++)
+        {
+            for (int y = 139; y <= 142; y++) Terraria.Main.tile[x, y].LiquidAmount = 0;
+            ConstructionTile(x, 140, TileID.Stone);
+        }
+        // Broken return waypoint invalidates obsolete support instead of wasting a full leg timeout.
+        Call(map, "Clear");
+        PutFeet(origin);
+        Order("探索附近，范围20格");
+        Walk(80);
+        var activeWork = tasks.GetType().GetField("worldWork", all)!.GetValue(tasks);
+        var orderField = activeWork != null ? Property(activeWork, "Order") : null;
+        if (orderField != null)
+        {
+            var trailList = (List<Vector2>)orderField.GetType().GetField("trail", all)!.GetValue(orderField)!;
+            if (trailList.Count >= 2)
+            {
+                Point mid = new((int)(trailList[^1].X / 16f), (int)(trailList[^1].Y / 16f));
+                PutFeet(new Vector2((mid.X + 4) * 16 + 8, mid.Y * 16));
+                for (int dx = -1; dx <= 1; dx++) { var removed = Terraria.Main.tile[mid.X + dx, mid.Y]; removed.HasTile = false; }
+                Call(orderField, "RequestSafetyReturn", "测试断桥");
+                Tick(3);
+                Check(Call(map, "Hint", mid) == null, "broken return waypoint immediately invalidates stale memory support");
+                for (int dx = -1; dx <= 1; dx++) ConstructionTile(mid.X + dx, mid.Y, TileID.Stone);
+            }
+        }
+        Order("停止");
     }
 }

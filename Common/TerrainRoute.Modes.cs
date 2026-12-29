@@ -280,7 +280,7 @@ internal sealed partial class TerrainRoute
             mode.Motion == Motion.Grapple && !demo.CanTargetRouteX(actor, mode.Anchor.ToWorldCoordinates().X))
             return RecordBlocked(demo, actor.Bottom, goal, "invalid_step_target");
         if (remaining.TryPeek(out Step planned) && planned == mode) remaining.Dequeue();
-        if (mode.Motion != Motion.HookRelease) demo.Stop();
+        if (mode.Motion != Motion.HookRelease) ReleaseMovement(demo);
         stepOrigin = actor.Bottom;
         running = mode;
         inputSequence = demo.InputSequence;
@@ -616,7 +616,7 @@ internal sealed partial class TerrainRoute
 
     private RouteProgress FinishMode(DemoPlayerSystem demo, Vector2 feet, Vector2 goal, string? reason, bool arrived = false)
     {
-        demo.Stop();
+        ReleaseMovement(demo);
         inputSequence = demo.InputSequence;
         if (reason != null) return ReplanAfterFailure(demo, feet, goal, reason);
         running = null;

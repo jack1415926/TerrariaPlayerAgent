@@ -18,11 +18,13 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
 {
     private const int Sight = 9, Height = 7, Width = Sight * 2 + 1, Samples = Width * (Height * 2 + 1);
     internal const int Slice = 24, MaxLegs = 48, MaxRadius = 160;
+    private readonly int maxLegs = Math.Clamp(request.Radius * 3 / 4, MaxLegs, 96);
     private readonly TerrainRoute route = new();
     private readonly List<Vector2> trail = [home];
     private readonly HashSet<Point> attempts = [];
     private readonly HashSet<Point> visited = [home.ToTileCoordinates()];
     private readonly HashSet<Point> dug = [];
+    private readonly HashSet<Point> failedReturnNodes = [];
     private readonly List<Point> stands = [], ores = [], cover = [];
     private readonly List<Point> hazards = [];
     private readonly List<WoodCollection.Result> receipts = [];
@@ -35,7 +37,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private Vector2? destination;
     private ulong legUntil;
     private int cursor, legs, failures, scans, spent, opened, received, peak, backtracks;
-    private bool sawRope, returning, retracing, found, mining, opening, changed;
+    private bool sawRope, returning, retracing, found, mining, opening, changed, triedAlternateReturn;
     private string reason = "", lastFailure = "";
     private Point? target;
     private int farthest, consecutiveFailures;
@@ -49,7 +51,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     internal override string Activity => $"{request.Purpose} · " +
         (returning ? $"返回起点（{reason}）" : mining ? opening ? "有限开路" : "采矿" :
             retracing ? "回溯岔路" : destination != null ? "探索前进" : "观察边界") +
-        $" · {legs}/{MaxLegs} 段，发现 {discoveries.Count}，余 {Math.Max(0, (long)Deadline - (long)Main.GameUpdateCount) / 60} 秒" +
+        $" · {legs}/{maxLegs} 段，发现 {discoveries.Count}，余 {Math.Max(0, (long)Deadline - (long)Main.GameUpdateCount) / 60} 秒" +
         (request.Take > 0 ? $"，入包 {received}，采矿额度余 {request.Take - spent}" : "") +
         (request.Open > 0 ? $"，开路余 {request.Open - opened}" : "");
 
@@ -117,7 +119,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
             return "预留沿路回程时间";
         if (Actor.wet && Actor.breathMax > 0 && Actor.breath * 2 < Actor.breathMax) return "水下余气不足";
         if (Main.GameUpdateCount >= turnAt) return "保留返程时间";
-        if (legs >= MaxLegs) return "搜索预算用尽";
+        if (legs >= maxLegs) return "搜索预算用尽";
         if (Distance(Feet, home.ToTileCoordinates()) >= request.Radius - 1) return "到达范围边界";
         if (destination is Vector2 going)
         {
@@ -156,7 +158,19 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         {
             if (destination == null)
             {
-                while (trail.Count > 1 && Near(trail[^1])) trail.RemoveAt(trail.Count - 1);
+                while (trail.Count > 1)
+                {
+                    if (Near(trail[^1])) { trail.RemoveAt(trail.Count - 1); continue; }
+                    Point nodeTile = trail[^1].ToTileCoordinates();
+                    if (Distance(nodeTile, Feet) <= Sight + 2 && !TerrainRoute.Standable(Actor, trail[^1]))
+                    {
+                        Map.Invalidate(nodeTile, empty: true);
+                        failedReturnNodes.Add(nodeTile);
+                        trail.RemoveAt(trail.Count - 1);
+                        continue;
+                    }
+                    break;
+                }
                 if (returning && Near(home))
                 {
                     bool met = request.Take > 0 ? received >= request.Take :
@@ -220,27 +234,79 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private bool Near(Vector2 point) => Math.Abs(Actor.Bottom.X - point.X) <= GroundNavigation.Tolerance &&
         Math.Abs(Actor.Bottom.Y - point.Y) <= 10 && LocalTerrain.Grounded(Actor);
 
+    private bool DeepWaterHazard(Point p)
+    {
+        if (Actor.accFlipper || Actor.gills || Actor.merman || Actor.accDivingHelm || Actor.ignoreWater) return false;
+        if (!WorldGen.InWorld(p.X, p.Y, 4)) return false;
+        int depth = 0;
+        for (int dy = 0; dy <= 3 && p.Y + dy < Main.maxTilesY - 3; dy++)
+        {
+            Tile t = Main.tile[p.X, p.Y + dy];
+            if (t.LiquidAmount >= 128 && t.LiquidType == LiquidID.Water &&
+                (!t.HasTile || !Main.tileSolid[t.TileType] || t.IsActuated))
+                depth++;
+            else if (depth > 0) break;
+        }
+        return depth >= 3;
+    }
+
+    private bool TrySelectMemoryReturnHop(out Vector2 hop)
+    {
+        hop = default;
+        Point homeTile = home.ToTileCoordinates();
+        var steps = Map.StepsToTarget(homeTile, homeTile, request.Radius, 2, 2);
+        if (steps.Count == 0) return false;
+        int bestSteps = int.MaxValue;
+        Point? best = null;
+        foreach (var (node, dist) in steps)
+        {
+            if (node == Feet || failedReturnNodes.Contains(node) || Distance(node, Feet) is < 3 or > Sight + 4) continue;
+            if (Map.Hint(node)?.Feature is Blocked or Hazard or Lava) continue;
+            Vector2 world = node.ToWorldCoordinates(8, 0);
+            if (!TerrainRoute.Standable(Actor, world) || DeepWaterHazard(new(node.X, node.Y - 1))) continue;
+            if (dist < bestSteps) { bestSteps = dist; best = node; }
+        }
+        if (best is not Point chosen) return false;
+        hop = chosen.ToWorldCoordinates(8, 0);
+        return true;
+    }
+
     private WorldWorkResult? Travel(DemoPlayerSystem demo)
     {
         Vector2 goal = destination!.Value;
+        bool back = returning || retracing;
         if (legUntil == 0)
         {
-            legUntil = Main.GameUpdateCount + 240;
+            int distTiles = Distance(Feet, goal.ToTileCoordinates());
+            ulong budget = back && (distTiles > 14 || trail.Count > 1)
+                ? (ulong)Math.Clamp(distTiles * 20, 240, 480)
+                : 240UL;
+            legUntil = Main.GameUpdateCount + budget;
             if (LocalTerrain.Grounded(Actor)) departure = Feet;
         }
-        bool back = returning || retracing;
-        if (!Near(goal) && Main.GameUpdateCount < legUntil &&
+        Point ahead = new(Feet.X + Math.Sign(goal.X - Actor.Bottom.X), Feet.Y - 1);
+        bool floodedAhead = !back && !Actor.wet && Math.Abs(goal.X - Actor.Bottom.X) > 12f &&
+            request.Purpose != "水域" && DeepWaterHazard(ahead);
+        if (floodedAhead)
+        {
+            Map.Note(ahead, Water);
+            Map.Note(goal.ToTileCoordinates(), Blocked);
+            lastFailure = "前路出现深水阻路";
+        }
+        else if (!Near(goal) && Main.GameUpdateCount < legUntil &&
             (back || TerrainRoute.Standable(Actor, goal)) &&
             route.Advance(demo, Actor, goal, GroundNavigation.Tolerance, 10, findDetour: true) == RouteProgress.Moving)
             return null;
         demo.Stop();
-        bool reached = Near(goal);
+        bool reached = !floodedAhead && Near(goal);
         if (reached && departure is Point start) Map.RememberLeg(start, Feet);
         if (!reached)
         {
             failures++;
-            lastFailure = route.LastFailure ?? "未能抵达站位";
-            Map.Note(goal.ToTileCoordinates(), Blocked);
+            if (!floodedAhead) lastFailure = route.LastFailure ?? "未能抵达站位";
+            Point goalTile = goal.ToTileCoordinates();
+            if (!TerrainRoute.Standable(Actor, goal)) Map.Invalidate(goalTile, empty: true);
+            else Map.Note(goalTile, Blocked);
         }
         destination = null;
         ResetRoute();
@@ -248,9 +314,19 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         {
             if (!reached)
             {
-                if (trail.Count <= 1) return new("failed", "return_blocked", "已知返程路线不可用，未确认安全返回");
-                trail.RemoveAt(trail.Count - 1);
-                Turn(demo, "改试较早的路标");
+                failedReturnNodes.Add(goal.ToTileCoordinates());
+                if (trail.Count > 1)
+                {
+                    trail.RemoveAt(trail.Count - 1);
+                    Turn(demo, "改试较早的路标");
+                }
+                else if (!triedAlternateReturn && TrySelectMemoryReturnHop(out Vector2 alt))
+                {
+                    triedAlternateReturn = true;
+                    trail.Add(alt);
+                    Turn(demo, "改走记忆中的备用路线");
+                }
+                else return new("failed", "return_blocked", "已知返程路线不可用，未确认安全返回");
             }
             else retracing = false;
         }
@@ -360,15 +436,27 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         // Screen the return climb too. Rope, hook and flight feasibility belongs to the route graph.
         float lift = motion is { CanPredictJump: true } sample
             ? sample.PeakRise(sample.MaximumPress) + sample.ExtraRise(Actor) : 48;
-        bool assisted = NativeMotion.PropulsionTicks(Actor) > 0 || NativeGrapple.Range(Actor) > 0 ||
-            sawRope || Actor.pulley || Actor.wet;
+        bool assisted = NativeMotion.HasInfiniteFlight(Actor) || NativeMotion.PropulsionTicks(Actor) > 0 ||
+            NativeGrapple.Range(Actor) > 0 || sawRope || Actor.pulley || Actor.wet;
         Point heading = Feet - (trail.Count > 1 ? trail[^2].ToTileCoordinates() : Feet);
-        // Limit comparisons even if a mod places many platforms in a single observation window.
-        foreach (var p in stands.OrderBy(p => Math.Abs(p.Y - Feet.Y)).Take(32))
+        // Deduplicate by 2x2 tile cells and stratify across level/upper/lower bands so flat floors
+        // in large caverns cannot crowd out upper ledges, lower cave chambers or rope/shaft entries.
+        var byCell = new Dictionary<(int, int), Point>();
+        foreach (Point s in stands)
+        {
+            var key = (s.X >> 1, s.Y >> 1);
+            if (!byCell.TryGetValue(key, out Point existing) || Distance(s, Feet) > Distance(existing, Feet))
+                byCell[key] = s;
+        }
+        var level = byCell.Values.Where(p => Math.Abs(p.Y - Feet.Y) <= 2).OrderByDescending(p => Distance(p, Feet)).Take(24);
+        var upper = byCell.Values.Where(p => p.Y < Feet.Y - 2).OrderBy(p => Math.Abs(p.Y - Feet.Y)).Take(12);
+        var lower = byCell.Values.Where(p => p.Y > Feet.Y + 2).OrderBy(p => Math.Abs(p.Y - Feet.Y)).Take(12);
+        foreach (var p in level.Concat(upper).Concat(lower))
         {
             int distance = Distance(p, Feet), descent = p.Y - Feet.Y;
             if (distance < 3 || !assisted && Math.Abs(descent) * 16 > lift || !Inside(p) ||
                 request.Take > 0 && ores.Contains(p) ||
+                request.Purpose != "水域" && DeepWaterHazard(new(p.X, p.Y - 1)) ||
                 attempts.Any(a => Distance(a, p) < 3) || visited.Any(t => Distance(t, p) < 3) ||
                 hazards.Any(h => Distance(p, h) <= 2)) continue;
             var hint = Map.Hint(p);

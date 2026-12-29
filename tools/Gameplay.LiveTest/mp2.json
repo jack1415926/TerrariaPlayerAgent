@@ -57,5 +57,36 @@
     "entry": "goal",
     "setup": "flat",
     "limit": 360
+  },
+  {
+    "id": "mp2-boss-coop",
+    "suite": "mp2",
+    "handler": "mp2",
+    "requires": "mp2-late-join",
+    "command": "攻击克苏鲁之眼",
+    "expect": "双真人在线 Boss 战中访客干预被拒、仅耗 AI 弹药、双真人背包逐槽隔离，控制者战中换令与停止零残留",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 650,
+    "contract": {
+      "requireAttributedHit": true,
+      "requireVisitorDenied": true,
+      "requireVisitorMirror": true
+    }
+  },
+  {
+    "id": "mp2-class-switch",
+    "suite": "mp2",
+    "handler": "mp2",
+    "requires": "mp2-late-join",
+    "command": "攻击克苏鲁之眼",
+    "expect": "双真人在线灵活选武：子弹耗尽后无缝切换法杖消耗魔力继续归因命中，控制者停止零残留且双真人背包隔离",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 650,
+    "contract": {
+      "requireAttributedHit": true,
+      "requireVisitorMirror": true
+    }
   }
 ]

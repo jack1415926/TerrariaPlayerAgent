@@ -61,7 +61,11 @@ public sealed class DemoPlayerSystem : ModSystem
         (actor.controlUseItem || actor.itemAnimation > 0);
     internal bool RefreshWeaponUse(Item item) => OwnsWeaponUse(item) && attackReady?.Invoke() != false;
     internal Vector2? AttackAim { get; private set; }
-    internal void RefreshAttackAim(Vector2 aim) => AttackAim = aim;
+    internal void RefreshAttackAim(Vector2 aim, int? direction = null)
+    {
+        AttackAim = aim;
+        if (direction is int dir && dir != 0) attackDirection = dir;
+    }
     internal int AttackSequence { get; private set; }
     private int movementProbeTicks;
     private float movementProbeStartX;
@@ -262,14 +266,23 @@ public sealed class DemoPlayerSystem : ModSystem
     }
 
     internal bool MoveTo(float? x, int ticks, out string message, float tolerance = GroundNavigation.Tolerance,
-        float targetVelocity = 0, bool recoverObstacles = true)
+        float targetVelocity = 0, bool recoverObstacles = true) =>
+        MoveToInternal(x, ticks, out message, tolerance, targetVelocity, recoverObstacles, keepCombat: false);
+
+    internal bool MoveToKeepingCombat(float? x, int ticks, out string message, float tolerance = GroundNavigation.Tolerance,
+        float targetVelocity = 0, bool recoverObstacles = true) =>
+        MoveToInternal(x, ticks, out message, tolerance, targetVelocity, recoverObstacles, keepCombat: true);
+
+    private bool MoveToInternal(float? x, int ticks, out string message, float tolerance,
+        float targetVelocity, bool recoverObstacles, bool keepCombat)
     {
         message = "No living AI, or home requires an activity range first.";
         if (Actor == null || Actor.dead || (!x.HasValue && !navigation.Bounded)) return false;
         float goal = x ?? navigation.HomeX;
         string? invalid = navigation.Validate(Actor, goal);
         if (invalid != null) { message = invalid; return false; }
-        Stop();
+        if (keepCombat) StopMovement();
+        else Stop();
         navigation.Start(Actor, goal, tolerance, targetVelocity);
         moveTicks = ticks;
         allowRecoveryJump = recoverObstacles;
@@ -306,6 +319,12 @@ public sealed class DemoPlayerSystem : ModSystem
     internal void Drop(int ticks)
     {
         Stop();
+        dropTicks = ticks;
+    }
+
+    internal void DropKeepingCombat(int ticks)
+    {
+        StopMovement();
         dropTicks = ticks;
     }
 
@@ -441,6 +460,19 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         if (!Role.AllowCombat) return;
         QueueAttack(direction, ticks, aim, ready);
+    }
+
+    // Extends a continuous auto-reuse weapon hold without bumping AttackSequence or clearing movement.
+    internal bool ContinueAttack(int direction, int ticks, Vector2? aim, Func<bool> ready)
+    {
+        if (!Role.AllowCombat || Actor is not { dead: false } actor ||
+            !ReferenceEquals(actor.HeldItem, attackItem) || actor.HeldItem.IsAir ||
+            actor.HeldItem.channel || CombatWeapon.Form(actor.HeldItem).Summon()) return false;
+        attackDirection = direction;
+        attackTicks = Math.Max(attackTicks, ticks);
+        AttackAim = aim;
+        attackReady = ready;
+        return true;
     }
 
     private void QueueAttack(int direction, int ticks, Vector2? aim, Func<bool>? ready)

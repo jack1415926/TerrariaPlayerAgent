@@ -19,9 +19,10 @@ public sealed partial class LiveTest
     private readonly HashSet<int> attackInputs = new();
     private int weaponType, battleGeneration, hitCount, manaBefore, manaLow, summonTick, enemyStep, firstDamage;
     private int nextGroup, lastHit, waveHits, targetWave;
-    private bool MoonField => Id is "pumpkin-field" or "frost-field";
-    private int fieldHits, fieldDamage, fieldHurt;
-    private int FieldGroup => Id == "pumpkin-field" ? -2 : -1;
+    private bool MoonField => Id is "pumpkin-field" or "frost-field" or "pumpkin-waves";
+    private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldBossHits, fieldReengageTick;
+    private bool fieldWasDead, fieldAccepted;
+    private int FieldGroup => Id == "frost-field" ? -1 : -2;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
     private string? interruptedWork;
@@ -81,7 +82,7 @@ public sealed partial class LiveTest
             "missile" => ItemID.MagicMissile,
             "charge" => ItemID.ChargedBlasterCannon,
             "channel" => ItemID.BookStaff,
-            "guard-pumpkin" or "pumpkin-field" or "frost-field" => ItemID.TerraBlade,
+            "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves" => ItemID.TerraBlade,
             "throw-star" => ItemID.Shuriken,
             "mp2-defense" or "guard-night" or "fish-defense" or "survey-defense" => ItemID.FieryGreatsword,
             _ => 0
@@ -99,7 +100,8 @@ public sealed partial class LiveTest
                 else Main.startPumpkinMoon();
                 if (MoonField)
                 {
-                    fieldHits = fieldDamage = fieldHurt = 0;
+                    fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldBossHits = fieldReengageTick = 0;
+                    fieldWasDead = fieldAccepted = false;
                     PrepareArena(p);
                     p.ConsumedLifeFruit = 20;
                     p.armor[4] = new Item(ItemID.LightningBoots);
@@ -112,7 +114,7 @@ public sealed partial class LiveTest
                 waveHits = 0;
                 p.ConsumedLifeCrystals = 15;
                 p.statLife = p.statLifeMax = MoonField ? 500 : 400;
-                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, 3);
+                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, Id == "pumpkin-waves" ? 5 : 3);
                 p.armor[0] = new Item(ItemID.BeetleHelmet);
                 p.armor[1] = new Item(ItemID.BeetleShell);
                 p.armor[2] = new Item(ItemID.BeetleLeggings);
@@ -167,7 +169,8 @@ public sealed partial class LiveTest
     private void BattleEvent(JsonElement e)
     {
         if (Case.setup == "boss" && received) BossEvent(e);
-        if (MoonField && received && Demo.Actor is { } fighter && battleGeneration == Demo.ActorGeneration)
+        if (Id is "mp2-boss-coop" or "mp2-class-switch" && received) Mp2Event(e);
+        if (MoonField && received && Demo.Actor is { } fighter && (Id == "pumpkin-waves" || battleGeneration == Demo.ActorGeneration))
         {
             var action = e.GetProperty("kind").GetString();
             if (action == "hurt" && e.GetProperty("victim").GetInt32() == fighter.whoAmI)
@@ -179,6 +182,9 @@ public sealed partial class LiveTest
             {
                 fieldHits++;
                 fieldDamage += dealt;
+                int nt = e.GetProperty("npcType").GetInt32();
+                if (nt is NPCID.MourningWood or NPCID.Pumpking or NPCID.Everscream or NPCID.SantaNK1 or NPCID.IceQueen)
+                    fieldBossHits++;
             }
             return;
         }
@@ -220,11 +226,33 @@ public sealed partial class LiveTest
         if (Case.setup == "boss") return ObserveBoss(p);
         if (MoonField)
         {
-            bool terminal = p.dead || Controller.dead || accepted == false || age >= 3600;
+            if (accepted == true) fieldAccepted = true;
+            if (p.dead && !fieldWasDead) fieldDeaths++;
+            fieldWasDead = p.dead;
+            // In extended multi-wave Moon runs, if the 100-HP AFK test controller died and respawned,
+            // return them to the arena and re-issue the Moon support order to verify post-death re-engagement.
+            if (Id == "pumpkin-waves" && fieldAccepted && runner != null && !runner.dead && runner.statLife > 0 &&
+                !p.dead && !Tasks.LiveFollowing && age > 90 && age >= fieldReengageTick)
+            {
+                if (Vector2.Distance(runner.Bottom, ownerStart) > 48)
+                    RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
+                fieldReengageTick = age + 180;
+                Send("goal", "南瓜月来了，协助我战斗");
+            }
+            int targetTicks = Id == "pumpkin-waves" ? 7200 : 3600;
+            bool terminal = Id == "pumpkin-waves"
+                ? (!fieldAccepted && accepted == false) || age >= targetTicks
+                : p.dead || Controller.dead || accepted == false || age >= targetTicks;
             if (terminal || age % 600 == 0)
-                Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldDamage,
-                    fieldHurt, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
-            if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}");
+                Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldBossHits, fieldDamage,
+                    fieldHurt, fieldDeaths, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
+            if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, deaths={fieldDeaths}");
+            if (Id == "pumpkin-waves")
+            {
+                if (fieldAccepted && fieldHits >= 30 && NPC.totalInvasionPoints >= 25 && (NPC.waveNumber >= 2 || fieldDamage >= 8000)) Pass();
+                else Finish("FAIL", $"Extended moon insufficient progress: wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, dmg={fieldDamage}");
+                return true;
+            }
             if (p.dead || Controller.dead) Finish("INCONCLUSIVE", "Death cut observation short, see field score");
             else if (accepted != true || !Tasks.LiveFollowing) Finish("FAIL", "Lost active support");
             else if (fieldHits == 0 || NPC.totalInvasionPoints <= 0) Finish("INCONCLUSIVE", "No attributable hits or wave progress");
@@ -366,7 +394,16 @@ public sealed partial class LiveTest
     private void EndBattle()
     {
         if (Id == "mp2-defense") Main.bloodMoon = false;
-        if (Id == "guard-pumpkin" || MoonField) Main.pumpkinMoon = Main.snowMoon = false;
+        if (Id == "guard-pumpkin" || MoonField)
+        {
+            Main.pumpkinMoon = Main.snowMoon = false;
+            Main.dayTime = true;
+            Main.time = 18000;
+            for (int i = 0; i < Main.maxNPCs; i++)
+                if (Main.npc[i].active && !Main.npc[i].friendly && !Main.npc[i].townNPC) Main.npc[i].active = false;
+            if (runner != null && !runner.dead && originalOwner != Vector2.Zero)
+                RepositionController(runner, originalOwner);
+        }
         identity = null;
     }
 }

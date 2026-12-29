@@ -18,7 +18,7 @@ internal sealed class ExplorationMemory
     private readonly Queue<Point> fifo = [];
     // Directed, confirmed legs only. A descent never proves the reverse climb.
     private readonly List<(Point From, Point To, long Seen)> links = [];
-    private const int LinkLimit = 128;
+    private const int LinkLimit = 256;
     private const long LinkLifetime = TimeSpan.TicksPerDay;
 
     internal void RememberLeg(Point from, Point to)
@@ -40,7 +40,10 @@ internal sealed class ExplorationMemory
 
     // Reverse breadth-first traversal over known legs, never over world tiles.
     // Results are scores for currently visible stands, not execution waypoints.
-    internal Dictionary<Point, int> StepsTo(Point ore, Point origin, int radius)
+    internal Dictionary<Point, int> StepsTo(Point ore, Point origin, int radius) =>
+        StepsToTarget(ore, origin, radius, 9, 7);
+
+    internal Dictionary<Point, int> StepsToTarget(Point goal, Point origin, int radius, int tolX = 2, int tolY = 2)
     {
         long now = DateTime.UtcNow.Ticks;
         bool Inside(Point p) => Math.Abs(p.X - origin.X) <= radius && Math.Abs(p.Y - origin.Y) <= radius;
@@ -49,7 +52,7 @@ internal sealed class ExplorationMemory
         var steps = new Dictionary<Point, int>();
         var queue = new Queue<Point>();
         foreach (var group in previous)
-            if (Math.Abs(group.Key.X - ore.X) <= 9 && Math.Abs(group.Key.Y - ore.Y) <= 7)
+            if (Math.Abs(group.Key.X - goal.X) <= tolX && Math.Abs(group.Key.Y - goal.Y) <= tolY)
             {
                 steps[group.Key] = 0;
                 queue.Enqueue(group.Key);

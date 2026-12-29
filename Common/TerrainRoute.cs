@@ -48,7 +48,14 @@ internal sealed partial class TerrainRoute
     private long stopRevision;
     private Step? failedStep;
     private bool yieldingInput;
+    internal bool PreserveCombat { get; set; }
     internal (int Nodes, int Expansions, int Work) LastSearch { get; private set; }
+
+    private void ReleaseMovement(DemoPlayerSystem demo)
+    {
+        if (PreserveCombat) demo.StopMovement();
+        else demo.Stop();
+    }
 
     internal bool Planning => search != null || descentProbe.HasValue || dropValidation.HasValue;
     internal bool InProgress => running != null || remaining.Count > 0 || Planning || partialEnd.HasValue || landingReplans > 0;
@@ -110,7 +117,7 @@ internal sealed partial class TerrainRoute
             yieldingInput = true;
             demo.RecordRoute("interrupted", null, goal, feet, "input_replaced");
         }
-        if (demo.AttackInputActive || actor.itemAnimation > 0 || yieldingInput && demo.MovementInputActive)
+        if (!PreserveCombat && (demo.AttackInputActive || actor.itemAnimation > 0) || yieldingInput && demo.MovementInputActive)
             return RouteProgress.Moving;
         yieldingInput = false;
         if (now >= retryAfter) LastFailure = null;
@@ -124,7 +131,7 @@ internal sealed partial class TerrainRoute
         }
         if (updatesWithoutProgress >= NoRouteProgressTicks)
         {
-            if (OwnsInput(demo)) demo.Stop();
+            if (OwnsInput(demo)) ReleaseMovement(demo);
             Clear();
             return RecordBlocked(demo, feet, goal, "route_no_progress");
         }
@@ -138,7 +145,7 @@ internal sealed partial class TerrainRoute
             (unsupported != "liquid_movement" || LocalTerrain.PlayerLiquid(actor) != "water") &&
             (unsupported != "mounted" || !navigableMount))
         {
-            if (OwnsInput(demo)) demo.Stop();
+            if (OwnsInput(demo)) ReleaseMovement(demo);
             Clear();
             return RecordBlocked(demo, feet, goal, unsupported, "unsupported");
         }
@@ -150,7 +157,7 @@ internal sealed partial class TerrainRoute
         NativeMotion? motion = demo.CurrentMotion(actor);
         if (running != null && contact is Contact.Water or Contact.Rope or Contact.Track)
         {
-            demo.Stop();
+            ReleaseMovement(demo);
             running = null;
             airborne = false;
             DiscardPlan();
@@ -207,7 +214,7 @@ internal sealed partial class TerrainRoute
                     }
                     return RouteProgress.Moving;
                 }
-                demo.Stop();
+                ReleaseMovement(demo);
                 DiscardPlan();
             }
             if (navigationFailed || step.Motion != Motion.Walk &&
@@ -215,13 +222,13 @@ internal sealed partial class TerrainRoute
             {
                 string failure = navigationFailed ? demo.MovementBlockedReason :
                     !grounded ? "air_step_no_progress" : !airborne ? "no_takeoff" : "landing_missed";
-                demo.Stop();
+                ReleaseMovement(demo);
                 RouteProgress replanned = ReplanAfterFailure(demo, feet, goal, failure);
                 if (replanned == RouteProgress.Blocked || !grounded) return replanned;
             }
             else
             {
-                if (step.Motion != Motion.Walk) demo.Stop();
+                if (step.Motion != Motion.Walk) ReleaseMovement(demo);
                 inputSequence = demo.InputSequence;
                 running = null;
                 airborne = false;
@@ -340,7 +347,7 @@ internal sealed partial class TerrainRoute
                     ref below, probes: 192);
                 if (status == LocalTerrain.FallScan.Pending)
                 {
-                    if (!resuming && demo.MovementInputActive) demo.Stop();
+                    if (!resuming && demo.MovementInputActive) ReleaseMovement(demo);
                     descentProbe = (feet, goal, below, demo.InputSequence);
                     demo.RecordRoute("planning", null, goal, feet, "vertical_search_pending", "planning");
                     return RouteProgress.Moving;
@@ -493,17 +500,25 @@ internal sealed partial class TerrainRoute
         waitingForRelease = null;
         hasHorizontalNavigation = result.Motion != Motion.Drop &&
             (result.Motion != Motion.Jump || Math.Abs(result.Feet.X - feet.X) > 4);
-        if (result.Motion == Motion.Drop) demo.Drop(12);
+        if (result.Motion == Motion.Drop)
+        {
+            if (PreserveCombat) demo.DropKeepingCombat(12);
+            else demo.Drop(12);
+        }
         else
         {
-            if (!hasHorizontalNavigation) demo.Stop();
-            else if (!demo.MoveTo(result.Feet.X - actor.width / 2f, 105, out _,
-                remaining.Count > 0 ? 5 : Math.Clamp(horizontal, 2, GroundNavigation.Tolerance),
-                recoverObstacles: false))
-                return RecordBlocked(demo, feet, goal, "invalid_step_target");
+            if (!hasHorizontalNavigation) ReleaseMovement(demo);
+            else
+            {
+                float stepTol = remaining.Count > 0 ? 5 : Math.Clamp(horizontal, 2, GroundNavigation.Tolerance);
+                bool moved = PreserveCombat
+                    ? demo.MoveToKeepingCombat(result.Feet.X - actor.width / 2f, 105, out _, stepTol, recoverObstacles: false)
+                    : demo.MoveTo(result.Feet.X - actor.width / 2f, 105, out _, stepTol, recoverObstacles: false);
+                if (!moved) return RecordBlocked(demo, feet, goal, "invalid_step_target");
+            }
             if (result.Motion == Motion.Jump && !demo.TryGroundJump(result.Press))
             {
-                demo.Stop();
+                ReleaseMovement(demo);
                 return RecordBlocked(demo, feet, goal, "ground_jump_unavailable");
             }
         }

@@ -61,6 +61,10 @@ internal static class WorldEvents
             DD2Event.Ongoing && NPCID.Sets.BelongsToInvasionOldOnesArmy[npc.type];
         bool member = waveMember || Invasion && group == Main.invasionType;
         bool lateWave = waveMember && CurrentWave >= 5;
-        return (member ? 32 : 0) + (lateWave && npc.damage >= 30 ? 16 : 0) + (npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 144) ? 36 : 0);
+        bool moonBoss = waveMember && npc.type is NPCID.MourningWood or NPCID.Pumpking or NPCID.Everscream or NPCID.SantaNK1 or NPCID.IceQueen;
+        bool moonElite = waveMember && npc.type is NPCID.HeadlessHorseman or NPCID.Poltergeist or NPCID.Splinterling or NPCID.Hellhound or
+            NPCID.ElfCopter or NPCID.Flocko or NPCID.Krampus or NPCID.Yeti;
+        return (member ? 32 : 0) + (moonBoss ? 48 : moonElite ? 20 : 0) + (lateWave && npc.damage >= 30 ? 16 : 0) +
+            (npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 144) ? 36 : 0);
     }
 }

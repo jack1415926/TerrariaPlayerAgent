@@ -43,6 +43,7 @@ public sealed partial class NativeCombat : ModSystem
         IL_Player.ItemCheck_ApplyUseStyle_Inner += ServerSwingPose;
         IL_Player.UpdateMeleeHitCooldowns += MeleeCooldown;
         IL_Projectile.Damage += ServerProjectileDamage;
+        IL_Projectile.Kill += ServerProjectileKillSecondary;
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += TrackWeaponShot;
         On_Player.ItemCheck_PlayInstruments += PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool += LethalHurt;
@@ -61,6 +62,7 @@ public sealed partial class NativeCombat : ModSystem
         IL_Player.ItemCheck_ApplyUseStyle_Inner -= ServerSwingPose;
         IL_Player.UpdateMeleeHitCooldowns -= MeleeCooldown;
         IL_Projectile.Damage -= ServerProjectileDamage;
+        IL_Projectile.Kill -= ServerProjectileKillSecondary;
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float -= TrackWeaponShot;
         projectileOwners.Clear();
         On_Player.ItemCheck_PlayInstruments -= PlayInstruments;
@@ -328,6 +330,42 @@ public sealed partial class NativeCombat : ModSystem
         (!(shot.Form.Summon() || shot.Form.Controlled()) ||
          CanUseContinuousDamage(shot.Owner) && shot.Controller == Probe.ControllerToken);
 
+    private static int ServerWeaponShotOwner(int local, Projectile projectile) =>
+        FindWeaponShot(projectile) is { Owner.hostile: false } shot && IsCurrentShot(projectile, shot) ? projectile.owner : local;
+
+    // Terraria 1.4.4.9 / tML 2026.10.3.1 Projectile.Kill guards CrystalBullet (89) shards (90)
+    // and HolyArrow (91) falling stars (92) behind owner == Main.myPlayer. Unlock only these
+    // verified non-tile-breaking combat branches for tracked authoritative AI shots.
+    private static void ServerProjectileKillSecondary(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After,
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.type)),
+            i => i.MatchLdcI4(ProjectileID.HolyArrow),
+            i => i.MatchBeq(out _),
+            i => i.MatchLdarg(0),
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.type)),
+            i => i.MatchLdcI4(ProjectileID.HallowStar)) ||
+            !cursor.TryGotoNext(MoveType.After,
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.owner)),
+            i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException($"TPA HolyArrow secondary spawn gate missing in {il.Method.Name}; recheck the tML version.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<int, Projectile, int>>(ServerWeaponShotOwner);
+
+        if (!cursor.TryGotoNext(MoveType.After,
+            i => i.MatchLdarg(0),
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.type)),
+            i => i.MatchLdcI4(ProjectileID.CrystalBullet),
+            i => i.MatchBneUn(out _),
+            i => i.MatchLdarg(0),
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.owner)),
+            i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException($"TPA CrystalBullet shard spawn gate missing in {il.Method.Name}; recheck the tML version.");
+        cursor.Emit(OpCodes.Ldarg_0);
+        cursor.EmitDelegate<Func<int, Projectile, int>>(ServerWeaponShotOwner);
+    }
+
     private static void ServerProjectileDamage(ILContext il)
     {
         var cursor = new ILCursor(il);
@@ -339,8 +377,7 @@ public sealed partial class NativeCombat : ModSystem
             throw new InvalidOperationException($"TPA projectile damage owner check missing in {il.Method.Name}; recheck the tML version.");
         cursor.Index -= 2;
         cursor.Emit(OpCodes.Ldarg_0);
-        cursor.EmitDelegate<Func<int, Projectile, int>>((local, projectile) =>
-            FindWeaponShot(projectile) is { Owner.hostile: false } shot && IsCurrentShot(projectile, shot) ? projectile.owner : local);
+        cursor.EmitDelegate<Func<int, Projectile, int>>(ServerWeaponShotOwner);
 
         // Keep native hook vetoes and immunities. Only add a denial for unauthorized targets.
         int index = -1;

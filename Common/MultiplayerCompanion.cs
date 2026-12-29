@@ -18,7 +18,7 @@ internal sealed class MultiplayerCompanion
     private readonly FollowMovement movement = new();
     private readonly TerrainRoute terrainRoute = new();
     private readonly TerrainRoute defenseRoute = new();
-    private readonly TerrainRoute retreatRoute = new();
+    private readonly TerrainRoute retreatRoute = new() { PreserveCombat = true };
     internal CombatRisk Risk { get; } = new();
     private CombatRisk.Escape? retreatGoal;
     private ulong retreatUntil, nextRetreat, lastDanger;
@@ -140,7 +140,7 @@ internal sealed class MultiplayerCompanion
     {
         Risk.Observe(actor);
         NPC? held = rank && focus is { } previous && previous.Target.netID != ProtectedNpc &&
-            ReferenceEquals(Main.npc[previous.Target.whoAmI], previous.Target) && Eligible(actor, previous.Target, owner) &&
+            ReferenceEquals(Main.npc[previous.Target.whoAmI], previous.Target) && CanEngage(actor, previous.Target, owner) &&
             ReferenceEquals(previous.Target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, previous.Spawn)
             ? previous.Target : null;
         bool locked = held != null && Main.GameUpdateCount < focus!.Value.Review;
@@ -150,7 +150,7 @@ internal sealed class MultiplayerCompanion
         foreach (NPC npc in Main.npc)
         {
             bool urgent = Risk.ObserveBody(actor, npc);
-            if (!Eligible(actor, npc, owner)) continue;
+            if (!CanEngage(actor, npc, owner)) continue;
             if (npc.netID == ProtectedNpc || bestUrgent && !urgent ||
                 locked && (bestUrgent || !urgent)) continue;
             float score = rank ? LocalCombat.TargetScore(actor, owner, npc) + (npc == held ? 40 : 0) :
@@ -209,8 +209,9 @@ internal sealed class MultiplayerCompanion
     {
         if (!demo.Role.AllowCombat || option.Target is not { } threat || !option.Candidate.Allowed || !probe.ControllerValid ||
             !NativeCombat.IsAuthoritativeActor(actor) || actor.dead || threat.netID == ProtectedNpc ||
-            actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || !Eligible(actor, threat, Main.player[probe.ControllerSlot])) return false;
-        EndRetreat(demo);
+            actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || !CanEngage(actor, threat, Main.player[probe.ControllerSlot])) return false;
+        bool preserveRetreat = option.Approach == null && Following && EventSupport != null && retreatRoute.OwnsInput(demo);
+        if (!preserveRetreat) EndRetreat(demo);
         if (option.Approach is Vector2 feet)
         {
             if (defenseRoute.Advance(demo, actor, feet) != RouteProgress.Moving)
@@ -243,13 +244,13 @@ internal sealed class MultiplayerCompanion
                 !NativeCombat.IsAuthoritativeActor(actor) || !ReferenceEquals(actor.HeldItem, item) ||
                 !ReferenceEquals(Main.npc[threat.whoAmI], threat) ||
                 !ReferenceEquals(threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
-                threat.netID == ProtectedNpc || !Eligible(actor, threat, Main.player[probe.ControllerSlot]) ||
+                threat.netID == ProtectedNpc || !CanEngage(actor, threat, Main.player[probe.ControllerSlot]) ||
                 !LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 refreshed, !demo.OwnsWeaponUse(item))) return false;
             if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(refreshed);
             return true;
         }
         Vector2? shotAim = NativeCombat.IsAimed(item) ? aim : null;
-        if (strafe) demo.AttackWhileMoving(direction, pressTicks, shotAim, Ready);
+        if (strafe || preserveRetreat || !LocalTerrain.Grounded(actor)) demo.AttackWhileMoving(direction, pressTicks, shotAim, Ready);
         else demo.Attack(direction, pressTicks, shotAim, Ready);
         NativeCombat.FocusSummons(actor, threat);
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
@@ -289,7 +290,7 @@ internal sealed class MultiplayerCompanion
             destination = previous;
             return new(LocalBehavior.Retreat, 96, "continue_retreat", Urgent: true);
         }
-        if (now < nextRetreat || retreats >= 3) return Reject("retreat_budget");
+        if (now < nextRetreat || retreats >= 3 && !urgent) return Reject("retreat_budget");
         if (Risk.ChooseEscape(demo, actor, Following || Returning ? owner : null, defendPost ? guardPoint : null, returnAnchor) is not { } escape)
             return Reject("no_safer_station");
         destination = escape;
@@ -525,6 +526,19 @@ internal sealed class MultiplayerCompanion
     private static int? DefenseSlot(Player actor, NPC threat) =>
         SurvivalEquipment.WeaponSlot(actor, threat, conserveArrows: !CombatRisk.Urgent(actor, threat) &&
             Vector2.Dot(threat.velocity, threat.Center - actor.Center) >= 0) is int slot and >= 0 ? slot : null;
+
+    // Passive self-defense strictly keeps the 160px boundary. Only an explicitly ordered
+    // active EventSupport defense (e.g. Pumpkin Moon / Frost Moon / Blood Moon) may engage
+    // visible incoming event enemies across LocalCombat.ObservationRange (480px) without expanding movement leash.
+    private bool CanEngage(Player actor, NPC npc, Player? owner = null)
+    {
+        if (Eligible(actor, npc, owner)) return true;
+        if (!Following || EventSupport is not { } kind || !WorldEvents.Active(kind) || owner == null || owner.dead)
+            return false;
+        return npc.active && actor.WithinRange(npc.Center, LocalCombat.ObservationRange) &&
+            LocalCombat.IsHostile(npc) && WorldEvents.Priority(npc, owner) > 0 &&
+            Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
+    }
 
     private static bool Eligible(Player actor, NPC npc, Player? owner = null) =>
         npc.active && actor.WithinRange(npc.Center, 160) && LocalCombat.IsHostile(npc) &&

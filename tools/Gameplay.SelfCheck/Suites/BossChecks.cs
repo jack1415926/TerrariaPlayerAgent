@@ -158,11 +158,15 @@ internal sealed partial class GameplayFixture
         Check(Pattern(prime) == "Pursuit", "Prime tracks active spin");
         Order("攻击机械骷髅王");
         Check(Property(tasks, "CurrentGoalId") != null, "explicit Prime command binds the active mechanical head");
-        Order("停止");
+        prime.Center = actor.Center + new Vector2(560, 0);
+        Step();
+        Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("离开本次战斗范围"),
+            "ordinary short boss attack still enforces the 544px combat boundary");
+        prime.Center = actor.Center + new Vector2(128, 0);
         Order("击败机械骷髅王");
         var sustained = Property(tasks, "CurrentGoalId");
         Step(1210);
-        prime.Center = actor.Center + new Vector2(570, 0);
+        prime.Center = actor.Center + new Vector2(980, 0);
         Step();
         Check(Activity().Contains("等待原目标") && !actor.controlUseItem && !actor.controlRight,
             "out-of-range boss does not receive attack or chase input");
@@ -174,7 +178,7 @@ internal sealed partial class GameplayFixture
         Step();
         Check(Property(tasks, "CurrentGoalId") == null, "stop cancels sustained combat without banning independent defense");
         Order("击败机械骷髅王");
-        prime.Center = actor.Center + new Vector2(560, 0);
+        prime.Center = actor.Center + new Vector2(970, 0);
         Step();
         Step(120);
         Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("离开本次战斗范围"),
@@ -224,5 +228,65 @@ internal sealed partial class GameplayFixture
         Check(Goal("攻击克眼", out _) is true, "short eye name binds an existing boss without a summon");
         Order("停止");
         Check(Property(tasks, "CurrentGoalId") == null && !actor.controlUseItem, "stop releases the explicit order");
+
+        // Phase 2 P1 Boss & Event deepening checks: Twins focus-fire, Destroyer multi-segment + Probes,
+        // Plantera phase & underground station bounds, and Moon mini-boss priority.
+        var spaz = Spawn(78, NPCID.Spazmatism, NPCAIStyleID.Spaazmatism, 140);
+        var ret = Spawn(79, NPCID.Retinazer, NPCAIStyleID.Retinazer, -140);
+        spaz.boss = ret.boss = true;
+        var priorityMethod = read.DeclaringType!.GetMethod("Priority", all)!;
+        float BossPrio(NPC n) => (float)priorityMethod.Invoke(read.Invoke(null, [n])!, [owner, n, true])!;
+        Check(BossPrio(spaz) > BossPrio(ret), "dual Twins in Phase 1 prioritize Spazmatism over Retinazer");
+        ret.ai[0] = 3;
+        Check(BossPrio(ret) > BossPrio(spaz), "dual Twins finish an already-transformed Retinazer before transforming Spazmatism");
+        ret.ai[0] = 0;
+        Order("击败双子魔眼");
+        Step();
+        Check(Property(tasks, "CurrentGoalId") != null && Property(demo, "AttackAim") is Vector2 twinAim && twinAim.X > actor.Center.X,
+            "explicit dual Twins command binds and aims at Spazmatism first");
+        Order("停止");
+        spaz.active = ret.active = false;
+
+        var dest = Spawn(80, NPCID.TheDestroyer, NPCAIStyleID.TheDestroyer, 400);
+        dest.boss = true;
+        dest.Center = actor.Center + new Vector2(800, 320); // Burrowed far away
+        var body = Spawn(81, NPCID.TheDestroyerBody, NPCAIStyleID.TheDestroyer, 120);
+        body.realLife = dest.whoAmI;
+        var probe = Spawn(82, NPCID.Probe, 5, -100);
+        Check(Pattern(dest) == "Barrage" && Pattern(probe) == "Barrage", "Destroyer and Probe tactics recognized");
+        var segInRange = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!.GetMethod("HasBoundSegmentInRange", all)!;
+        var resolveAim = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!.GetMethod("ResolveAimTarget", all)!;
+        Check((bool)segInRange.Invoke(null, [actor, dest, 544f])!, "exposed Destroyer body segment keeps bound worm in range");
+        var probeChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false])!;
+        Check(ReferenceEquals(probeChoice, probe), "Destroyer aiming clears close swarming Probe first for survival and heart drops");
+        probe.active = false;
+        var aimChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false])!;
+        Check(ReferenceEquals(aimChoice, body), "Destroyer aiming switches to unobstructed bound body segment when head is far");
+        dest.active = body.active = false;
+
+        var plantera = Spawn(83, NPCID.Plantera, NPCAIStyleID.Plantera, 130);
+        plantera.boss = true;
+        plantera.life = plantera.lifeMax = 30000;
+        Check(Pattern(plantera) == "Barrage", "Plantera Phase 1 recognized as Barrage");
+        plantera.life = 14000;
+        Check(Pattern(plantera) == "Pursuit", "Plantera Phase 2 recognized as Pursuit");
+        double oldSurface = Terraria.Main.worldSurface;
+        Terraria.Main.worldSurface = 100;
+        Check(!((bool)station.Invoke(null, [actor, plantera, new Vector2(actor.Bottom.X, 90 * 16)])!) &&
+            (bool)station.Invoke(null, [actor, plantera, new Vector2(actor.Bottom.X, 120 * 16)])!,
+            "Plantera station guard rejects surface tiles and keeps combat underground");
+        Terraria.Main.worldSurface = oldSurface;
+        plantera.active = false;
+
+        bool oldPumpkin = Terraria.Main.pumpkinMoon;
+        Terraria.Main.pumpkinMoon = true;
+        var eventsType = asm.GetType("TerrariaPlayerAgent.Common.WorldEvents")!;
+        var eventPrio = eventsType.GetMethod("Priority", all)!;
+        var woodBoss = Spawn(84, NPCID.MourningWood, 0, 120);
+        var scarecrow = Spawn(85, NPCID.Scarecrow1, 0, 120);
+        Check((int)eventPrio.Invoke(null, [woodBoss, owner])! > (int)eventPrio.Invoke(null, [scarecrow, owner])!,
+            "Pumpkin Moon event priority ranks Mourning Wood mini-boss above basic Scarecrow");
+        woodBoss.active = scarecrow.active = false;
+        Terraria.Main.pumpkinMoon = oldPumpkin;
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -21,9 +22,11 @@ public sealed partial class LiveTest
 
     private int mp2Step, mp2JoinTick, mp2OldGameMode = -1;
     private int mp2CombatPlayers, mp2CombatHp, mp2CombatScaledFor;
+    private int mp2Hits, mp2GunHits, mp2MagicHits, mp2StopTick;
     private float mp2StartX;
-    private long mp2StartRev;
-    private bool mp2SwitchedRole;
+    private long mp2StartRev, mp2SwitchRev;
+    private bool mp2SwitchedRole, mp2NightChanged;
+    private Item[] mp2CtrlPack = [], mp2VisitorPack = [];
 
     private int ActiveVisitorSlot(Player actor) =>
         Enumerable.Range(0, Main.maxPlayers).FirstOrDefault(
@@ -36,9 +39,11 @@ public sealed partial class LiveTest
         mp2JoinTick = 0;
         mp2OldGameMode = -1;
         mp2CombatPlayers = mp2CombatHp = mp2CombatScaledFor = 0;
-        mp2SwitchedRole = false;
+        mp2Hits = mp2GunHits = mp2MagicHits = mp2StopTick = 0;
+        mp2SwitchedRole = mp2NightChanged = false;
         mp2StartX = p.Center.X;
-        mp2StartRev = Demo.StopRevision;
+        mp2StartRev = mp2SwitchRev = Demo.StopRevision;
+        mp2CtrlPack = mp2VisitorPack = [];
         if (Id == "mp2-late-join")
         {
             p.armor[0] = new Item(ItemID.WoodHelmet);
@@ -46,6 +51,69 @@ public sealed partial class LiveTest
             p.miscEquips[3] = new Item(ItemID.SlimySaddle);
             p.mount.SetMount(MountID.Slime, p);
         }
+        if (Id is "mp2-boss-coop" or "mp2-class-switch")
+        {
+            oldDay = Main.dayTime;
+            oldTime = Main.time;
+            Main.dayTime = false;
+            Main.time = 1200;
+            mp2NightChanged = true;
+            p.ConsumedLifeCrystals = 15;
+            p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+            p.armor[0] = new Item(ItemID.AdamantiteMask);
+            p.armor[1] = new Item(ItemID.AdamantiteBreastplate);
+            p.armor[2] = new Item(ItemID.AdamantiteLeggings);
+            p.armor[3] = new Item(ItemID.LightningBoots);
+            p.armor[4] = new Item(ItemID.ObsidianShield);
+            if (Id == "mp2-boss-coop")
+            {
+                p.inventory[0] = new Item(ItemID.Megashark);
+                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, 2);
+                p.inventory[54] = new Item(ItemID.CrystalBullet, 200);
+            }
+            else
+            {
+                p.ConsumedManaCrystals = 9;
+                p.statMana = p.statManaMax = p.statManaMax2 = 200;
+                p.inventory[0] = new Item(ItemID.Handgun);
+                p.inventory[1] = new Item(ItemID.AmethystStaff);
+                p.inventory[2] = new Item(ItemID.FieryGreatsword);
+                p.inventory[54] = new Item(ItemID.MusketBall, 2);
+            }
+            mp2CtrlPack = Controller.inventory.Select(i => i.Clone()).ToArray();
+            int vis = ActiveVisitorSlot(p);
+            if (vis >= 0) mp2VisitorPack = Main.player[vis].inventory.Select(i => i.Clone()).ToArray();
+            int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + 160,
+                (int)p.Center.Y - 90, NPCID.EyeofCthulhu, Target: p.whoAmI);
+            if (slot < Main.maxNPCs && Main.npc[slot].type == NPCID.EyeofCthulhu)
+            {
+                enemy = Main.npc[slot];
+                identity = enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+                initialLife = enemy.life;
+            }
+        }
+    }
+
+    private void Mp2Event(JsonElement e)
+    {
+        if (Demo.Actor is not { } p || enemy == null) return;
+        string? kind = e.GetProperty("kind").GetString();
+        if (kind is not ("item-hit" or "projectile-hit") || e.GetProperty("attacker").GetInt32() != p.whoAmI ||
+            kind == "projectile-hit" && e.GetProperty("projectileOwner").GetInt32() != p.whoAmI) return;
+        if (e.GetProperty("npc").GetInt32() != enemy.whoAmI || e.GetProperty("damage").GetInt32() <= 0) return;
+        mp2Hits++;
+        int item = e.GetProperty("item").GetInt32();
+        if (item == ItemID.Handgun) mp2GunHits++;
+        if (item == ItemID.AmethystStaff) mp2MagicHits++;
+    }
+
+    private bool InventoriesIntact(int visitorSlot)
+    {
+        bool ctrlOk = mp2CtrlPack.Length == Controller.inventory.Length &&
+            !mp2CtrlPack.Where((item, slot) => !WorldChest.Equivalent(item, Controller.inventory[slot])).Any();
+        bool visOk = visitorSlot >= 0 && mp2VisitorPack.Length == Main.player[visitorSlot].inventory.Length &&
+            !mp2VisitorPack.Where((item, slot) => !WorldChest.Equivalent(item, Main.player[visitorSlot].inventory[slot])).Any();
+        return ctrlOk && visOk;
     }
 
     private bool ObserveMp2(Player p)
@@ -168,11 +236,75 @@ public sealed partial class LiveTest
             }
             return WaitFor($"mp2-scaling: step={mp2Step}, role={Demo.Role.ModeKey}");
         }
+        if (Id == "mp2-boss-coop")
+        {
+            if (enemy == null) { Finish("BLOCKED", "Eye of Cthulhu spawn unavailable"); return true; }
+            if (mp2Step == 0 && age >= 25) { SendVisitor("action", "stop"); mp2Step = 1; }
+            if (mp2Step == 1 && age >= 60) { SendVisitor("goal", "向右走三秒"); mp2Step = 2; }
+            if (mp2Step == 2 && age >= 95) { SendVisitor("action", "remove"); mp2Step = 3; }
+            if (mp2Step == 3 && mp2Hits >= 4 && age >= 135)
+            {
+                if (accepted != true || Tasks.CurrentGoalId == null || Count(p, ItemID.CrystalBullet) >= 200)
+                { Finish("FAIL", $"Visitor interrupted boss fight or no AI ammo spent (hits={mp2Hits}, goal={Tasks.CurrentGoalId})"); return true; }
+                mp2SwitchRev = Demo.StopRevision;
+                Send("goal", "原地等候");
+                mp2Step = 4;
+                return WaitFor("mp2-boss-coop: switched order mid-combat to 原地等候");
+            }
+            if (mp2Step == 4 && Tasks.CurrentGoalId == null && age >= 190)
+            {
+                mp2SwitchRev = Demo.StopRevision;
+                mp2StopTick = age;
+                Send("action", "stop");
+                mp2Step = 5;
+                return WaitFor("mp2-boss-coop: sent final stop");
+            }
+            if (mp2Step == 5 && age >= mp2StopTick + 45)
+            {
+                bool clean = Demo.StopRevision > mp2SwitchRev && Tasks.CurrentGoalId == null &&
+                    !p.controlUseItem && !p.controlLeft && !p.controlRight && InventoriesIntact(other);
+                Log("mp2-boss-coop", new { mp2Hits, ammo = Count(p, ItemID.CrystalBullet), clean, intact = InventoriesIntact(other) });
+                if (clean) Pass();
+                else Finish("FAIL", $"Mid-combat switch/stop or inventory isolation failed (rev={Demo.StopRevision}/{mp2SwitchRev}, intact={InventoriesIntact(other)})");
+                return true;
+            }
+            return WaitFor($"mp2-boss-coop: step={mp2Step}, hits={mp2Hits}, age={age}");
+        }
+        if (Id == "mp2-class-switch")
+        {
+            if (enemy == null) { Finish("BLOCKED", "Eye of Cthulhu spawn unavailable"); return true; }
+            if (mp2Step == 0 && mp2GunHits >= 1 && mp2MagicHits >= 1 && Count(p, ItemID.MusketBall) == 0 && p.statMana < 200)
+            {
+                mp2SwitchRev = Demo.StopRevision;
+                mp2StopTick = age;
+                Send("action", "stop");
+                mp2Step = 1;
+                return WaitFor("mp2-class-switch: gun->magic adaptation verified, sent stop");
+            }
+            if (mp2Step == 1 && age >= mp2StopTick + 45)
+            {
+                bool clean = Demo.StopRevision > mp2SwitchRev && Tasks.CurrentGoalId == null &&
+                    !p.controlUseItem && !p.controlLeft && !p.controlRight && InventoriesIntact(other);
+                Log("mp2-class-switch", new { mp2GunHits, mp2MagicHits, bullets = Count(p, ItemID.MusketBall), p.statMana, clean });
+                if (clean) Pass();
+                else Finish("FAIL", $"Class switch stop or isolation failed (gun={mp2GunHits}, magic={mp2MagicHits}, intact={InventoriesIntact(other)})");
+                return true;
+            }
+            return WaitFor($"mp2-class-switch: step={mp2Step}, gun={mp2GunHits}, magic={mp2MagicHits}, bullets={Count(p, ItemID.MusketBall)}, mana={p.statMana}");
+        }
         return false;
     }
 
     private void EndMp2()
     {
+        if (mp2NightChanged)
+        {
+            Main.dayTime = oldDay;
+            Main.time = oldTime;
+            mp2NightChanged = false;
+        }
+        if (enemy != null && ReferenceEquals(identity, enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity))
+            enemy.active = false;
         if (mp2OldGameMode >= 0)
         {
             Main.GameMode = mp2OldGameMode;

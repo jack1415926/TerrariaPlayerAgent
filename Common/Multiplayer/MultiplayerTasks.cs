@@ -22,6 +22,7 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal bool AlreadyReported(string id) => receivedResult == (id, HostLease.Generation);
     private CombatTarget? goalTarget;
     private LocalCombat? localCombat;
+    private ulong nextBiomeRefresh;
     private (CombatTarget Target, int Generation, string Controller)? lastCombatTarget;
     private object? goalHit;
     private bool targetLost, retreatStarted;
@@ -179,6 +180,12 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     internal void Advance()
     {
+        if (Main.netMode == NetmodeID.Server && Demo.Actor is { dead: false } biomeActor &&
+            Main.GameUpdateCount >= nextBiomeRefresh)
+        {
+            nextBiomeRefresh = Main.GameUpdateCount + 60;
+            NativeFishing.RefreshServerBiomes(biomeActor);
+        }
         if (autonomous is { Expired: true }) EndAutonomous("failed", "达到自主制作总时限");
         if (woodCollection != null && worldWork?.Order is ExplorationOrder { AbortMining: true })
             EndWoodCollection("cancelled", "已到返程条件，停止本次采矿");
@@ -202,11 +209,32 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (localCombat is { } combat && activeGoal is { } fight &&
             combat.Advance(Demo, ResolveTarget(), companion.Risk) is { } combatResult)
         {
-            Demo.Stop();
-            ClearGoal();
-            Remember(combatResult);
-            Probe.NotifyController($"[TPA {fight.id[..6]}] {combatResult}");
-            Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={combatResult}");
+            // Explicit "击败双子魔眼" defeats both Twins under the same goal & remaining deadline without substituting unrelated NPCs.
+            if (combat.IsSustainedBoss && fight.text.Contains("双子") &&
+                combat.BoundType is NPCID.Spazmatism or NPCID.Retinazer &&
+                goalTarget is { Npc.life: <= 0 } defeatedTwin &&
+                Demo.Actor is { dead: false } twinFighter &&
+                Main.npc.FirstOrDefault(n => n.active && n.life > 0 && LocalCombat.IsHostile(n) &&
+                    n.type == (combat.BoundType == NPCID.Spazmatism ? NPCID.Retinazer : NPCID.Spazmatism) &&
+                    twinFighter.WithinRange(n.Center, 960)) is { } sibling)
+            {
+                int nextWeapon = combat.Flexible ? SurvivalEquipment.WeaponSlot(twinFighter, sibling) : -1;
+                int weaponType = nextWeapon >= 0 ? twinFighter.inventory[nextWeapon].type : combat.SelectedWeapon;
+                string firstName = defeatedTwin.Npc.FullName;
+                goalTarget = new CombatTarget(sibling.whoAmI, sibling, sibling.type,
+                    sibling.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, sibling.ai[0], sibling.ai[1]);
+                lastCombatTarget = (goalTarget, fight.actorGeneration, fight.controllerToken);
+                localCombat = LocalCombat.TransferSibling(twinFighter, sibling, combat, weaponType);
+                Probe.NotifyController($"[TPA {fight.id[..6]}] 已击败 {firstName}，继续对付 {sibling.FullName}。");
+            }
+            else
+            {
+                Demo.Stop();
+                ClearGoal();
+                Remember(combatResult);
+                Probe.NotifyController($"[TPA {fight.id[..6]}] {combatResult}");
+                Mod.Logger.Info($"[TPA-MP] LocalCombat id={fight.id}, hits={combat.HitCount}, result={combatResult}");
+            }
         }
         AdvancePlan();
     }
@@ -817,14 +845,29 @@ public sealed partial class MultiplayerTasks : ModSystem
             }
             // Match the requested part before the generic name substring search:
             // a request for a hand must never silently fall back to its head.
+            const int TwinsPairSentinel = -2;
+            const int GolemAnySentinel = -3;
             int bossPart = System.Text.RegularExpressions.Regex.Match(normalized,
-                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
+                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?|双子魔眼|双子眼|魔焰眼|激光眼|毁灭者|世纪之花|世花|猪龙鱼公爵|猪鲨|公爵|石巨人)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
             {
                 "克苏鲁之眼" or "克眼" => NPCID.EyeofCthulhu,
                 "机械骷髅王" or "机械骷髅王头部" or "机骷" => NPCID.SkeletronPrime,
                 "骷髅王" or "骷髅王头部" => NPCID.SkeletronHead,
                 "骷髅王的手" or "骷髅王之手" or "骷髅王手部" => NPCID.SkeletronHand,
+                "双子魔眼" or "双子眼" => TwinsPairSentinel,
+                "魔焰眼" => NPCID.Spazmatism,
+                "激光眼" => NPCID.Retinazer,
+                "毁灭者" => NPCID.TheDestroyer,
+                "世纪之花" or "世花" => NPCID.Plantera,
+                "猪龙鱼公爵" or "猪鲨" or "公爵" => NPCID.DukeFishron,
+                "石巨人" => GolemAnySentinel,
                 _ => 0
+            };
+            bool MatchesBossPart(NPC n) => bossPart switch
+            {
+                TwinsPairSentinel => n.type is NPCID.Spazmatism or NPCID.Retinazer,
+                GolemAnySentinel => n.type is NPCID.Golem or NPCID.GolemHead or NPCID.GolemHeadFree,
+                _ => n.type == bossPart
             };
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
             NPC? npc;
@@ -833,16 +876,17 @@ public sealed partial class MultiplayerTasks : ModSystem
                 var previous = goalTarget ?? (lastCombatTarget is { } saved && saved.Generation == Demo.ActorGeneration &&
                     saved.Controller == Probe.ControllerToken ? saved.Target : null);
                 npc = previous is { } bound && Main.npc[bound.Slot] is { active: true, life: > 0 } old &&
-                    actor.WithinRange(old.Center, range) && MatchesTarget(bound, old) &&
+                    LocalCombat.HasBoundSegmentInRange(actor, old, range) && MatchesTarget(bound, old) &&
                     (bound.Type == NPCID.TargetDummy || LocalCombat.IsHostile(old)) ? old : null;
             }
             else if (requestedTarget is { } exact)
                 npc = MatchesTarget(exact, exact.Npc) && exact.Npc.active && exact.Npc.life > 0 &&
-                    (exact.Type == NPCID.TargetDummy || LocalCombat.IsHostile(exact.Npc)) && actor.WithinRange(exact.Npc.Center, range) ? exact.Npc : null;
+                    (exact.Type == NPCID.TargetDummy || LocalCombat.IsHostile(exact.Npc)) && LocalCombat.HasBoundSegmentInRange(actor, exact.Npc, range) ? exact.Npc : null;
             else
-                npc = Main.npc.Where(n => n.active && n.life > 0 && actor.WithinRange(n.Center, range) &&
+                npc = Main.npc.Where(n => n.active && n.life > 0 &&
+                    (bossPart != 0 ? LocalCombat.HasBoundSegmentInRange(actor, n, normalized.StartsWith("击败", StringComparison.Ordinal) ? 960f : range) : actor.WithinRange(n.Center, range)) &&
                     (wantsDummy ? n.type == NPCID.TargetDummy : LocalCombat.IsHostile(n) &&
-                     (bossPart != 0 ? n.type == bossPart : blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
+                     (bossPart != 0 ? MatchesBossPart(n) : blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
                       normalized.Contains("附近的怪") || normalized.Contains("这只怪") || normalized.Contains("敌怪") ||
                       n.FullName.Length > 0 && text.Contains(n.FullName, StringComparison.OrdinalIgnoreCase))))
                     .OrderByDescending(n => HoldFire && protectedNpc == n.netID ? float.NegativeInfinity :
@@ -900,9 +944,14 @@ public sealed partial class MultiplayerTasks : ModSystem
             activeGoal = goal;
             goalTarget = target;
             lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
+            if (target.Npc.boss && Main.netMode == NetmodeID.Server)
+            {
+                NativeFishing.RefreshServerBiomes(actor);
+                nextBiomeRefresh = Main.GameUpdateCount + 60;
+            }
             localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。" +
-                (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? "本次最多战斗约80秒，超出范围停止追击，等原目标最多2秒。" : "");
+                (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? $"本次最多战斗约{LocalCombat.BossDuration(target.Npc, normalized) / 60}秒，超出范围停止追击，等原目标最多2秒。" : "");
             return true;
         }
         return false;
@@ -1074,7 +1123,9 @@ public sealed partial class MultiplayerTasks : ModSystem
     };
 
     private bool IsBoundTarget(NPC npc) => !targetLost && goalTarget is { } target &&
-        MatchesTarget(target, npc);
+        (MatchesTarget(target, npc) ||
+         npc.realLife >= 0 && npc.realLife == target.Slot && Main.npc[target.Slot] is { } head &&
+         MatchesTarget(target, head));
 
     private static bool MatchesTarget(CombatTarget target, NPC npc) =>
         ReferenceEquals(npc, target.Npc) && npc.type == target.Type &&

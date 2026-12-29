@@ -13,16 +13,110 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 {
     internal const int MaxRequestedHits = 20;
     internal const int ObservationRange = 30 * 16;
-    private const int MaxHorizontalTravel = 480;
+    private const int DefaultMaxHorizontalTravel = 480;
+    private const int SustainedBossHorizontalTravel = 1056;
+    private const float DefaultEngageRange = 544f;
+    private const float SustainedBossEngageRange = 960f;
     private static readonly Regex HitCountPattern = new(@"(?<count>[+\-−－]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万亿]+))\s*次",
         RegexOptions.CultureInvariant);
-    private readonly TerrainRoute route = new();
+    private readonly TerrainRoute route = new() { PreserveCombat = true };
     private readonly Vector2 origin = actor.Bottom;
     // A player explicitly asking for a boss defeat can span multiple attack
     // cycles. Keep the original target, leash, stop revision and outer goal lifetime.
     internal static bool Sustained(NPC npc, string instruction, int? hits) =>
         npc.boss && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
-    private readonly ulong deadline = Main.GameUpdateCount + (Sustained(target, instruction, requestedHits) ? 4800UL : 1200UL);
+    private readonly bool sustainedBoss = Sustained(target, instruction, requestedHits);
+    private int MaxHorizontalTravel => sustainedBoss ? SustainedBossHorizontalTravel : DefaultMaxHorizontalTravel;
+    private float EngageRange => sustainedBoss ? SustainedBossEngageRange : DefaultEngageRange;
+    internal static ulong BossDuration(NPC npc, string instruction) =>
+        npc.type == NPCID.TheDestroyer ? 10800UL :
+        instruction.Contains("双子") || npc.type == NPCID.Plantera ? 7200UL : 4800UL;
+    private readonly ulong deadline = Main.GameUpdateCount + (Sustained(target, instruction, requestedHits) ? BossDuration(target, instruction) : 1200UL);
+    internal ulong Deadline => deadline;
+    internal bool IsSustainedBoss => sustainedBoss;
+    internal int BoundType => target.type;
+    internal int SelectedWeapon => selectedWeapon;
+    internal bool Flexible => flexible;
+    internal int? RequestedHits => hitLimit;
+    internal string Instruction => instruction;
+    internal bool IsRepeat => repeat;
+
+    internal static LocalCombat TransferSibling(Player actor, NPC sibling, LocalCombat previous, int weapon)
+    {
+        var next = new LocalCombat(actor, sibling, weapon, previous.Instruction, previous.IsRepeat, previous.Flexible, previous.RequestedHits)
+        {
+            HitCount = previous.HitCount,
+            lastDamage = previous.lastDamage
+        };
+        next.overrideDeadline = previous.EffectiveDeadline;
+        return next;
+    }
+    private ulong? overrideDeadline;
+    private ulong EffectiveDeadline => overrideDeadline ?? deadline;
+
+    internal static bool HasBoundSegmentInRange(Player actor, NPC head, float range)
+    {
+        if (actor.WithinRange(head.Center, range)) return true;
+        if (head.type != NPCID.TheDestroyer) return false;
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC seg = Main.npc[i];
+            if (seg.active && seg.life > 0 && seg.realLife == head.whoAmI && !seg.dontTakeDamage &&
+                actor.WithinRange(seg.Center, range))
+                return true;
+        }
+        return false;
+    }
+
+    internal static NPC ResolveAimTarget(Player actor, NPC current, Item item, bool extended, bool checkResources)
+    {
+        if (current.type != NPCID.TheDestroyer)
+            return current;
+        // During a Destroyer fight, clear close swarming Probes first (they fire laser barrages and drop 20 HP hearts).
+        NPC? bestProbe = null;
+        float bestProbeDist = 300f;
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC probe = Main.npc[i];
+            if (!probe.active || probe.life <= 0 || probe.type != NPCID.Probe || probe.dontTakeDamage) continue;
+            float d = Vector2.Distance(actor.Center, probe.Center);
+            if (d >= bestProbeDist) continue;
+            int pDir = probe.Center.X < actor.Center.X ? -1 : 1;
+            if (!TryAim(actor, probe, item, pDir, extended, out _, checkResources)) continue;
+            bestProbeDist = d;
+            bestProbe = probe;
+        }
+        if (bestProbe != null) return bestProbe;
+        // Prefer an unobstructed coil cluster arching near or below our platform for maximum multi-hit / star rain value.
+        NPC? best = null;
+        float bestScore = float.PositiveInfinity;
+        void Consider(NPC candidate)
+        {
+            if (!candidate.active || candidate.life <= 0 || candidate.dontTakeDamage) return;
+            float d = Vector2.Distance(actor.Center, candidate.Center);
+            if (d > SustainedBossEngageRange) return;
+            int segDir = candidate.Center.X < actor.Center.X ? -1 : 1;
+            if (!TryAim(actor, candidate, item, segDir, extended, out _, checkResources)) return;
+            int nearbyCoils = 0;
+            for (int j = 0; j < Main.maxNPCs; j++)
+            {
+                NPC other = Main.npc[j];
+                if (other.active && other.life > 0 && other.realLife == current.whoAmI &&
+                    Vector2.DistanceSquared(other.Center, candidate.Center) <= 96f * 96f)
+                    nearbyCoils++;
+            }
+            // Reward dense coil clusters and closer unobstructed segments near/below platform level.
+            float score = d - Math.Min(nearbyCoils, 8) * 32f + (candidate.Center.Y < actor.Center.Y - 120f ? 120f : 0f);
+            if (score < bestScore) { bestScore = score; best = candidate; }
+        }
+        Consider(current);
+        for (int i = 0; i < Main.maxNPCs; i++)
+        {
+            NPC seg = Main.npc[i];
+            if (seg.realLife == current.whoAmI) Consider(seg);
+        }
+        return best ?? current;
+    }
     private readonly int? hitLimit = requestedHits ?? (target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
         instruction.Contains("一箭") || IsRetreatOrder(instruction) ? 1 : (int?)null);
     private readonly bool retreat = IsRetreatOrder(instruction);
@@ -43,10 +137,23 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private ulong? criticalSince, outsideSince;
     internal bool WaitingForTarget => outsideSince.HasValue;
     private int attackDirection, runwayDirection;
+    private int autofireSequence = -1;
+    private CombatRisk.KiteState kiteState;
+    private bool kitingActive;
     private ulong nextArmJump;
     private bool positioned, equipped;
     private Vector2? retreatFrom;
     internal int HitCount { get; private set; }
+
+    private bool CanContinuousAutofire(Item item, AttackForm form) =>
+        !hitLimit.HasValue && !retreatBeforeShot && !item.channel && !form.Summon() &&
+        form is AttackForm.Shot or AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip &&
+        actor.CanAutoReuseItem(item);
+
+    private bool UsesAgileKite(NPC current, Item item, AttackForm form) =>
+        !retreatBeforeShot && current.type != NPCID.TargetDummy &&
+        (form == AttackForm.Shot || sustainedBoss) &&
+        (current.boss || BossTactics.Read(current).Known);
 
     // An explicit weapon order still waits for the requested spell. For an
     // open loadout only, let the normal selector use a ready alternative first.
@@ -99,10 +206,19 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
     internal void ObserveHit(int attackSequence, int itemType, int damage)
     {
-        if (damage <= 0 || !pendingHits.TryGetValue(attackSequence, out int weaponType) || weaponType != itemType) return;
-        pendingHits.Remove(attackSequence);
-        HitCount++;
-        lastDamage = damage;
+        if (damage <= 0) return;
+        if (pendingHits.TryGetValue(attackSequence, out int weaponType) && weaponType == itemType)
+        {
+            if (hitLimit.HasValue) pendingHits.Remove(attackSequence);
+            HitCount++;
+            lastDamage = damage;
+            return;
+        }
+        if (!hitLimit.HasValue && attackSequence == autofireSequence && itemType == selectedWeapon)
+        {
+            HitCount++;
+            lastDamage = damage;
+        }
     }
 
     internal void ObserveSummon(int sequence)
@@ -127,7 +243,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (HitCount > 0 ? HitSummary() : "") + why;
 
         if (!demo.Role.AllowCombat) return Fail("当前角色定位为「后勤助手」，已终止战斗任务。");
-        if (now >= deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
+        if (now >= EffectiveDeadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
         if (hitLimit is int limit && HitCount >= limit)
         {
             if (!retreat) return HitSummary();
@@ -154,11 +270,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel)
             return Fail("目标离开本次战斗范围。");
-        if (!actor.WithinRange(current.Center, 544))
+        if (!HasBoundSegmentInRange(actor, current, EngageRange))
         {
             // A boss can briefly fly beyond sight while turning. Release the old
             // input, never pursue outside the original range or refresh the deadline.
-            if (!Sustained(current, instruction, requestedHits) || outsideSince is ulong left && now - left >= 120)
+            if (!sustainedBoss || outsideSince is ulong left && now - left >= 120)
                 return Fail("目标离开本次战斗范围。");
             if (outsideSince == null)
             {
@@ -166,8 +282,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 demo.Stop();
                 route.Clear();
                 repositionGoal = null;
+                kitingActive = false;
             }
-            if (risk.Imminent) Reposition(demo, risk, now);
+            if (risk.Imminent || risk.CloseArmThreat) Reposition(demo, risk, now);
             return null;
         }
         outsideSince = null;
@@ -175,34 +292,84 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (tactics.Pattern == AttackPattern.Leaving) return Fail("目标正在脱离战斗，已停止追击。");
         if (actor.MinionAttackTargetNPC != current.whoAmI && NativeCombat.HasSummon(actor))
             NativeCombat.FocusSummons(actor, current);
-        if (risk.Critical(actor))
+        if (risk.Critical(actor) && risk.Overlapping)
         {
             criticalSince ??= now;
             if (now - criticalSince.Value >= 180) return Fail("危险持续，生命不足，我得先停止追击，请帮我脱险。");
         }
         else criticalSince = null;
+        bool TryAgileKite(Item held)
+        {
+            AttackForm heldForm = CombatWeapon.Form(held);
+            if (!UsesAgileKite(current, held, heldForm) ||
+                !risk.TryEvaluateKite(demo, actor, current, origin, MaxHorizontalTravel, EngageRange, ref kiteState, out var kite))
+            {
+                kitingActive = false;
+                return false;
+            }
+            if (route.OwnsInput(demo)) route.Clear();
+            repositionGoal = null;
+            demo.SetRouteInput(horizontal: kite.Horizontal, vertical: kite.Vertical, jump: kite.Jump, dash: kite.Dash);
+            kitingActive = true;
+            return true;
+        }
         bool Space() => !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-            (Reposition(demo, risk, now) || !risk.Critical(actor) && KeepDistance(demo, current, risk));
+            (TryAgileKite(actor.HeldItem) || Reposition(demo, risk, now) || KeepDistance(demo, current, risk));
         if (actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || demo.AttackInputActive)
         {
-            if (now >= nextArmJump && !retreatBeforeShot && actor.HeldItem.type == selectedWeapon &&
-                !actor.HeldItem.channel && (!demo.MovementInputActive || route.OwnsInput(demo)) &&
-                risk.JumpArm(demo, actor, current, origin.X, MaxHorizontalTravel))
-                nextArmJump = now + 30;
-            // A jump can accompany our own non-channelled swing without cancelling it.
-            if (risk.BossRush && !actor.HeldItem.channel && actor.HeldItem.type == selectedWeapon &&
-                now >= repositionAfter && !demo.MovementInputActive &&
-                risk.Choose(demo, actor, null) is { Press: > 0 } jump && demo.TryGroundJump(jump.Press))
-                repositionAfter = now + 24;
-            // TerrainRoute defers new movement during an animation. Only check an owned walk for reversal.
-            if (actor.HeldItem.type == selectedWeapon && demo.AttackInputActive && actor.HeldItem.channel)
+            bool moving = false;
+            if (actor.HeldItem.type == selectedWeapon)
             {
-                if (risk.Critical(actor)) demo.StopCombatOnly();
-                else if (risk.Imminent && now >= repositionAfter && risk.Choose(demo, actor, null) is { Press: > 0 } escape &&
-                    escape.Feet == actor.Bottom && demo.TryGroundJump(escape.Press))
-                    repositionAfter = now + 30;
+                if (demo.AttackInputActive && actor.HeldItem.channel)
+                {
+                    if (risk.Critical(actor)) demo.StopCombatOnly();
+                    else if (risk.Imminent && now >= repositionAfter && risk.Choose(demo, actor, null) is { Press: > 0 } escape &&
+                        escape.Feet == actor.Bottom && demo.TryGroundJump(escape.Press))
+                        repositionAfter = now + 30;
+                }
+                else
+                {
+                    moving = Space();
+                    if (!moving && now >= nextArmJump && !retreatBeforeShot &&
+                        !actor.HeldItem.channel && (!demo.MovementInputActive || route.OwnsInput(demo)) &&
+                        risk.JumpArm(demo, actor, current, origin.X, MaxHorizontalTravel))
+                        nextArmJump = now + 30;
+                    if (!moving && risk.BossRush && !actor.HeldItem.channel &&
+                        now >= repositionAfter && !demo.MovementInputActive &&
+                        risk.Choose(demo, actor, null) is { Press: > 0 } jump && demo.TryGroundJump(jump.Press))
+                        repositionAfter = now + 24;
+                }
+                // Sustain native auto-reuse weapons seamlessly across TaskInterval ticks so fast guns
+                // fire at their full native useTime without 3-tick polling gaps.
+                Item held = actor.HeldItem;
+                AttackForm heldForm = CombatWeapon.Form(held);
+                if (CanContinuousAutofire(held, heldForm) && demo.OwnsWeaponUse(held))
+                {
+                    NPC liveAimTarget = ResolveAimTarget(actor, current, held, !retreatBeforeShot, checkResources: true);
+                    int liveDir = liveAimTarget.Center.X < actor.Center.X ? -1 : 1;
+                    if (!liveAimTarget.reflectsProjectiles &&
+                        TryAim(actor, liveAimTarget, held, liveDir, !retreatBeforeShot, out Vector2 nextAim, checkResources: true))
+                    {
+                        var liveSpawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+                        bool StillReady()
+                        {
+                            if (current.type != NPCID.TargetDummy && !IsHostile(current) ||
+                                !ReferenceEquals(Main.npc[current.whoAmI], current) ||
+                                !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, liveSpawn) ||
+                                !ReferenceEquals(held, actor.HeldItem)) return false;
+                            NPC seg = ResolveAimTarget(actor, current, held, !retreatBeforeShot, !demo.OwnsWeaponUse(held));
+                            int f = seg.Center.X < actor.Center.X ? -1 : 1;
+                            if (!TryAim(actor, seg, held, f, !retreatBeforeShot, out Vector2 updated, !demo.OwnsWeaponUse(held)))
+                                return false;
+                            if (NativeCombat.IsAimed(held)) demo.RefreshAttackAim(updated, f);
+                            return true;
+                        }
+                        demo.ContinueAttack(liveDir, MultiplayerAgentBridge.TaskInterval + 2,
+                            NativeCombat.IsAimed(held) ? nextAim : null, StillReady);
+                    }
+                    else demo.StopCombatOnly();
+                }
             }
-            else if (actor.HeldItem.type == selectedWeapon && (actor.itemAnimation == 0 || route.OwnsInput(demo))) Space();
             return null;
         }
         if (pendingSummon.HasValue)
@@ -279,17 +446,19 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (retreatBeforeShot && (actor.Bottom.X - origin.X) * -initialDirection >= minimumRetreat && Math.Abs(dx) >= minimumShotDistance)
             positioned = true;
-        bool ReadyToFire(out Vector2 aim)
+        bool ReadyToFire(out Vector2 aim, out int facing)
         {
-            int facing = item.channel ? (current.Center.X < actor.Center.X ? -1 : 1) : direction;
-            return TryAim(actor, current, item, facing, !retreatBeforeShot, out aim, !demo.OwnsWeaponUse(item));
+            NPC aimTarget = ResolveAimTarget(actor, current, item, !retreatBeforeShot, !demo.OwnsWeaponUse(item));
+            facing = aimTarget.Center.X < actor.Center.X ? -1 : 1;
+            return TryAim(actor, aimTarget, item, facing, !retreatBeforeShot, out aim, !demo.OwnsWeaponUse(item));
         }
-        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim))
+        if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim, out int aimDir))
         {
-            if (repositioning && (!route.OwnsInput(demo) || repositionGoal is { ChangeLevel: true })) return null;
-            if (!repositioning) route.Clear();
+            if (repositioning && !kitingActive && (!route.OwnsInput(demo) || repositionGoal is { ChangeLevel: true })) return null;
+            bool preserveMotion = repositioning || kitingActive || !LocalTerrain.Grounded(actor);
+            if (!preserveMotion) route.Clear();
             blockedSince = 0;
-            attackDirection = direction;
+            attackDirection = aimDir;
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
             bool ReadyAtUse()
             {
@@ -298,23 +467,25 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                     !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) ||
                     !ReferenceEquals(item, actor.HeldItem) ||
                     (minimumShotDistance > 0 && Math.Abs(current.Center.X - actor.Center.X) < minimumShotDistance) ||
-                    !ReadyToFire(out Vector2 updatedAim)) return false;
-                if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(updatedAim);
+                    !ReadyToFire(out Vector2 updatedAim, out int updatedDir)) return false;
+                if (NativeCombat.IsAimed(item)) demo.RefreshAttackAim(updatedAim, updatedDir);
                 return true;
             }
             Vector2? shotAim = NativeCombat.IsAimed(item) ? aim : null;
-            int pressTicks = CombatWeapon.PressTicks(form);
-            if (repositioning) demo.AttackWhileMoving(direction, pressTicks, shotAim, ReadyAtUse);
-            else demo.Attack(direction, pressTicks, shotAim, ReadyAtUse);
+            bool autofire = CanContinuousAutofire(item, form);
+            int pressTicks = autofire ? MultiplayerAgentBridge.TaskInterval + 2 : CombatWeapon.PressTicks(form);
+            if (preserveMotion) demo.AttackWhileMoving(aimDir, pressTicks, shotAim, ReadyAtUse);
+            else demo.Attack(aimDir, pressTicks, shotAim, ReadyAtUse);
             NativeCombat.FocusSummons(actor, current);
             if (form.Summon()) pendingSummon = demo.AttackSequence;
             else
             {
-                pendingHits.Add(demo.AttackSequence, selectedWeapon);
+                pendingHits[demo.AttackSequence] = selectedWeapon;
+                if (autofire) autofireSequence = demo.AttackSequence;
                 attacks++;
             }
             confirmUntil = now + (form == AttackForm.Swing ? 12u : 90u);
-            demo.RecordAttackStart(direction, pressTicks);
+            demo.RecordAttackStart(aimDir, pressTicks);
             return null;
         }
 
@@ -391,13 +562,15 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             route.Clear();
             repositionGoal = null;
         }
-        if (now < repositionAfter || demo.AttackInputActive || actor.itemAnimation > 0) return false;
+        if (now < repositionAfter) return false;
         var layer = WaitingForTarget ? null : risk.PlatformExit(actor, target, origin.X, MaxHorizontalTravel);
         if (layer == null && (!risk.Imminent ||
             !risk.BossRush && !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
                 CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot)) return false;
+        float escapeLimit = MaxHorizontalTravel > 128 ? MaxHorizontalTravel - 64 : MaxHorizontalTravel;
         if ((layer ?? risk.Choose(demo, actor, null)) is not { } escape ||
-            Math.Abs(escape.Feet.X - origin.X) > MaxHorizontalTravel) return false;
+            Math.Abs(escape.Feet.X - origin.X) > escapeLimit ||
+            WaitingForTarget && !escape.ChangeLevel && escape.Feet != actor.Bottom) return false;
         if (escape.Brake)
         {
             if (route.OwnsInput(demo)) demo.StopMovement();
@@ -559,19 +732,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             {
                 CombatWeapon.Path.Homing => 0,
                 CombatWeapon.Path.Returning => 2,
-                // Predict only the intact crystal bullet, never its fragments.
-                CombatWeapon.Path.Splitting when BossTactics.Read(npc).Rush => 12,
-                CombatWeapon.Path.Splitting => 3,
+                // The intact crystal bullet flies straight at constant velocity before splitting on impact.
+                CombatWeapon.Path.Splitting => 18,
                 _ => 4
             };
             Vector2 nearby = aim + velocity * Math.Min(flight, lead);
             if (Collision.CanHitLine(start, 1, 1, nearby, 1, 1)) aim = nearby;
+            aim = ClearInterveningAppendage(start, npc, aim, Math.Min(flight, lead));
             return true;
         }
         bool arrow = path.Model == CombatWeapon.Path.WoodenArrow;
         if (!float.IsFinite(flight) || flight * path.Speed > path.Distance) return false;
         aim += velocity * Math.Min(flight, 36);
         if (arrow) aim.Y -= WoodenArrowDrop(flight * path.Updates);
+        else aim = ClearInterveningAppendage(start, npc, aim, Math.Min(flight, 18));
         if (!path.Collides) return true;
         // Sample the predicted path itself. Short CanHitLine segments near the floor
         // can reject a clear shot because an adjacent tile is solid.
@@ -584,6 +758,62 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             if (Collision.SolidCollision(point - new Vector2(2), 4, 4)) return false;
         }
         return true;
+    }
+
+    // When aiming at a large boss (e.g. Skeletron Prime's head), lower/front appendages can sit directly
+    // on the ray to npc.Center. Pick the interior point of the bound target's hitbox with the widest
+    // clearance around intervening hostile NPCs (accounting for projectile spread and arm velocity).
+    private static Vector2 ClearInterveningAppendage(Vector2 start, NPC target, Vector2 aim, float flight)
+    {
+        if (!target.boss || target.width < 48 && target.height < 48) return aim;
+        float RayClearance(Vector2 end)
+        {
+            Vector2 delta = end - start;
+            float lenSq = delta.LengthSquared();
+            if (lenSq < 1f) return float.PositiveInfinity;
+            float minClearance = float.PositiveInfinity;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC other = Main.npc[i];
+                if (!other.active || other.life <= 0 || other.friendly || ReferenceEquals(other, target) ||
+                    other.realLife >= 0 && other.realLife == target.whoAmI || other.dontTakeDamage) continue;
+                Vector2 relNow = other.Center - start;
+                float t = Vector2.Dot(relNow, delta) / lenSq;
+                if (t is <= 0.02f or >= 1.05f) continue;
+                float dt = Math.Clamp(flight * Math.Clamp(t, 0f, 1f), 0f, 8f);
+                Vector2 predicted = other.Center + other.velocity * dt;
+                Vector2 closest = start + delta * Math.Clamp(Vector2.Dot(predicted - start, delta) / lenSq, 0f, 1f);
+                float clearance = Math.Max(Math.Abs(closest.X - predicted.X) - other.width * 0.5f,
+                    Math.Abs(closest.Y - predicted.Y) - other.height * 0.5f);
+                if (clearance < minClearance) minClearance = clearance;
+            }
+            return minClearance;
+        }
+        float centerClear = RayClearance(aim);
+        if (centerClear >= 12f) return aim;
+        float dx = target.width * 0.34f;
+        float dy = target.height * 0.34f;
+        ReadOnlySpan<Vector2> offsets =
+        [
+            new(0, -dy * 0.7f), new(-dx * 0.7f, -dy * 0.5f), new(dx * 0.7f, -dy * 0.5f),
+            new(0, -dy), new(-dx, -dy * 0.7f), new(dx, -dy * 0.7f),
+            new(-dx, 0), new(dx, 0), new(0, dy * 0.75f)
+        ];
+        Vector2 best = aim;
+        float bestClear = centerClear;
+        foreach (Vector2 offset in offsets)
+        {
+            Vector2 candidate = aim + offset;
+            if (!Collision.CanHitLine(start, 1, 1, candidate, 1, 1)) continue;
+            float clear = RayClearance(candidate);
+            if (clear > bestClear + 2f)
+            {
+                bestClear = clear;
+                best = candidate;
+                if (bestClear >= 24f) break;
+            }
+        }
+        return best;
     }
 
     private static float InterceptTime(Vector2 offset, Vector2 targetVelocity, float speed)

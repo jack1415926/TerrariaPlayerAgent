@@ -881,6 +881,58 @@
     }
   },
   {
+    "id": "boss-twins-dual",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败双子魔眼",
+    "expect": "双子魔眼同时在场，满血正常配装先集火魔焰眼再转火激光眼并完整击杀两眼",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 7300,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-destroyer",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败毁灭者",
+    "expect": "机械前代达罗斯风暴弓+圣箭满血毁灭者，验证多节身体实伤、星落次级弹幕与完整击杀",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 10900,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-plantera",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败世纪之花",
+    "expect": "地下丛林场地满血世纪之花，保持地下不狂暴并撑过二阶段追击完成击杀",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 7300,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "pumpkin-waves",
+    "suite": "combat",
+    "handler": "battle",
+    "command": "南瓜月来了，协助我战斗",
+    "expect": "石巨人后配装从零分自然刷怪持续120秒推进多波次，综合得分、波次与生存贡献验证",
+    "entry": "goal",
+    "setup": "flat",
+    "limit": 7400,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
     "id": "special-moon",
     "suite": "special",
     "command": "使用附魔月晷",

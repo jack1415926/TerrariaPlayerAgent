@@ -5,7 +5,7 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 11, 12, 30-32 and 69. Read live state
+// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 11, 12, 30-32, 37, 45-47, 51 and 69. Read live state
 // only. These observations neither grant a target nor own inputs or cooldowns.
 internal enum AttackPattern { Generic, Hover, Transform, Windup, Charge, Pursuit, Leaving, Barrage }
 
@@ -86,19 +86,46 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
                     2 or 5 => new(AttackPattern.Charge, true),
                     _ => default
                 };
+            case NPCID.TheDestroyer when npc.aiStyle == NPCAIStyleID.TheDestroyer:
+            case NPCID.TheDestroyerBody when npc.aiStyle == NPCAIStyleID.TheDestroyer:
+            case NPCID.TheDestroyerTail when npc.aiStyle == NPCAIStyleID.TheDestroyer:
+                if (npc.type != NPCID.TheDestroyer &&
+                    (npc.realLife < 0 || npc.realLife >= Main.maxNPCs ||
+                     Main.npc[npc.realLife] is not { active: true, type: NPCID.TheDestroyer, life: > 0 }))
+                    return default;
+                bool fastDive = npc.type == NPCID.TheDestroyer && npc.velocity.LengthSquared() >= 25f;
+                return new(fastDive ? AttackPattern.Charge : AttackPattern.Barrage, npc.type != NPCID.TheDestroyer);
+            case NPCID.Probe:
+                return new(AttackPattern.Barrage, true);
+            case NPCID.Plantera when npc.aiStyle == NPCAIStyleID.Plantera:
+                return new(npc.life * 2 <= npc.lifeMax ? AttackPattern.Pursuit : AttackPattern.Barrage);
+            case NPCID.PlanterasTentacle:
+                return new(AttackPattern.Pursuit, true);
+            case NPCID.Golem when npc.aiStyle == NPCAIStyleID.GolemBody:
+            case NPCID.GolemHead when npc.aiStyle == NPCAIStyleID.GolemHead:
+            case NPCID.GolemHeadFree:
+                return new(AttackPattern.Barrage);
+            case NPCID.GolemFistLeft:
+            case NPCID.GolemFistRight:
+                return new(AttackPattern.Charge, true);
             default: return default;
         }
     }
 
-    // AI_069 checks the targeted player's top-left against the ocean bounds.
-    // Do not chase inland or below the surface just to regain a firing angle.
+    // Native biome/arena boundary guards: keep Duke Fishron inside the Ocean surface band,
+    // and keep Plantera underground so we never drag her to the surface and enrage her.
     internal static bool AllowsStation(Player actor, NPC target, Vector2 feet)
     {
-        if (target.type != NPCID.DukeFishron || target.ModNPC != null ||
-            target.aiStyle != NPCAIStyleID.DukeFishron) return true;
-        Vector2 position = feet - new Vector2(actor.width / 2f, actor.height);
-        return position.Y >= 800 && position.Y <= Main.worldSurface * 16 &&
-            (position.X <= 6400 || position.X >= Main.maxTilesX * 16 - 6400);
+        if (target.ModNPC != null) return true;
+        if (target.type == NPCID.DukeFishron && target.aiStyle == NPCAIStyleID.DukeFishron)
+        {
+            Vector2 position = feet - new Vector2(actor.width / 2f, actor.height);
+            return position.Y >= 800 && position.Y <= Main.worldSurface * 16 &&
+                (position.X <= 6400 || position.X >= Main.maxTilesX * 16 - 6400);
+        }
+        if (target.type == NPCID.Plantera && target.aiStyle == NPCAIStyleID.Plantera)
+            return feet.Y > Main.worldSurface * 16 + 32f;
+        return true;
     }
 
     internal float Priority(Player owner, NPC npc, bool ready)
@@ -107,8 +134,29 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
         if (Pattern == AttackPattern.Leaving) return -240;
         bool threateningOwner = !owner.dead && npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 240) &&
             Vector2.Dot(npc.velocity, owner.Center - npc.Center) > 0;
-        // A linked, hittable hand is valuable while it threatens the team or shields the head in expert.
+        // A linked, hittable appendage/minion (Skeletron hand, Destroyer Probe, Plantera Tentacle) is valuable
+        // while it threatens the team or shields the head.
         float bonus = Appendage && ready && (Main.expertMode || Pressure) ? 112 : 0;
+        // The Twins: focus-fire one twin at a time so both never enter Phase 2 together.
+        // Finish an already-transformed twin first; otherwise prioritize Spazmatism's Cursed Flame threat.
+        if (npc.type is NPCID.Retinazer or NPCID.Spazmatism)
+        {
+            int siblingType = npc.type == NPCID.Spazmatism ? NPCID.Retinazer : NPCID.Spazmatism;
+            NPC? sibling = null;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC other = Main.npc[i];
+                if (other.active && other.life > 0 && other.type == siblingType) { sibling = other; break; }
+            }
+            if (sibling != null)
+            {
+                bool selfTransformed = npc.ai[0] >= 1f;
+                bool siblingTransformed = sibling.ai[0] >= 1f;
+                if (selfTransformed && !siblingTransformed) bonus += 140;
+                else if (!selfTransformed && siblingTransformed) bonus -= 90;
+                else if (npc.type == NPCID.Spazmatism) bonus += 110;
+            }
+        }
         if (threateningOwner) bonus += owner.itemAnimation > 0 && owner.HeldItem.damage > 0 ? 96 : 56;
         return bonus;
     }

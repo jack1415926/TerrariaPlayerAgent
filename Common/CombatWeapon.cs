@@ -153,7 +153,8 @@ internal static class CombatWeapon
             ProjectileID.ChlorophyteBullet => Path.Homing,
             ProjectileID.CrystalBullet => Path.Splitting,
             _ when sample.aiStyle == ProjAIStyleID.Boomerang => Path.Returning,
-            ProjectileID.WoodenArrowFriendly when dry => Path.WoodenArrow,
+            ProjectileID.WoodenArrowFriendly or ProjectileID.FlamingArrow or ProjectileID.UnholyArrow or
+                ProjectileID.HellfireArrow or ProjectileID.HolyArrow or ProjectileID.FrostburnArrow when dry => Path.WoodenArrow,
             ProjectileID.Bullet or ProjectileID.SilverBullet => Path.Direct,
             _ when sample.aiStyle == ProjAIStyleID.GemStaffBolt && sample.ModProjectile == null => Path.Direct,
             _ => Path.Unmodeled

@@ -564,8 +564,13 @@ public sealed partial class MultiplayerTasks
             return false;
         }
         if (!ActionsEnabled || !Probe.ControllerValid || Main.player[Probe.ControllerSlot].dead ||
-            Demo.Actor is not { dead: false, itemAnimation: 0, itemTime: 0 } actor ||
+            Demo.Actor is not { dead: false } actor ||
             !NativeCombat.IsAuthoritativeActor(actor) || Main.GameUpdateCount < nextSurvivalCheck)
+            return false;
+        bool busyAnimation = actor.itemAnimation > 0 || actor.itemTime > 0;
+        // Continuous autofire keeps itemAnimation > 0 on most polls; allow emergency/threshold
+        // healing to preempt combat autofire so StartSurvival stops the hold and drinks once idle.
+        if (busyAnimation && (localCombat == null || actor.HeldItem.channel))
             return false;
         nextSurvivalCheck = Main.GameUpdateCount + 12;
         bool threatened = localRisk.Hostile || localRisk.Environment;
@@ -576,6 +581,7 @@ public sealed partial class MultiplayerTasks
         bool heal = lifeMissing > 0 && (emergency || lifeMissing >= 20 &&
             (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
              threatened && (actor.statLife <= 35 || actor.statLife - reserve <= actor.statLifeMax2 * 2 / 5)));
+        if (busyAnimation && !heal) return false;
         bool mana = Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
             CombatWeapon.HasRoom(actor, actor.HeldItem, CombatWeapon.Form(actor.HeldItem)) &&
             !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) &&

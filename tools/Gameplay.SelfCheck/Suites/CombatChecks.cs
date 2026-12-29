@@ -732,5 +732,44 @@ internal sealed partial class GameplayFixture
         Check(Goal($"panel item hand 5 {ItemID.WoodenSword} 0", out _) is true && actor.selectedItem == 5,
             "the inventory panel can select the item in its matching server-side slot");
 
+        // Phase 2 P0 checks: server-authoritative secondary spawns (CrystalBullet -> CrystalShard,
+        // HolyArrow -> HallowStar), continuous autoReuse firing, and heal preemption during autofire.
+        var ironTile = Terraria.Main.tile[34, 115];
+        ironTile.HasTile = false;
+        farDummy.active = true;
+        SetupOrdinaryShot(ItemID.Megashark, 128);
+        actor.inventory[54] = new Item(ItemID.CrystalBullet, 20);
+        ContentSamples.ItemsByType.TryAdd(ItemID.Megashark, new Item(ItemID.Megashark));
+        ContentSamples.ItemsByType.TryAdd(ItemID.CrystalBullet, new Item(ItemID.CrystalBullet));
+        Order($"用 #{ItemID.Megashark} 攻击傀儡一次");
+        Step();
+        Call(actor, "ItemCheck_Inner");
+        var crystal = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.CrystalBullet);
+        Check(crystal != null && findShot.Invoke(null, [crystal]) != null, "Megashark fires an attributed CrystalBullet");
+        if (crystal != null)
+        {
+            crystal.Kill();
+            var shards = Terraria.Main.projectile.Where(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.CrystalShard).ToArray();
+            Check(shards.Length >= 2 && shards.All(p => findShot.Invoke(null, [p]) != null),
+                $"CrystalBullet.Kill spawns attributed CrystalShards on dedicated server (found {shards.Length})");
+        }
+        foreach (var p in Terraria.Main.projectile) p.active = false;
+        SetupOrdinaryShot(ItemID.CobaltRepeater, 128);
+        actor.inventory[54] = new Item(ItemID.HolyArrow, 20);
+        ContentSamples.ItemsByType.TryAdd(ItemID.HolyArrow, new Item(ItemID.HolyArrow));
+        Order($"用 #{ItemID.CobaltRepeater} 攻击傀儡一次");
+        Step();
+        Call(actor, "ItemCheck_Inner");
+        var holy = Terraria.Main.projectile.FirstOrDefault(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.HolyArrow);
+        Check(holy != null && findShot.Invoke(null, [holy]) != null, "Repeater fires an attributed HolyArrow");
+        if (holy != null)
+        {
+            holy.Kill();
+            var stars = Terraria.Main.projectile.Where(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.HallowStar).ToArray();
+            Check(stars.Length >= 1 && stars.All(p => findShot.Invoke(null, [p]) != null),
+                $"HolyArrow.Kill spawns attributed HallowStars on dedicated server (found {stars.Length})");
+        }
+        foreach (var p in Terraria.Main.projectile) p.active = false;
+        Order("停止");
     }
 }

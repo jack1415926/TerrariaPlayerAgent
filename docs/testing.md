@@ -23,7 +23,7 @@
 
 ### 常用离线命令
 
-1. **编译检查与实际游戏程序集回归（共 20 个独立领域套件）**（在内存中构造角色、世界与协议请求，不读写正式存档）：
+1. **编译检查与实际游戏程序集回归（共 25 个独立领域套件）**（在内存中构造角色、世界与协议请求，不读写正式存档）：
 
 ```powershell
 $env:TML_PATH = 'F:\SteamLibrary\steamapps\common\tModLoader'
@@ -40,12 +40,12 @@ dotnet run --project tools/Gameplay.SelfCheck -c Release
 if ($LASTEXITCODE) { throw 'Gameplay checks failed' }
 ```
 
-可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`backpack`、`storage`、`survival`、`navigation`、`pickup-harvest`、`growth`、`boss`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`special`、`summon`、`engineering`。
+可用 `Gameplay.SelfCheck` 套件（位于 `tools/Gameplay.SelfCheck/Suites/`）：`core`、`intent`、`construction`、`backpack`、`storage`、`survival`、`navigation`、`pickup-harvest`、`growth`、`boss`、`combat`、`assistance`、`exploration`、`plan`、`display`、`shop-teleport`、`appearance`、`role`、`fishing`、`mp`、`mobility`、`special`、`summon`、`engineering`、`compat`。
 
-2. **纯 C# 零游戏依赖自检（共 10 个套件）**：
+2. **纯 C# 零游戏依赖自检（共 11 个套件）**：
 
 ```powershell
-# 日常开发定向单跑：ambient / display / inventory / policy / agent / appearance / role / fishing / summon / engineering
+# 日常开发定向单跑：ambient / display / inventory / policy / agent / appearance / role / fishing / summon / engineering / compat
 dotnet run --project tools/Unit.SelfCheck -c Release -- --suite engineering
 # 改公共策略或发包前全量
 dotnet run --project tools/Unit.SelfCheck -c Release
@@ -159,8 +159,8 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 ### 3. 战斗、生存、召唤与钓鱼（16ABC / 16DE / 17AB / 17C）
 - **Boss 阶段战术**。程序集 `--suite boss,combat,survival,role,mobility,intent`。隔离专服 `./scripts/live-test.ps1 -Case boss-eye,boss-skull` 在夜间平地使用相同火枪、弹药、大剑、治疗药水及 400 生命。仅测试布场设置克眼初始生命为 45% 或骷髅王悬停计时为 720，之后由原生 AI 运行。核对 `events.jsonl` 中 `boss-state` 与 `boss-metrics` 的阶段、归因命中、头手伤害、受伤、近身刻数、换向和消耗。通过条件验证关键阶段和实际输出，效果对照另看数据。双端另验专家连冲、真实头骨弹、平台与飞行抓钩、两真人协防、长战换令和后勤禁攻。
 - **机械首领与海岸战**。按需运行 `./scripts/live-test.ps1 -Case boss-laser,boss-flame,boss-prime,boss-duke`。两只魔眼分别以三分之一生命起步，激光眼明确攻击，魔焰眼原地守卫。公爵在海岸以 45% 生命起步，使用精金装备、靴、盾及强效治疗药。检查输出、存活、阶段与治疗。死亡须按失败记录，后续测试重生不算本场恢复。
-- **机械骷髅王专项**。场地与装备参考[机械骷髅王攻略](https://terraria.wiki.gg/wiki/Skeletron_Prime_strategies)，动作以本机游戏为准。按需运行 `./scripts/live-test.ps1 -Brief -Case boss-prime,boss-prime-post,boss-prime-long`。按已击败毁灭者的射手模拟配装，使用精金面具套、巨兽鲨、水晶子弹、闪电靴、黑曜石护盾、鸟妖之翼、游侠徽章、神话护身符和强效治疗药水。151 格宽、间隔 10 格的三层平台。布场按原生道具预置铁皮、再生、敏捷、耐力和南瓜派效果，不验证喝药过程。满血首领从正常计时启动。前两例对比明确攻击与守位，一轮旋转后检查生命、消耗、近身刻数和输出，主动组还需恢复头部伤害。长战单独核实击杀，普通停止仍允许独立自卫。
-- **事件刷分与双端**。布场参考[南瓜月攻略](https://terraria.wiki.gg/zh/wiki/Pumpkin_Moon_Strategies)和[霜月攻略](https://terraria.wiki.gg/zh/wiki/Guide%3AFrost_Moon_strategies)。按需运行 `./scripts/live-test.ps1 -Brief -Case pumpkin-field,frost-field`，石巨人后甲虫防御套、泰拉刃、盾、靴、悬浮板、战士徽章与神话护身符，三层平台和上述增益。事件从零分自然刷怪，记录 60 秒波次、世界得分、队友命中、受伤及治疗，死亡单列。另用 `./scripts/live-test.ps1 -Brief -Case mp2-late-join,mp2-defense` 验证访客镜像与越权拒绝后主控制者协防仍持续。
+- **机械骷髅王与多 Boss 完整击杀专项**。场地与装备参考[机械骷髅王攻略](https://terraria.wiki.gg/wiki/Skeletron_Prime_strategies)、[双子魔眼攻略](https://terraria.wiki.gg/zh/wiki/The_Twins_strategies)及对应阶段常规配装，动作以本机游戏为准。按需运行 `./scripts/live-test.ps1 -Brief -Case boss-prime,boss-prime-post,boss-prime-long,boss-twins-dual,boss-destroyer,boss-plantera`。机械骷髅王与双子魔眼采用精金射手套、巨兽鲨、水晶子弹、闪电靴、黑曜石护盾、鸟妖之翼、游侠徽章、神话护身符、强效治疗药水及 151 格宽三层平台；毁灭者采用对应阶段代达罗斯风暴弓配圣箭；世纪之花采用地下丛林三层平台、叶绿射手套与叶绿子弹（核对服务端 `ZoneJungle` 群系同步与地下防狂暴约束）。布场按原生道具预置铁皮、再生、敏捷、耐力和南瓜派效果，不验证喝药过程；满血首领均从正常计时启动，核对完整击杀、双子魔眼先魔焰后激光无间断转火、毁灭者多节输出与探测怪清理、生存及药水消耗。
+- **事件刷分与双端**。布场参考[南瓜月攻略](https://terraria.wiki.gg/zh/wiki/Pumpkin_Moon_Strategies)和[霜月攻略](https://terraria.wiki.gg/zh/wiki/Guide%3AFrost_Moon_strategies)。按需运行 `./scripts/live-test.ps1 -Brief -Case pumpkin-field,frost-field,pumpkin-waves`，石巨人后甲虫防御套、泰拉刃、盾、靴、悬浮板、战士徽章与神话护身符，三层平台和上述增益；事件从零分自然刷怪，`pumpkin-waves` 观察 120 秒自然计分推进至第 2 波及死亡重生后的持续输出贡献，死亡单列不直接判缺陷。双端 `mp2` 用 `./scripts/live-test.ps1 -Brief -Case mp2-late-join,mp2-defense,mp2-boss-coop,mp2-class-switch` 分别验证访客镜像与越权拒绝后的持续协防、Boss 战期间 3 次访客干预拒绝与中途换令/停止、跨职业换武（耗尽枪弹自动切法杖耗魔）及双端库存隔离。
 - **持续协防与换波**。按需运行 `./scripts/live-test.ps1 -Case guard-night,guard-pumpkin`。血月布场约 90 秒分批投放近敌，检查末段命中与解除事件跟随。南瓜月从第一波门槛前两分开始，需实际击杀计分、出现第二波提示，并命中两波各自新生成的稻草人。另验未预置进度的整夜守点、阵地边缘击退和控制者受袭。入侵交接用 `./scripts/live-test.ps1 -Case goblins,event-supply`。
 - **常规与特殊攻击**。按需运行 `./scripts/live-test.ps1 -Case melee-step,ranged-cover,throw-star,minion,sentry,whip,flail,yoyo,missile,charge,channel,auto-heal,fish-defense`。分别核对命令序列、弹药和魔力实际消耗、命中归因、钓鱼中断及恢复。首击不能证明完整引导或长期持续输出。
 - **基础战斗与选武（16ABC）**：私聊「用铜短剑攻击蓝史莱姆三次」核对台阶追击、次数与目标死亡不换同类；面板发「用木弓攻击蓝史莱姆」核对近身退射、拉远跟进与短墙换位；「攻击蓝史莱姆」打光弹药后自动换武，强制指定武器不偷换；追击中发「停止」结束追击保留自卫，「停手」强制全局禁攻。
@@ -203,7 +203,7 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 #### 地下探索实机验收
 
 - 隔离专服定向运行 `./scripts/live-test.ps1 -Case survey-corridor,survey-defense,survey-mine,follow-mixed`。核对 `survey` 事件的父任务、最远距离、重新观察次数、采矿分配与实收。标记场景必须保留目标矿，遇敌场景须暂停、自卫命中、恢复同一单并实际回到起点。岩层场景核对两处矿格和背包。混合地形检查入水、出水、再起跳与最终落地。
-- `./scripts/live-test.ps1 -Brief -Case survey-long,disk-reload` 分别验证 118 格外铁矿及真实退服重载。采矿布场使用铜短剑、铜镐、木甲、火把、绳索与弱效治疗药。重载前实际观察 17 格外铁矿并回到起点，重启后核对矿格、记忆、可关联的路段与旧授权清除。按需单独运行 `./scripts/live-test.ps1 -Soak` 验证持续移动、停止与状态查询。复杂路线另记搜索峰值、换向、重复起跳和卡死情况。
+- `./scripts/live-test.ps1 -Brief -Case survey-long,disk-reload` 分别验证 118 格外铁矿及真实退服重载。采矿布场使用铜短剑、铜镐、木甲、火把、绳索与弱效治疗药。重载前实际观察 17 格外铁矿并回到起点，重启后核对矿格、记忆、可关联的路段与旧授权清除。复杂地下进阶按需运行 `./scripts/live-test.ps1 -Brief -Case survey-cave-branch,survey-broken-return,survey-recall-landing`：分别核对天然双岔洞避开 4 格深水坑经绳索/平台竖井下探采矿返程、返程原桥被破坏后立即失效旧路标并经下层洞道绕路返程、以及封路触发 `return_blocked` 后经 1 次确认授权使用魔镜真实传送回出生点与落点核验。按需单独运行 `./scripts/live-test.ps1 -Soak` 验证持续移动、停止与状态查询。复杂路线另记搜索峰值、换向、重复起跳和卡死情况。
 
 - 在隔离世界选择带岔路、可见矿和墙后矿的洞口，按[使用指南](guide.md)下达有界探索。检查观察范围、暂停自卫、路线受阻换向、低血量回溯及实际返回位置。记下进度和探索记忆，重进后核对历史仍可读且无任务自动恢复。
 - 只找矿时观察零破坏，明确授权后核对镐力、实际破坏数和实收入包。准备两件铁甲及部分原料，确认组合任务只补缺口。途中插入查询、拒绝其他提议、停止或换令，分别记录澄清次数、确认次数和最终物资。

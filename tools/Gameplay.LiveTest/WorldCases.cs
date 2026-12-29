@@ -22,8 +22,8 @@ public sealed partial class LiveTest
 {
     private readonly List<int> boxes = [];
     private object? priorReceipt;
-    private bool answered;
-    private int priorArrows, priorBows;
+    private bool answered, surveyAltered;
+    private int priorArrows, priorBows, surveyMaxDepth, surveyRecallWait;
     private Item[] controllerPack = [];
     private static int Dropped(int type) => Main.item.Where(i => i.active && i.type == type).Sum(i => i.stack);
     private int TargetX => X + 3;
@@ -48,7 +48,8 @@ public sealed partial class LiveTest
     private void PrepareWorld(Player p)
     {
         ResetWorkEvidence();
-        answered = false;
+        answered = surveyAltered = false;
+        surveyMaxDepth = surveyRecallWait = 0;
         priorArrows = Dropped(ItemID.WoodenArrow);
         priorBows = Dropped(ItemID.WoodenBow);
         if (Case.setup is "bench" or "grow-armor" or "multi" or "house")
@@ -59,6 +60,103 @@ public sealed partial class LiveTest
         switch (Case.setup)
         {
             case "survey":
+                if (Id == "survey-cave-branch")
+                {
+                    p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                    p.inventory[1] = new Item(ItemID.CopperShortsword);
+                    p.inventory[2] = new Item(ItemID.LesserHealingPotion, 3);
+                    p.inventory[3] = new Item(ItemID.Torch, 30);
+                    p.inventory[4] = new Item(ItemID.Rope, 50);
+                    p.armor[0] = new Item(ItemID.WoodHelmet);
+                    p.armor[1] = new Item(ItemID.WoodBreastplate);
+                    p.armor[2] = new Item(ItemID.WoodGreaves);
+                    p.armor[3] = new Item(ItemID.CloudinaBottle);
+                    p.miscEquips[4] = new Item(ItemID.GrapplingHook);
+                    // Natural irregular two-branch cave: entry -> vertical shaft with rope & platforms ->
+                    // upper dead-end branch ending in a 4-tile deep flooded pit, and lower irregular cavern with Iron Ore.
+                    for (int x = X - 3; x <= X + 44; x++)
+                    for (int y = Y - 7; y <= Y + 14; y++)
+                        Main.tile[x, y].ResetToType(TileID.Stone);
+                    for (int x = X - 2; x <= X + 27; x++)
+                    for (int y = Y - 5; y <= Y - 1; y++)
+                        Main.tile[x, y].ClearEverything();
+                    Main.tile[X + 17, Y - 1].ResetToType(TileID.Stone);
+                    Main.tile[X + 18, Y - 1].ResetToType(TileID.Stone);
+                    // Deep water pit at end of upper branch (4 tiles deep)
+                    for (int x = X + 22; x <= X + 26; x++)
+                    for (int y = Y; y <= Y + 3; y++)
+                    {
+                        var wt = Main.tile[x, y];
+                        wt.ClearEverything();
+                        wt.LiquidType = LiquidID.Water;
+                        wt.LiquidAmount = 255;
+                    }
+                    // Vertical shaft down to lower cavern with rope + staggered platforms
+                    for (int x = X + 10; x <= X + 13; x++)
+                    for (int y = Y; y <= Y + 9; y++)
+                        Main.tile[x, y].ClearEverything();
+                    for (int x = X + 10; x <= X + 13; x++)
+                    {
+                        Main.tile[x, Y].ResetToType(TileID.Platforms);
+                        Main.tile[x, Y + 4].ResetToType(TileID.Platforms);
+                        Main.tile[x, Y + 8].ResetToType(TileID.Platforms);
+                    }
+                    for (int y = Y - 1; y <= Y + 9; y++)
+                        Main.tile[X + 11, y].ResetToType(TileID.Rope);
+                    // Lower irregular cavern leading to Iron Ore
+                    for (int x = X + 14; x <= X + 40; x++)
+                    for (int y = Y + 5; y <= Y + 9; y++)
+                        Main.tile[x, y].ClearEverything();
+                    Main.tile[X + 22, Y + 9].ResetToType(TileID.Stone);
+                    Main.tile[X + 23, Y + 9].ResetToType(TileID.Stone);
+                    for (int x = X + 29; x <= X + 31; x++)
+                        Main.tile[x, Y + 10].ClearEverything();
+                    Main.tile[X + 36, Y + 9].ResetToType(TileID.Iron);
+                    Main.tile[X + 37, Y + 9].ResetToType(TileID.Iron);
+                    break;
+                }
+                if (Id == "survey-broken-return")
+                {
+                    p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                    p.inventory[1] = new Item(ItemID.CopperShortsword);
+                    p.inventory[2] = new Item(ItemID.LesserHealingPotion, 2);
+                    // Upper bridge at Y with open lower alternate terraced passage at Y+6 beneath it.
+                    for (int x = X - 3; x <= X + 30; x++)
+                    for (int y = Y - 6; y <= Y + 8; y++)
+                        Main.tile[x, y].ResetToType(TileID.Stone);
+                    for (int x = X - 2; x <= X + 28; x++)
+                    for (int y = Y - 5; y <= Y - 1; y++)
+                        Main.tile[x, y].ClearEverything();
+                    for (int x = X + 4; x <= X + 20; x++)
+                    for (int y = Y + 1; y <= Y + 5; y++)
+                        Main.tile[x, y].ClearEverything();
+                    for (int x = X + 5; x <= X + 6; x++)
+                    {
+                        Main.tile[x, Y].ResetToType(TileID.Platforms);
+                        Main.tile[x, Y + 3].ResetToType(TileID.Platforms);
+                    }
+                    for (int x = X + 18; x <= X + 19; x++)
+                    {
+                        Main.tile[x, Y].ResetToType(TileID.Platforms);
+                        Main.tile[x, Y + 3].ResetToType(TileID.Platforms);
+                    }
+                    Main.tile[X + 26, Y - 1].ResetToType(TileID.Iron);
+                    break;
+                }
+                if (Id == "survey-recall-landing")
+                {
+                    p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                    p.inventory[1] = new Item(ItemID.CopperShortsword);
+                    p.inventory[2] = new Item(ItemID.MagicMirror);
+                    for (int x = X - 3; x <= X + 28; x++)
+                        Main.tile[x, Y - 5].ResetToType(TileID.Stone);
+                    for (int y = Y - 4; y < Y; y++)
+                    {
+                        Main.tile[X - 3, y].ResetToType(TileID.Stone);
+                        Main.tile[X + 28, y].ResetToType(TileID.Stone);
+                    }
+                    break;
+                }
                 for (int x = X - 3; x <= X + SurveyEnd + 6; x++)
                     Main.tile[x, Y - 5].ResetToType(TileID.Stone);
                 for (int y = Y - 4; y < Y; y++)
@@ -209,6 +307,29 @@ public sealed partial class LiveTest
         {
             if (accepted == false) { Finish("FAIL", "Survey rejected at ingress"); return true; }
             NoteWorkGoal();
+            surveyMaxDepth = Math.Max(surveyMaxDepth, (int)(p.Bottom.Y / 16f) - Y);
+            if (Id == "survey-recall-landing" && !answered && proposals >= 1 && Tasks.LiveIntent == "confirmation")
+            {
+                answered = true;
+                Send("message", "确认");
+                return WaitFor("survey-recall: confirmed authorized recall offer");
+            }
+            if (Id == "survey-broken-return" && !surveyAltered && p.Center.X >= (X + 14) * 16)
+            {
+                surveyAltered = true;
+                for (int x = X + 7; x <= X + 12; x++) Main.tile[x, Y].ClearEverything();
+                NetMessage.SendTileSquare(-1, X + 6, Y - 1, 8, 3);
+                Log("survey-alter", new { kind = "bridge_destroyed", x = p.Center.X / 16f });
+            }
+            if (Id == "survey-recall-landing" && !surveyAltered && workId != null && p.Center.X >= (X + 10) * 16)
+            {
+                surveyAltered = true;
+                for (int x = X + 4; x <= X + 6; x++)
+                for (int y = Y - 5; y <= Y - 1; y++)
+                    Main.tile[x, y].ResetToType(TileID.Stone);
+                NetMessage.SendTileSquare(-1, X + 3, Y - 5, 5, 6);
+                Log("survey-alter", new { kind = "tunnel_sealed", x = p.Center.X / 16f });
+            }
             if (Id == "survey-defense" && workId != null && Tasks.CurrentGoalId == workId)
             {
                 if (enemy == null && p.Center.X - start >= 160 && !SpawnTarget(p, 2)) return true;
@@ -216,9 +337,43 @@ public sealed partial class LiveTest
                 workResumed |= workPaused && !Tasks.LivePaused && defense && damage > 0 && p.Center.X - start > 320;
             }
             if (workId == null || Tasks.CurrentGoalId != null || ReferenceEquals(priorReceipt, Tasks.LiveReceipt))
-                return WaitFor($"survey: workId={workId ?? "none"}, goal={Tasks.CurrentGoalId ?? "none"}, paused={workPaused}, resumed={workResumed}");
+                return WaitFor($"survey: workId={workId ?? "none"}, goal={Tasks.CurrentGoalId ?? "none"}, depth={surveyMaxDepth}, altered={surveyAltered}");
             var receipt = JsonSerializer.SerializeToElement(Tasks.LiveReceipt);
-            Log("survey", receipt);
+            if (Id == "survey-recall-landing")
+            {
+                bool landedHome = Math.Abs(p.Center.X - Main.spawnTileX * 16) <= 192 &&
+                    Math.Abs(p.Bottom.Y - Main.spawnTileY * 16) <= 192 &&
+                    p.Bottom.Y < (Y - 20) * 16 && !p.dead;
+                if (!landedHome && ++surveyRecallWait < 180)
+                    return WaitFor($"survey-recall: waiting magic mirror teleport ({surveyRecallWait}/180, y={p.Bottom.Y / 16:F1} vs spawn {Main.spawnTileY})");
+                Log("survey", new { receipt, landedHome, x = p.Center.X / 16f, y = p.Bottom.Y / 16f, spawnX = Main.spawnTileX, spawnY = Main.spawnTileY, mirror = Count(p, ItemID.MagicMirror) });
+                if (surveyAltered && proposals == 1 && confirmations == 1 &&
+                    Field(receipt, "reasonCode") == "return_blocked" && landedHome && Count(p, ItemID.MagicMirror) == 1)
+                    Pass();
+                else Finish("FAIL", $"Authorized recall did not verify landing (altered={surveyAltered}, code={Field(receipt, "reasonCode")}, landed={landedHome})");
+                return true;
+            }
+            Log("survey", new { receipt, surveyMaxDepth, surveyAltered });
+            bool returnedHome = Math.Abs(p.Center.X - start) <= GroundNavigation.Tolerance &&
+                Math.Abs(p.Bottom.Y - Y * 16) <= 10 && LocalTerrain.Grounded(p) && !p.dead && proposals == 0 && confirmations == 0;
+            if (Id == "survey-cave-branch")
+            {
+                if (Field(receipt, "parentTaskId") == workId && Field(receipt, "reasonCode") == "explored" &&
+                    Field(receipt, "status") == "succeeded" && surveyMaxDepth >= 8 &&
+                    Count(p, ItemID.IronOre) == 1 && returnedHome)
+                    Pass();
+                else Finish("FAIL", $"Cave branch survey incomplete (depth={surveyMaxDepth}, ore={Count(p, ItemID.IronOre)}, returned={returnedHome}, code={Field(receipt, "reasonCode")})");
+                return true;
+            }
+            if (Id == "survey-broken-return")
+            {
+                if (surveyAltered && Field(receipt, "parentTaskId") == workId && Field(receipt, "reasonCode") == "explored" &&
+                    Field(receipt, "status") == "succeeded" && surveyMaxDepth >= 3 &&
+                    FacilityMemory.Current.Exploration.Hint(new(X + 26, Y - 1))?.Feature == ExplorationMemory.Kind.Ore && returnedHome)
+                    Pass();
+                else Finish("FAIL", $"Broken return replan failed (altered={surveyAltered}, depth={surveyMaxDepth}, returned={returnedHome}, code={Field(receipt, "reasonCode")})");
+                return true;
+            }
             bool mined = Id is "survey-mine" or "survey-long";
             if ((Id != "survey-defense" || workResumed) && Field(receipt, "parentTaskId") == workId && Field(receipt, "reasonCode") == "explored" &&
                 Field(receipt, "status") == "succeeded" && receipt.TryGetProperty("evidence", out var survey) &&
@@ -227,8 +382,7 @@ public sealed partial class LiveTest
                     Count(p, ItemID.IronOre) == 2 && !Main.tile[X + 12, Y - 1].HasTile && !Main.tile[X + SurveyEnd, Y - 1].HasTile :
                     Number(survey, "spent") == 0 && Main.tile[X + 36, Y].HasTile && Main.tile[X + 36, Y].TileType == TileID.Iron &&
                     FacilityMemory.Current.Exploration.Hint(new(X + 36, Y))?.Feature == ExplorationMemory.Kind.Ore) &&
-                Math.Abs(p.Center.X - start) <= GroundNavigation.Tolerance && Math.Abs(p.Bottom.Y - Y * 16) <= 10 &&
-                LocalTerrain.Grounded(p) && !p.dead && proposals == 0 && confirmations == 0) Pass();
+                returnedHome) Pass();
             else Finish("FAIL", "Survey did not verify ore and return");
             return true;
         }

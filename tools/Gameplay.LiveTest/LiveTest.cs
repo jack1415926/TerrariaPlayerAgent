@@ -265,8 +265,8 @@ public sealed partial class LiveTest : ModSystem
 
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
     private int X => Id is "special-duke" or "boss-duke" ? 250 :
-        PrimeArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
-    private int Y => Id is "survey-mine" or "survey-long" ? (int)Main.rockLayer + 40 :
+        FullArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
+    private int Y => Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing" or "boss-plantera" ? (int)Main.rockLayer + 40 :
         Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
@@ -288,7 +288,7 @@ public sealed partial class LiveTest : ModSystem
         foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir(true);
         p.mount.Dismount(p);
         p.ConsumedLifeCrystals = p.ConsumedLifeFruit = p.ConsumedManaCrystals = 0;
-        p.statLife = p.statLifeMax = 100;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = 100;
         p.selectedItem = 0;
         if (Id is "life" or "life-id") p.inventory[0] = new Item(ItemID.LifeCrystal);
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);

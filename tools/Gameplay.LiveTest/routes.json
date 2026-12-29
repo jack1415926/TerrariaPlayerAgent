@@ -69,6 +69,24 @@
     "expect": "冲刺时停止，停稳且不扣料"
   },
   {
+    "id": "survey-cave-branch", "suite": "mobility", "handler": "world", "entry": "goal", "setup": "survey",
+    "command": "找铁矿，范围64格，限时150秒，最多挖1块", "limit": 5400,
+    "expect": "不规则双岔洞穴，避开上岔深水坑并沿竖井绳索平台下探采矿后返回起点",
+    "contract": { "requireReceipt": "succeeded" }
+  },
+  {
+    "id": "survey-broken-return", "suite": "mobility", "handler": "world", "entry": "goal", "setup": "survey",
+    "command": "找铁矿，范围36格，限时90秒", "limit": 2800,
+    "expect": "去程走上桥标矿后动态拆毁返程桥面，失效旧路标并改走下层洞道安全返程",
+    "contract": { "requireReceipt": "succeeded" }
+  },
+  {
+    "id": "survey-recall-landing", "suite": "mobility", "handler": "world", "entry": "message", "setup": "survey",
+    "command": "探索附近，范围24格，允许回城", "limit": 2400,
+    "expect": "明确授权回城经一次确认后出发，封死返程后自动魔镜回出生点并验证落点",
+    "expectedInteraction": { "messages": 2, "clarifications": 0, "proposals": 1, "confirmations": 1 }
+  },
+  {
     "id": "rope-near",
     "suite": "mobility",
     "command": "跟随我",
