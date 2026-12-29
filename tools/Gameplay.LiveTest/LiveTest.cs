@@ -23,9 +23,10 @@ public sealed partial class LiveTest : ModSystem
     private bool received, sentCreate;
     private int gameThread;
     private bool spawnFailed;
-    private string replies = "", phase = "join";
+    private string replies = "", phase = "join", pending = "";
     private NPC? enemy;
     private int initialLife;
+    private bool WaitFor(string note) { pending = note; return false; }
     private Test Case => tests[index];
     private string Id => Case.id;
     private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();
@@ -199,8 +200,10 @@ public sealed partial class LiveTest : ModSystem
         File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
 
-    private int X => Id == "special-duke" ? 250 : Main.spawnTileX;
-    private int Y => Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
+    private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
+    private int X => Id is "special-duke" or "boss-duke" ? 250 : Main.spawnTileX;
+    private int Y => Id == "survey-mine" ? (int)Main.rockLayer + 40 :
+        Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
     {
@@ -235,13 +238,16 @@ public sealed partial class LiveTest : ModSystem
             if (!WorldGen.PlaceObject(X + 3, Y - 1, TileID.WorkBenches, mute: true))
             { Finish("BLOCKED", "Station unavailable"); return; }
             FacilityMemory.Current.Survey(p);
+            Main.tile[X + 2, Y].ResetToType(TileID.Iron);
+            FacilityMemory.Current.Exploration.Note(new(X + 2, Y), ExplorationMemory.Kind.Ore, TileID.Iron);
         }
         Equipment(p);
         PreparePhysics(p);
         PrepareDialogue(p);
-        try { PrepareWorld(p); PrepareRecovery(p); if (Case.suite == "special") PrepareSpecial(p); }
+        try { PrepareWorld(p); PrepareRecovery(p); if (TriggerCase) PrepareSpecial(p); }
         catch (InvalidOperationException ex) { Finish("BLOCKED", ex.Message); return; }
         received = false;
+        pending = "";
         stopped = moving = damage = 0;
         stopX = 0;
         phase = "settle";
@@ -335,6 +341,8 @@ public sealed partial class LiveTest : ModSystem
             Log("after-reconnect", new { Tasks.LiveGrantCount, Tasks.LiveIntent, restoredBox });
             if (File.ReadAllText(PathOf("checkpoint.json")) == JsonSerializer.Serialize(ProfileState(p)) &&
                p.statLifeMax == 120 && p.statManaMax == 40 && restoredBox >= 0 &&
+               Main.tile[X + 2, Y].HasTile && Main.tile[X + 2, Y].TileType == TileID.Iron &&
+               FacilityMemory.Current.Exploration.Hint(new(X + 2, Y)) is { Feature: ExplorationMemory.Kind.Ore, Type: TileID.Iron } &&
                Main.chest[restoredBox].item[0].type == ItemID.Wood && Main.chest[restoredBox].item[0].stack == 20 &&
                Tasks.LiveGrantCount == 0 && Tasks.LatestGoalId == null && Tasks.LiveIntent == "none" &&
                Main.tile[X + 3, Y - 1].HasTile && Main.tile[X + 3, Y - 1].TileType == TileID.WorkBenches)
@@ -342,11 +350,24 @@ public sealed partial class LiveTest : ModSystem
             else Finish("FAIL", "Profile or world changed after reboot");
             return;
         }
+        if (phase == "revive")
+        {
+            if (age > 180) { Finish("BLOCKED", "Actor did not respawn before reset"); return; }
+            if (!p.dead && p.statLife > 0 && age >= 10) { phase = "join"; age = 0; }
+            return;
+        }
         if (phase == "join")
         {
             Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
             if (enemy != null && ReferenceEquals(Main.npc[enemy.whoAmI], enemy)) enemy.active = false;
             enemy = null;
+            if (p.dead)
+            {
+                Send("action", "test_respawn");
+                phase = "revive";
+                age = 0;
+                return;
+            }
             revision = Demo.StopRevision;
             Send("action", "stop");
             phase = "reset";
@@ -355,7 +376,14 @@ public sealed partial class LiveTest : ModSystem
         }
         if (phase == "reset")
         {
-            if (age > 180) { Finish("BLOCKED", "Stop not acknowledged"); return; }
+            if (p.dead)
+            {
+                Send("action", "test_respawn");
+                phase = "revive";
+                age = 0;
+                return;
+            }
+            if (age > 180) { Finish("BLOCKED", $"Stop not acknowledged (rev={Demo.StopRevision}/{revision}, anim={p.itemAnimation}, time={p.itemTime})"); return; }
             if (Demo.StopRevision > revision && age >= 15 && p.itemAnimation == 0 && p.itemTime == 0) Prepare(p);
             return;
         }
@@ -387,7 +415,7 @@ public sealed partial class LiveTest : ModSystem
             Log("position", new { x = p.Center.X, y = p.Bottom.Y, p.statLife, p.statMana, p.dead, p.hair, role = Demo.RoleMode.ToString() });
         float dx = p.Center.X - start;
         if (p.velocity.X > .1f) moving++;
-        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || Case.suite == "special" && ObserveSpecial(p) || ObserveWorld(p)) return;
+        if (Conversation(p) || ObservePhysics(p) || ObserveRecovery(p) || Interaction(p) || TriggerCase && ObserveSpecial(p) || ObserveWorld(p)) return;
         switch (Id)
         {
             case "restore" when age >= 45 && p.ConsumedLifeCrystals == 1 && p.statLifeMax == 120 && Count(p, ItemID.LifeCrystal) == 0:
@@ -416,7 +444,7 @@ public sealed partial class LiveTest : ModSystem
                 break;
         }
         if (age >= 45 && replies.Contains("请指定普通背包里唯一")) { phase = "item-resolution"; Finish("FAIL", "Unique item rejected"); return; }
-        if (age >= Case.limit) Finish("TIMEOUT", "Expected change absent");
+        if (age >= Case.limit) Finish("TIMEOUT", pending != "" ? "Pending: " + pending : "Expected change absent");
     }
 
     private void Pass() => Finish("PASS", "");
@@ -424,8 +452,9 @@ public sealed partial class LiveTest : ModSystem
     {
         object? after = Demo.Actor is { } p ? Sample(p) : null;
         if (status == "PASS") passed.Add(Id);
-        Log("result", new { status, reason, after });
-        File.WriteAllText(PathOf(Id + ".pending"), JsonSerializer.Serialize(new { status, reason, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
+        string? pendingNote = status == "PASS" || pending == "" ? null : pending;
+        Log("result", new { status, reason, pending = pendingNote, after });
+        File.WriteAllText(PathOf(Id + ".pending"), JsonSerializer.Serialize(new { status, reason, pending = pendingNote, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
         File.Move(PathOf(Id + ".pending"), PathOf(Id + ".json"));
         if (Id == "sync-role" && conversationStep is 1 or 2) Send("edit", "restore");
@@ -433,9 +462,11 @@ public sealed partial class LiveTest : ModSystem
             foreach (var npc in Main.ActiveNPCs)
                 if (npc.type == NPCID.EyeofCthulhu) npc.active = false;
         if (Case.setup == "boss") EndBoss();
-        if (Case.suite == "special") EndSpecial();
+        if (TriggerCase) EndSpecial();
         EndPhysics();
         if (++index == tests.Length) { Done(); return; }
+        replies = "";
+        pending = "";
         phase = "join";
         age = 0;
     }

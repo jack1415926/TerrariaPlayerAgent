@@ -56,6 +56,23 @@ public sealed partial class LiveTest
         }
         switch (Case.setup)
         {
+            case "survey":
+                for (int x = X - 3; x <= X + 42; x++)
+                    Main.tile[x, Y - 5].ResetToType(TileID.Stone);
+                for (int y = Y - 4; y < Y; y++)
+                    Main.tile[X - 3, y].ResetToType(TileID.Stone);
+                if (Id == "survey-mine")
+                {
+                    p.inventory[0] = new Item(ItemID.CopperPickaxe);
+                    p.inventory[1] = new Item(ItemID.FieryGreatsword);
+                    p.inventory[2] = new Item(ItemID.HealingPotion, 3);
+                    for (int y = Y - 4; y < Y; y++)
+                        Main.tile[X + 42, y].ResetToType(TileID.Stone);
+                    Main.tile[X + 12, Y - 1].ResetToType(TileID.Iron);
+                    Main.tile[X + 36, Y - 1].ResetToType(TileID.Iron);
+                }
+                else Main.tile[X + 36, Y].ResetToType(TileID.Iron);
+                break;
             case "disk": Box(-5, "补给箱", 20); break;
             case "box":
                 Box(Id == "box-change" ? 12 : 3, "补给箱", 20);
@@ -181,6 +198,32 @@ public sealed partial class LiveTest
 
     private bool ObserveWorld(Player p)
     {
+        if (Case.setup == "survey")
+        {
+            NoteWorkGoal();
+            if (Id == "survey-defense" && workId != null && Tasks.CurrentGoalId == workId)
+            {
+                if (enemy == null && p.Center.X - start >= 160 && !SpawnTarget(p, 2)) return true;
+                workPaused |= enemy != null && Tasks.LivePaused;
+                workResumed |= workPaused && !Tasks.LivePaused && defense && damage > 0 && p.Center.X - start > 320;
+            }
+            if (workId == null || Tasks.CurrentGoalId != null || ReferenceEquals(priorReceipt, Tasks.LiveReceipt))
+                return WaitFor($"survey: workId={workId ?? "none"}, goal={Tasks.CurrentGoalId ?? "none"}, paused={workPaused}, resumed={workResumed}");
+            var receipt = JsonSerializer.SerializeToElement(Tasks.LiveReceipt);
+            Log("survey", receipt);
+            bool mined = Id == "survey-mine";
+            if ((Id != "survey-defense" || workResumed) && Field(receipt, "parentTaskId") == workId && Field(receipt, "reasonCode") == "explored" &&
+                Field(receipt, "status") == "succeeded" && receipt.TryGetProperty("evidence", out var survey) &&
+                Number(survey, "farthest") is >= 27 and <= 40 && Number(survey, "scans") >= 4 &&
+                (mined ? Number(survey, "spent") == 2 && Number(survey, "received") == 2 &&
+                    Count(p, ItemID.IronOre) == 2 && !Main.tile[X + 12, Y - 1].HasTile && !Main.tile[X + 36, Y - 1].HasTile :
+                    Number(survey, "spent") == 0 && Main.tile[X + 36, Y].HasTile && Main.tile[X + 36, Y].TileType == TileID.Iron &&
+                    FacilityMemory.Current.Exploration.Hint(new(X + 36, Y))?.Feature == ExplorationMemory.Kind.Ore) &&
+                Math.Abs(p.Center.X - start) <= GroundNavigation.Tolerance && Math.Abs(p.Bottom.Y - Y * 16) <= 10 &&
+                LocalTerrain.Grounded(p) && !p.dead && proposals == 0 && confirmations == 0) Pass();
+            else Finish("FAIL", "Survey did not verify ore and return");
+            return true;
+        }
         if (Case.suite is not ("model" or "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering")) return false;
         NoteWorkGoal();
         if (AdvanceWorkScenario(p)) return true;
@@ -196,7 +239,8 @@ public sealed partial class LiveTest
         if (Case.setup == "expand")
             foreach (var b in WorldChest.Nearby(p))
                 if (!boxes.Contains(b.Index) && b.Tile.Y == TargetY - 1) boxes.Add(b.Index);
-        if (age < 15 || Tasks.CurrentGoalId != null) return false;
+        if (age < 15 || Tasks.CurrentGoalId != null)
+            return WaitFor($"work active: goal={Tasks.CurrentGoalId ?? "none"}, act={Tasks.Activity}");
         if (Case.setup is "grow-armor" or "grow-ore")
         {
             if (Tasks.GrowthReceipt(workId) is not { } record)
@@ -300,6 +344,6 @@ public sealed partial class LiveTest
         if (Id == "handoff-msg" && status == "partial" && code == "handoff_pending" && age < Case.limit - 1) return false;
         if (age > 90 && Tasks.LiveIntent == "none" && (accepted == true || confirmed))
         { Finish("FAIL", "Terminal state without expected transaction"); return true; }
-        return false;
+        return WaitFor($"work check: status={status ?? "null"}, code={code ?? "null"}, accepted={accepted}, intent={Tasks.LiveIntent}, success={success}, valid={valid}");
     }
 }

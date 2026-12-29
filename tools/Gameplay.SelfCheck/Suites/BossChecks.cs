@@ -104,6 +104,95 @@ internal sealed partial class GameplayFixture
         skull.velocity *= -1;
         Call(danger, "Observe", actor);
         Check(!(bool)Property(danger, "IncomingShot")!, "outgoing skull is not a continued threat");
+        // Fill the broad phase with near misses that skim above the actor.
+        for (int i = 100; i <= 116; i++)
+            Terraria.Main.projectile[i] = new Projectile
+            {
+                active = true, type = ProjectileID.DeathLaser, hostile = true, damage = 20, timeLeft = 60,
+                width = 8, height = 8, tileCollide = false, velocity = new Vector2(-10, 0),
+                Center = actor.Center + (i == 116 ? new Vector2(115, 0) : new Vector2(18, -31))
+            };
+        Call(danger, "Observe", actor);
+        Check((bool)Property(danger, "IncomingShot")!, "sixteen near misses cannot hide an incoming laser");
+        for (int i = 100; i <= 116; i++) Terraria.Main.projectile[i].active = false;
+        foreach (var (id, style) in new[] { (NPCID.Retinazer, 30), (NPCID.Spazmatism, 31) })
+        {
+            var twin = Spawn(76, id, style, 130);
+            twin.ai[1] = 2;
+            Check(Pattern(twin) == "Charge", $"twin initial charge {id}");
+            twin.ai[0] = 1;
+            Check(Pattern(twin) == "Transform", "transform takes precedence over stale dash state");
+            twin.ai[0] = 3;
+            twin.ai[1] = 0;
+            Check(Pattern(twin) == "Barrage", "second form sustained fire");
+            twin.ai[1] = 1;
+            Check(Pattern(twin) == (id == NPCID.Retinazer ? "Barrage" : "Windup"), "distinct second-form attacks");
+            twin.aiStyle = 5;
+            Check(Pattern(twin) == "Generic", "unrecognized replacement AI is not a mechanical eye attack");
+            twin.active = false;
+        }
+        var duke = Spawn(77, NPCID.DukeFishron, 69, 112);
+        duke.ai[0] = 4;
+        Check(Pattern(duke) == "Transform", "Duke transform");
+        duke.ai[0] = 6;
+        Check(Pattern(duke) == "Charge", "Duke second form dash");
+        duke.ai[0] = 8;
+        Check(Pattern(duke) == "Barrage", "Duke tornado launch");
+        duke.ai[0] = 11;
+        Check(Pattern(duke) == "Charge", "Duke expert dash");
+        var station = read.DeclaringType!.GetMethod("AllowsStation", all)!;
+        bool Allowed(Vector2 feet) => (bool)station.Invoke(null, [actor, duke, feet])!;
+        double surface = Terraria.Main.worldSurface;
+        Terraria.Main.worldSurface = 100;
+        Check(Allowed(actor.Bottom) && !Allowed(actor.Bottom + Vector2.UnitY * 400) &&
+            !Allowed(new Vector2(800, 700)), "Duke chase stations stay in the native ocean height band");
+        Terraria.Main.worldSurface = surface;
+        duke.active = false;
+        var prime = Spawn(76, NPCID.SkeletronPrime, 32, 128);
+        prime.ai[2] = 551;
+        Check(Pattern(prime) == "Hover", "Prime does not anticipate too early");
+        prime.ai[2]++;
+        Check(Pattern(prime) == "Windup", "Prime anticipates its own rotation timer");
+        prime.ai[1] = 1;
+        Check(Pattern(prime) == "Pursuit", "Prime tracks active spin");
+        prime.ai[1] = 3;
+        Check(Pattern(prime) == "Leaving", "Prime withdrawal stops pursuit");
+        prime.active = false;
+        eye.aiStyle = 5;
+        eye.reflectsProjectiles = true;
+        Check(Best() == 1, "reflection overrides damage ranking even for unknown AI");
+        eye.aiStyle = 4;
+        eye.reflectsProjectiles = false;
+        Call(danger, "Clear");
+        for (int i = 0; i < 30; i++)
+        {
+            var contact = Spawn(80 + i, NPCID.BlueSlime, 1, i == 25 ? 8 : 140);
+            contact.damage = i == 25 ? 99 : 5;
+            Call(danger, "ObserveBody", actor, contact);
+            contact.active = false;
+        }
+        var hazards = (Array)danger.GetType().GetField("nearby", all)!.GetValue(danger)!;
+        Check(hazards.Cast<object>().Any(h => (int)Property(h, "Damage")! == 99),
+            "late close body retained despite additional distant NPC slots");
+        Call(danger, "Clear");
+        var burst = asm.GetType("TerrariaPlayerAgent.Common.CombatWeapon")!.GetMethod("BurstUses", all)!;
+        var rifle = new Item(ItemID.ClockworkAssaultRifle);
+        var round = new Item(ItemID.MusketBall);
+        int Uses() => (int)burst.Invoke(null, [actor, rifle, round])!;
+        Check(Uses() == 3 && round.stack == 1, "clockwork rifle uses one ammo for three native shots in the ranking preview");
+        rifle.consumeAmmoOnFirstShotOnly = rifle.consumeAmmoOnLastShotOnly = false;
+        Check(Uses() == 1 && round.stack == 1, "ordinary burst preview limited by available ammo without debit");
+        var gear = asm.GetType("TerrariaPlayerAgent.Common.SurvivalEquipment")!;
+        actor.inventory[7] = new Item(ItemID.Shackle);
+        actor.inventory[8] = new Item(ItemID.ObsidianShield);
+        actor.inventory[10] = new Item(ItemID.WoodHelmet);
+        actor.inventory[11] = new Item(ItemID.IronHelmet);
+        int Accessory() => (int)gear.GetMethod("AccessoryUpgrade", all)!.Invoke(null, [actor, false])!;
+        Check(Accessory() == 8, "combat preparation prefers knockback protection in an empty legal slot");
+        actor.inventory[8].favorited = true;
+        Check(Accessory() == 7, "protected shield is unavailable for automatic preparation");
+        Check((int)gear.GetMethod("ArmorUpgrade", all)!.Invoke(null, [actor])! == 11,
+            "select the larger armor gain instead of the first inventory improvement");
         Order("停手");
         Check(Goal("攻击附近的怪", out _) is false, "hold fire still vetoes boss combat");
         Order("允许攻击");

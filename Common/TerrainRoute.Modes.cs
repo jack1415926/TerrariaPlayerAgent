@@ -281,6 +281,7 @@ internal sealed partial class TerrainRoute
             return RecordBlocked(demo, actor.Bottom, goal, "invalid_step_target");
         if (remaining.TryPeek(out Step planned) && planned == mode) remaining.Dequeue();
         if (mode.Motion != Motion.HookRelease) demo.Stop();
+        stepOrigin = actor.Bottom;
         running = mode;
         inputSequence = demo.InputSequence;
         plannedGoal = goal;
@@ -617,8 +618,8 @@ internal sealed partial class TerrainRoute
     {
         demo.Stop();
         inputSequence = demo.InputSequence;
-        running = null;
         if (reason != null) return ReplanAfterFailure(demo, feet, goal, reason);
+        running = null;
         landingReplans = 0;
         if (arrived) Clear();
         demo.RecordRoute(arrived ? "arrived" : "step_complete", null, goal, feet);

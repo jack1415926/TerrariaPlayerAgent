@@ -56,12 +56,12 @@ internal static class LocalTerrain
     internal static bool Blocked(Player player, int direction, int distance = 16) => Collision.SolidCollision(
         player.position + new Vector2(direction * distance, 0), player.width, player.height);
 
-    internal static bool CanJumpObstacle(Player player, int direction, NativeMotion? motion = null) =>
-        CanJumpObstacle(player, direction, Blocked(player, direction), HeadClear(player), motion);
+    internal static int RecoveryPress(Player player, int direction, NativeMotion? motion = null) =>
+        RecoveryPress(player, direction, Blocked(player, direction), HeadClear(player), motion);
 
-    private static bool CanJumpObstacle(Player player, int direction, bool blocked, bool headClear, NativeMotion? motion = null)
+    private static int RecoveryPress(Player player, int direction, bool blocked, bool headClear, NativeMotion? motion = null)
     {
-        if (!blocked || !headClear) return false;
+        if (!blocked || !headClear) return 0;
         Vector2 ahead = player.position + new Vector2(direction * 16, 0);
         // This is a bounded recovery probe for raw horizontal input. Route edges
         // carry their own takeoff and landing expectations.
@@ -71,9 +71,9 @@ internal static class LocalTerrain
                 break;
             if (!Collision.SolidCollision(ahead - new Vector2(0, rise), player.width, player.height) &&
                 !Collision.SolidCollision(player.position - new Vector2(0, rise), player.width, player.height + rise))
-                return true;
+                return motion is { CanPredictJump: true } measured ? measured.PressForRise(rise) : 18;
         }
-        return false;
+        return 0;
     }
 
     internal static bool IsPlatform(Player player, Vector2 feet)
@@ -187,7 +187,7 @@ internal static class LocalTerrain
             return new
             {
                 blocked,
-                jumpClearance = CanJumpObstacle(player, direction, blocked, headClear),
+                jumpClearance = RecoveryPress(player, direction, blocked, headClear) > 0,
                 groundWithin4Tiles = Collision.SolidCollision(new Vector2(
                     player.position.X + direction * 32, player.Bottom.Y), player.width, 64, true)
             };

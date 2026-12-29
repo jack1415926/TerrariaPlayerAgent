@@ -31,12 +31,28 @@ public sealed partial class LiveTest
         p.inventory[1] = new Item(ItemID.FieryGreatsword);
         p.inventory[54] = new Item(ItemID.MusketBall, 60);
         p.inventory[2] = new Item(ItemID.HealingPotion, 2);
+        if (Id is "boss-prime" or "boss-duke")
+        {
+            p.armor[0] = new Item(ItemID.AdamantiteMask);
+            p.armor[1] = new Item(ItemID.AdamantiteBreastplate);
+            p.armor[2] = new Item(ItemID.AdamantiteLeggings);
+            p.armor[3] = new Item(ItemID.HermesBoots);
+            p.armor[4] = new Item(ItemID.ObsidianShield);
+            p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 2);
+        }
     }
 
     private bool SpawnBoss(Player p)
     {
         bool eye = Id == "boss-eye";
-        int type = eye ? NPCID.EyeofCthulhu : NPCID.SkeletronHead;
+        int type = Id switch
+        {
+            "boss-duke" => NPCID.DukeFishron,
+            "boss-laser" => NPCID.Retinazer,
+            "boss-flame" => NPCID.Spazmatism,
+            "boss-prime" => NPCID.SkeletronPrime,
+            _ => eye ? NPCID.EyeofCthulhu : NPCID.SkeletronHead
+        };
         if (NPC.AnyNPCs(type)) { Finish("BLOCKED", "Boss already present"); return false; }
         int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + 128,
             (int)p.Center.Y - 100, type, Target: p.whoAmI);
@@ -45,14 +61,20 @@ public sealed partial class LiveTest
         enemy = Main.npc[slot];
         identity = enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         // Seed only the starting condition. Native AI owns transformation, hand spawns and rushes.
-        if (eye) enemy.life = enemy.lifeMax * 45 / 100;
-        else enemy.ai[2] = 720;
+        if (eye || type == NPCID.DukeFishron) enemy.life = enemy.lifeMax * 45 / 100;
+        else if (type is NPCID.Retinazer or NPCID.Spazmatism) enemy.life = enemy.lifeMax / 3;
+        else enemy.ai[2] = type == NPCID.SkeletronPrime ? 520 : 720;
         initialLife = enemy.life;
         Log("boss-start", new { slot, enemy.type, initialLife, Main.expertMode });
         return true;
     }
 
-    private bool Hand(NPC n) => n.active && n.type == NPCID.SkeletronHand && n.ai[1] == enemy?.whoAmI;
+    private bool Hand(NPC n) => n.active && n.ai[1] == enemy?.whoAmI && (enemy?.type switch
+    {
+        NPCID.SkeletronHead => n.type == NPCID.SkeletronHand,
+        NPCID.SkeletronPrime => n.type is NPCID.PrimeCannon or NPCID.PrimeLaser or NPCID.PrimeSaw or NPCID.PrimeVice,
+        _ => false
+    });
 
     private void BossEvent(JsonElement e)
     {
@@ -82,17 +104,20 @@ public sealed partial class LiveTest
         float range = p.Distance(n.Center);
         rangeSum += range;
         if (range < 96) closeTicks++;
-        bool eye = n.type == NPCID.EyeofCthulhu;
-        changedPhase |= eye ? n.ai[0] == 3 : n.ai[1] == 1;
-        sawRush |= eye ? n.ai[0] == 3 && n.ai[1] is 2 or 4 : n.ai[1] == 1 && n.velocity.LengthSquared() > 1;
+        bool twin = n.type is NPCID.Retinazer or NPCID.Spazmatism;
+        bool eye = twin || n.type == NPCID.EyeofCthulhu;
+        bool duke = n.type == NPCID.DukeFishron;
+        changedPhase |= duke ? n.ai[0] >= 5 : eye ? n.ai[0] == 3 : n.ai[1] == 1;
+        sawRush |= duke ? n.ai[0] == 6 && n.velocity.LengthSquared() > 1 : eye ? n.ai[0] == 3 && n.ai[1] is 2 or 4 : n.ai[1] == 1 && n.velocity.LengthSquared() > 1;
+        bool barrage = twin && BossTactics.Read(n).Pattern == AttackPattern.Barrage;
         sawHands |= !eye && Main.npc.Any(Hand);
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
             targetsActor = n.target == p.whoAmI, pattern = BossTactics.Read(n).Pattern.ToString(), p.controlLeft, p.controlRight, p.controlJump });
         if (age < Case.limit - 30) return true;
         Log("boss-metrics", new { bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks,
             meanRange = rangeSum / observedTicks, turns, distance, airborne, changedPhase, sawRush, sawHands,
-            ammo = Count(p, ItemID.MusketBall), potions = Count(p, ItemID.HealingPotion) });
-        if (!changedPhase || !sawRush || !eye && !sawHands) Finish("INCONCLUSIVE", "Missing native phases");
+            ammo = Count(p, ItemID.MusketBall), potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) });
+        if (!changedPhase || !(sawRush || barrage) || !duke && !eye && !sawHands) Finish("INCONCLUSIVE", "Missing native phases");
         else if (accepted != true || bossHits == 0 || bodyDamage + handDamage <= 0) Finish("FAIL", "No attributed damage");
         else Pass();
         return true;
@@ -103,7 +128,7 @@ public sealed partial class LiveTest
         Main.dayTime = oldDay;
         Main.time = oldTime;
         if (enemy == null || !ReferenceEquals(identity, enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)) return;
-        if (enemy.type == NPCID.SkeletronHead)
+        if (enemy.type is NPCID.SkeletronHead or NPCID.SkeletronPrime)
             foreach (NPC n in Main.npc.Where(Hand)) n.active = false;
         enemy.active = false;
     }

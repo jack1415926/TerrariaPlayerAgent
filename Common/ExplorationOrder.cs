@@ -21,6 +21,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private readonly TerrainRoute route = new();
     private readonly List<Vector2> trail = [home];
     private readonly HashSet<Point> attempts = [];
+    private readonly HashSet<Point> visited = [home.ToTileCoordinates()];
     private readonly HashSet<Point> dug = [];
     private readonly List<Point> stands = [], ores = [], cover = [];
     private readonly List<Point> hazards = [];
@@ -32,9 +33,10 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     private Vector2? destination;
     private ulong legUntil;
     private int cursor, legs, failures, scans, spent, opened, received, peak, backtracks;
-    private bool returning, retracing, found, mining, opening, changed;
+    private bool sawRope, returning, retracing, found, mining, opening, changed;
     private string reason = "", lastFailure = "";
     private Point? target;
+    private int farthest, consecutiveFailures;
     private readonly Point? historical = request.Ore == null ? null :
         FacilityMemory.Current.Exploration.NearestOre(request.Ore.TileType, home.ToTileCoordinates(), request.Radius);
     private Point Feet => Actor.Bottom.ToTileCoordinates();
@@ -51,7 +53,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
 
     internal override object Evidence(WorldWorkResult result) => new
     {
-        request.Purpose, request.Radius, request.Seconds, request.Take, request.Open, legs, failures, scans, peak,
+        request.Purpose, request.Radius, request.Seconds, request.Take, request.Open, legs, failures, scans, peak, farthest,
         spent, opened, received, found, returning, reason, lastFailure, backtracks, pathNodes = trail.Count,
         observations = discoveries.Values.ToArray(), receipts = receipts.ToArray()
     };
@@ -84,6 +86,10 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
 
     private string? Retreat()
     {
+        // Reserve more time for a long winding trail even when close to the origin.
+        if (trail.Count > 1 && Main.GameUpdateCount + (ulong)(trail.Count - 1) * 90 >= Deadline)
+            return "预留沿路回程时间";
+        if (Actor.wet && Actor.breathMax > 0 && Actor.breath * 2 < Actor.breathMax) return "水下余气不足";
         if (Main.GameUpdateCount >= turnAt) return "保留返程时间";
         if (legs >= MaxLegs) return "搜索预算用尽";
         if (Distance(Feet, home.ToTileCoordinates()) >= request.Radius - 1) return "到达范围边界";
@@ -107,6 +113,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         if (Actor.statLife * 2 < Actor.statLifeMax2 &&
             !Actor.inventory.Take(50).Any(i => i.healLife > 0 && WorldChest.Available(i))) return "缺少治疗物资";
         if (Actor.HeldItem.mana > 0 && Actor.statMana < Actor.HeldItem.mana) return "当前武器魔力不足";
+        if ((mining || request.Take > spent || request.Open > opened) && WoodCollection.PickaxeSlot(Actor) < 0) return "缺少可用镐";
         if (request.Take > 0 && !Actor.inventory.Take(50).Any(i => i.IsAir ||
             i.type == request.Ore!.ItemType && i.stack < i.maxStack && WorldChest.Available(i))) return "背包已满";
         return null;
@@ -115,6 +122,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
         if (!authorized() || Expired) return new("cancelled", "authorization_lost", "探索授权已失效");
+        farthest = Math.Max(farthest, Distance(Feet, home.ToTileCoordinates()));
         if (mining) return null;
         if (Actor.itemAnimation > 0 || Actor.itemTime > 0 || demo.AttackInputActive) return null;
         if (!returning && Retreat() is string why) Turn(demo, why);
@@ -139,6 +147,8 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         if (cursor == 0 || eye != Actor.Center.ToTileCoordinates())
         {
             eye = Actor.Center.ToTileCoordinates();
+            target = null;
+            sawRope = false;
             cursor = 0;
             stands.Clear(); ores.Clear(); cover.Clear(); hazards.Clear();
         }
@@ -153,12 +163,21 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         if (cursor < Samples) return null;
         scans++;
         cursor = 0;
+        foreach (var npc in Main.ActiveNPCs)
+        {
+            if (!npc.townNPC) continue;
+            Point p = npc.Center.ToTileCoordinates();
+            if (Math.Abs(p.X - eye.X) <= Sight && Math.Abs(p.Y - eye.Y) <= Height && Inside(p) &&
+                WorldGen.InWorld(p.X, p.Y, 4) && Collision.CanHit(Actor.position, Actor.width, Actor.height,
+                    npc.position, npc.width, npc.height))
+                Map.SeeResident(npc);
+        }
         Map.Note(Feet, Waypoint);
         if (hazards.Any(p => Distance(p, Feet) <= 3)) Turn(demo, "附近有危险地形");
         else if (request.Take > 0 && spent >= request.Take) Turn(demo, "采矿额度已分配");
         else if (found && request.Take == 0) Turn(demo, "已标记目标");
         else if (request.Take > 0 && TryGather(ores, false)) return null;
-        else if (Choose() is Point next)
+        else if (Choose(demo.CurrentMotion(Actor)) is Point next)
         {
             attempts.Add(next);
             Map.Note(next, Frontier);
@@ -206,8 +225,17 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         }
         else if (reached)
         {
+            consecutiveFailures = 0;
+            visited.Add(Feet);
             trail.Add(Actor.Bottom);
             Map.Note(leg, Waypoint);
+        }
+        else if (++consecutiveFailures >= 2)
+        {
+            // Recover from a bad approach at the last confirmed stand, not at a speculative target.
+            consecutiveFailures = 0;
+            if (trail.Count > 1 || !Near(home)) { retracing = true; backtracks++; }
+            else Turn(demo, "连续受阻");
         }
         return null;
     }
@@ -237,7 +265,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         }
         if (!tile.HasTile || tile.IsActuated)
         {
-            Map.Invalidate(p);
+            Map.Invalidate(p, empty: true);
             if (p.Y >= Feet.Y + 4 && Math.Abs(p.X - Feet.X) <= 3)
             {
                 Mark(Shaft);
@@ -245,6 +273,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
             }
             return;
         }
+        sawRope |= WorldGen.IsRope(p.X, p.Y);
         if (type is TileID.Spikes or TileID.WoodenSpikes or TileID.Traps or TileID.Hellstone)
         {
             Mark(Hazard); hazards.Add(p); return;
@@ -258,6 +287,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
                 if (!dug.Contains(p)) { target = p; ores.Add(p); }
             }
         }
+        else if (type is TileID.ClosedDoor or TileID.OpenDoor) Mark(Building, type);
         else if (WorldConstruction.IsChest(type))
         {
             var top = TileObjectData.TopLeft(p.X, p.Y);
@@ -279,35 +309,40 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
         if (!Main.tileSolid[type] || !SurfaceMining.OpenFace(Main.tile[p.X, p.Y - 1]) ||
             !TerrainRoute.Standable(Actor, p.ToWorldCoordinates(8, 0))) return;
         stands.Add(p);
-        if (p.Y >= Feet.Y + 2 && !TileID.Sets.Ore[type])
+        if (p.Y >= Feet.Y + 2 && Map.Hint(p)?.Feature is null or Passage or Frontier)
         {
             Mark(Entrance);
             if (request.Purpose == "洞穴") found = true;
         }
     }
 
-    private Point? Choose()
+    private Point? Choose(NativeMotion? motion)
     {
         int best = int.MinValue;
         Point? choice = null;
         Point? direction = target;
-        if (direction == null && historical is Point known && Map.Hint(known)?.Feature == Ore &&
+        if (direction == null && historical is Point known && Map.Hint(known) is { Feature: Ore } vein && vein.Type == request.Ore?.TileType &&
             !dug.Contains(known)) direction = known;
-        if (request.Take > 0 && WoodCollection.PickaxeSlot(Actor) < 0) return null;
-        int lift = NativeMotion.AvailableExtraJumps(Actor) > 0 || NativeMotion.PropulsionTicks(Actor) > 0 ? 6 : 3;
+        // Screen the return climb too. Rope, hook and flight feasibility belongs to the route graph.
+        float lift = motion is { CanPredictJump: true } sample
+            ? sample.PeakRise(sample.MaximumPress) + sample.ExtraRise(Actor) : 48;
+        bool assisted = NativeMotion.PropulsionTicks(Actor) > 0 || NativeGrapple.Range(Actor) > 0 ||
+            sawRope || Actor.pulley || Actor.wet;
+        Point heading = Feet - (trail.Count > 1 ? trail[^2].ToTileCoordinates() : Feet);
         // Limit comparisons even if a mod places many platforms in a single observation window.
         foreach (var p in stands.OrderBy(p => Math.Abs(p.Y - Feet.Y)).Take(32))
         {
             int distance = Distance(p, Feet), descent = p.Y - Feet.Y;
-            if (distance < 3 || Math.Abs(descent) > lift || !Inside(p) ||
+            if (distance < 3 || !assisted && Math.Abs(descent) * 16 > lift || !Inside(p) ||
                 request.Take > 0 && ores.Contains(p) ||
-                attempts.Any(a => Distance(a, p) < 3) || trail.Any(t => Distance(t.ToTileCoordinates(), p) < 3) ||
+                attempts.Any(a => Distance(a, p) < 3) || visited.Any(t => Distance(t, p) < 3) ||
                 hazards.Any(h => Distance(p, h) <= 2)) continue;
             var hint = Map.Hint(p);
             int novelty = hint?.Feature switch { Waypoint => -20, Blocked => -32 * hint.Failures, _ => 8 };
             int score = novelty + 2 * distance - Math.Abs(descent) * 2 + (request.Purpose == "探索" ? 0 : descent * 4);
             int ahead = Math.Sign(p.X - Feet.X);
             if (Map.Hint(new(p.X + ahead * 3, p.Y)) == null) score += 8;
+            if (ahead != 0 && heading.X != 0 && ahead != Math.Sign(heading.X)) score -= 12;
             if (direction is Point resource) score -= 5 * Distance(resource, p);
             if (hazards.Any(h => Distance(h, p) <= 4)) score -= 18;
             if (score > best) { best = score; choice = p; }
@@ -341,6 +376,7 @@ internal sealed class ExplorationOrder(Player actor, ExplorationRequest request,
     {
         receipts.Add(result);
         mining = false;
+        cursor = 0;
         changed |= result.committed;
         if (!opening) received += result.acquired;
         if (result.status != "succeeded") lastFailure = result.reason;

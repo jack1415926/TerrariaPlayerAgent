@@ -108,8 +108,9 @@ internal sealed record GrowthUpgrade(int Type, int Count, int Slot, int Before, 
 
         if (!mining)
         {
-            int accessory = SurvivalEquipment.AccessoryUpgrade(actor, true);
-            if (accessory < 0) accessory = SurvivalEquipment.AccessoryUpgrade(actor, false);
+            bool prioritizeCombat = combat && boss;
+            int accessory = SurvivalEquipment.AccessoryUpgrade(actor, !prioritizeCombat);
+            if (accessory < 0) accessory = SurvivalEquipment.AccessoryUpgrade(actor, prioritizeCombat);
             if (accessory >= 0)
             {
                 Item item = actor.inventory[accessory];

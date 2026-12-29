@@ -29,6 +29,13 @@ internal static class WorldEvents
         _ => false
     };
 
+    // The server advances NPC.waveNumber. Main.invasionProgressWave is the client HUD.
+    private static int CurrentWave => Math.Max(0, Main.netMode == NetmodeID.MultiplayerClient
+        ? Main.invasionProgressWave : NPC.waveNumber);
+
+    internal static int Wave(string? name) =>
+        name is "南瓜月" or "霜月" or "旧日军团" && Active(name) ? CurrentWave : 0;
+
     internal static string Describe()
     {
         var events = new List<string>();
@@ -36,8 +43,8 @@ internal static class WorldEvents
             $"，剩余规模 {Main.invasionSize}");
         foreach (string name in new[] { "血月", "日食", "南瓜月", "霜月", "旧日军团" })
             if (Active(name)) events.Add(name);
-        if ((Main.pumpkinMoon || Main.snowMoon || DD2Event.Ongoing) && Main.invasionProgressWave > 0)
-            events.Add($"第 {Main.invasionProgressWave} 波");
+        if ((Main.pumpkinMoon || Main.snowMoon || DD2Event.Ongoing) && CurrentWave > 0)
+            events.Add($"第 {CurrentWave} 波");
         if (NPC.TowerActiveSolar) events.Add("日耀柱");
         if (NPC.TowerActiveVortex) events.Add("星旋柱");
         if (NPC.TowerActiveNebula) events.Add("星云柱");
@@ -49,15 +56,11 @@ internal static class WorldEvents
     internal static int Priority(NPC npc, Player owner)
     {
         if (!Dangerous || (uint)npc.type >= NPCID.Count || npc.type == NPCID.None || owner.dead) return 0;
-        bool member = DD2Event.Ongoing && NPCID.Sets.BelongsToInvasionOldOnesArmy[npc.type] ||
-            Invasion && (Main.invasionType switch
-            {
-                1 => NPCID.Sets.BelongsToInvasionGoblinArmy[npc.type],
-                3 => NPCID.Sets.BelongsToInvasionPirate[npc.type],
-                4 => NPCID.Sets.BelongsToInvasionMartianMadness[npc.type],
-                _ => false
-            });
-        bool lateWave = (Main.pumpkinMoon || Main.snowMoon || DD2Event.Ongoing) && Main.invasionProgressWave >= 5;
+        int group = NPC.GetNPCInvasionGroup(npc.type);
+        bool waveMember = Main.pumpkinMoon && group == -2 || Main.snowMoon && group == -1 ||
+            DD2Event.Ongoing && NPCID.Sets.BelongsToInvasionOldOnesArmy[npc.type];
+        bool member = waveMember || Invasion && group == Main.invasionType;
+        bool lateWave = waveMember && CurrentWave >= 5;
         return (member ? 32 : 0) + (lateWave && npc.damage >= 30 ? 16 : 0) + (npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 144) ? 36 : 0);
     }
 }

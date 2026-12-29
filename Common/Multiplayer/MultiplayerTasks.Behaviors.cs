@@ -74,8 +74,11 @@ public sealed partial class MultiplayerTasks
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
         if (ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
             NativeCombat.IsAuthoritativeActor(actor))
+        {
+            companion.CheckEvent(Demo, Probe, actor);
             localRisk = companion.Observe(actor, Main.player[Probe.ControllerSlot],
                 Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && localCombat == null);
+        }
         else
         {
             companion.Risk.Clear();

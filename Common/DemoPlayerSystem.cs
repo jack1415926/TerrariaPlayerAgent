@@ -876,8 +876,8 @@ public sealed class DemoPlayerSystem : ModSystem
         stalledTicks = advance > 0.01f ? 0 : stalledTicks + 1;
         // Give native StepUp time to walk onto short ledges before trying to jump.
         if (allowRecoveryJump && recoveryJumps < 2 && stalledTicks >= 6 &&
-            LocalTerrain.CanJumpObstacle(player, moveDirection, CurrentMotion(player)) &&
-            TryGroundJump(CurrentMotion(player)?.MaximumPress ?? 18))
+            LocalTerrain.RecoveryPress(player, moveDirection, CurrentMotion(player)) is > 0 and var press &&
+            TryGroundJump(press))
         {
             recoveryJumps++;
             autoJumpCount++;

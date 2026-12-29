@@ -78,6 +78,21 @@ internal sealed partial class GameplayFixture
             Call(demo, "ApplyRole", roleConfigType.GetField("Default", all)!.GetValue(null));
             Call(dashSystem, "Reset");
 
+            var terrain = asm.GetType("TerrariaPlayerAgent.Common.LocalTerrain")!;
+            var recover = terrain.GetMethods(all).Single(m => m.Name == "RecoveryPress" && m.GetParameters().Length == 3);
+            int Recovery(float speed) => (int)recover.Invoke(null, [actor18, 1,
+                Activator.CreateInstance(nativeMotionType, [0UL, 18, 15, speed, .4f, 10f, 1f, false, -1, false, 3f, .15f, .2f])])!;
+            for (int y = 48; y < 50; y++) ConstructionTile(22, y, TileID.Dirt);
+            Check(Recovery(5f) is > 0 and < 16 && Recovery(1f) == 0,
+                "recovery uses sampled jump speed and a short press for a reachable lip");
+            ConstructionTile(20, 46, TileID.Dirt);
+            Check(Recovery(5f) == 0, "recovery rejects a low ceiling before issuing jump input");
+            foreach (var cell in new[] { new Point(22, 48), new Point(22, 49), new Point(20, 46) })
+            {
+                var t = Terraria.Main.tile[cell.X, cell.Y];
+                t.HasTile = false;
+            }
+
             var dashMovementMethod = typeof(Player).GetMethod("DashMovement", all)!;
             var horizMovementMethod = typeof(Player).GetMethod("HorizontalMovement", all)!;
             var dryCollisionMethod = typeof(Player).GetMethod("DryCollision", all)!;

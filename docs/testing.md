@@ -73,8 +73,10 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 下列命令按需选用，不要逐行全部执行。遵守[验证与交付](../AGENTS.md#验证与交付)的去重规则。比较历史结果时，直接用 `-Baseline` 读取已有报告，无需重跑基线。
 
 ```powershell
+./scripts/live-test.ps1 -Validate
 ./scripts/live-test.ps1 -List
-./scripts/live-test.ps1 -Case pick-combined,pick-revise,keep-moving,source-full,source-local
+./scripts/live-test.ps1 -Changed -Fast -List
+./scripts/live-test.ps1 -Case pick-combined,pick-revise,keep-moving,source-full,source-local -Brief
 ./scripts/live-test.ps1 -Case follow-flat,slime-equipped,slime-follow,slime-moving
 ./scripts/live-test.ps1 -Suite storage,crafting
 ./scripts/live-test.ps1 -Suite all -Baseline 20261227-035401-8fe8dc60
@@ -84,6 +86,7 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ./scripts/live-test.ps1 -Soak
 ./scripts/live-test.ps1 -RetryFailed
 ./scripts/live-test.ps1 -Report
+./scripts/live-test.ps1 -Diagnose
 python -B -m unittest discover -s tools/Gameplay.LiveTest
 ```
 
@@ -99,7 +102,8 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 
 **选集与开销**
 
-- 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite`。`-Case` 优先于套件。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
+- 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite` 或 `-Changed`（按当前 `git` 改动自动映射套件，可配合 `-List` 预览、配合 `-Fast` 跳过 `limit >= 1500` 的长耗时用例）。`-Case` 优先于套件。`-Validate` 在不启服的情况下预检清单格式、依赖、tML 与存档前提。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
+- 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun` 与 `-Case` 只读提炼非 PASS 用例的卡点、状态差值、去重回复与关键事件时间线。
 - `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
 - `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
@@ -149,6 +153,9 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 
 ### 3. 战斗、生存、召唤与钓鱼（16ABC / 16DE / 17AB / 17C）
 - **Boss 阶段战术**。程序集 `--suite boss,combat,survival,role,mobility,intent`。隔离专服 `./scripts/live-test.ps1 -Case boss-eye,boss-skull` 在夜间平地使用相同火枪、弹药、大剑、治疗药水及 400 生命。仅测试布场设置克眼初始生命为 45% 或骷髅王悬停计时为 720，之后由原生 AI 运行。核对 `events.jsonl` 中 `boss-state` 与 `boss-metrics` 的阶段、归因命中、头手伤害、受伤、近身刻数、换向和消耗。通过条件验证关键阶段和实际输出，效果对照另看数据。双端另验专家连冲、真实头骨弹、平台与飞行抓钩、两真人协防、长战换令和后勤禁攻。
+- **机械首领与海岸战**。按需运行 `./scripts/live-test.ps1 -Case boss-laser,boss-flame,boss-prime,boss-duke`。两只魔眼分别以三分之一生命起步，激光眼明确攻击，魔焰眼原地守卫。机械骷髅王从悬停计时 520 起步，公爵在海岸以 45% 生命起步，两者使用精金装备、靴、盾及强效治疗药。检查输出、存活、阶段与治疗。死亡须按失败记录，后续测试重生不算本场恢复。
+- **持续协防与换波**。按需运行 `./scripts/live-test.ps1 -Case guard-night,guard-pumpkin`。血月布场约 90 秒分批投放近敌，检查末段命中与解除事件跟随。南瓜月从第一波门槛前两分开始，需实际击杀计分、出现第二波提示，并命中两波各自新生成的稻草人。另验未预置进度的整夜守点、阵地边缘击退和控制者受袭。入侵交接用 `./scripts/live-test.ps1 -Case goblins,event-supply`。
+- **常规与特殊攻击**。按需运行 `./scripts/live-test.ps1 -Case melee-step,ranged-cover,throw-star,minion,sentry,whip,flail,yoyo,missile,charge,channel,auto-heal,fish-defense`。分别核对命令序列、弹药和魔力实际消耗、命中归因、钓鱼中断及恢复。首击不能证明完整引导或长期持续输出。
 - **基础战斗与选武（16ABC）**：私聊「用铜短剑攻击蓝史莱姆三次」核对台阶追击、次数与目标死亡不换同类；面板发「用木弓攻击蓝史莱姆」核对近身退射、拉远跟进与短墙换位；「攻击蓝史莱姆」打光弹药后自动换武，强制指定武器不偷换；追击中发「停止」结束追击保留自卫，「停手」强制全局禁攻。
 - **战斗生存与任务协同（16DE）**：真实敌对弹幕下观察自动起跳/走位/冲刺闪避与低血原生治疗；采集、施工、制作或钓鱼途中引近敌怪，确认暂停→自卫/避险→安全 90 tick 后恢复原单且不重复扣料，后勤助手遇敌仅避险/治疗后复工。
 - **原生召唤与特殊武器（17AB）**：测试仆从（含双子魔眼/史莱姆法杖）、哨兵（冰霜九头蛇）、鞭子集火、链球/魔法飞弹/蓄能炮/悠悠球/智慧之书右键的双端显示与伤害隔离；验证换装降容退场、普通停止保留仆从、「解除召唤」/「停手」/后勤切换清退召唤物。
@@ -187,6 +194,9 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - 常规游戏跨昼夜观察任务切换、提醒间隔、冷却与跟随回摆。断开控制者、死亡及重进世界后确认没有旧授权或任务恢复。检查模型请求日志，区分玩家聊天和本地行为决策。
 
 #### 地下探索实机验收
+
+- 隔离专服定向运行 `./scripts/live-test.ps1 -Case survey-corridor,survey-defense,survey-mine,follow-mixed`。核对 `survey` 事件的父任务、最远距离、重新观察次数、采矿分配与实收。标记场景必须保留目标矿，遇敌场景须暂停、自卫命中、恢复同一单并实际回到起点。岩层场景核对两处矿格和背包。混合地形检查入水、出水、再起跳与最终落地。
+- `disk-reload` 额外检查预置铁矿提示与世界矿格。按需单独运行 `./scripts/live-test.ps1 -Soak` 验证持续移动、停止与状态查询。复杂路线另记搜索峰值、换向、重复起跳和卡死情况。
 
 - 在隔离世界选择带岔路、可见矿和墙后矿的洞口，按[使用指南](guide.md)下达有界探索。检查观察范围、暂停自卫、路线受阻换向、低血量回溯及实际返回位置。记下进度和探索记忆，重进后核对历史仍可读且无任务自动恢复。
 - 只找矿时观察零破坏，明确授权后核对镐力、实际破坏数和实收入包。准备两件铁甲及部分原料，确认组合任务只补缺口。途中插入查询、拒绝其他提议、停止或换令，分别记录澄清次数、确认次数和最终物资。

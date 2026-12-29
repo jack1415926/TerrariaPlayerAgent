@@ -100,8 +100,13 @@ internal static class CombatWeapon
             slots + SlotCost(item, Defaults(item.shoot)!) <= actor.maxMinions;
     }
 
-    internal static bool TryResources(Player actor, Item item, out Item? ammo, out int projectile, out float speed, bool paid = false)
+    internal static bool TryResources(Player actor, Item item, out Item? ammo, out int projectile, out float speed, bool paid = false) =>
+        ReadResources(actor, item, out ammo, out projectile, out speed, out _, paid);
+
+    internal static bool ReadResources(Player actor, Item item, out Item? ammo, out int projectile, out float speed,
+        out int ammoDamage, bool paid = false)
     {
+        ammoDamage = 0;
         ammo = null;
         projectile = item.shoot;
         speed = item.shootSpeed;
@@ -112,7 +117,7 @@ internal static class CombatWeapon
 
         ammo = actor.ChooseAmmo(item);
         return ammo is { stack: > 0, favorited: false } &&
-            actor.PickAmmo(item, out projectile, out speed, out _, out _, out _, dontConsume: true) &&
+            actor.PickAmmo(item, out projectile, out speed, out ammoDamage, out _, out _, dontConsume: true) &&
             CombatProjectile(projectile);
     }
 
@@ -120,6 +125,19 @@ internal static class CombatWeapon
     internal static int Cycle(Player actor, Item item) => Math.Max(
         CombinedHooks.TotalUseTime(item.useTime, actor, item),
         CombinedHooks.TotalAnimationTime(item.useAnimation, actor, item)) + Math.Max(0, item.reuseDelay);
+
+    internal static int BurstUses(Player actor, Item item, Item? ammo)
+    {
+        int interval = Math.Max(1, CombinedHooks.TotalUseTime(item.useTime, actor, item));
+        int animation = CombinedHooks.TotalAnimationTime(item.useAnimation, actor, item);
+        int uses = Math.Min(1 + (animation - 1) / interval, item.useLimitPerAnimation ?? int.MaxValue);
+        if (ammo is { consumable: true } && !item.consumeAmmoOnFirstShotOnly && !item.consumeAmmoOnLastShotOnly)
+            uses = Math.Min(uses, ammo.stack);
+        if (item.consumable) uses = Math.Min(uses, item.stack);
+        if (item.mana > 0 && actor.GetManaCost(item) is int cost and > 0)
+            uses = Math.Min(uses, actor.statMana / cost);
+        return Math.Max(1, uses);
+    }
 
     internal enum Path { Unmodeled, Direct, WoodenArrow, Returning, Homing, Splitting }
     internal readonly record struct Flight(Path Model, float Speed, float Distance, int Updates, bool Collides);

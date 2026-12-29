@@ -1266,6 +1266,22 @@ internal sealed partial class GameplayFixture
             return result;
         }
 
+        // Simulate an input that moves part of a stride and then sticks on apparently clear ground.
+        PutFeet(MixedFeet(102, roof));
+        actor.velocity = Vector2.Zero;
+        actor.releaseJump = true;
+        Call(route, "Clear");
+        var stalledGoal = MixedFeet(108, roof);
+        AdvanceFixtureRoute(stalledGoal);
+        PutFeet(MixedFeet(104, roof));
+        bool switched = false;
+        for (int i = 0; i < 70 && !switched; i++)
+        {
+            AdvanceFixtureRoute(stalledGoal);
+            switched = actor.controlJump && MovementRoute().GetProperty("motion").GetString() == "Jump";
+        }
+        Check(switched, $"stalled stride switches to a validated jump after partial travel: {MovementRoute()}");
+        Call(demo, "RequestStop");
         PutFeet(corridorStart);
         actor.velocity = Vector2.Zero;
         actor.releaseJump = true;

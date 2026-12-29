@@ -52,6 +52,29 @@ internal sealed partial class GameplayFixture
         Check(events.Contains("日食") && events.Contains("霜月") && events.Contains("南瓜月") && events.Contains("日耀柱"),
             "event readout retains simultaneous native flags");
         Game.pumpkinMoon = Game.snowMoon = Game.eclipse = NPC.TowerActiveSolar = false;
+        Game.pumpkinMoon = true;
+        NPC.waveNumber = 4;
+        Check(Speak("事件协作状态").Contains("第 4 波"), "server wave is independent of the client HUD");
+        var priority = asm.GetType("TerrariaPlayerAgent.Common.WorldEvents")!.GetMethod("Priority", all)!;
+        int Rank(int type) => (int)priority.Invoke(null, [new NPC { type = type, damage = 60, target = 255 }, owner])!;
+        int early = Rank(NPCID.Pumpking);
+        NPC.waveNumber = 5;
+        Check(early > 0 && Rank(NPCID.Pumpking) > early && Rank(NPCID.BlueSlime) == 0 && Rank(NPCID.IceQueen) == 0,
+            "late pumpkin wave rewards only its own participants");
+        Game.pumpkinMoon = false;
+        Game.snowMoon = true;
+        Check(Rank(NPCID.IceQueen) > 0 && Rank(NPCID.Pumpking) == 0, "snow wave uses native event group");
+        Check(Speak("霜月来了，协助我战斗。").Contains("跟随"), "wave support accepted");
+        Tick(2);
+        NPC.waveNumber++;
+        Tick(2);
+        Check(Activity().Contains("跟随"), "wave transition preserves the support order");
+        Game.snowMoon = false;
+        NPC.waveNumber = 0;
+        actor.itemTime = 5;
+        Tick(1);
+        Check(!Activity().Contains("跟随"), "event cleanup is not starved by native action cooldown");
+        actor.itemTime = 0;
         Game.invasionType = 4;
         Game.invasionSize = 60;
         Check(Speak("事件协作状态").Contains("火星暴乱"), "invasion size and type reported");

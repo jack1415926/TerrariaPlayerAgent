@@ -106,7 +106,8 @@ internal sealed partial class TerrainRoute
         private readonly float initialVelocityX;
         private readonly ulong started = Main.GameUpdateCount;
         private readonly long sequence;
-        private readonly bool skipFirstWalk, allowFallDamage;
+        private readonly Step? failedStep;
+        private readonly bool allowFallDamage;
         private readonly Step? directDescent;
         private readonly PriorityQueue<Label, float> open = new();
         private readonly Dictionary<Node, Label> labels = new();
@@ -129,14 +130,14 @@ internal sealed partial class TerrainRoute
         private bool risk, ability;
 
         internal SearchContext(Node origin, Capabilities capabilities, Vector2 goal, DemoPlayerSystem demo,
-            Player actor, bool skipFirstWalk, bool allowFallDamage, Step? directDescent, bool risk)
+            Player actor, Step? failedStep, bool allowFallDamage, Step? directDescent, bool risk)
         {
             this.origin = origin;
             this.capabilities = capabilities;
             target = initialGoal = goal;
             initialVelocityX = actor.velocity.X;
             sequence = demo.InputSequence;
-            this.skipFirstWalk = skipFirstWalk;
+            this.failedStep = failedStep;
             this.allowFallDamage = allowFallDamage;
             this.directDescent = directDescent;
             this.risk = risk;
@@ -256,6 +257,7 @@ internal sealed partial class TerrainRoute
                         expanding = null;
                     }
                     if (candidate is not { } edge) continue;
+                    if (parent.Parent == null && failedStep is { } failed && SameAttempt(edge, failed)) continue;
                     var next = new Node(edge.Feet, edge.End, edge.Air);
                     if (!CanEnd(next) && !area.Contains(next.Feet)) continue;
                     float cost = parent.Cost + ActionCost(parent.Node.Feet, edge, capabilities.CartSpeed);
@@ -563,7 +565,8 @@ internal sealed partial class TerrainRoute
                     yield return new Step(to, Motion.HookRelease, Anchor: from.Air.Anchor);
                 yield break;
             }
-            if (TryRope(actor, capabilities.Motion, from, to, end, out Step rope))
+            if (TryRope(actor, capabilities.Motion, from, to, end, out Step rope) &&
+                (!root || failedStep is not { } lastRope || !SameAttempt(rope, lastRope)))
             {
                 yield return rope;
                 yield break;
@@ -596,12 +599,14 @@ internal sealed partial class TerrainRoute
             }
             bool canWalk = Math.Abs(delta.X) <= WalkStride && Math.Abs(delta.X) >= 2 &&
                 CanWalkEdge(actor, from.Feet, to);
-            if (canWalk && (!root || !skipFirstWalk))
+            bool retryWalk = root && failedStep is { Motion: Motion.Walk } stalled &&
+                Math.Sign(delta.X) == Math.Sign(stalled.Feet.X - from.Feet.X);
+            if (canWalk && !retryWalk)
             {
                 yield return new Step(to, Motion.Walk);
                 yield break;
             }
-            if (Math.Abs(delta.X) <= WalkStride && delta.Y > 0 && delta.X != 0)
+            if (!retryWalk && Math.Abs(delta.X) <= WalkStride && delta.Y > 0 && delta.X != 0)
             {
                 if (CanWalkDown(actor, from.Feet, to, allowFallDamage: true))
                 {
@@ -615,10 +620,14 @@ internal sealed partial class TerrainRoute
                 }
                 yield return null;
             }
-            if (!canWalk && CanJump(actor, capabilities.Motion, from.Feet, to, out int press))
+            if ((!canWalk || retryWalk) && CanJump(actor, capabilities.Motion, from.Feet, to, out int press))
             {
-                yield return new Step(to, Motion.Jump, press);
-                yield break;
+                var jump = new Step(to, Motion.Jump, press);
+                if (!root || failedStep is not { } previous || !SameAttempt(jump, previous))
+                {
+                    yield return jump;
+                    yield break;
+                }
             }
             if (capabilities.DashReady && CanDash(demo, actor, capabilities, from.Feet, to))
                 yield return new Step(to, Motion.Dash);

@@ -37,6 +37,7 @@ internal sealed class MultiplayerCompanion
     internal bool HasOrder => Active || stationary || guardPoint.HasValue;
     internal int? ProtectedNpc { get; set; }
     internal string? EventSupport { get; set; }
+    private int observedWave;
     internal bool Assisting { get; private set; }
     internal void AssistFollow(DemoPlayerSystem demo, string token)
     {
@@ -80,6 +81,7 @@ internal sealed class MultiplayerCompanion
     internal void EndFollow()
     {
         EventSupport = null;
+        observedWave = 0;
         Assisting = false;
         controllerToken = null;
         waypoint = null;
@@ -276,7 +278,9 @@ internal sealed class MultiplayerCompanion
         destination = default;
         ulong now = Main.GameUpdateCount;
         BehaviorCandidate Reject(string why) => new(LocalBehavior.Retreat, 0, why, false);
-        if (!sense.Hostile || !(Following || Returning || workPaused)) return Reject("retreat_not_applicable");
+        bool defendPost = !stationary && guardPoint.HasValue && (Risk.BossRush || Risk.IncomingShot) &&
+            (!demo.MovementInputActive || defenseRoute.OwnsInput(demo) || retreatRoute.OwnsInput(demo));
+        if (!sense.Hostile || !(Following || Returning || workPaused || defendPost)) return Reject("retreat_not_applicable");
         bool urgent = Risk.BossRush || Risk.IncomingShot || Risk.Contacts > 1 || Risk.Critical(actor);
         if (defenseAvailable && !Risk.BossRush && !Risk.IncomingShot && Risk.Contacts <= 1) return Reject("prefer_defense");
         if (retreatGoal is { } previous && now < retreatUntil &&
@@ -286,7 +290,7 @@ internal sealed class MultiplayerCompanion
             return new(LocalBehavior.Retreat, 96, "continue_retreat", Urgent: true);
         }
         if (now < nextRetreat || retreats >= 3) return Reject("retreat_budget");
-        if (Risk.Choose(demo, actor, Following || Returning ? owner : null) is not { } escape)
+        if (Risk.ChooseEscape(demo, actor, Following || Returning ? owner : null, defendPost ? guardPoint : null) is not { } escape)
             return Reject("no_safer_station");
         destination = escape;
         return new(LocalBehavior.Retreat, urgent ? 96 : 66, Risk.IncomingShot ? "evade_shot" : "avoid_contact", Urgent: true);
@@ -339,6 +343,27 @@ internal sealed class MultiplayerCompanion
         DefenseDecision = reason;
     }
 
+    // Run before defense arbitration: a steady stream of attacks can starve Update.
+    internal void CheckEvent(DemoPlayerSystem demo, MultiplayerProbe probe, Player actor)
+    {
+        if (EventSupport is not { } kind || controllerToken != probe.ControllerToken ||
+            generation != demo.ActorGeneration || stopRevision != demo.StopRevision) return;
+        if (!WorldEvents.Active(kind) || !demo.Role.AllowCombat)
+        {
+            bool terrainOwned = terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence;
+            EndFollow();
+            if (terrainOwned) demo.StopMovement();
+            probe.NotifyController($"[TPA] 已结束{kind}协防。");
+            return;
+        }
+        int wave = WorldEvents.Wave(kind);
+        if (wave <= observedWave) return;
+        focus = null;
+        if (observedWave > 0)
+            probe.NotifyController($"[TPA] {kind}第 {wave} 波。{GrowthAdvisor.CombatReadiness(actor)}");
+        observedWave = wave;
+    }
+
     internal void Update(DemoPlayerSystem demo, MultiplayerProbe probe, bool hostile)
     {
         if (guardPoint is Vector2 post)
@@ -364,11 +389,6 @@ internal sealed class MultiplayerCompanion
             return;
         }
 
-        if (EventSupport is { } kind && (!WorldEvents.Active(kind) || !demo.Role.AllowCombat))
-        {
-            Finish(demo, probe, $"{kind}结束，已结束事件协防。");
-            return;
-        }
         if (demo.AttackInputActive || actor.itemAnimation > 0) return;
         Player owner = Main.player[probe.ControllerSlot];
         Vector2 offset = owner.Bottom - actor.Bottom;

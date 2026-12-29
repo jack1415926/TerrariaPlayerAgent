@@ -20,7 +20,8 @@ internal sealed class CombatRisk
     }
 
     private readonly Hazard[] nearby = new Hazard[MaxShots + 8];
-    private int count;
+    private readonly float[] importance = new float[MaxShots + 8];
+    private int count, bodiesStart;
     internal int Contacts { get; private set; }
     internal int ExpectedLoss { get; private set; }
     internal bool Overlapping { get; private set; }
@@ -31,7 +32,7 @@ internal sealed class CombatRisk
 
     internal void Clear()
     {
-        count = Contacts = ExpectedLoss = 0;
+        bodiesStart = count = Contacts = ExpectedLoss = 0;
         BossRush = IncomingShot = Overlapping = false;
     }
 
@@ -47,9 +48,15 @@ internal sealed class CombatRisk
             if (p == null || !p.active || !p.hostile || p.damage <= 0 || p.timeLeft <= 0 || !actor.WithinRange(p.Center, 384)) continue;
             Vector2 delta = p.Center - actor.Center;
             Vector2 relative = p.velocity * p.MaxUpdates - actor.velocity;
-            float time = Math.Clamp(-Vector2.Dot(delta, relative) / Math.Max(1, relative.LengthSquared()), 0, Horizon);
-            float radius = (p.Size + actor.Size).Length() / 2 + 16;
-            if ((delta + relative * time).LengthSquared() > radius * radius) continue;
+            int horizon = ShotTicks(p);
+            float time = Math.Clamp(-Vector2.Dot(delta, relative) / Math.Max(1, relative.LengthSquared()), 0, horizon);
+            Vector2 extent = (p.Size + actor.Size) / 2;
+            float radius = extent.Length() + 16;
+            Vector2 gap = delta + relative * time;
+            if (gap.LengthSquared() > radius * radius) continue;
+            // Nearby misses still inform evasion, but cannot fill all 16 slots
+            // ahead of a later shot on a direct collision course.
+            if (Math.Abs(gap.X) > extent.X || Math.Abs(gap.Y) > extent.Y) time += Horizon + 1;
             int pos = used;
             while (pos > 0 && shots[pos - 1].Time > time)
             {
@@ -64,9 +71,8 @@ internal sealed class CombatRisk
         {
             Projectile p = Main.projectile[shots[i].Slot];
             bool arrow = p.type == ProjectileID.WoodenArrowHostile && !p.wet;
-            bool known = arrow || p.type == ProjectileID.DeathLaser;
             int updates = p.MaxUpdates;
-            int ticks = Math.Min(known ? Horizon : p.type == ProjectileID.Skull ? 8 : 4, (int)Math.Ceiling((double)p.timeLeft / updates));
+            int ticks = ShotTicks(p);
             // AI_001 hostile wooden arrow: +0.07 from ai[0] == 20, per native sub-update.
             var hazard = new Hazard(p.Center - actor.Center, p.velocity * updates, (p.Size + actor.Size) / 2,
                 p.damage, ticks, true, arrow ? Math.Max(0, 19 - p.ai[0]) : float.PositiveInfinity, updates);
@@ -82,6 +88,19 @@ internal sealed class CombatRisk
             }
             Add(actor, hazard);
         }
+        bodiesStart = count;
+    }
+
+    private static int ShotTicks(Projectile p)
+    {
+        int limit = p.type switch
+        {
+            ProjectileID.DeathLaser => Horizon,
+            ProjectileID.WoodenArrowHostile when !p.wet => Horizon,
+            ProjectileID.Skull => 8,
+            _ => 4
+        };
+        return Math.Min(limit, (int)Math.Ceiling((double)p.timeLeft / p.MaxUpdates));
     }
 
     internal bool ObserveBody(Player actor, NPC npc)
@@ -127,14 +146,29 @@ internal sealed class CombatRisk
             // Tactical urgency only. Native Hurt still owns defense, immunity and actual damage.
             ExpectedLoss = (int)Math.Min(actor.statLifeMax2, (long)ExpectedLoss + Math.Max(1, h.Damage - (int)actor.statDefense / 2));
         }
-        if (count < nearby.Length) nearby[count++] = h;
-        else if (impact && !h.Shot) nearby[^1] = h;
+        // Preserve all retained projectile trajectories. Rank bodies independently
+        // so a late NPC slot cannot evict a more dangerous collision.
+        int index = count;
+        float priority = (impact ? 1000 : 0) + Math.Min(h.Damage, 500) - h.Offset.Length();
+        if (index == nearby.Length)
+        {
+            index = bodiesStart;
+            for (int i = index + 1; i < count; i++)
+                if (importance[i] < importance[index]) index = i;
+            if (importance[index] >= priority) return impact;
+        }
+        else count++;
+        nearby[index] = h;
+        importance[index] = priority;
         return impact;
     }
 
     internal readonly record struct Escape(Vector2 Feet, int Press = 0, bool Brake = false, int DashDirection = 0);
 
-    internal Escape? Choose(DemoPlayerSystem demo, Player actor, Player? owner)
+    internal Escape? Choose(DemoPlayerSystem demo, Player actor, Player? owner) =>
+        ChooseEscape(demo, actor, owner, null);
+
+    internal Escape? ChooseEscape(DemoPlayerSystem demo, Player actor, Player? owner, Vector2? post)
     {
         if (!Imminent || actor.gravDir != 1 || actor.stoned || actor.frozen) return null;
         Vector2 feet = actor.Bottom;
@@ -146,6 +180,8 @@ internal sealed class CombatRisk
         float score = Cost(actor.velocity * Horizon);
         void Offer(Vector2 goal, Vector2 predicted, float effort, int press = 0, int dashDirection = 0)
         {
+            if (post is Vector2 anchor && (dashDirection != 0 || Math.Abs(goal.Y - anchor.Y) > 16 ||
+                Math.Abs(goal.X - anchor.X) > 112)) return;
             if (owner != null && Vector2.Distance(goal, owner.Bottom) > Math.Max(144, Vector2.Distance(feet, owner.Bottom))) return;
             float candidate = Cost(predicted) + effort;
             if (candidate + 0.5f >= score) return;
@@ -173,11 +209,14 @@ internal sealed class CombatRisk
             else
             {
                 // Only propose a destination. The existing motion graph owns all flight, hook and jump edges.
+                if (grounded && actor.wet && LocalTerrain.PlayerLiquid(actor) == "water" &&
+                    TerrainRoute.Standable(actor, goal))
+                    Offer(goal, new Vector2(side * travel * .5f, 0), 3);
                 Vector2 raised = LocalTerrain.GroundNear(goal - new Vector2(0, 80));
                 if (TerrainRoute.Standable(actor, raised) && LocalTerrain.AllowsDryFall(actor, feet, raised))
                     Offer(raised, (raised - feet) * 0.5f, 8);
             }
-            if (NativeDash.CanStartNow(actor))
+            if (post == null && NativeDash.CanStartNow(actor))
             {
                 var dashSys = Terraria.ModLoader.ModContent.GetInstance<NativeDash>();
                 var tasks = Terraria.ModLoader.ModContent.GetInstance<MultiplayerTasks>();
@@ -201,7 +240,7 @@ internal sealed class CombatRisk
                 }
             }
         }
-        if (grounded && LocalTerrain.TryLandingBelow(actor, feet, feet.Y + 112, true, out var below) &&
+        if (post == null && grounded && LocalTerrain.TryLandingBelow(actor, feet, feet.Y + 112, true, out var below) &&
             LocalTerrain.AllowsDryFall(actor, feet, below))
             Offer(below, new Vector2(0, Math.Min(below.Y - feet.Y, actor.gravity * Horizon * Horizon / 2)), 3);
         if (grounded && (IncomingShot || BossRush) && motion is { CanPredictJump: true } jump && actor.releaseJump &&
@@ -229,9 +268,13 @@ internal sealed class CombatRisk
         if (route.OwnsInput(demo) && demo.NavigationActive && !route.WalkingAway(demo, actor.Bottom, actor.Center.X + away))
             return true;
         float dx = Math.Clamp(actor.Bottom.X + away * 112, anchorX - limit, anchorX + limit) - actor.Bottom.X;
+        // A full seven-tile strafe often fails near an arena wall. Shorten it
+        // without reversing into the boss, leaving the original leash intact.
+        while (dx * away >= 24 && (!demo.CanTargetRouteX(actor, actor.Bottom.X + dx) ||
+            !TerrainRoute.CanWalkStraight(actor, actor.Bottom, dx))) dx *= .5f;
+        if (dx * away < 24) return false;
         Vector2 feet = actor.Bottom + new Vector2(dx, 0);
-        if (dx * away < 24 || !demo.CanTargetRouteX(actor, feet.X) ||
-            !TerrainRoute.CanWalkStraight(actor, actor.Bottom, dx)) return false;
+        if (!BossTactics.AllowsStation(actor, threat, feet)) return false;
         float travel = demo.CurrentMotion(actor)?.ForwardDistance(away * actor.velocity.X, Horizon) ?? 0;
         if (Cost(new Vector2(away * Math.Min(Math.Abs(dx), travel), 0)) > Cost(actor.velocity * Horizon)) return false;
         return route.Advance(demo, actor, feet, 8, 16) == RouteProgress.Moving && route.OwnsInput(demo);

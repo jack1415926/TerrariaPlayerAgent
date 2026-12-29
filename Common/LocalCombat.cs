@@ -42,6 +42,16 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private Vector2? retreatFrom;
     internal int HitCount { get; private set; }
 
+    // An explicit weapon order still waits for the requested spell. For an
+    // open loadout only, let the normal selector use a ready alternative first.
+    internal bool HasReadyAlternative()
+    {
+        if (!flexible || retreatBeforeShot || !target.active || target.life <= 0) return false;
+        int slot = SurvivalEquipment.WeaponSlot(actor, target);
+        return slot >= 0 && actor.inventory[slot].mana == 0 && LocalCombat.InStrikeRange(actor, target,
+            actor.inventory[slot], target.Center.X < actor.Center.X ? -1 : 1);
+    }
+
     internal static bool TryParseHitCount(string instruction, out int? requested)
     {
         requested = null;
@@ -221,7 +231,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         AttackForm form = CombatWeapon.Form(item);
         bool ranged = form == AttackForm.Shot;
         bool repositioning = Space();
-        if (tactics.Known && current.reflectsProjectiles && item.shoot > ProjectileID.None)
+        if (current.reflectsProjectiles && item.shoot > ProjectileID.None)
             return Fail("目标正在反弹射弹，已停止使用这件武器。");
         if (!form.Summon() && hitLimit is int requested && attacks >= requested * (ranged ? 1 : 3))
             return Fail($"出招后未确认达到指定的 {requested} 次命中。");
@@ -297,6 +307,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 LocalTerrain.GroundNear(current.Bottom - new Vector2(side * standOff, 0));
         if (retreatBeforeShot && !positioned && (goal.X - origin.X) * -initialDirection < minimumRetreat + retreatTolerance)
             goal.X = origin.X - initialDirection * (minimumRetreat + retreatTolerance);
+        if (Math.Abs(goal.X - origin.X) > MaxHorizontalTravel || !BossTactics.AllowsStation(actor, current, goal))
+            return Fail("安全站位超出本次战斗范围或首领场地，停止追击。");
         RouteProgress progress = route.Advance(demo, actor, goal, retreatBeforeShot ? retreatTolerance : 8, 16);
         if (progress == RouteProgress.Moving) blockedSince = 0;
         else
@@ -331,7 +343,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             Vector2 feet = LocalTerrain.GroundNear(new Vector2(npc.Center.X + lead - side * offset, y));
             if (avoid.HasValue && Vector2.DistanceSquared(feet, avoid.Value) < 16 * 16 ||
                 leash != null && Vector2.DistanceSquared(feet, leash.Bottom) > 96 * 96 ||
-                !TerrainRoute.Standable(actor, feet)) continue;
+                !TerrainRoute.Standable(actor, feet) || !BossTactics.AllowsStation(actor, npc, feet)) continue;
             float cost = Vector2.Distance(feet, actor.Bottom) * 0.25f + Math.Abs(offset - standOff);
             if (cost >= best) continue;
             Vector2 center = feet - new Vector2(0, actor.height / 2f);
@@ -387,7 +399,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             // Cross an overhead windup before the dash locks in. Never run after a passing charge.
             if (actor.itemAnimation > 0 || demo.AttackInputActive) return route.OwnsInput(demo);
             bool closing = Vector2.Dot(target.Center - actor.Center, target.velocity) < 0;
-            return (tactics.Pattern == AttackPattern.Windup || closing) && gap < preferred &&
+            bool barrage = tactics.Pattern == AttackPattern.Barrage;
+            return (barrage || tactics.Pattern == AttackPattern.Windup || closing) &&
+                gap < preferred * (barrage ? 1.5f : 1f) &&
                 risk.Strafe(demo, actor, target, route, origin.X, MaxHorizontalTravel);
         }
         bool retreating = gap < preferred * 0.70f && Math.Abs(target.Center.Y - actor.Center.Y) < preferred;
@@ -459,8 +473,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return false;
 
         AttackForm form = CombatWeapon.Form(item);
-        if (form == AttackForm.None || npc.reflectsProjectiles && item.shoot > ProjectileID.None &&
-            BossTactics.Read(npc).Known) return false;
+        if (form == AttackForm.None || npc.reflectsProjectiles && item.shoot > ProjectileID.None) return false;
         int projectile = item.shoot;
         float speed = item.shootSpeed;
         if (checkResources && !CombatWeapon.TryResources(player, item, out _, out projectile, out speed)) return false;

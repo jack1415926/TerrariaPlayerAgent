@@ -18,6 +18,7 @@ public sealed partial class LiveTest
 {
     private readonly HashSet<int> attackInputs = new();
     private int weaponType, battleGeneration, hitCount, manaBefore, manaLow, summonTick, enemyStep, firstDamage;
+    private int nextGroup, lastHit, waveHits, targetWave;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
     private string? interruptedWork;
@@ -54,6 +55,7 @@ public sealed partial class LiveTest
         battleGeneration = Demo.ActorGeneration;
         battleOffset = Id switch
         {
+            "throw-star" => 12,
             "ranged" => 14,
             "ranged-retreat" or "whip" => 4,
             "ranged-chase" => 24,
@@ -76,13 +78,45 @@ public sealed partial class LiveTest
             "missile" => ItemID.MagicMissile,
             "charge" => ItemID.ChargedBlasterCannon,
             "channel" => ItemID.BookStaff,
-            "fish-defense" => ItemID.FieryGreatsword,
+            "guard-pumpkin" => ItemID.TerraBlade,
+            "throw-star" => ItemID.Shuriken,
+            "guard-night" or "fish-defense" or "survey-defense" => ItemID.FieryGreatsword,
             _ => 0
         };
         if (weaponType != 0)
         {
             Item w = new Item(weaponType);
             p.inventory[Id == "fish-defense" ? 1 : 0] = w;
+            if (Id == "throw-star") w.stack = 10;
+            if (Id == "guard-pumpkin")
+            {
+                Main.dayTime = false;
+                Main.time = 1200;
+                Main.startPumpkinMoon();
+                // Isolate the transition from a full-night endurance run. Only the
+                // initial score is seeded; NPC kills must advance the actual wave.
+                NPC.waveKills = NPC.MoonEventRequiredPointsPerWaveLookup[1] - 2;
+                Log("wave-start", new { NPC.waveNumber, NPC.waveKills });
+                waveHits = 0;
+                p.ConsumedLifeCrystals = 15;
+                p.statLife = p.statLifeMax = 400;
+                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, 3);
+                p.armor[0] = new Item(ItemID.BeetleHelmet);
+                p.armor[1] = new Item(ItemID.BeetleShell);
+                p.armor[2] = new Item(ItemID.BeetleLeggings);
+                p.armor[3] = new Item(ItemID.ObsidianShield);
+            }
+            if (Id == "guard-night")
+            {
+                Main.dayTime = false;
+                Main.time = 1200;
+                Main.bloodMoon = true;
+                nextGroup = 90;
+                lastHit = 0;
+                p.inventory[1] = new Item(ItemID.HealingPotion, 3);
+                p.ConsumedLifeCrystals = 15;
+                p.statLife = p.statLifeMax = 400;
+            }
             if (w.mana > 0) { p.ConsumedManaCrystals = 9; p.statMana = p.statManaMax = 200; }
             if (Id == "no-ammo") p.inventory[1] = new Item(ItemID.IronBroadsword);
             else if (weaponType == ItemID.WoodenBow) p.inventory[54] = new Item(ItemID.WoodenArrow, 40);
@@ -104,9 +138,11 @@ public sealed partial class LiveTest
 
     private bool SpawnTarget(Player p, int offset)
     {
-        int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + offset * 16, (int)p.Bottom.Y, NPCID.BlueSlime);
-        if (slot >= Main.maxNPCs || !Main.npc[slot].active || Main.npc[slot].type != NPCID.BlueSlime)
-        { if (Id != "minion") Finish("BLOCKED", "No Blue Slime spawn"); return false; }
+        int type = Id == "guard-pumpkin" ? NPCID.Scarecrow1 : NPCID.BlueSlime;
+        int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + offset * 16, (int)p.Bottom.Y, type);
+        if (slot >= Main.maxNPCs || !Main.npc[slot].active || Main.npc[slot].type != type)
+        { if (Id != "minion") Finish("BLOCKED", "No combat target spawn"); return false; }
+        targetWave = NPC.waveNumber;
         enemy = Main.npc[slot];
         identity = enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         initialLife = enemy.life;
@@ -135,17 +171,19 @@ public sealed partial class LiveTest
             bool defensive = e.GetProperty("source").GetString() == "defense";
             defense |= defensive;
             if (!defensive && e.GetProperty("item").GetInt32() != weaponType) alternateWeapon = true;
-            if (defensive == (Id == "fish-defense") && e.GetProperty("item").GetInt32() == weaponType)
+            if (defensive == (Id is "fish-defense" or "survey-defense" or "guard-night" or "guard-pumpkin") && e.GetProperty("item").GetInt32() == weaponType)
                 attackInputs.Add(sequence);
             return;
         }
         if (!attackInputs.Contains(sequence) || e.GetProperty("item").GetInt32() != weaponType) return;
         if (kind == "summon-spawn") { observedSummon = true; return; }
         if (e.GetProperty("attacker").GetInt32() != p.whoAmI || e.GetProperty("npc").GetInt32() != target.whoAmI ||
-            e.GetProperty("npcType").GetInt32() != NPCID.BlueSlime || e.GetProperty("damage").GetInt32() <= 0 ||
+            e.GetProperty("npcType").GetInt32() != target.type || e.GetProperty("damage").GetInt32() <= 0 ||
             e.GetProperty("targetLifeAfter").GetInt32() >= initialLife ||
             kind == "projectile-hit" && e.GetProperty("projectileOwner").GetInt32() != p.whoAmI) return;
         damage += e.GetProperty("damage").GetInt32();
+        if (Id == "guard-pumpkin") waveHits |= targetWave == 1 ? 1 : 2;
+        lastHit = age;
         if (hitCount++ == 0) firstDamage = age;
         projectileHit |= kind == "projectile-hit";
     }
@@ -153,6 +191,34 @@ public sealed partial class LiveTest
     private bool ObserveBattle(Player p)
     {
         if (Case.setup == "boss") return ObserveBoss(p);
+        if (Id == "guard-pumpkin")
+        {
+            if (age % 60 == 0) Log("wave", new { NPC.waveNumber, NPC.waveKills, Main.invasionProgressWave, hitCount, waveHits });
+            if (p.dead || Controller.dead || accepted == false || age > 90 && !Tasks.LiveFollowing)
+            { Finish("FAIL", "Pumpkin support lost"); return true; }
+            if (age > 60 && enemy is not { active: true } && !SpawnTarget(p, -4)) return true;
+            if (waveHits == 3 && NPC.waveNumber >= 2 && replies.Contains("第 2 波") && Tasks.LiveFollowing) Pass();
+            else if (age >= Case.limit) Finish("INCONCLUSIVE", "No confirmed second-wave hit");
+            return true;
+        }
+        if (Id == "guard-night")
+        {
+            if (p.dead || Controller.dead || accepted == false || age is > 90 and < 5400 && !Tasks.LiveFollowing)
+            { Finish("FAIL", "Support lost before end of event"); return true; }
+            if (age >= nextGroup && age < 5400 && enemy is not { active: true })
+            {
+                if (!SpawnTarget(p, nextGroup / 240 % 2 == 0 ? -2 : 2)) return true;
+                nextGroup += 240;
+            }
+            if (age == 5400) Main.bloodMoon = false;
+            if (age >= 5430)
+            {
+                Log("guard-metrics", new { hitCount, lastHit, damage, p.statLife, potions = Count(p, ItemID.HealingPotion) });
+                if (accepted == true && !Tasks.LiveFollowing && hitCount >= 12 && lastHit > 4800 && defense) Pass();
+                else Finish("FAIL", "Missing sustained attributed defense or event cleanup");
+            }
+            return true;
+        }
         if (Id is "auto-heal" or "heal-cooldown" or "no-potion")
         {
             // Only introduce the threat after the order has entered the server.
@@ -169,7 +235,8 @@ public sealed partial class LiveTest
             if (age >= Case.limit && !contact) { Finish("INCONCLUSIVE", "No contact injury observed"); return true; }
             return false;
         }
-        if (weaponType == 0) return false;
+        // Exploration must also resume and return. Its receipt check owns the verdict.
+        if (weaponType == 0 || Id == "survey-defense") return false;
         if (enemy is { active: true } n && Math.Abs(n.velocity.X) + Math.Abs(n.velocity.Y) > .1f) enemyStep++;
         manaLow = Math.Min(manaLow, p.statMana);
         observedChannel |= p.channel;
@@ -213,32 +280,42 @@ public sealed partial class LiveTest
         }
         if (accepted == false) { Finish("FAIL", "Equipped combat order rejected"); return true; }
         if (alternateWeapon) { Finish("FAIL", "Unrequested weapon used"); return true; }
-        if (accepted != true || enemy == null || damage == 0 || enemy.life >= initialLife) return false;
-        if (weaponType == ItemID.IronBroadsword && projectileHit) return false;
-        if (weaponType == ItemID.WoodenBow && (!projectileHit || Count(p, ItemID.WoodenArrow) >= 40)) return false;
+        if (accepted != true) return WaitFor("waiting combat order acceptance");
+        if (enemy == null || damage == 0 || enemy.life >= initialLife)
+            return WaitFor($"waiting attributed hit (damage={damage}, hits={hitCount}, inputs={attackInputs.Count}, enemy={enemy?.life}/{initialLife})");
+        if (Id == "throw-star" && (!projectileHit || Count(p, ItemID.Shuriken) != 9))
+            return WaitFor($"throw-star: projectileHit={projectileHit}, shuriken={Count(p, ItemID.Shuriken)} (expected 9)");
+        if (weaponType == ItemID.IronBroadsword && projectileHit)
+            return WaitFor("melee: unexpected projectileHit");
+        if (weaponType == ItemID.WoodenBow && (!projectileHit || Count(p, ItemID.WoodenArrow) >= 40))
+            return WaitFor($"ranged: projectileHit={projectileHit}, arrows={Count(p, ItemID.WoodenArrow)} (expected <40)");
         if (Id == "melee-step" && p.Center.X - start < 48 || Id == "ranged-retreat" && start - p.Center.X < 16 ||
-            Id == "ranged-chase" && p.Center.X - start < 16) return false;
+            Id == "ranged-chase" && p.Center.X - start < 16)
+            return WaitFor($"combat positioning: dx={p.Center.X - start:F1}");
         if (Id == "single-hit")
         {
-            if (Tasks.CurrentGoalId != null || age < firstDamage + 30) return false;
+            if (Tasks.CurrentGoalId != null || age < firstDamage + 30)
+                return WaitFor($"single-hit settle: goal={Tasks.CurrentGoalId ?? "none"}, hits={hitCount}, age={age}/{firstDamage + 30}");
             if (hitCount != 1) { Finish("FAIL", "Ordered one hit but observed additional command hits"); return true; }
         }
         if (Case.suite == "special")
         {
-            if (!projectileHit || !observedProjectile || p.inventory[0].mana > 0 && manaLow >= manaBefore) return false;
-            if (Id is "minion" or "sentry" && !observedSummon) return false;
-            if (Id is "charge" or "missile" or "yoyo" && !observedChannel) return false;
+            if (!projectileHit || !observedProjectile || p.inventory[0].mana > 0 && manaLow >= manaBefore)
+                return WaitFor($"special shot: projHit={projectileHit}, obsProj={observedProjectile}, mana={manaLow}/{manaBefore}");
+            if (Id is "minion" or "sentry" && !observedSummon) return WaitFor("waiting summon-spawn event");
+            if (Id is "charge" or "missile" or "yoyo" && !observedChannel) return WaitFor("waiting channel state");
             if (Id == "minion")
             {
-                if (summonTick == 0) { summonTick = age; revision = Demo.StopRevision; Send("action", "stop"); return false; }
-                if (age < summonTick + 45 || Demo.StopRevision <= revision) return false;
+                if (summonTick == 0) { summonTick = age; revision = Demo.StopRevision; Send("action", "stop"); return WaitFor("minion: sent ordinary stop"); }
+                if (age < summonTick + 45 || Demo.StopRevision <= revision) return WaitFor($"minion: stop ack rev={Demo.StopRevision}/{revision}");
                 if (!interrupted)
                 {
                     if (!originalMinion) { Finish("FAIL", "Ordinary stop removed minion"); return true; }
                     interrupted = true; Send("goal", "解除召唤");
-                    return false;
+                    return WaitFor("minion: sent dismiss");
                 }
-                if (originalMinion || !replies.Contains("已解除召唤") || age < summonTick + 90) return false;
+                if (originalMinion || !replies.Contains("已解除召唤") || age < summonTick + 90)
+                    return WaitFor($"minion: dismiss original={originalMinion}, reply={replies.Contains("已解除召唤")}");
                 if (minion) Log("independent-resummon", new { defense, originalMinion });
             }
         }
@@ -248,6 +325,7 @@ public sealed partial class LiveTest
 
     private void EndBattle()
     {
+        if (Id == "guard-pumpkin") Main.pumpkinMoon = false;
         identity = null;
     }
 }

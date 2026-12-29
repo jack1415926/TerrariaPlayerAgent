@@ -90,7 +90,23 @@ internal static class GrowthAdvisor
             $"。镐力{Pick(actor)}%，斧力{pack.Where(NativeMining.SupportedAxe).Select(i => i.axe * 5).DefaultIfEmpty().Max()}%，" +
             $"跑速{actor.maxRunSpeed:F1}，飞行余量{NativeMotion.PropulsionTicks(actor)}刻，抓钩{Names(actor.miscEquips.Skip(4).Take(1))}。" +
             $"箭{Arrows(actor)}，子弹{actor.inventory.Take(58).Where(i => WorldChest.Available(i) && i.ammo == AmmoID.Bullet).Sum(i => i.stack)}，" +
-            $"治疗{Count(i => i.healLife > 0)}，回魔{Count(i => i.healMana > 0)}，火把{Count(i => i.type == ItemID.Torch)}";
+            $"治疗{Count(i => i.healLife > 0)}，回魔{Count(i => i.healMana > 0)}，火把{Count(i => i.type == ItemID.Torch)}" +
+            (combat ? "。" + CombatReadiness(actor) : "");
+    }
+
+    internal static string CombatReadiness(Player actor)
+    {
+        Item held = actor.HeldItem;
+        string supply = held.useAmmo != AmmoID.None
+            ? actor.ChooseAmmo(held) is { favorited: false } ammo
+                ? ammo.consumable ? $"当前弹药 {MultiplayerPickup.Count(actor, ammo.type)}" : "当前弹药可重复使用"
+                : "缺少可用弹药"
+            : held.mana > 0 ? $"魔力 {actor.statMana}，每次预计 {actor.GetManaCost(held)}" : $"生命 {actor.statLife}/{actor.statLifeMax2}";
+        string heal = actor.potionDelay > 0 ? "治疗冷却中" :
+            actor.inventory.Take(50).Any(i => WorldChest.Available(i) && i.healLife > 0) ? "已带治疗物品" : "缺少治疗物品";
+        string space = LocalTerrain.Grounded(actor) && !TerrainRoute.CanWalkStraight(actor, actor.Bottom, -64) &&
+            !TerrainRoute.CanWalkStraight(actor, actor.Bottom, 64) ? "，两侧缺少四格直行空间" : "";
+        return $"{supply}，{heal}{space}。";
     }
 
     internal static string Advice(Player actor, bool combat)

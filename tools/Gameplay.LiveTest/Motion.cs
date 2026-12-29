@@ -31,6 +31,7 @@ public sealed partial class LiveTest
     private static void ControlRunner(string cmd) =>
         Main.LocalPlayer.GetModPlayer<LiveRunner>().Remaining = cmd == "start" ? 100 : 1;
 
+    private bool enteredPool, jumpedAfterPool;
     private bool followingCase, ownerMoving, fixtureChanged, discontinuity, sawDash, sawRope, sawCart, sawFlight;
     private int settleTicks, elapsedMotion, searchesAtStart, desiredMount, rightPresses, firstNear, legSamples;
     private float maxBeyond, movingGap, legDistance;
@@ -52,6 +53,8 @@ public sealed partial class LiveTest
         sawRope,
         sawCart,
         sawFlight,
+        enteredPool,
+        jumpedAfterPool,
         discontinuity,
         rightPresses,
         maxBeyond,
@@ -72,6 +75,7 @@ public sealed partial class LiveTest
 
     private void PrepareMotion(Player p)
     {
+        enteredPool = jumpedAfterPool = false;
         followingCase = Case.setup == "follow";
         rightPresses = settleTicks = elapsedMotion = firstNear = legSamples = 0;
         legDistance = maxBeyond = movingGap = 0;
@@ -79,7 +83,7 @@ public sealed partial class LiveTest
         ownerMoving = fixtureChanged = discontinuity = sawDash = sawRope = sawCart = sawFlight = false;
         searchesAtStart = Demo.LiveSearches;
         previousFeet = p.Bottom;
-        if (Id is "handoff-msg" or "event-supply")
+        if (Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin")
         {
             // Put the real client within pickup range before work starts. Delivery is still native.
             runner = Main.player[Probe.ControllerSlot];
@@ -99,6 +103,7 @@ public sealed partial class LiveTest
             "follow-moving" or "slime-moving" => 16,
             "follow-long" or "dash-shield" or "dash-tabi" or "dash-stop" => 68,
             "rail" or "rail-mech" => 44,
+            "follow-mixed" => 58,
             "rope-near" => 4,
             "rope-up" or "wings" or "soaring" or "ufo" => 14,
             _ => 32
@@ -110,6 +115,23 @@ public sealed partial class LiveTest
         }
         switch (Id)
         {
+            case "follow-mixed":
+                for (int x = 6; x <= 10; x++) Pillar(x, 1);
+                var up = Main.tile[X + 6, Y - 1];
+                var down = Main.tile[X + 10, Y - 1];
+                up.Slope = SlopeType.SlopeDownLeft;
+                down.Slope = SlopeType.SlopeDownRight;
+                for (int x = 15; x <= 24; x++)
+                {
+                    var pool = Main.tile[X + x, Y];
+                    pool.ClearEverything();
+                    pool.LiquidType = LiquidID.Water;
+                    pool.LiquidAmount = 255;
+                }
+                Pillar(36, 3);
+                for (int x = 45; x <= 49; x++)
+                    Main.tile[X + x, Y].ResetToType(TileID.Platforms);
+                break;
             case "follow-steps":
                 for (int x = 7; x < 19; x++) Pillar(x, 1 + (x - 7) / 4);
                 break;
@@ -179,7 +201,7 @@ public sealed partial class LiveTest
 
     private bool PhysicsReady(Player p)
     {
-        if ((followingCase || Id is "handoff-msg" or "event-supply") && (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
+        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "guard-pumpkin") && (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
             desiredMount >= 0 && (!p.mount.Active || p.mount.Type != desiredMount)))
         {
             if (age == 40 && runner != null && !runner.dead && Vector2.Distance(runner.Bottom, ownerStart) > 12)
@@ -234,6 +256,12 @@ public sealed partial class LiveTest
         maxBeyond = Math.Max(maxBeyond, -gap);
         sawDash |= p.dashDelay < 0;
         sawRope |= p.pulley;
+        if (Id == "follow-mixed")
+        {
+            enteredPool |= p.wet;
+            jumpedAfterPool |= enteredPool && !p.wet && p.Center.X > (X + 26) * 16 &&
+                p.controlJump && p.velocity.Y < 0;
+        }
         sawCart |= p.mount.Active && p.mount.Cart && p.mount.Type == (Id == "rail-mech" ? MountID.MinecartMech : MountID.MinecartWood);
         // Player.WingMovement refills wingTime before the end of every
         // Soaring Insignia frame. Require powered ascent above native jump reach.
@@ -266,14 +294,14 @@ public sealed partial class LiveTest
                 else Pass();
                 return true;
             }
-            return false;
+            return WaitFor($"interrupt: sawDash={sawDash}, stopped={stopped}, rev={Demo.StopRevision}/{revision}, following={Tasks.LiveFollowing}");
         }
         if (Id == "follow-sealed")
         {
             if (p.Center.X > (X + 10) * 16) { Finish("FAIL", "Crossed sealed wall"); return true; }
             if (age >= 90 && !Tasks.LiveFollowing && accepted == true && !discontinuity && Math.Abs(p.velocity.X) < .05f &&
                 (replies.Contains("停下") || replies.Contains("阻") || replies.Contains("路线"))) { Pass(); return true; }
-            return false;
+            return WaitFor($"sealed: following={Tasks.LiveFollowing}, vx={p.velocity.X:F2}, accepted={accepted}");
         }
         if (age >= 30 && !Tasks.LiveFollowing && Id != "return-to-player" && replies.Contains("停下等候"))
         { Finish("FAIL", "Follow stopped before arrival"); return true; }
@@ -290,13 +318,15 @@ public sealed partial class LiveTest
         { Finish("FAIL", "Mounted follow under 100 px after full window with directional input"); return true; }
         if (Id == "return-to-player" && settleTicks >= 240 && Tasks.Activity.Contains("正在返回") && !replies.Contains("已回到"))
         { Finish("FAIL", "Return stationary for 240 ticks without terminal receipt"); return true; }
-        if (settleTicks < 15 || Id == "return-to-player" && !replies.Contains("已回到")) return false;
+        if (settleTicks < 15 || Id == "return-to-player" && !replies.Contains("已回到"))
+            return WaitFor($"motion settle: gap={gap:F1}, dy={p.Bottom.Y - runner.Bottom.Y:F1}, vx={p.velocity.X:F2}, settle={settleTicks}/15, following={Tasks.LiveFollowing}");
         bool exercised = Id switch
         {
             "dash-shield" or "dash-tabi" => sawDash,
             "rope-up" or "rope-near" => sawRope,
             "rail" or "rail-mech" => sawCart,
             "wings" => sawFlight,
+            "follow-mixed" => jumpedAfterPool && !p.wet && LocalTerrain.Grounded(p),
             "soaring" => sawFlight && p.empressBrooch,
             "slime-equipped" => !p.mount.Active && p.miscEquips[3].type == ItemID.SlimySaddle,
             "follow-edit" => fixtureChanged,

@@ -154,56 +154,96 @@ internal static class SurvivalEquipment
     {
         // Preserve ongoing set bonuses. Handle clear upgrades and empty slots while idle.
         if (!string.IsNullOrEmpty(actor.setBonus)) return -1;
-        return Enumerable.Range(0, 50).FirstOrDefault(i =>
+        int best = -1, gain = 0;
+        for (int i = 0; i < 50; i++)
         {
             Item item = actor.inventory[i];
-            if (!WorldChest.Available(item) || item.ModItem != null || item.accessory || !Wearable(item)) return false;
+            if (!WorldChest.Available(item) || item.ModItem != null || item.accessory || !Wearable(item)) continue;
             int slot = Destination(actor, item);
-            return slot is >= 0 and < 3 && item.defense > actor.armor[slot].defense;
-        }, -1);
+            if (slot is < 0 or >= 3 || item.defense - actor.armor[slot].defense <= gain) continue;
+            gain = item.defense - actor.armor[slot].defense;
+            best = i;
+        }
+        return best;
     }
 
-    internal static int AccessoryUpgrade(Player actor, bool travel) =>
-        Enumerable.Range(0, 50).Where(i =>
+    internal static int AccessoryUpgrade(Player actor, bool travel)
+    {
+        int best = -1, priority = 0;
+        for (int i = 0; i < 50; i++)
         {
             Item item = actor.inventory[i];
-            if (!WorldChest.Available(item) || !item.accessory || item.ModItem != null) return false;
+            if (!WorldChest.Available(item) || !item.accessory || item.ModItem != null) continue;
+            int score = (travel, item.type) switch
+            {
+                (true, ItemID.HermesBoots or ItemID.CloudinaBottle) => 2,
+                (true, ItemID.Aglet) => 1,
+                (false, ItemID.ObsidianShield or ItemID.CobaltShield or ItemID.AnkhShield) when !actor.noKnockback => 4 + item.defense,
+                (false, ItemID.ManaRegenerationBand) when actor.HeldItem.mana > 0 => 3,
+                (false, ItemID.BandofRegeneration) => 2,
+                (false, ItemID.Shackle) => 1,
+                _ => 0
+            };
+            if (score <= priority) continue;
             int target = Destination(actor, item);
-            if (target < 0 || !actor.armor[target].IsAir) return false;
-            return travel ? item.type is ItemID.HermesBoots or ItemID.CloudinaBottle or ItemID.Aglet :
-                item.type is ItemID.BandofRegeneration or ItemID.Shackle;
-        }).DefaultIfEmpty(-1).First();
+            if (target < 0 || !actor.armor[target].IsAir) continue;
+            priority = score;
+            best = i;
+        }
+        return best;
+    }
 
     internal static int WeaponSlot(Player actor, NPC target, bool conserveArrows = false)
     {
         int direction = target.Center.X < actor.Center.X ? -1 : 1;
         var tactics = BossTactics.Read(target);
-        return Enumerable.Range(0, 50).Where(i =>
+        float distance = actor.Distance(target.Center);
+        int best = -1;
+        float bestScore = -1;
+        bool ready = false;
+        for (int i = 0; i < 50; i++)
         {
             Item item = actor.inventory[i];
-            return NativeCombat.CanAttack(actor, item, out var ammo) &&
-                !(tactics.Known && target.reflectsProjectiles && item.shoot > ProjectileID.None) &&
-                (!conserveArrows || ammo == null || MultiplayerPickup.Count(actor, ammo.type) > 1);
-        })
-            .OrderByDescending(i => LocalCombat.InStrikeRange(actor, target, actor.inventory[i], direction))
-            .ThenByDescending(i =>
+            if (item.IsAir || target.reflectsProjectiles && item.shoot > ProjectileID.None ||
+                !NativeCombat.CanAttack(actor, item, out var ammo, out int ammoDamage)) continue;
+            int remaining = ammo is { consumable: true, stack: <= 3 } ? MultiplayerPickup.Count(actor, ammo.type) : int.MaxValue;
+            if (conserveArrows && remaining <= 1) continue;
+            bool inRange = LocalCombat.InStrikeRange(actor, target, item, direction);
+            if (ready && !inRange) continue;
+            var form = CombatWeapon.Form(item);
+            int cycle = Math.Max(1, CombatWeapon.Cycle(actor, item));
+            // PickAmmo already includes native weapon and class modifiers. Estimate
+            // mitigation for ranking only, never write damage back to the actor.
+            int damage = ammo == null ? actor.GetWeaponDamage(item) : ammoDamage;
+            int defense = Math.Max(0, target.defense - actor.GetWeaponArmorPenetration(item));
+            float score = Math.Max(1, damage - defense * .5f) * 60 / cycle;
+            if (form == AttackForm.Shot && item.useTime < item.useAnimation && !item.channel)
             {
-                Item item = actor.inventory[i];
-                float distance = actor.Distance(target.Center);
-                int cycle = Math.Max(1, CombatWeapon.Cycle(actor, item));
-                var form = CombatWeapon.Form(item);
-                if (form == AttackForm.Minion || form == AttackForm.Sentry && (target.boss || target.life > actor.GetWeaponDamage(item) * 3))
-                    return float.MaxValue;
-                float damagePerSecond = 60f * actor.GetWeaponDamage(item) / cycle;
-                if (form == AttackForm.Whip && NativeCombat.HasSummon(actor)) damagePerSecond *= 1.5f;
-                float switchCost = actor.selectedItem == i ? 1.15f : 1f;
-                bool shot = CombatWeapon.Form(item) == AttackForm.Shot;
-                float rangeFit = !tactics.Pressure && shot && distance < LocalCombat.StandOff(actor, item) * 0.45f ? 0.6f : 1f;
-                if (!shot && item.mana == 0 && !item.consumable) rangeFit *= 1.25f;
-                return damagePerSecond * switchCost * rangeFit * tactics.WeaponFit(actor, item, form, cycle) / (1f + actor.GetManaCost(item) * 0.04f);
-            })
-            .ThenByDescending(i => actor.CanAutoReuseItem(actor.inventory[i]))
-            .DefaultIfEmpty(-1).First();
+                int uses = CombatWeapon.BurstUses(actor, item, ammo);
+                // Additional rounds may miss a moving target or arrive during immunity.
+                score *= 1 + .5f * Math.Min(3, uses - 1);
+            }
+            if (form == AttackForm.Whip && NativeCombat.HasSummon(actor)) score *= 1.5f;
+            if (actor.selectedItem == i) score *= 1.15f;
+            if (form == AttackForm.Shot)
+            {
+                if (!tactics.Pressure && distance < LocalCombat.StandOff(actor, item) * .45f) score *= .6f;
+            }
+            else if (item.mana == 0 && !item.consumable) score *= 1.25f;
+            int mana = actor.GetManaCost(item);
+            score *= tactics.WeaponFit(item, form, cycle) / (1 + mana * .04f);
+            if (mana > 0 && actor.statMana < mana * 2) score *= .55f;
+            if (remaining <= 3 || item.consumable && item.stack <= 3) score *= .7f;
+            if (form == AttackForm.Charge && (actor.statMana < mana * 3 || target.life <= damage)) score *= .35f;
+            if (form == AttackForm.Minion || form == AttackForm.Sentry && (target.boss || target.life > damage * 3))
+                score = float.MaxValue;
+            if (ready == inRange && (score < bestScore || score == bestScore &&
+                (!actor.CanAutoReuseItem(item) || actor.CanAutoReuseItem(actor.inventory[best])))) continue;
+            best = i;
+            bestScore = score;
+            ready = inRange;
+        }
+        return best;
     }
 }
 

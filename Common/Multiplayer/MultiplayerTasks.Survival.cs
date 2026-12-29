@@ -579,7 +579,7 @@ public sealed partial class MultiplayerTasks
         bool mana = Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
             CombatWeapon.HasRoom(actor, actor.HeldItem, CombatWeapon.Form(actor.HeldItem)) &&
             !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) &&
-            NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0;
+            NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0 && localCombat?.HasReadyAlternative() != true;
         bool food = !heal && !mana && !threatened && actor.HasBuff(BuffID.Starving);
         if (!heal && !mana && !food) return false;
         int SelectRestore(bool life)

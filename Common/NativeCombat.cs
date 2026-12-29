@@ -181,7 +181,10 @@ public sealed partial class NativeCombat : ModSystem
     internal static bool CanAttack(Player player, Item item) => CanAttack(player, item, out _);
 
     internal static bool CanAttack(Player player, Item item, out Item? ammo) =>
-        CombatWeapon.TryResources(player, item, out ammo, out _, out _) &&
+        CanAttack(player, item, out ammo, out _);
+
+    internal static bool CanAttack(Player player, Item item, out Item? ammo, out int ammoDamage) =>
+        CombatWeapon.ReadResources(player, item, out ammo, out _, out _, out ammoDamage) &&
         (!RequiresControl(item) || CanUseContinuousDamage(player));
 
     internal static bool IsWoodenBow(Item item) => item.type == ItemID.WoodenBow &&

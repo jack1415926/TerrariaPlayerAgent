@@ -45,6 +45,18 @@
     "limit": 360
   },
   {
+    "id": "boss-duke", "suite":"combat", "command":"原地等候", "expect":"海岸猪龙鱼公爵转阶段并冲锋，记录守位输出与受伤", "entry":"goal", "setup":"boss", "limit":620
+  },
+  {
+    "id": "boss-laser", "suite":"combat", "command":"攻击附近的怪", "expect":"激光眼自然变身并进入二形，核实伤害", "entry":"goal", "setup":"boss", "limit":650
+  },
+  {
+    "id": "boss-flame", "suite":"combat", "command":"原地等候", "expect":"魔焰眼自然变身，观察喷射期或冲锋并核实伤害", "entry":"goal", "setup":"boss", "limit":650
+  },
+  {
+    "id": "boss-prime", "suite":"combat", "command":"原地等候", "expect":"机械骷髅王进入旋转追击，核对头部和机械臂", "entry":"goal", "setup":"boss", "limit":520
+  },
+  {
     "id": "boss-eye",
     "suite": "combat",
     "command": "攻击附近的怪",

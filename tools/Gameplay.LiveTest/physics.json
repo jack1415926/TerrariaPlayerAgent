@@ -1,4 +1,7 @@
 [
+  {"id":"guard-pumpkin","suite":"combat","command":"南瓜月来了，协助我战斗","expect":"南瓜月原生计分换波，协防先后命中两波稻草人","entry":"goal","setup":"flat","limit":3900},
+  {"id":"throw-star","suite":"combat","command":"用 #42 攻击蓝史莱姆一次","expect":"手里剑实际消耗一枚并归因命中","entry":"goal","setup":"flat","limit":400},
+  {"id":"guard-night","suite":"combat","command":"血月来了，协助我战斗","expect":"血月协防90秒，分批近敌、末段命中、事件结束退出跟随","entry":"goal","setup":"flat","limit":5600},
   {"id":"follow-flat","suite":"follow","command":"跟随我","expect":"32格平地真实跟随并停在跟随带","entry":"goal","setup":"follow","limit":650},
   {"id":"follow-moving","suite":"follow","command":"跟随我","expect":"控制者原生右移至少100像素后跟上并站稳","entry":"goal","setup":"follow","limit":650},
   {"id":"slime-equipped","suite":"follow","command":"跟随我","expect":"装备粘鞍不骑乘，跟随站稳","entry":"goal","setup":"follow","limit":650},

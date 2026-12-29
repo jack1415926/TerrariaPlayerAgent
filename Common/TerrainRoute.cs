@@ -17,7 +17,7 @@ internal sealed partial class TerrainRoute
         bool BrakeFall = false, Contact End = Contact.Ground, bool Risky = false, float? RopeExitY = null, AirState Air = default,
         Vector2? LandingHint = null, bool StraightStride = false);
     private Step? running;
-    private Vector2 plannedGoal;
+    private Vector2 plannedGoal, stepOrigin;
     private Vector2 blockedAt, blockedGoal;
     private (Vector2 Origin, Vector2 Goal, Vector2 Cursor, long Sequence)? descentProbe;
     private ulong retryAfter;
@@ -46,7 +46,7 @@ internal sealed partial class TerrainRoute
     private Player? routeActor;
     private int generation;
     private long stopRevision;
-    private bool skipFirstWalk;
+    private Step? failedStep;
     private bool yieldingInput;
     internal (int Nodes, int Expansions, int Work) LastSearch { get; private set; }
 
@@ -78,7 +78,8 @@ internal sealed partial class TerrainRoute
         updatesWithoutProgress = 0;
         repeatedSegments = 0;
         LastSearch = default;
-        skipFirstWalk = yieldingInput = false;
+        failedStep = null;
+        yieldingInput = false;
     }
 
     internal RouteProgress Advance(DemoPlayerSystem demo, Player actor, Vector2 goal, float horizontal = 10, float vertical = 16,
@@ -127,8 +128,7 @@ internal sealed partial class TerrainRoute
             Clear();
             return RecordBlocked(demo, feet, goal, "route_no_progress");
         }
-        if (running is { } special && IsSpecial(special.Motion) &&
-            (!actor.mount.Active || IsMountCompatibleMotion(special.Motion)))
+        if (running is { } special && IsSpecial(special.Motion))
             return AdvanceMode(demo, actor, goal, special, horizontal, vertical);
 
         bool ridingCart = NativeMinecart.IsRidingCart(actor);
@@ -306,6 +306,29 @@ internal sealed partial class TerrainRoute
         float stepX = Math.Clamp(offsetX, -WalkStride, WalkStride);
         bool risk = false;
         Step? unsafeDescent = null;
+        // On a level shallow bottom, avoid planning the entire distant route while stationary in water.
+        // Only accept a level bottom or an immediately verifiable one-tile exit.
+        if (next == null && search == null && failedStep == null && contact == Contact.Water &&
+            grounded && !actor.mount.Active && !actor.accFlipper && Math.Abs(offsetX) >= 2 * WalkStride &&
+            Math.Abs(goal.Y - feet.Y) <= 16 && actor.breath >= actor.breathMax / 2)
+        {
+            Vector2 stride = new(Math.Sign(offsetX) * 8, 0);
+            Vector2 end = feet;
+            for (int i = 0; i < WalkStride / 8; i++)
+            {
+                Vector2 probe = end + stride;
+                if (ProbeContact(actor, probe) != Contact.Water || !Standable(actor, probe) ||
+                    LiquidAtFeet(actor, probe - Vector2.UnitY * 16) != null) break;
+                end = probe;
+            }
+            Vector2 bank = end + stride - Vector2.UnitY * 16;
+            if (Math.Abs(bank.X - feet.X) <= 64 && goal.Y <= bank.Y &&
+                CanReuse(demo, actor, motion, at, new Step(bank, Motion.Swim), allowFallDamage, out Step exit))
+                next = exit;
+            else if (Math.Abs(end.X - feet.X) >= 48 && CanReuse(demo, actor, motion, at,
+                new Step(end, Motion.Swim, End: Contact.Water), allowFallDamage, out Step wade))
+                next = wade;
+        }
         if (next == null && search == null && contact == Contact.Ground && !actor.mount.Active)
         {
             if (Math.Abs(offsetX) <= 12 && goal.Y - feet.Y > vertical)
@@ -336,6 +359,7 @@ internal sealed partial class TerrainRoute
             if (next == null && Math.Abs(offsetX) <= 10 && goal.Y < feet.Y &&
                 CanJumpUpThroughPlatform(actor, motion, feet, new Vector2(feet.X, goal.Y), out int press))
                 next = new(new Vector2(feet.X, goal.Y), Motion.Jump, press);
+            bool skipFirstWalk = failedStep?.Motion == Motion.Walk;
             bool compareTravelModes = Math.Abs(offsetX) > WalkStride &&
                 (NativeDash.CanStartNow(actor) || NativeMinecart.FindNearestTrackTile(feet).HasValue);
             if (next == null && !skipFirstWalk && !compareTravelModes && Math.Abs(feet.Y - goal.Y) <= vertical &&
@@ -358,6 +382,9 @@ internal sealed partial class TerrainRoute
                 next = new(feet + new Vector2(stepX, 0), Motion.Walk);
         }
 
+        // Do not let a direct shortcut bypass the recovery search.
+        if (next is { } shortcut && failedStep is { } failed && SameAttempt(shortcut, failed))
+            next = null;
         if (next == null)
         {
             Capabilities live = Capabilities.Read(actor, motion);
@@ -370,7 +397,7 @@ internal sealed partial class TerrainRoute
                     if (search != null) DiscardPlan();
                     return RouteProgress.Moving;
                 }
-                search = new SearchContext(at, live, goal, demo, actor, skipFirstWalk, allowFallDamage, unsafeDescent, risk);
+                search = new SearchContext(at, live, goal, demo, actor, failedStep, allowFallDamage, unsafeDescent, risk);
             }
             string status = search.Continue(demo, actor, goal, horizontal, vertical, completedBoundaries, remaining);
             LastSearch = (search.LabelCount, search.Bands, search.Work);
@@ -450,7 +477,7 @@ internal sealed partial class TerrainRoute
     {
         var feet = actor.Bottom;
         ulong now = Main.GameUpdateCount;
-        skipFirstWalk = false;
+        failedStep = null;
         if (IsSpecial(result.Motion))
             return StartMode(demo, actor, goal, result, horizontal, vertical);
         if ((result.Motion == Motion.Drop || result.Motion == Motion.Jump && Math.Abs(result.Feet.X - feet.X) <= 4) &&
@@ -485,6 +512,7 @@ internal sealed partial class TerrainRoute
         started = lastVerticalProgress = now;
         furthestY = takeoffY = feet.Y;
         plannedGoal = goal;
+        stepOrigin = feet;
         running = result;
         inputSequence = demo.InputSequence;
         retryAfter = 0;
@@ -514,12 +542,19 @@ internal sealed partial class TerrainRoute
         planStatus = null;
     }
 
+    private static bool SameAttempt(Step candidate, Step failed) =>
+        candidate.Motion == failed.Motion && candidate.Anchor == failed.Anchor &&
+        Vector2.DistanceSquared(candidate.Feet, failed.Feet) <= 16 * 16;
+
     private RouteProgress ReplanAfterFailure(DemoPlayerSystem demo, Vector2 feet, Vector2 goal, string reason)
     {
+        // A missed landing can put the actor on a different floor. The same endpoint
+        // may then require an entirely different takeoff.
+        failedStep = running?.Motion == Motion.Walk || Vector2.DistanceSquared(feet, stepOrigin) <= 16 * 16
+            ? running : null;
         running = null;
         airborne = false;
         DiscardPlan();
-        skipFirstWalk = reason == "route_walk_stalled";
         if (++landingReplans > 1) return RecordBlocked(demo, feet, goal, reason);
         demo.RecordRoute("replanning", null, goal, feet, reason);
         return RouteProgress.Moving;

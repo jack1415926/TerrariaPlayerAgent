@@ -1,5 +1,41 @@
 [
   {
+    "id": "follow-mixed",
+    "suite": "mobility",
+    "command": "跟随我",
+    "entry": "goal",
+    "setup": "follow",
+    "limit": 1250,
+    "expect": "连续经过坡面、浅水、三格墙和平台，观察入水、出水、起跳及落地"
+  },
+  {
+    "id": "survey-mine",
+    "suite": "mobility",
+    "command": "找铁矿，范围40格，限时90秒，最多挖2块",
+    "entry": "goal",
+    "setup": "survey",
+    "limit": 2200,
+    "expect": "岩层通道采收两处相隔24格的铁矿，复查两次实收和实际返程"
+  },
+  {
+    "id": "survey-defense",
+    "suite": "mobility",
+    "command": "找铁矿，范围40格，限时60秒",
+    "entry": "goal",
+    "setup": "survey",
+    "limit": 1700,
+    "expect": "通道探索遭蓝史莱姆打断，实际自卫命中并恢复原单，标矿后返回"
+  },
+  {
+    "id": "survey-corridor",
+    "suite": "mobility",
+    "command": "找铁矿，范围40格，限时60秒",
+    "entry": "goal",
+    "setup": "survey",
+    "limit": 1500,
+    "expect": "封顶通道多段观察36格外铁矿并原路返回，零采矿"
+  },
+  {
     "id": "dash-work-shield",
     "suite": "storage",
     "command": "从远端箱取八个木材",
