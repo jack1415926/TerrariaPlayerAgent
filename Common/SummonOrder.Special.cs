@@ -16,7 +16,7 @@ internal sealed partial class SummonOrder
     private NPC? altarSpawn;
     private NPC? released;
     private object? releasedSpawn;
-    internal MultiplayerTasks.CombatTarget? ConfirmedBoss { get; private set; }
+    internal CombatTarget? ConfirmedBoss { get; private set; }
     private bool swung;
     private bool butterflyHit;
     internal void RecordButterflyHit() => butterflyHit = true;

@@ -52,6 +52,12 @@ public sealed partial class LiveTest
         surveyMaxDepth = surveyRecallWait = 0;
         priorArrows = Dropped(ItemID.WoodenArrow);
         priorBows = Dropped(ItemID.WoodenBow);
+        if (Id == "follow-craft")
+        {
+            p.inventory[0] = new Item(ItemID.Wood, 100);
+            if (!WorldGen.PlaceObject(X + 30, Y - 1, TileID.WorkBenches, mute: true))
+                throw new InvalidOperationException("No workbench at follow destination");
+        }
         if (Case.setup is "bench" or "grow-armor" or "multi" or "house")
         {
             if (!WorldGen.PlaceObject(X - 2, TargetY, TileID.WorkBenches, mute: true))

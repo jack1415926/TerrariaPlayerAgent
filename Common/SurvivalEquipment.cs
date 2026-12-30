@@ -212,9 +212,15 @@ internal static class SurvivalEquipment
             int score = item.ModItem == null
                 ? (travel, item.type) switch
                 {
-                    (true, ItemID.HermesBoots or ItemID.CloudinaBottle) => 2,
+                    (true, ItemID.TerrasparkBoots or ItemID.LightningBoots or ItemID.FrostsparkBoots or ItemID.AmphibianBoots) => 5,
+                    (true, ItemID.EmpressFlightBooster) => 6,
+                    (true, ItemID.HermesBoots or ItemID.CloudinaBottle or ItemID.EoCShield or ItemID.MasterNinjaGear) => 3,
                     (true, ItemID.Aglet) => 1,
                     (false, ItemID.ObsidianShield or ItemID.CobaltShield or ItemID.AnkhShield) when !actor.noKnockback => 4 + item.defense,
+                    (false, ItemID.WormScarf or ItemID.BrainOfConfusion or ItemID.MasterNinjaGear or ItemID.EoCShield) => 6,
+                    (false, ItemID.CharmofMyths or ItemID.StarVeil or ItemID.CrossNecklace or ItemID.EmpressFlightBooster) => 5,
+                    (false, ItemID.TerrasparkBoots or ItemID.LightningBoots or ItemID.FrostsparkBoots or ItemID.AmphibianBoots) => 4,
+                    (false, ItemID.RangerEmblem or ItemID.WarriorEmblem or ItemID.SorcererEmblem or ItemID.SummonerEmblem or ItemID.AvengerEmblem or ItemID.StingerNecklace or ItemID.SharkToothNecklace) => 4,
                     (false, ItemID.ManaRegenerationBand) when actor.HeldItem.mana > 0 => 3,
                     (false, ItemID.BandofRegeneration) => 2,
                     (false, ItemID.Shackle) => 1,
@@ -265,6 +271,14 @@ internal static class SurvivalEquipment
                 score *= 1 + .5f * Math.Min(3, uses - 1);
             }
             if (form == AttackForm.Whip && NativeCombat.HasSummon(actor)) score *= 1.5f;
+            if (item.type == ItemID.DaedalusStormbow)
+            {
+                if (target.type == NPCID.TheDestroyer || target.realLife >= 0 && Main.npc[target.realLife].type == NPCID.TheDestroyer ||
+                    LocalCombat.IsWormBoss(target.type))
+                    score *= 2.8f;
+                else if (target.type == NPCID.Probe)
+                    score *= 0.30f;
+            }
             if (actor.selectedItem == i) score *= 1.15f;
             if (form == AttackForm.Shot)
             {

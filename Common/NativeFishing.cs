@@ -296,6 +296,13 @@ public sealed class NativeFishing : ModSystem
                 ScanOreFinderData = false
             });
             actor.UpdateBiomes();
+            // Dedicated-server Player.UpdateEquips gates SceneMetrics tile-aura buffs behind Main.myPlayer.
+            // Mirror vanilla arena station auras from the freshly scanned local SceneMetrics around the AI.
+            if (Main.SceneMetrics.HasCampfire) actor.AddBuff(BuffID.Campfire, 75, quiet: true);
+            if (Main.SceneMetrics.HasHeartLantern) actor.AddBuff(BuffID.HeartLamp, 75, quiet: true);
+            if (Main.SceneMetrics.HasCatBast) actor.AddBuff(BuffID.CatBast, 75, quiet: true);
+            if (Main.SceneMetrics.HasSunflower) actor.AddBuff(BuffID.Sunflower, 75, quiet: true);
+            if (Main.SceneMetrics.HasStarInBottle) actor.AddBuff(BuffID.StarInBottle, 75, quiet: true);
         }
         finally
         {

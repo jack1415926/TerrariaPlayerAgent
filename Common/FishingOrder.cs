@@ -111,7 +111,7 @@ internal sealed class FishingOrder : WorldWorkOrder
     // a normal fishing order because its first bait changed during a cast.
     internal SpecialTrigger? Duke { get; init; }
     private Projectile? committedBobber;
-    internal MultiplayerTasks.CombatTarget? ConfirmedBoss { get; private set; }
+    internal CombatTarget? ConfirmedBoss { get; private set; }
     private WorldWorkResult? dukeResult;
     internal override bool PauseForSafety => committedBobber == null;
     internal string OrderId => orderId;

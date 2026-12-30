@@ -47,6 +47,10 @@ public sealed partial class NativeCombat : ModSystem
         On_Projectile.NewProjectile_IEntitySource_float_float_float_float_int_int_float_int_float_float_float += TrackWeaponShot;
         On_Player.ItemCheck_PlayInstruments += PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool += LethalHurt;
+        IL_Player.Hurt_PlayerDeathReason_int_int_refHurtInfo_bool_bool_int_bool_float_float_float += ServerActorDodges;
+        IL_Player.BrainOfConfusionDodge += ServerActorDodgeOwner;
+        IL_Player.NinjaDodge += ServerActorDodgeOwner;
+        IL_Player.DashMovement += ServerDashCollision;
         On_Player.UpdateDead += UpdateDead;
         On_Player.DropTombstone += DropTombstone;
     }
@@ -67,6 +71,10 @@ public sealed partial class NativeCombat : ModSystem
         projectileOwners.Clear();
         On_Player.ItemCheck_PlayInstruments -= PlayInstruments;
         IL_Player.Hurt_HurtInfo_bool -= LethalHurt;
+        IL_Player.Hurt_PlayerDeathReason_int_int_refHurtInfo_bool_bool_int_bool_float_float_float -= ServerActorDodges;
+        IL_Player.BrainOfConfusionDodge -= ServerActorDodgeOwner;
+        IL_Player.NinjaDodge -= ServerActorDodgeOwner;
+        IL_Player.DashMovement -= ServerDashCollision;
         On_Player.UpdateDead -= UpdateDead;
         On_Player.DropTombstone -= DropTombstone;
     }
@@ -387,9 +395,79 @@ public sealed partial class NativeCombat : ModSystem
         cursor.Emit(OpCodes.Ldloc, il.Body.Variables[index]);
         cursor.EmitDelegate<Func<bool?, Projectile, int, bool?>>((result, p, slot) =>
             FindWeaponShot(p) is { } source && !Tasks.AllowsProjectile(Main.npc[slot], source, p) ? false : result);
+
+        // Terraria 1.4.4.9 / tML 2026.10.3.1 skips hostile projectile -> player collision on dedicated servers
+        // (Main.netMode == 2) because human clients resolve hostile projectile hits locally for Main.myPlayer.
+        // Enable the exact vanilla hostile-projectile damage + StatusPlayer path solely for our live
+        // authoritative server AI so boss/event projectiles deal authentic damage and debuffs.
+        if (!cursor.TryGotoNext(MoveType.After,
+            i => i.MatchLdsfld<Main>(nameof(Main.netMode)),
+            i => i.MatchLdcI4(NetmodeID.Server),
+            i => i.MatchBeq(out _),
+            i => i.MatchLdarg(0),
+            i => i.MatchLdfld<Projectile>(nameof(Projectile.hostile)),
+            i => i.MatchBrfalse(out _),
+            i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException($"TPA hostile projectile server gate missing in {il.Method.Name}; recheck the tML version.");
+        // Patch the Main.myPlayer check at the gate entry first (cursor is right after ldsfld Main.myPlayer).
+        cursor.EmitDelegate<Func<int, int>>(HostileProjectileTargetSlot);
+        // Walk back to the Main.netMode load in the same guard and bypass only when an authoritative server AI is alive.
+        cursor.TryGotoPrev(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.netMode)));
+        cursor.EmitDelegate<Func<int, int>>(netMode =>
+            netMode == NetmodeID.Server && ActiveServerActorSlot() >= 0 ? NetmodeID.SinglePlayer : netMode);
+        // Patch the second Main.myPlayer load that stores the target player index (loc.3) for collision, Hurt & StatusPlayer.
+        if (!cursor.TryGotoNext(MoveType.After, i => i.MatchCall(typeof(Projectile), "get_ModProjectile")) ||
+            !cursor.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+            throw new InvalidOperationException($"TPA hostile projectile target slot load missing in {il.Method.Name}; recheck the tML version.");
+        cursor.EmitDelegate<Func<int, int>>(HostileProjectileTargetSlot);
     }
 
+    private static int ActiveServerActorSlot() =>
+        Main.netMode == NetmodeID.Server && Demo.Actor is { active: true, dead: false } actor &&
+        IsAuthoritativeActor(actor) ? actor.whoAmI : -1;
+
+    private static int HostileProjectileTargetSlot(int local) =>
+        ActiveServerActorSlot() is int slot and >= 0 ? slot : local;
+
     private static void LethalHurt(ILContext il) => ExtendOwnerCheck(il, true, OwnerRule.Any);
+
+    // Enable native dodge checks (FreeDodge, BlackBelt/MasterNinjaGear, BrainOfConfusion,
+    // Hallowed ShadowDodge, ConsumableDodge) for our server-side authoritative AI.
+    private static void ServerActorDodges(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        if (!cursor.TryGotoNext(MoveType.After, i => i.MatchLdfld<Player.HurtInfo>(nameof(Player.HurtInfo.Dodgeable))))
+            throw new InvalidOperationException($"TPA Hurt dodge block missing in {il.Method.Name}; recheck the tML version.");
+        int patched = 0;
+        while (patched < 5 && cursor.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+        {
+            cursor.Emit(OpCodes.Ldarg_0);
+            cursor.EmitDelegate<Func<int, Player, int>>((owner, player) =>
+                IsAuthoritativeActor(player) ? player.whoAmI : owner);
+            patched++;
+        }
+        if (patched != 5)
+            throw new InvalidOperationException($"TPA Hurt dodge owner checks changed ({patched}/5) in {il.Method.Name}; recheck the tML version.");
+    }
+
+    private static void ServerActorDodgeOwner(ILContext il) => ExtendOwnerCheck(il, false, OwnerRule.Any);
+
+    // Allow Shield of Cthulhu (dash == 2) and Solar Flare (dash == 3) dash collision damage
+    // on the authoritative server AI, strictly gated by CanActorFight and !HoldFire.
+    private static void ServerDashCollision(ILContext il)
+    {
+        var cursor = new ILCursor(il);
+        int patched = 0;
+        while (cursor.TryGotoNext(MoveType.After, i => i.MatchLdsfld<Main>(nameof(Main.myPlayer))))
+        {
+            cursor.Emit(OpCodes.Ldarg_0);
+            cursor.EmitDelegate<Func<int, Player, int>>((owner, player) =>
+                CanActorFight(player) && !Tasks.HoldFire ? player.whoAmI : owner);
+            patched++;
+        }
+        if (patched < 4)
+            throw new InvalidOperationException($"TPA DashMovement owner checks changed ({patched}) in {il.Method.Name}; recheck the tML version.");
+    }
 
     private static void ServerSwingPose(ILContext il)
     {

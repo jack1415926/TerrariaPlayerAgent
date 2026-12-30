@@ -279,6 +279,13 @@ internal sealed partial class GameplayFixture
         Step();
         Check(Accepted(Pipe("/tpa left 1", modelWithDefense)) &&
             TaskState().GetProperty("inputOwner").GetString() == "model", "the same model goal may act again after defense releases input");
+        // Replace the native movement between arbitration ticks, before the model's cleanup arrives.
+        Call(demo, "Move", 1, 30);
+        var newerInput = Property(demo, "InputSequence");
+        Check(!TaskState().GetProperty("modelInputActive").GetBoolean() &&
+            Accepted(Pipe("/tpa stop", modelWithDefense)) && Equals(newerInput, Property(demo, "InputSequence")) &&
+            (bool)Property(demo, "MovementInputActive")! && !TaskState().GetProperty("modelInputActive").GetBoolean(),
+            "late model cleanup neither clears nor claims a newer movement");
         Order("停止");
         Check(!Accepted(Pipe("/tpa right 1", modelWithDefense)), "player stop still rejects late model actions after local defense");
 

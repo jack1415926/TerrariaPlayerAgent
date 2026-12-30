@@ -55,7 +55,7 @@
 4. 如需开启在线聊天与复杂口语理解，输入 `/tpamp llm` 查看本机 `TPA/llm.json` 路径，填入 OpenAI 兼容接口的 `baseUrl`、`model`、`apiKey`（本机 Ollama 可免 Key），执行 `/tpamp llm reload` 即刻生效。
 
 ### 2. 源码构建与开发启动（Windows）
-需要 Terraria 1.4.4.9、tModLoader 2026.10.3.1、PowerShell 7 与 .NET 8 SDK（Python 3.12 仅用于可选外部宿主与协议自检）：
+需要 Terraria 1.4.4.9、tModLoader 2026.10.3.1、PowerShell 7 与 .NET 8 SDK（隔离实机测试工具另需 Python 3.10+）：
 
 ```powershell
 $tml = 'C:\Program Files (x86)\Steam\steamapps\common\tModLoader'
@@ -71,7 +71,7 @@ $tml = 'C:\Program Files (x86)\Steam\steamapps\common\tModLoader'
 | 路径 | 职责 |
 | --- | --- |
 | `Common/`、`Commands/` | 服务端权威 AI、原生运动/战斗/采集/钓鱼/制作/仓储/施工/电路/液体/商店、内置 C# 宿主、多人同步与面板 UI |
-| `agent/` | 提示词模板（`agent/prompts/`）与可选兼容 Python 宿主及回归测试 |
+| `agent/` | 内置 C# 宿主随包提示词（`agent/prompts/chat.md` 和 `multiplayer.md`） |
 | `scripts/`、`tools/` | 构建与启动脚本、`Unit.SelfCheck`、`Gameplay.SelfCheck`、`Storage.SelfCheck`、[Gameplay.LiveTest 专服实机回归](docs/testing.md#专服实机自动化) |
 | [AGENTS.md](AGENTS.md) | 仓库开发规范、架构不变量、决策权限与交付自检 |
 | [TODO.md](TODO.md) | 当前待实机验证项、暂缓专项与后续立项边界 |

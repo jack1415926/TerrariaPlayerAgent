@@ -93,7 +93,7 @@ public sealed class BuiltInAgentSystem : ModSystem
     {
         if (Main.netMode != NetmodeID.Server) return "[TPA] 仅服务端持有模型配置。";
         if (LlmConfigLoader.BuiltInDisabledByEnv)
-            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭（外部宿主模式）。";
+            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭。本地离线指令仍可使用。";
 
         if (configLoader == null)
         {
@@ -109,7 +109,7 @@ public sealed class BuiltInAgentSystem : ModSystem
             if (settings.IsReady && core != null && runCts is { IsCancellationRequested: false })
                 _ = Task.Run(() => core.HeartbeatOnceAsync(runCts.Token), runCts.Token);
         }
-        string lease = core?.LeaseActive == true ? "已接管会话" : "待机（未接管或由外部宿主接管）";
+        string lease = core?.LeaseActive == true ? "已接管会话" : "待机（未接管会话）";
         return $"[TPA] {settings.StatusSummary(configLoader.ConfigPath)} 当前状态：{lease}。";
     }
 
@@ -117,7 +117,7 @@ public sealed class BuiltInAgentSystem : ModSystem
     {
         if (Main.netMode != NetmodeID.Server) return "[TPA] 仅服务端持有模型配置。";
         if (LlmConfigLoader.BuiltInDisabledByEnv)
-            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭（外部宿主模式）。";
+            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭。本地离线指令仍可使用。";
         if (configLoader == null)
             EnsureStarted(Path.Combine(Main.SavePath, "TPA"));
         if (configLoader == null) return "[TPA] 内置模型配置尚未初始化。";
@@ -136,7 +136,7 @@ public sealed class BuiltInAgentSystem : ModSystem
     {
         if (Main.netMode != NetmodeID.Server) return "[TPA] 仅服务端持有模型配置。";
         if (LlmConfigLoader.BuiltInDisabledByEnv)
-            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭（外部宿主模式）。";
+            return "[TPA] 内置模型已被环境变量 TPA_BUILTIN_AGENT=0 关闭。本地离线指令仍可使用。";
         if (configLoader == null)
             EnsureStarted(Path.Combine(Main.SavePath, "TPA"));
         if (configLoader == null) return "[TPA] 内置模型配置尚未初始化。";

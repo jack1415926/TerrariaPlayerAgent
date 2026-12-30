@@ -50,7 +50,8 @@ internal static class CombatWeapon
         if (melee && item.useStyle == ItemUseStyleID.Rapier) return AttackForm.Thrust;
         if (melee && ItemID.Sets.Spears[item.type]) return AttackForm.Spear;
         if (item.useAmmo != AmmoID.None && item.useAmmo != AmmoID.Arrow && item.useAmmo != AmmoID.Bullet &&
-            item.useAmmo != AmmoID.Dart && item.useAmmo != AmmoID.Gel && item.useAmmo != AmmoID.Stake)
+            item.useAmmo != AmmoID.Dart && item.useAmmo != AmmoID.Gel && item.useAmmo != AmmoID.Stake &&
+            item.useAmmo != AmmoID.FallenStar)
             return AttackForm.None;
         if (item.useStyle is not (ItemUseStyleID.Swing or ItemUseStyleID.Shoot) ||
             !melee && !item.DamageType.CountsAsClass(DamageClass.Ranged) &&
@@ -150,22 +151,33 @@ internal static class CombatWeapon
         // aiStyle alone does not identify a trajectory. Custom AI may turn, accelerate or split.
         Path model = type switch
         {
-            ProjectileID.ChlorophyteBullet => Path.Homing,
+            ProjectileID.ChlorophyteBullet or ProjectileID.Bee or ProjectileID.GiantBee => Path.Homing,
             ProjectileID.CrystalBullet => Path.Splitting,
             _ when sample.aiStyle == ProjAIStyleID.Boomerang => Path.Returning,
             ProjectileID.WoodenArrowFriendly or ProjectileID.FlamingArrow or ProjectileID.UnholyArrow or
-                ProjectileID.HellfireArrow or ProjectileID.HolyArrow or ProjectileID.FrostburnArrow when dry => Path.WoodenArrow,
-            ProjectileID.Bullet or ProjectileID.SilverBullet => Path.Direct,
+                ProjectileID.HellfireArrow or ProjectileID.HolyArrow or ProjectileID.FrostburnArrow or
+                ProjectileID.IchorArrow or ProjectileID.CursedArrow or ProjectileID.VenomArrow or
+                ProjectileID.BoneArrow or ProjectileID.BoneArrowFromMerchant or ProjectileID.BeeArrow or
+                ProjectileID.CursedDart or ProjectileID.IchorDart when dry => Path.WoodenArrow,
+            ProjectileID.Bullet or ProjectileID.SilverBullet or ProjectileID.MeteorShot or
+                ProjectileID.CursedBullet or ProjectileID.IchorBullet or ProjectileID.VenomBullet or
+                ProjectileID.BulletHighVelocity or ProjectileID.PartyBullet or ProjectileID.GoldenBullet or
+                ProjectileID.NanoBullet or ProjectileID.JestersArrow or ProjectileID.Hellwing or
+                ProjectileID.FallingStar or ProjectileID.StarCannonStar or
+                ProjectileID.WaterBolt or ProjectileID.GreenLaser or ProjectileID.DemonScythe or
+                ProjectileID.ShadowFlameKnife or ProjectileID.SkyFracture or ProjectileID.GoldenShowerFriendly or
+                ProjectileID.TerraBeam or ProjectileID.TerraBlade2 or ProjectileID.TerraBlade2Shot => Path.Direct,
             _ when sample.aiStyle == ProjAIStyleID.GemStaffBolt && sample.ModProjectile == null => Path.Direct,
             _ => Path.Unmodeled
         };
         float horizon = model switch
         {
-            Path.WoodenArrow => extended ? 43 : 28,
+            Path.WoodenArrow => extended ? (type == ProjectileID.WoodenArrowFriendly ? 43 : 52) : 28,
             Path.Direct when dry && extended && sample.aiStyle == ProjAIStyleID.GemStaffBolt => 72,
-            Path.Direct => 40,
+            Path.Direct => extended ? 56 : 40,
+            Path.Homing or Path.Splitting => extended ? 52 : 36,
             Path.Returning => 20,
-            _ => 36
+            _ => extended ? 44 : 36
         };
         float distance = speed * Math.Min(sample.timeLeft, horizon * updates);
         return new(model, speed * updates, distance, updates, sample.tileCollide);

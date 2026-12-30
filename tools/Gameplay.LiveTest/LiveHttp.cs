@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -32,11 +33,32 @@ internal sealed class LiveHttp : HttpMessageHandler
             transport = new HttpMessageInvoker(new HttpClientHandler { AllowAutoRedirect = false });
     }
 
-    private void Audit(int attempt, string state)
+    private void Audit(int attempt, string state, object? metrics = null)
     {
         if (folder == null) return;
-        string line = JsonSerializer.Serialize(new { time = DateTime.UtcNow, attempt, fixture, state });
+        string line = JsonSerializer.Serialize(new { time = DateTime.UtcNow, attempt, fixture, state, metrics });
         lock (Gate) File.AppendAllText(Path.Combine(folder, "model.jsonl"), line + "\n");
+    }
+
+    // Keep only numeric usage. Missing or malformed usage must not alter the model result.
+    private static object Usage(byte[] body, long elapsedMs, long? requestBytes)
+    {
+        int? input = null, output = null, cached = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+            {
+                int? Count(string key) => usage.TryGetProperty(key, out var n) && n.ValueKind == JsonValueKind.Number &&
+                    n.TryGetInt32(out int count) ? count : null;
+                input = Count("prompt_tokens");
+                output = Count("completion_tokens");
+                cached = Count("prompt_cache_hit_tokens");
+            }
+        }
+        catch (JsonException) { }
+        return new { elapsedMs, requestBytes, input, output, cached };
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -53,6 +75,7 @@ internal sealed class LiveHttp : HttpMessageHandler
             token.ThrowIfCancellationRequested();
             Audit(attempt, "start");
             Interlocked.Increment(ref Sent);
+            var timer = Stopwatch.StartNew();
             HttpResponseMessage response;
             if (fixture)
             {
@@ -68,7 +91,12 @@ internal sealed class LiveHttp : HttpMessageHandler
             }
             else response = await transport!.SendAsync(request, token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) Failure = "HTTP " + (int)response.StatusCode;
-            Audit(attempt, "http-" + (int)response.StatusCode);
+            // ReadAsByteArrayAsync buffers the content for the normal LlmClient reader.
+            byte[] bytes;
+            try { bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false); }
+            catch { response.Dispose(); throw; }
+            Audit(attempt, "http-" + (int)response.StatusCode,
+                Usage(bytes, timer.ElapsedMilliseconds, request.Content?.Headers.ContentLength));
             Interlocked.Increment(ref Returned);
             return response;
         }

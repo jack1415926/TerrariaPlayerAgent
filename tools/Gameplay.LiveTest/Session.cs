@@ -30,26 +30,64 @@ public sealed partial class LiveTest
             .Where(i => i.type is ItemID.WoodenBow or ItemID.WoodenArrow).ToArray()
     };
 
+    private static void AppendLineShared(string path, string line, bool swallowOnExhaustion = false)
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(line);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                fs.Write(bytes, 0, bytes.Length);
+                return;
+            }
+            catch (IOException) when (attempt < 7)
+            {
+                System.Threading.Thread.Sleep(4);
+            }
+            catch (IOException) when (swallowOnExhaustion)
+            {
+                return;
+            }
+        }
+    }
+
+    private static string[]? TryReadLinesShared(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs, System.Text.Encoding.UTF8);
+            var lines = new System.Collections.Generic.List<string>();
+            while (reader.ReadLine() is { } row) lines.Add(row);
+            return lines.ToArray();
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
     private void ClientEvent(string kind, object data)
     {
         string activeCase = clientCase != "" ? clientCase : isVisitor ? ReadCurrentCaseId() : "";
         if (activeCase == "") return;
-        File.AppendAllText(PathOf(ClientLogFile), JsonSerializer.Serialize(new
+        string line = JsonSerializer.Serialize(new
         {
             id = activeCase,
             time = DateTime.UtcNow,
             tick = Main.GameUpdateCount,
             kind,
             data
-        }) + "\n");
+        }) + "\n";
+        AppendLineShared(PathOf(ClientLogFile), line, swallowOnExhaustion: true);
     }
 
     private string ReadCurrentCaseId()
     {
         string path = PathOf("current-case");
         if (!File.Exists(path)) return "";
-        try { return File.ReadAllText(path).Trim(); }
-        catch (IOException) { return ""; }
+        return TryReadLinesShared(path) is { Length: > 0 } rows ? rows[0].Trim() : "";
     }
 
     internal static void Sent(long sequence, string text, bool automatic) =>
@@ -122,9 +160,8 @@ public sealed partial class LiveTest
         Mirror();
         string request = PathOf($"request-visitor-{serial + 1}");
         if (ticks % 2 != 0 || !File.Exists(request)) return;
-        string[] cmd;
-        try { cmd = File.ReadAllLines(request); }
-        catch (IOException) { return; }
+        string[]? cmd = TryReadLinesShared(request);
+        if (cmd == null) return;
         serial++;
         if (cmd.Length > 2 && cmd[2] != "") clientCase = cmd[2];
         ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1], visitor = true });
@@ -162,6 +199,7 @@ public sealed partial class LiveTest
             if (q.hostile || (aiSlot >= 0 && q.owner == aiSlot)) q.active = false;
         foreach (var n in Main.ActiveNPCs)
             if (!n.friendly && !n.townNPC && (!preserveInvasion || InArena(n.Center))) n.active = false;
+        Main.wofNPCIndex = -1;
     }
 
     private void ResetWorldAndActors(Player p)
@@ -191,6 +229,9 @@ public sealed partial class LiveTest
         p.wingTime = p.wingTimeMax = 0;
         p.rocketTime = 0;
         p.empressBrooch = false;
+        p.extraAccessory = false;
+        p.shadowDodge = false;
+        p.shadowDodgeTimer = 0;
         p.noKnockback = false;
         p.dashDelay = 0;
         p.direction = 1;

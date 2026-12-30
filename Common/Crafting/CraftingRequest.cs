@@ -51,6 +51,10 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
         return true;
     }
 
+    // Protect a pending question even when a local recipe lookup cannot resolve the item.
+    internal static bool IsLocalQuery(string text) => !text.StartsWith("让模型", StringComparison.Ordinal) &&
+        !CraftText.IsMatch(text) && QueryText.IsMatch(text);
+
     internal static bool TryParsePlayer(string text, out CraftingRequest? request, out bool delegateToModel, out string error)
     {
         request = null;
@@ -90,6 +94,7 @@ internal sealed record CraftingRequest(string Action, int ItemType, int? Quantit
         if (name.Length == 0) return Array.Empty<int>();
         int alias = name switch
         {
+            "木头" or "普通木材" => ItemID.Wood,
             "木盔甲" => ItemID.WoodBreastplate,
             "木护腿" => ItemID.WoodGreaves,
             "次级治疗药水" or "弱效治疗药水" => ItemID.LesserHealingPotion,

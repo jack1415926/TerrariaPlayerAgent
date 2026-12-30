@@ -5,8 +5,8 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 11, 12, 30-32, 37, 45-47, 51 and 69. Read live state
-// only. These observations neither grant a target nor own inputs or cooldowns.
+// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 6, 11, 12, 15, 27-28, 30-32, 37, 43, 45-47, 51, 54 and 69.
+// Read live state only. These observations neither grant a target nor own inputs or cooldowns.
 internal enum AttackPattern { Generic, Hover, Transform, Windup, Charge, Pursuit, Leaving, Barrage }
 
 internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendage = false)
@@ -38,20 +38,52 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
         var ai = npc.ai;
         switch (npc.type)
         {
+            case NPCID.KingSlime when npc.aiStyle == NPCAIStyleID.KingSlime:
+                if (ai[1] == 5f) return new(AttackPattern.Transform);
+                return Math.Abs(npc.velocity.Y) > 0.5f ? new(AttackPattern.Charge) : new(AttackPattern.Hover);
+            case NPCID.SlimeSpiked:
+                return new(AttackPattern.Barrage, true);
             case NPCID.EyeofCthulhu when npc.aiStyle == NPCAIStyleID.EyeOfCthulhu:
                 if (ai[0] is 1 or 2) return new(AttackPattern.Transform);
                 if (ai[0] is not (0 or 3)) return default;
                 // Allow one slow weapon cycle to start crossing the line of attack.
                 float hover = ai[0] == 3 ? 200 : Main.expertMode ? 210 : 600;
+                bool lowExpertChain = ai[0] == 3 && Main.expertMode && npc.life * 2 <= npc.lifeMax;
                 return ai[1] switch
                 {
                     0 => new(ai[2] >= hover - 48 ? AttackPattern.Windup : AttackPattern.Hover),
                     1 => new(AttackPattern.Windup),
                     2 => new(AttackPattern.Charge),
-                    3 or 5 when ai[0] == 3 => new(AttackPattern.Windup),
+                    3 or 5 when ai[0] == 3 => new(lowExpertChain ? AttackPattern.Charge : AttackPattern.Windup),
                     4 when ai[0] == 3 => new(AttackPattern.Charge),
                     _ => default
                 };
+            case NPCID.EaterofWorldsHead when npc.aiStyle == NPCAIStyleID.Worm:
+                return new(npc.velocity.LengthSquared() >= 16f ? AttackPattern.Charge : AttackPattern.Barrage);
+            case NPCID.EaterofWorldsBody when npc.aiStyle == NPCAIStyleID.Worm:
+            case NPCID.EaterofWorldsTail when npc.aiStyle == NPCAIStyleID.Worm:
+                return new(AttackPattern.Barrage, true);
+            case NPCID.VileSpitEaterOfWorlds:
+                return new(AttackPattern.Charge, true);
+            case NPCID.BrainofCthulhu when npc.aiStyle == NPCAIStyleID.BrainOfCthulhu:
+                return new(npc.dontTakeDamage ? AttackPattern.Transform : AttackPattern.Pursuit);
+            case NPCID.Creeper:
+                return new(AttackPattern.Charge, true);
+            case NPCID.QueenBee when npc.aiStyle == NPCAIStyleID.QueenBee:
+                return ai[0] switch
+                {
+                    0 => new((int)ai[1] % 2 == 1 ? AttackPattern.Charge : AttackPattern.Windup),
+                    1 => new(AttackPattern.Hover),
+                    3 => new(AttackPattern.Barrage),
+                    4 or 5 => new(AttackPattern.Leaving),
+                    _ => new(AttackPattern.Hover)
+                };
+            case NPCID.WallofFlesh when npc.aiStyle == NPCAIStyleID.WallOfFleshMouth:
+            case NPCID.WallofFleshEye when npc.aiStyle == NPCAIStyleID.WallOfFleshEye:
+                return new(AttackPattern.Pursuit);
+            case NPCID.TheHungry:
+            case NPCID.TheHungryII:
+                return new(AttackPattern.Charge, true);
             case NPCID.DukeFishron when npc.aiStyle == NPCAIStyleID.DukeFishron:
                 return ai[0] switch
                 {
@@ -108,12 +140,19 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
             case NPCID.GolemFistLeft:
             case NPCID.GolemFistRight:
                 return new(AttackPattern.Charge, true);
+            case NPCID.MourningWood:
+            case NPCID.Everscream:
+            case NPCID.SantaNK1:
+                return new(AttackPattern.Barrage);
+            case NPCID.Pumpking:
+            case NPCID.IceQueen:
+                return new(AttackPattern.Pursuit);
             default: return default;
         }
     }
 
     // Native biome/arena boundary guards: keep Duke Fishron inside the Ocean surface band,
-    // and keep Plantera underground so we never drag her to the surface and enrage her.
+    // Plantera underground, Queen Bee underground if already underground, and Wall of Flesh in Underworld.
     internal static bool AllowsStation(Player actor, NPC target, Vector2 feet)
     {
         if (target.ModNPC != null) return true;
@@ -125,6 +164,11 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
         }
         if (target.type == NPCID.Plantera && target.aiStyle == NPCAIStyleID.Plantera)
             return feet.Y > Main.worldSurface * 16 + 32f;
+        if (target.type == NPCID.QueenBee && target.aiStyle == NPCAIStyleID.QueenBee &&
+            actor.Bottom.Y > Main.worldSurface * 16 + 32f)
+            return feet.Y > Main.worldSurface * 16 + 32f;
+        if (target.type is NPCID.WallofFlesh or NPCID.WallofFleshEye)
+            return feet.Y >= (Main.UnderworldLayer - 32) * 16f && feet.Y <= (Main.maxTilesY - 24) * 16f;
         return true;
     }
 
@@ -134,9 +178,12 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
         if (Pattern == AttackPattern.Leaving) return -240;
         bool threateningOwner = !owner.dead && npc.target == owner.whoAmI && owner.WithinRange(npc.Center, 240) &&
             Vector2.Dot(npc.velocity, owner.Center - npc.Center) > 0;
-        // A linked, hittable appendage/minion (Skeletron hand, Destroyer Probe, Plantera Tentacle) is valuable
-        // while it threatens the team or shields the head.
+        // A linked, hittable appendage/minion (Skeletron hand, Creeper, Destroyer Probe, Plantera Tentacle, Hungry)
+        // is high priority while it threatens the team or shields the head.
         float bonus = Appendage && ready && (Main.expertMode || Pressure) ? 112 : 0;
+        // In Expert/Master, Skeletron's head gains +25 defense per alive hand; prioritize hands strongly.
+        if (npc.type == NPCID.SkeletronHand && Main.expertMode && ready) bonus += 80;
+        if (npc.type == NPCID.Creeper && ready) bonus += 90;
         // The Twins: focus-fire one twin at a time so both never enter Phase 2 together.
         // Finish an already-transformed twin first; otherwise prioritize Spazmatism's Cursed Flame threat.
         if (npc.type is NPCID.Retinazer or NPCID.Spazmatism)

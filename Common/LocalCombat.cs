@@ -14,25 +14,66 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     internal const int MaxRequestedHits = 20;
     internal const int ObservationRange = 30 * 16;
     private const int DefaultMaxHorizontalTravel = 480;
-    private const int SustainedBossHorizontalTravel = 1056;
+    private const int SustainedBossHorizontalTravel = 1920;
+    private const int AsphaltBossHorizontalTravel = 3680;
+    private const float SustainedBossKiteTravel = 1600f;
+    private const float AsphaltBossKiteTravel = 3200f;
     private const float DefaultEngageRange = 544f;
     private const float SustainedBossEngageRange = 960f;
+    private const float AsphaltBossEngageRange = 2200f;
+    private const float WallOfFleshEngageRange = 2400f;
     private static readonly Regex HitCountPattern = new(@"(?<count>[+\-−－]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万亿]+))\s*次",
         RegexOptions.CultureInvariant);
     private readonly TerrainRoute route = new() { PreserveCombat = true };
-    private readonly Vector2 origin = actor.Bottom;
+    private Vector2 origin = actor.Bottom;
+    private bool asphaltArena = IsAsphaltFloor(actor.Bottom);
+    private static bool IsAsphaltFloor(Vector2 feet)
+    {
+        int tx = (int)(feet.X / 16f);
+        int baseY = (int)(feet.Y / 16f);
+        for (int dy = 0; dy <= 36; dy++)
+        {
+            int ty = baseY + dy;
+            if (!WorldGen.InWorld(tx, ty, 2)) break;
+            Tile tile = Main.tile[tx, ty];
+            if (tile.HasUnactuatedTile && tile.TileType == TileID.Asphalt) return true;
+        }
+        return false;
+    }
     // A player explicitly asking for a boss defeat can span multiple attack
     // cycles. Keep the original target, leash, stop revision and outer goal lifetime.
+    internal static bool IsWormBoss(int type) =>
+        type is NPCID.EaterofWorldsHead or NPCID.EaterofWorldsBody or NPCID.EaterofWorldsTail;
+    internal static bool IsBossLike(NPC npc) => npc.boss || IsWormBoss(npc.type);
     internal static bool Sustained(NPC npc, string instruction, int? hits) =>
-        npc.boss && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
+        IsBossLike(npc) && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
     private readonly bool sustainedBoss = Sustained(target, instruction, requestedHits);
-    private int MaxHorizontalTravel => sustainedBoss ? SustainedBossHorizontalTravel : DefaultMaxHorizontalTravel;
-    private float EngageRange => sustainedBoss ? SustainedBossEngageRange : DefaultEngageRange;
-    internal static ulong BossDuration(NPC npc, string instruction) =>
-        npc.type == NPCID.TheDestroyer ? 10800UL :
-        instruction.Contains("双子") || npc.type == NPCID.Plantera ? 7200UL : 4800UL;
-    private readonly ulong deadline = Main.GameUpdateCount + (Sustained(target, instruction, requestedHits) ? BossDuration(target, instruction) : 1200UL);
-    internal ulong Deadline => deadline;
+    private readonly bool wallOfFlesh = target.ModNPC == null && target.type is NPCID.WallofFlesh or NPCID.WallofFleshEye;
+    private int MaxHorizontalTravel => !sustainedBoss ? DefaultMaxHorizontalTravel :
+        asphaltArena ? AsphaltBossHorizontalTravel : SustainedBossHorizontalTravel;
+    private float KiteHorizontalTravel => asphaltArena ? AsphaltBossKiteTravel : SustainedBossKiteTravel;
+    private float EngageRange => wallOfFlesh ? WallOfFleshEngageRange :
+        sustainedBoss ? (asphaltArena ? AsphaltBossEngageRange : SustainedBossEngageRange) : DefaultEngageRange;
+    internal static ulong BossDuration(NPC npc, string instruction)
+    {
+        if (Main.masterMode)
+        {
+            return npc.type == NPCID.TheDestroyer ? 18000UL :
+                instruction.Contains("双子") || npc.type is NPCID.Spazmatism or NPCID.Retinazer ? 16200UL :
+                npc.type is NPCID.SkeletronHead or NPCID.SkeletronPrime or NPCID.Plantera or NPCID.WallofFlesh or NPCID.DukeFishron or NPCID.HallowBoss or NPCID.MoonLordCore ? 14400UL :
+                10800UL;
+        }
+        if (Main.expertMode)
+        {
+            return npc.type == NPCID.TheDestroyer ? 14400UL :
+                instruction.Contains("双子") || npc.type is NPCID.Plantera or NPCID.SkeletronPrime or NPCID.WallofFlesh ? 10800UL :
+                7200UL;
+        }
+        return npc.type == NPCID.TheDestroyer ? 10800UL :
+            instruction.Contains("双子") || npc.type == NPCID.Plantera ? 7200UL : 4800UL;
+    }
+    internal ulong Deadline { get; private init; } = Main.GameUpdateCount +
+        (Sustained(target, instruction, requestedHits) ? BossDuration(target, instruction) : 1200UL);
     internal bool IsSustainedBoss => sustainedBoss;
     internal int BoundType => target.type;
     internal int SelectedWeapon => selectedWeapon;
@@ -43,38 +84,210 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
 
     internal static LocalCombat TransferSibling(Player actor, NPC sibling, LocalCombat previous, int weapon)
     {
-        var next = new LocalCombat(actor, sibling, weapon, previous.Instruction, previous.IsRepeat, previous.Flexible, previous.RequestedHits)
+        return new LocalCombat(actor, sibling, weapon, previous.Instruction, previous.IsRepeat, previous.Flexible, previous.RequestedHits)
         {
+            Deadline = previous.Deadline,
             HitCount = previous.HitCount,
-            lastDamage = previous.lastDamage
+            lastDamage = previous.lastDamage,
+            origin = previous.origin,
+            asphaltArena = previous.asphaltArena
         };
-        next.overrideDeadline = previous.EffectiveDeadline;
-        return next;
     }
-    private ulong? overrideDeadline;
-    private ulong EffectiveDeadline => overrideDeadline ?? deadline;
 
     internal static bool HasBoundSegmentInRange(Player actor, NPC head, float range)
     {
         if (actor.WithinRange(head.Center, range)) return true;
-        if (head.type != NPCID.TheDestroyer) return false;
-        for (int i = 0; i < Main.maxNPCs; i++)
+        if (head.type is NPCID.TheDestroyer or NPCID.WallofFlesh)
         {
-            NPC seg = Main.npc[i];
-            if (seg.active && seg.life > 0 && seg.realLife == head.whoAmI && !seg.dontTakeDamage &&
-                actor.WithinRange(seg.Center, range))
-                return true;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC seg = Main.npc[i];
+                if (seg.active && seg.life > 0 && seg.realLife == head.whoAmI && !seg.dontTakeDamage &&
+                    actor.WithinRange(seg.Center, range))
+                    return true;
+            }
+            return false;
+        }
+        if (IsWormBoss(head.type))
+        {
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC seg = Main.npc[i];
+                if (seg.active && seg.life > 0 && IsWormBoss(seg.type) && !seg.dontTakeDamage &&
+                    actor.WithinRange(seg.Center, range))
+                    return true;
+            }
+            return false;
+        }
+        if (head.type == NPCID.BrainofCthulhu)
+        {
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC creeper = Main.npc[i];
+                if (creeper.active && creeper.life > 0 && creeper.type == NPCID.Creeper &&
+                    actor.WithinRange(creeper.Center, range))
+                    return true;
+            }
         }
         return false;
     }
 
-    internal static NPC ResolveAimTarget(Player actor, NPC current, Item item, bool extended, bool checkResources)
+    internal static NPC ResolveAimTarget(Player actor, NPC current, Item item, bool extended, bool checkResources, string instruction = "")
     {
+        // Brain of Cthulhu: Phase 1 Brain is invulnerable while Creepers are alive. Clear Creepers first!
+        if (current.type == NPCID.BrainofCthulhu)
+        {
+            NPC? bestCreeper = null;
+            float bestDist = 720f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC c = Main.npc[i];
+                if (!c.active || c.life <= 0 || c.type != NPCID.Creeper || c.dontTakeDamage) continue;
+                float d = Vector2.Distance(actor.Center, c.Center);
+                if (d >= bestDist) continue;
+                int cDir = c.Center.X < actor.Center.X ? -1 : 1;
+                if (!TryAim(actor, c, item, cDir, extended, out _, checkResources)) continue;
+                bestDist = d;
+                bestCreeper = c;
+            }
+            if (bestCreeper != null) return bestCreeper;
+            return current;
+        }
+        // Expert/Master Skeletron Prime (full-kill order): eliminate PrimeLaser (~12k HP, 20 def) first
+        // to permanently remove DeathLaser spam unless the player explicitly pinned the head.
+        if (current.type == NPCID.SkeletronPrime && Main.expertMode &&
+            instruction.StartsWith("击败", StringComparison.Ordinal) && !instruction.Contains("头部"))
+        {
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC arm = Main.npc[i];
+                if (!arm.active || arm.life <= 0 || arm.type != NPCID.PrimeLaser || arm.dontTakeDamage ||
+                    (int)arm.ai[1] != current.whoAmI) continue;
+                int armDir = arm.Center.X < actor.Center.X ? -1 : 1;
+                if (TryAim(actor, arm, item, armDir, extended, out _, checkResources))
+                    return arm;
+            }
+        }
+        // Expert/Master Skeletron: each alive hand adds +25 defense to the head (60 total).
+        // Automatically destroy linked hands first unless the player explicitly pinned the head.
+        if (current.type == NPCID.SkeletronHead && Main.expertMode && !instruction.Contains("头部"))
+        {
+            NPC? bestHand = null;
+            float bestDist = float.PositiveInfinity;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC h = Main.npc[i];
+                if (!h.active || h.life <= 0 || h.type != NPCID.SkeletronHand || h.dontTakeDamage ||
+                    (int)h.ai[1] != current.whoAmI) continue;
+                float d = Vector2.Distance(actor.Center, h.Center);
+                if (d >= bestDist) continue;
+                int hDir = h.Center.X < actor.Center.X ? -1 : 1;
+                if (!TryAim(actor, h, item, hDir, extended, out _, checkResources)) continue;
+                bestDist = d;
+                bestHand = h;
+            }
+            if (bestHand != null) return bestHand;
+        }
+        // Wall of Flesh: clear close Hungry first, then focus low-defense Eyes (0 def vs Mouth 12 def).
+        if (current.type == NPCID.WallofFlesh)
+        {
+            NPC? closeHungry = null;
+            float bestHungry = 240f;
+            NPC? bestEye = null;
+            float bestEyeDist = float.PositiveInfinity;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC other = Main.npc[i];
+                if (!other.active || other.life <= 0 || other.dontTakeDamage) continue;
+                if (other.type is NPCID.TheHungry or NPCID.TheHungryII)
+                {
+                    float d = Vector2.Distance(actor.Center, other.Center);
+                    if (d < bestHungry && TryAim(actor, other, item, other.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                    { bestHungry = d; closeHungry = other; }
+                }
+                else if (other.type == NPCID.WallofFleshEye && other.realLife == current.whoAmI)
+                {
+                    float d = Vector2.Distance(actor.Center, other.Center);
+                    if (d < bestEyeDist && TryAim(actor, other, item, other.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                    { bestEyeDist = d; bestEye = other; }
+                }
+            }
+            if (closeHungry != null) return closeHungry;
+            if (bestEye != null) return bestEye;
+            return current;
+        }
+        // Plantera: clear crowding Tentacles in Phase 2 before they stretch out and body-block the actor.
+        if (current.type == NPCID.Plantera)
+        {
+            NPC? bestTentacle = null;
+            float bestDist = 420f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC t = Main.npc[i];
+                if (!t.active || t.life <= 0 || t.type != NPCID.PlanterasTentacle || t.dontTakeDamage) continue;
+                float d = Vector2.Distance(actor.Center, t.Center);
+                if (d < bestDist && TryAim(actor, t, item, t.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                { bestDist = d; bestTentacle = t; }
+            }
+            if (bestTentacle != null) return bestTentacle;
+            return current;
+        }
+        // Golem Phase 1: body is invulnerable until head detaches; prioritize Head/Fists.
+        if (current.type == NPCID.Golem && current.dontTakeDamage)
+        {
+            NPC? bestPart = null;
+            float bestDist = float.PositiveInfinity;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC part = Main.npc[i];
+                if (!part.active || part.life <= 0 || part.dontTakeDamage ||
+                    part.type is not (NPCID.GolemHead or NPCID.GolemFistLeft or NPCID.GolemFistRight)) continue;
+                float d = Vector2.Distance(actor.Center, part.Center) - (part.type == NPCID.GolemHead ? 120f : 0f);
+                if (d < bestDist && TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                { bestDist = d; bestPart = part; }
+            }
+            if (bestPart != null) return bestPart;
+        }
+        // Eater of Worlds: shoot incoming close Vile Spit, else densest unobstructed worm segment.
+        if (IsWormBoss(current.type))
+        {
+            NPC? bestSpit = null;
+            float bestSpitDist = 176f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC spit = Main.npc[i];
+                if (!spit.active || spit.life <= 0 || spit.type != NPCID.VileSpitEaterOfWorlds) continue;
+                float d = Vector2.Distance(actor.Center, spit.Center);
+                if (d < bestSpitDist && TryAim(actor, spit, item, spit.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                { bestSpitDist = d; bestSpit = spit; }
+            }
+            if (bestSpit != null) return bestSpit;
+            NPC? bestSeg = null;
+            float bestScore = float.PositiveInfinity;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC seg = Main.npc[i];
+                if (!seg.active || seg.life <= 0 || !IsWormBoss(seg.type) || seg.dontTakeDamage) continue;
+                float d = Vector2.Distance(actor.Center, seg.Center);
+                if (d > SustainedBossEngageRange) continue;
+                if (!TryAim(actor, seg, item, seg.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                int nearbyCoils = 0;
+                for (int j = 0; j < Main.maxNPCs; j++)
+                {
+                    NPC o = Main.npc[j];
+                    if (o.active && o.life > 0 && IsWormBoss(o.type) && Vector2.DistanceSquared(o.Center, seg.Center) <= 80f * 80f)
+                        nearbyCoils++;
+                }
+                float score = d - Math.Min(nearbyCoils, 8) * 32f;
+                if (score < bestScore) { bestScore = score; bestSeg = seg; }
+            }
+            return bestSeg ?? current;
+        }
         if (current.type != NPCID.TheDestroyer)
             return current;
         // During a Destroyer fight, clear close swarming Probes first (they fire laser barrages and drop 20 HP hearts).
         NPC? bestProbe = null;
-        float bestProbeDist = 300f;
+        float bestProbeDist = 260f;
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC probe = Main.npc[i];
@@ -88,8 +301,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (bestProbe != null) return bestProbe;
         // Prefer an unobstructed coil cluster arching near or below our platform for maximum multi-hit / star rain value.
+        bool skyRain = item.type == ItemID.DaedalusStormbow;
         NPC? best = null;
-        float bestScore = float.PositiveInfinity;
+        float bestCoilScore = float.PositiveInfinity;
         void Consider(NPC candidate)
         {
             if (!candidate.active || candidate.life <= 0 || candidate.dontTakeDamage) return;
@@ -101,13 +315,15 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             for (int j = 0; j < Main.maxNPCs; j++)
             {
                 NPC other = Main.npc[j];
-                if (other.active && other.life > 0 && other.realLife == current.whoAmI &&
-                    Vector2.DistanceSquared(other.Center, candidate.Center) <= 96f * 96f)
-                    nearbyCoils++;
+                if (!other.active || other.life <= 0 || other.realLife != current.whoAmI) continue;
+                bool stacked = skyRain
+                    ? Math.Abs(other.Center.X - candidate.Center.X) <= 84f && Math.Abs(other.Center.Y - candidate.Center.Y) <= 320f
+                    : Vector2.DistanceSquared(other.Center, candidate.Center) <= 96f * 96f;
+                if (stacked) nearbyCoils++;
             }
             // Reward dense coil clusters and closer unobstructed segments near/below platform level.
             float score = d - Math.Min(nearbyCoils, 8) * 32f + (candidate.Center.Y < actor.Center.Y - 120f ? 120f : 0f);
-            if (score < bestScore) { bestScore = score; best = candidate; }
+            if (score < bestCoilScore) { bestCoilScore = score; best = candidate; }
         }
         Consider(current);
         for (int i = 0; i < Main.maxNPCs; i++)
@@ -148,12 +364,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private bool CanContinuousAutofire(Item item, AttackForm form) =>
         !hitLimit.HasValue && !retreatBeforeShot && !item.channel && !form.Summon() &&
         form is AttackForm.Shot or AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip &&
-        actor.CanAutoReuseItem(item);
+        (actor.CanAutoReuseItem(item) || sustainedBoss && form == AttackForm.Shot);
 
     private bool UsesAgileKite(NPC current, Item item, AttackForm form) =>
         !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-        (form == AttackForm.Shot || sustainedBoss) &&
-        (current.boss || BossTactics.Read(current).Known);
+        (sustainedBoss || form is AttackForm.Shot or AttackForm.Whip || form.Summon()) &&
+        (IsBossLike(current) || BossTactics.Read(current).Known);
+
+    internal static bool IsBossEncounterActive(NPC npc)
+    {
+        if (IsHostile(npc)) return true;
+        if (!npc.active || npc.life <= 0 || npc.friendly) return false;
+        if (npc.type == NPCID.KingSlime && npc.ai[1] == 5f) return true;
+        return npc.boss && npc.dontTakeDamage;
+    }
 
     // An explicit weapon order still waits for the requested spell. For an
     // open loadout only, let the normal selector use a ready alternative first.
@@ -243,7 +467,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (HitCount > 0 ? HitSummary() : "") + why;
 
         if (!demo.Role.AllowCombat) return Fail("当前角色定位为「后勤助手」，已终止战斗任务。");
-        if (now >= EffectiveDeadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
+        if (now >= Deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
         if (hitLimit is int limit && HitCount >= limit)
         {
             if (!retreat) return HitSummary();
@@ -263,12 +487,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 _ => null
             };
         }
-        if (current == null || current.life <= 0 || current.type != NPCID.TargetDummy && !IsHostile(current))
+        if (current == null || current.life <= 0 || current.type != NPCID.TargetDummy && !IsBossEncounterActive(current))
         {
             if (target.life > 0 || HitCount == 0) return Fail("目标已失效，无法继续攻击。");
             return hitLimit is int count ? Fail($"目标已击败，未达到指定的 {count} 次命中。") : HitSummary() + "目标已击败。";
         }
-        if (Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel)
+        if (!wallOfFlesh && Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel)
             return Fail("目标离开本次战斗范围。");
         if (!HasBoundSegmentInRange(actor, current, EngageRange))
         {
@@ -301,8 +525,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         bool TryAgileKite(Item held)
         {
             AttackForm heldForm = CombatWeapon.Form(held);
+            float kiteHorizontal = sustainedBoss ? KiteHorizontalTravel : MaxHorizontalTravel;
             if (!UsesAgileKite(current, held, heldForm) ||
-                !risk.TryEvaluateKite(demo, actor, current, origin, MaxHorizontalTravel, EngageRange, ref kiteState, out var kite))
+                !risk.TryEvaluateKite(demo, actor, current, origin, kiteHorizontal, EngageRange, ref kiteState, out var kite))
             {
                 kitingActive = false;
                 return false;
@@ -345,19 +570,29 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 AttackForm heldForm = CombatWeapon.Form(held);
                 if (CanContinuousAutofire(held, heldForm) && demo.OwnsWeaponUse(held))
                 {
-                    NPC liveAimTarget = ResolveAimTarget(actor, current, held, !retreatBeforeShot, checkResources: true);
+                    NPC liveAimTarget = ResolveAimTarget(actor, current, held, !retreatBeforeShot, checkResources: true, instruction);
+                    // When switching between Destroyer coils and swarming Probes under a flexible order,
+                    // briefly release autofire so the next tick equips the optimal weapon (e.g. gun for Probe, Stormbow for Destroyer).
+                    if (flexible && !retreatBeforeShot && current.type == NPCID.TheDestroyer &&
+                        SurvivalEquipment.WeaponSlot(actor, liveAimTarget) is int betterSlot &&
+                        betterSlot >= 0 && betterSlot != actor.selectedItem)
+                    {
+                        demo.StopCombatOnly();
+                        return null;
+                    }
                     int liveDir = liveAimTarget.Center.X < actor.Center.X ? -1 : 1;
-                    if (!liveAimTarget.reflectsProjectiles &&
+                    if (!liveAimTarget.dontTakeDamage && !liveAimTarget.reflectsProjectiles &&
                         TryAim(actor, liveAimTarget, held, liveDir, !retreatBeforeShot, out Vector2 nextAim, checkResources: true))
                     {
                         var liveSpawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
                         bool StillReady()
                         {
-                            if (current.type != NPCID.TargetDummy && !IsHostile(current) ||
+                            if (current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
                                 !ReferenceEquals(Main.npc[current.whoAmI], current) ||
                                 !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, liveSpawn) ||
                                 !ReferenceEquals(held, actor.HeldItem)) return false;
-                            NPC seg = ResolveAimTarget(actor, current, held, !retreatBeforeShot, !demo.OwnsWeaponUse(held));
+                            NPC seg = ResolveAimTarget(actor, current, held, !retreatBeforeShot, !demo.OwnsWeaponUse(held), instruction);
+                            if (seg.dontTakeDamage) return false;
                             int f = seg.Center.X < actor.Center.X ? -1 : 1;
                             if (!TryAim(actor, seg, held, f, !retreatBeforeShot, out Vector2 updated, !demo.OwnsWeaponUse(held)))
                                 return false;
@@ -380,8 +615,11 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             pendingHits.Clear();
         }
         int craftedSlot = demo.CraftedSlot(actor, selectedWeapon);
+        NPC weaponScoringTarget = current.type == NPCID.TheDestroyer
+            ? ResolveAimTarget(actor, current, actor.HeldItem.IsAir ? actor.inventory[0] : actor.HeldItem, !retreatBeforeShot, checkResources: false, instruction)
+            : current;
         int slot = flexible && !retreatBeforeShot
-            ? SurvivalEquipment.WeaponSlot(actor, current)
+            ? SurvivalEquipment.WeaponSlot(actor, weaponScoringTarget)
             : craftedSlot >= 0 && NativeCombat.CanAttack(actor, actor.inventory[craftedSlot]) ? craftedSlot :
                 Array.FindIndex(actor.inventory, 0, 50, item => item.type == selectedWeapon && NativeCombat.CanAttack(actor, item));
         if (slot < 0 && NativeCombat.HasSummon(actor, AcceptsSummon))
@@ -448,8 +686,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             positioned = true;
         bool ReadyToFire(out Vector2 aim, out int facing)
         {
-            NPC aimTarget = ResolveAimTarget(actor, current, item, !retreatBeforeShot, !demo.OwnsWeaponUse(item));
+            NPC aimTarget = ResolveAimTarget(actor, current, item, !retreatBeforeShot, !demo.OwnsWeaponUse(item), instruction);
             facing = aimTarget.Center.X < actor.Center.X ? -1 : 1;
+            if (aimTarget.dontTakeDamage) { aim = aimTarget.Center; return false; }
             return TryAim(actor, aimTarget, item, facing, !retreatBeforeShot, out aim, !demo.OwnsWeaponUse(item));
         }
         if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim, out int aimDir))
@@ -462,7 +701,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
             bool ReadyAtUse()
             {
-                if (current.type != NPCID.TargetDummy && !IsHostile(current) ||
+                if (current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
                     !ReferenceEquals(Main.npc[current.whoAmI], current) ||
                     !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) ||
                     !ReferenceEquals(item, actor.HeldItem) ||
@@ -684,9 +923,10 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         aim = npc.Center;
         Vector2 center = from ?? player.Center;
         Vector2 start = center + (player.MountedCenter - player.Center);
+        bool stormbow = item.type == ItemID.DaedalusStormbow;
         if (!npc.active || npc.life <= 0 || player.dead ||
             (npc.Center.X - center.X) * direction < -2 ||
-            !Collision.CanHitLine(center - player.Size / 2, player.width, player.height, npc.position, npc.width, npc.height))
+            !stormbow && !Collision.CanHitLine(center - player.Size / 2, player.width, player.height, npc.position, npc.width, npc.height))
             return false;
 
         AttackForm form = CombatWeapon.Form(item);
@@ -718,6 +958,13 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 Math.Clamp(item.height * player.GetAdjustedItemScale(item), 28, 70);
         if (form != AttackForm.Shot)
             return offset.LengthSquared() <= range * range;
+        if (stormbow)
+        {
+            if (Math.Abs(offset.X) > 768f || Math.Abs(offset.Y) > 640f) return false;
+            Vector2 targetVel = npc.type == NPCID.TargetDummy ? Vector2.Zero : npc.velocity;
+            aim = npc.Center + targetVel * 14f;
+            return true;
+        }
         if (!checkResources && item.useAmmo != AmmoID.None &&
             CombatWeapon.TryResources(player, item, out _, out int loaded, out float loadedSpeed))
             (projectile, speed) = (loaded, loadedSpeed);
@@ -746,7 +993,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         aim += velocity * Math.Min(flight, 36);
         if (arrow) aim.Y -= WoodenArrowDrop(flight * path.Updates);
         else aim = ClearInterveningAppendage(start, npc, aim, Math.Min(flight, 18));
-        if (!path.Collides) return true;
+        if (!path.Collides || stormbow) return true;
         // Sample the predicted path itself. Short CanHitLine segments near the floor
         // can reject a clear shot because an adjacent tile is solid.
         int steps = Math.Clamp((int)MathF.Ceiling(Vector2.Distance(start, aim) / 6), 1, 128);

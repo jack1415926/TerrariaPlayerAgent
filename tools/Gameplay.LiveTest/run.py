@@ -310,7 +310,7 @@ _CHANGED_RULES = [
     (r'(?:DemoPlayerSystem|MultiplayerProbe|MultiplayerTasks\.cs|MultiplayerTasks\.Behaviors|MultiplayerTasks\.Plans|MultiplayerTasks\.Skills|MultiplayerTasks\.WorldWork|LocalDecision|MultiplayerCompanion|WorldWorkOrder|LiveTest\.cs)',
      {'control', 'movement', 'combat', 'storage', 'dialogue', 'sync'}),
 ]
-_PROTOCOL_RE = re.compile(r'(?:BuiltInAgent|AgentHostLease|MultiplayerAgentBridge|WindowsAgentPipe|LiveHttp\.cs)')
+_PROTOCOL_RE = re.compile(r'(?:BuiltInAgent|AgentHostLease|MultiplayerAgentBridge|LiveHttp\.cs)')
 _MP2_RE = re.compile(r'(?:CompanionDifficultyScaling|MultiplayerProbe|Mp2\.cs)')
 
 
@@ -505,6 +505,11 @@ def clean(name):
 
 def select(args):
     catalog = catalog_rows()
+    rerun_failed = getattr(args, 'rerun_failed', None)
+    if rerun_failed:
+        args.retry = True
+        if rerun_failed.lower() != 'latest':
+            args.from_run = rerun_failed
     if args.report or args.retry:
         last = (run_folder(args.from_run)/'report.json' if getattr(args,'from_run',None)
                 else max(BASE.glob('*/report.json'),key=lambda p:p.stat().st_mtime,default=None))
@@ -513,7 +518,8 @@ def select(args):
             print(last.with_suffix('.md').read_text('utf8'))
             return []
         history=read(last)
-        args.case = ','.join(r['id'] for r in history['results'] if r['status'] not in ('PASS','SKIP'))
+        failed_ids = list(dict.fromkeys((r.get('baseId') or r['id']) for r in history['results'] if r['status'] not in ('PASS','SKIP')))
+        args.case = ','.join(failed_ids)
         if not getattr(args,'baseline',None): args.baseline=history
         if args.case and any(r.get('suite')=='protocol' for r in history['results']):
             args.suite='protocol'
@@ -531,6 +537,8 @@ def select(args):
         return selected_cases
     field = 'id' if args.case else 'suite'
     names = set((args.case or args.suite).split(','))
+    if not args.case and names == {'model'} and getattr(args, 'max_cases', 1) == 1:
+        return [c for c in catalog if c['id'] == 'model-take']
     if not args.case and names == {'all'}:
         chosen = [c for c in catalog if c["suite"] not in ("model","soak","protocol","mp2")]
         return [c for c in chosen if not (getattr(args, 'fast', False) and is_slow(c))]
@@ -614,10 +622,13 @@ def run(args, cases):
         raise ValueError('Run stability separately')
     if online and not (1<=len(cases)<=args.max_cases<=20 and 1<=args.max_requests<=50):
         raise ValueError('Invalid online budget')
-    lease=Job(BASE)
     start = datetime.now()
+    wait_lock = max(0, int(getattr(args, 'wait_lock', 0) or 0))
+    lease = Job(BASE, wait_seconds=wait_lock, metadata=dict(
+        cases=[c['id'] for c in cases][:12], totalCases=len(cases), startedAt=start.isoformat()))
     folder = BASE / (start.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
     folder.mkdir(parents=True)
+    lease.set_metadata(outDir=folder.name)
     print(folder, flush=True)
     (folder/'active').touch()
     src = folder / MOD
@@ -627,13 +638,17 @@ def run(args, cases):
     tml = args.tml.resolve()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TPA_', 'DEEPSEEK_', 'OPENAI_'))}
     env.update(TPA_LIVE_DIR=str(folder), TPA_MP_TEST_CONTROLS='1')
+    if getattr(args, 'fail_fast', False):
+        env['TPA_LIVE_FAIL_FAST'] = '1'
+    difficulty = (getattr(args, 'difficulty', None) or 'master').lower()
+    env['TPA_LIVE_DIFFICULTY'] = difficulty
     env['TPA_LIVE_MAX_REQUESTS']=str(args.max_requests if online else 2 if protocol else 0)
     env['TPA_LIVE_TRANSPORT']='online' if online else 'fixture' if protocol else 'off'
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = str(sock.getsockname()[1])
     processes = []
-    report = dict(online=online, mp2=mp2, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
+    report = dict(online=online, mp2=mp2, difficulty=difficulty, start=start.isoformat(), os=platform.platform(), tml=str(tml), world=args.world, player=args.player,
                   commit=sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
     extra_names = [n for n in (getattr(args, 'extra_mods', None) or '').split(',') if n.strip()]
     extra_mods = mods.resolve_extra_mods(extra_names, tml, ROOT) if extra_names else []
@@ -970,7 +985,8 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
     brief_stem = 'recovered-brief' if rebuild else 'brief'
     evidence.atomic(folder/(stem+'.json'),json.dumps(report, ensure_ascii=False, indent=2))
     build_tag = 'cached' if report.get('buildCached') else (f"build {report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'build n/a')
-    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s ({build_tag})", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
+    src_tag = f" · src={(report.get('sourceHash') or '')[:12]}" if report.get('sourceHash') else ''
+    lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s ({build_tag}){src_tag}", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
     if isinstance(report.get('timings'), dict):
         t = report['timings']
         t_parts = [f"{k}={t[k]}s" for k in ('compile', 'boot', 'run', 'report') if t.get(k) is not None]
@@ -978,7 +994,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
             t_parts.append(f"bootRetries={report['bootRetries']}")
         if t_parts:
             lines.append('Timings: ' + ' · '.join(t_parts))
-    lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']}",
+    lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']} · difficulty={report.get('difficulty','master')}",
                   f'Evidence: [brief]({brief_stem}.md) · [events](events.jsonl) · [report]({stem}.json)', ''])
     lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
     if report.get('extraMods'):
@@ -1011,12 +1027,15 @@ if __name__ == '__main__':
     parser.add_argument('--allow-online', action='store_true')
     parser.add_argument('--retry', action='store_true')
     parser.add_argument('--report', action='store_true')
-    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','compile-check','fast','changed','prune'):
+    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','compile-check','fast','changed','prune','fail-fast'):
         parser.add_argument('--'+option,action='store_true')
     parser.add_argument('--keep',type=int,default=10)
     parser.add_argument('--repeat',type=int,default=1)
     parser.add_argument('--boot-retries',type=int,default=1)
+    parser.add_argument('--wait-lock',type=int,default=0)
+    parser.add_argument('--rerun-failed')
     parser.add_argument('--view',default='auto',choices=('auto','boss','route','all'))
+    parser.add_argument('--difficulty',default='master',choices=('classic','expert','master'))
     parser.add_argument('--baseline')
     parser.add_argument('--clean')
     parser.add_argument('--from-run')

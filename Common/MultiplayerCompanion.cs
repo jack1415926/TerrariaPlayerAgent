@@ -3,6 +3,7 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
@@ -15,11 +16,14 @@ internal sealed class MultiplayerCompanion
     private int generation;
     private float? waypoint;
     private long waypointSequence;
+    private ulong waitForPathUntil, nextPathCheck;
     private readonly FollowMovement movement = new();
     private readonly TerrainRoute terrainRoute = new();
     private readonly TerrainRoute defenseRoute = new();
     private readonly TerrainRoute retreatRoute = new() { PreserveCombat = true };
     internal CombatRisk Risk { get; } = new();
+    private CombatRisk.KiteState eventKiteState;
+    private bool eventKiting;
     private CombatRisk.Escape? retreatGoal;
     private ulong retreatUntil, nextRetreat, lastDanger;
     private int retreats;
@@ -48,7 +52,8 @@ internal sealed class MultiplayerCompanion
     internal bool Following => Active && command == MultiplayerLocalGoal.Follow;
     internal bool Returning => Active && command == MultiplayerLocalGoal.Return;
     internal string Status => stationary ? "原地不动" : guardPoint.HasValue ? "原地等候" :
-        !Active ? "待命" : command == MultiplayerLocalGoal.Return ? "正在返回" : "跟随中";
+        !Active ? "待命" : waitForPathUntil != 0 ? "跟随受阻，等你开路" :
+        command == MultiplayerLocalGoal.Return ? "正在返回" : "跟随中";
 
     internal bool OwnsDefenseInput(DemoPlayerSystem demo) => demo.Actor is { dead: false } actor &&
         (defenseRoute.OwnsInput(demo) || defenseInputEpoch == demo.InputSequence && defenseInputSequence == demo.AttackSequence &&
@@ -59,6 +64,7 @@ internal sealed class MultiplayerCompanion
     internal string Start(MultiplayerLocalGoal requested, DemoPlayerSystem demo, string token, bool allowFallDamage = false)
     {
         Assisting = false;
+        waitForPathUntil = 0;
         command = requested;
         this.allowFallDamage = allowFallDamage;
         if (requested == MultiplayerLocalGoal.Stay)
@@ -82,8 +88,11 @@ internal sealed class MultiplayerCompanion
     {
         EventSupport = null;
         observedWave = 0;
+        eventKiteState = default;
+        eventKiting = false;
         Assisting = false;
         controllerToken = null;
+        waitForPathUntil = 0;
         waypoint = null;
         movement.Clear();
         terrainRoute.Clear();
@@ -97,6 +106,8 @@ internal sealed class MultiplayerCompanion
         defenseRoute.Clear();
         retreatRoute.Clear();
         retreatGoal = null;
+        eventKiteState = default;
+        eventKiting = false;
         retreats = 0;
         nextRetreat = 0;
         focus = null;
@@ -114,6 +125,8 @@ internal sealed class MultiplayerCompanion
         defenseRoute.Clear();
         retreatRoute.Clear();
         retreatGoal = null;
+        eventKiteState = default;
+        eventKiting = false;
         retreats = 0;
         nextRetreat = 0;
         guardPoint = null;
@@ -210,7 +223,8 @@ internal sealed class MultiplayerCompanion
         if (!demo.Role.AllowCombat || option.Target is not { } threat || !option.Candidate.Allowed || !probe.ControllerValid ||
             !NativeCombat.IsAuthoritativeActor(actor) || actor.dead || threat.netID == ProtectedNpc ||
             actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || !CanEngage(actor, threat, Main.player[probe.ControllerSlot])) return false;
-        bool preserveRetreat = option.Approach == null && Following && EventSupport != null && retreatRoute.OwnsInput(demo);
+        Player ownerPlayer = Main.player[probe.ControllerSlot];
+        bool preserveRetreat = option.Approach == null && Following && EventSupport != null && (retreatRoute.OwnsInput(demo) || eventKiting);
         if (!preserveRetreat) EndRetreat(demo);
         if (option.Approach is Vector2 feet)
         {
@@ -230,14 +244,30 @@ internal sealed class MultiplayerCompanion
         Item item = actor.inventory[slot];
         if (!LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 aim)) return false;
         if (slot != actor.selectedItem && !demo.SelectItem(slot)) return false;
-        bool strafe = guardPoint is Vector2 post && !stationary && CombatWeapon.Form(item) == AttackForm.Shot &&
+        CombatRisk.KiteCommand kite = default;
+        bool eventKited = Following && EventSupport != null && !ownerPlayer.dead &&
+            (Risk.Imminent || Risk.IncomingShot || threat.boss || WorldEvents.Priority(threat, ownerPlayer) >= 200) &&
+            Risk.TryEvaluateKite(demo, actor, threat, ownerPlayer.Bottom, 320f, LocalCombat.ObservationRange, ref eventKiteState, out kite);
+        if (eventKited)
+        {
+            defenseRoute.Clear();
+            retreatRoute.Clear();
+            demo.SetRouteInput(horizontal: kite.Horizontal, vertical: kite.Vertical, jump: kite.Jump, dash: kite.Dash);
+            eventKiting = true;
+        }
+        else eventKiting = false;
+        bool strafe = !eventKited && guardPoint is Vector2 post && !stationary && CombatWeapon.Form(item) == AttackForm.Shot &&
             BossTactics.Read(threat).Rush && Vector2.Dot(threat.velocity, actor.Center - threat.Center) > 0 &&
             Risk.Strafe(demo, actor, threat, defenseRoute, post.X, 112);
         if (!strafe) defenseRoute.Clear();
         var identity = threat.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
         long revision = demo.StopRevision;
         string? owner = probe.ControllerToken;
-        int pressTicks = CombatWeapon.PressTicks(CombatWeapon.Form(item));
+        AttackForm form = CombatWeapon.Form(item);
+        bool autofire = EventSupport != null && !item.channel && !form.Summon() &&
+            form is AttackForm.Shot or AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip &&
+            actor.CanAutoReuseItem(item);
+        int pressTicks = autofire ? MultiplayerAgentBridge.TaskInterval + 2 : CombatWeapon.PressTicks(form);
         bool Ready()
         {
             if (!probe.ControllerValid || probe.ControllerToken != owner || demo.StopRevision != revision ||
@@ -250,14 +280,14 @@ internal sealed class MultiplayerCompanion
             return true;
         }
         Vector2? shotAim = NativeCombat.IsAimed(item) ? aim : null;
-        if (strafe || preserveRetreat || !LocalTerrain.Grounded(actor)) demo.AttackWhileMoving(direction, pressTicks, shotAim, Ready);
+        if (eventKited || strafe || preserveRetreat || !LocalTerrain.Grounded(actor)) demo.AttackWhileMoving(direction, pressTicks, shotAim, Ready);
         else demo.Attack(direction, pressTicks, shotAim, Ready);
         NativeCombat.FocusSummons(actor, threat);
         defenseAttack = (threat, identity, demo.AttackSequence, weapon, demo.ActorGeneration, demo.StopRevision, probe.ControllerToken);
         defenseInputSequence = demo.AttackSequence;
         defenseInputEpoch = demo.InputSequence;
         demo.RecordAttackStart(direction, pressTicks, "defense");
-        TryDefenseJump(demo, actor);
+        if (!eventKited) TryDefenseJump(demo, actor);
         waypoint = null;
         terrainRoute.Clear();
         DefenseDecision = "target_found";
@@ -265,9 +295,25 @@ internal sealed class MultiplayerCompanion
     }
 
     // Guard may jump in place, but Stay, idle and a later input owner must remain untouched.
+    // During active EventSupport, also sustain 2D event kiting while weapon animations run.
     internal void TryDefenseJump(DemoPlayerSystem demo, Player actor)
     {
-        if (!Risk.BossRush || !demo.Role.AllowCombat || stationary || !(Following || Returning || guardPoint.HasValue) ||
+        if (!demo.Role.AllowCombat) return;
+        if (Following && EventSupport != null && defenseAttack is { Target: { active: true, life: > 0 } threat } &&
+            ModContent.GetInstance<MultiplayerProbe>() is { ControllerValid: true } probe &&
+            !Main.player[probe.ControllerSlot].dead &&
+            (eventKiting || Risk.Imminent || Risk.IncomingShot || threat.boss))
+        {
+            if (Risk.TryEvaluateKite(demo, actor, threat, Main.player[probe.ControllerSlot].Bottom, 320f,
+                LocalCombat.ObservationRange, ref eventKiteState, out var kite))
+            {
+                demo.SetRouteInput(horizontal: kite.Horizontal, vertical: kite.Vertical, jump: kite.Jump, dash: kite.Dash);
+                eventKiting = true;
+                return;
+            }
+            eventKiting = false;
+        }
+        if (!Risk.BossRush || stationary || !(Following || Returning || guardPoint.HasValue) ||
             defenseInputEpoch != demo.InputSequence || defenseInputSequence != demo.AttackSequence ||
             demo.MovementInputActive || actor.HeldItem.channel || !actor.releaseJump || !LocalTerrain.Grounded(actor)) return;
         if (Risk.Choose(demo, actor, null) is { Press: > 0 } escape) demo.TryGroundJump(escape.Press);
@@ -400,6 +446,25 @@ internal sealed class MultiplayerCompanion
             return;
         }
         float distanceX = Math.Abs(offset.X);
+        if (waitForPathUntil != 0)
+        {
+            ulong now = Main.GameUpdateCount;
+            if (now >= waitForPathUntil)
+            {
+                EndFollow();
+                probe.NotifyController("[TPA] 通道仍未打通，已停下等候。开路后可以再叫我跟随。");
+                return;
+            }
+            MovementDecision = "waiting_for_path";
+            if (now < nextPathCheck || demo.MovementInputActive) return;
+            nextPathCheck = now + 15;
+            if (!FlatFollowCandidate() || !TerrainRoute.CanWalkStraight(actor, actor.Bottom, offset.X)) return;
+            waitForPathUntil = 0;
+        }
+        // Keep the probe bounded to 64 half-tile samples, with no new search or fall permission.
+        bool FlatFollowCandidate() => distanceX <= 32 * 16 && Math.Abs(offset.Y) <= 2 &&
+            !actor.wet && !actor.mount.Active && !actor.pulley && LocalTerrain.Grounded(actor) &&
+            LocalTerrain.Grounded(owner) && LocalTerrain.UnsupportedGroundMovement(actor) == null;
         if (terrainRoute.InProgress || actor.pulley || actor.wet || actor.mount.Active ||
             owner.wet && distanceX <= 96 ||
             distanceX > 144f && (NativeMinecart.FindNearestTrackTile(actor.Bottom).HasValue ||
@@ -418,6 +483,19 @@ internal sealed class MultiplayerCompanion
             if (route == RouteProgress.Blocked)
             {
                 string reason = terrainRoute.DescribeFailure("附近地形未找到可通行的路线");
+                if (Following && !Assisting && EventSupport == null && !allowFallDamage &&
+                    terrainRoute.LastFailure is "local_search_budget" or "no_local_path" &&
+                    FlatFollowCandidate() && !TerrainRoute.CanWalkStraight(actor, actor.Bottom, offset.X))
+                {
+                    if (terrainRoute.OwnsInput(demo)) demo.StopMovement();
+                    terrainRoute.Clear();
+                    movement.Clear();
+                    waitForPathUntil = Main.GameUpdateCount + 300;
+                    nextPathCheck = Main.GameUpdateCount + 15;
+                    MovementDecision = "waiting_for_path";
+                    probe.NotifyController($"[TPA] {reason}，我等 5 秒，平路打通后继续跟随。");
+                    return;
+                }
                 Finish(demo, probe, $"{reason}，AI 已停下等候。");
                 return;
             }

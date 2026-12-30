@@ -20,6 +20,7 @@ public sealed partial class LiveTest
 
     private void PrepareDialogue(Player p)
     {
+        if (Id == "colloquial-wood") p.inventory[0] = new Item(ItemID.CopperAxe);
         conversationStep = lastTurn = confirmations = proposals = 0;
         initialOffer = latePacket = unexpectedReadChange = false;
         requestsBefore = LiveHttp.Sent;
@@ -73,8 +74,10 @@ public sealed partial class LiveTest
                     Finish("FAIL", "Inspection or refusal replaced movement");
                 else if (conversationStep == 1) Turn("整理仓库");
                 else if (conversationStep == 2 && asking) Turn("施工进度");
-                else if (conversationStep == 3 && asking && replies.Contains("无施工任务")) Turn("取消提议");
-                else if (conversationStep == 4 && age >= 100 && moving > 55 && p.Center.X - start > 120 &&
+                else if (conversationStep == 3 && asking && replies.Contains("无施工任务")) Turn("你怎么还没弄好？");
+                else if (conversationStep == 4 && asking && replies.Contains("正在移动 · 等你确认")) Turn("你先忙你的");
+                else if (conversationStep == 5 && asking && replies.Contains("保持原来的安排")) Turn("取消提议");
+                else if (conversationStep == 6 && age >= 100 && moving > 55 && p.Center.X - start > 120 &&
                     p.velocity.X > 0 && Tasks.LiveIntent == "none" && replies.Contains("已取消提议") &&
                     proposals == 1 && confirmations == 0 && Stock(0, ItemID.Wood) == 10 && Stock(1, ItemID.Wood) == 10) Pass();
                 return true;
@@ -126,6 +129,19 @@ public sealed partial class LiveTest
             else if (cancelled || Tasks.CurrentGoalId == null) Finish("FAIL", "Confirmation identity or sort balance mismatch");
             return true;
         }
+        if (Id == "colloquial-wood")
+        {
+            if (asking || Tasks.CurrentGoalId != null || Count(p, ItemID.Wood) != 0)
+            { Finish("FAIL", "Unexpected task or proposal before wood quantity"); return true; }
+            if (age >= Case.limit) { Finish("TIMEOUT", "Wood clarification did not settle"); return true; }
+            if (age - lastTurn < 15) return true;
+            if (conversationStep == 0 && Tasks.LiveIntent == "clarification" && replies.Contains("砍树收集多少"))
+                Turn("算了，回来吧");
+            else if (conversationStep == 1 && Tasks.LiveIntent == "none" && replies.Contains("回到你身边"))
+                Turn("补充 十块");
+            else if (conversationStep == 2 && Tasks.LiveIntent == "none" && replies.Contains("已失效")) Pass();
+            return true;
+        }
         if (!Id.StartsWith("colloquial-")) return false;
         bool satisfied = Id switch
         {
@@ -174,9 +190,22 @@ public sealed partial class LiveTest
         }
         else
         {
+            if (Id == "model-quantity" && conversationStep == 0)
+            {
+                if (asking || Count(p, ItemID.Wood) != 0 || Stock(0, ItemID.Wood) != 20)
+                { Finish("FAIL", "Missing quantity was guessed or inventory changed"); return true; }
+                if (Tasks.LiveIntent == "clarification")
+                {
+                    if (outcome != "clarify" || !replies.Contains("数量") || LiveHttp.Returned != repliesBefore + 1)
+                    { Finish("FAIL", "Expected one model question about quantity"); return true; }
+                    Turn("八块");
+                }
+            }
             if (asking && !confirmed && age >= 30)
             {
-                if (skill != "take_chest" || outcome != "propose" || LiveHttp.Returned == repliesBefore ||
+                int expected = Id == "model-quantity" ? 2 : 1;
+                if (skill != "take_chest" || outcome != "propose" || LiveHttp.Returned != repliesBefore + expected ||
+                    Count(p, ItemID.Wood) != 0 || Stock(0, ItemID.Wood) != 20 ||
                     !replies.Contains("补给箱") || !replies.Contains("木材") || !replies.Contains("×8"))
                 { Finish("FAIL", "Unexpected proposal, refused confirmation"); return true; }
                 confirmed = true;

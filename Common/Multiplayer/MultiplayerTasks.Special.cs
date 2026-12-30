@@ -144,7 +144,7 @@ public sealed partial class MultiplayerTasks
     {
         NPC npc = target.Npc;
         if (!Demo.Role.AllowCombat || HoldFire || pendingModel != null || !npc.active ||
-            !ReferenceEquals(Main.npc[target.Slot], npc) || !MatchesTarget(target, npc) || Main.GameUpdateCount >= until)
+            !ReferenceEquals(Main.npc[target.Slot], npc) || !target.Matches(npc) || Main.GameUpdateCount >= until)
         {
             EndActivePlan("partial", "handoff_unavailable", "已召唤，原目标或接战条件失效，不更换目标。");
             return;

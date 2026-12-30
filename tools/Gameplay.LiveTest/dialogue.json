@@ -33,14 +33,29 @@
     "id": "keep-moving",
     "suite": "dialogue",
     "command": "向右走三秒",
-    "expect": "盘点、查进度和拒绝仓库提议均不打断行走",
+    "expect": "盘点、查进度、口语追问和拒绝仓库提议均不打断行走",
     "entry": "message",
     "setup": "sort",
     "limit": 300,
     "expectedInteraction": {
-      "messages": 5,
+      "messages": 7,
       "clarifications": 0,
       "proposals": 1,
+      "confirmations": 0
+    }
+  },
+  {
+    "id": "colloquial-wood",
+    "suite": "dialogue",
+    "command": "你去帮我弄点木头",
+    "expect": "只问一次采木数量，换令回来后迟到补答失效",
+    "entry": "private",
+    "setup": "flat",
+    "limit": 300,
+    "expectedInteraction": {
+      "messages": 3,
+      "clarifications": 1,
+      "proposals": 0,
       "confirmations": 0
     }
   },

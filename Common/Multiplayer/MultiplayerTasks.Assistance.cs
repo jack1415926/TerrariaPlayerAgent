@@ -70,7 +70,7 @@ public sealed partial class MultiplayerTasks
     private void ResetAssistance()
     {
         if (assistance == null) return;
-        if (pendingModel?.goal.Intent?.AssistQuestion != null) ClearPending();
+        ClearAssistanceQuestion();
         if (activeGoal?.Assistance != null)
         {
             CancelActiveGoal("自主授权已撤销", "authorization_lost");
@@ -83,6 +83,36 @@ public sealed partial class MultiplayerTasks
         }
         assistance = null;
         localDecision.Opportunities = [];
+    }
+
+    private void ClearAssistanceQuestion()
+    {
+        if (pendingModel?.goal.Intent is not { } intent) return;
+        if (intent.AssistQuestion != null) ClearPending();
+        else if (intent.PreviousPending?.goal.Intent?.AssistQuestion != null) intent.PreviousPending = null;
+    }
+
+    // A missing box name requests a choice. A null name means this option needs no box.
+    private static LocalBehavior ParseGrant(string option, out string? boxName)
+    {
+        int space = option.IndexOf(' ');
+        string verb = (space < 0 ? option : option[..space]).Replace(',', '，');
+        boxName = verb is "整理" or "快速堆叠" or "补箭，取料"
+            ? (space < 0 ? "" : option[(space + 1)..].Trim())
+            : null;
+        return (boxName == null ? option : verb) switch
+        {
+            "整理" => LocalBehavior.SortBox,
+            "快速堆叠" => LocalBehavior.QuickStack,
+            "补箭" or "补箭，取料" => LocalBehavior.SupplyArrows,
+            "提升采矿" or "提升采矿能力" => LocalBehavior.UpgradePick,
+            "整理背包" => LocalBehavior.SortPack,
+            "跟随" => LocalBehavior.AssistFollow,
+            "拾取木箭" => LocalBehavior.FetchArrows,
+            "探索" => LocalBehavior.Scout,
+            "采铁矿" => LocalBehavior.MineIron,
+            _ => LocalBehavior.Wait
+        };
     }
 
     private bool? ConfigureAssistance(int sender, string text, string normalized, Player actor, out string reply,
@@ -118,8 +148,9 @@ public sealed partial class MultiplayerTasks
             reply = "[TPA] 请先切换到自主协助模式。";
             return false;
         }
-        string option = normalized[4..].Trim().Replace(',', '，');
-        if (option is "整理" or "快速堆叠" or "补箭，取料")
+        string option = normalized[4..].Trim();
+        LocalBehavior action = ParseGrant(option, out string? boxName);
+        if (boxName == "")
         {
             var boxes = WorldChest.Nearby(actor).Where(b => !b.Locked && !b.Busy).Take(17).ToArray();
             if (boxes.Length != 1)
@@ -128,7 +159,7 @@ public sealed partial class MultiplayerTasks
                 return boxes.Length > 0;
             }
             chosen = boxes[0];
-            option += " " + chosen.Name;
+            boxName = chosen.Name;
         }
         if (option == "")
         {
@@ -141,23 +172,6 @@ public sealed partial class MultiplayerTasks
             reply = "[TPA] " + intent.Question;
             return true;
         }
-        string? boxName = option.StartsWith("快速堆叠 ", StringComparison.Ordinal) ? option[5..].Trim() :
-            option.StartsWith("整理 ", StringComparison.Ordinal) ? option[3..].Trim() :
-            option.StartsWith("补箭，取料 ", StringComparison.Ordinal) ? option[6..].Trim() : null;
-        LocalBehavior action = option switch
-        {
-            "提升采矿" or "提升采矿能力" => LocalBehavior.UpgradePick,
-            "整理背包" => LocalBehavior.SortPack,
-            _ when option.StartsWith("快速堆叠 ", StringComparison.Ordinal) => LocalBehavior.QuickStack,
-            "跟随" => LocalBehavior.AssistFollow,
-            "拾取木箭" => LocalBehavior.FetchArrows,
-            "补箭" => LocalBehavior.SupplyArrows,
-            "探索" => LocalBehavior.Scout,
-            "采铁矿" => LocalBehavior.MineIron,
-            _ when boxName != null => option.StartsWith("整理", StringComparison.Ordinal) ?
-                LocalBehavior.SortBox : LocalBehavior.SupplyArrows,
-            _ => LocalBehavior.Wait
-        };
         if (action == LocalBehavior.Wait) { reply = "[TPA] " + GrantHelp; return false; }
         WorldChest? box = chosen;
         if (boxName != null && chosen == null)
@@ -204,6 +218,7 @@ public sealed partial class MultiplayerTasks
             return true;
         }
         (bool ok, reply) = Grant();
+        if (ok) ClearAssistanceQuestion();
         return ok;
     }
 

@@ -84,7 +84,8 @@ public sealed partial class LiveTest
             "channel" => ItemID.BookStaff,
             "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves" => ItemID.TerraBlade,
             "throw-star" => ItemID.Shuriken,
-            "mp2-defense" or "guard-night" or "fish-defense" or "survey-defense" => ItemID.FieryGreatsword,
+            "survey-defense" => ItemID.IronBroadsword,
+            "mp2-defense" or "guard-night" or "fish-defense" => ItemID.FieryGreatsword,
             _ => 0
         };
         if (weaponType != 0)

@@ -150,7 +150,10 @@ def _auto_attributed_hit(case_id, suite):
     return case_id.startswith('boss-')
 
 
-_FULL_KILL_BOSSES = {'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera'}
+_FULL_KILL_BOSSES = {
+    'boss-king-slime', 'boss-eye-long', 'boss-eow', 'boss-boc', 'boss-bee', 'boss-skull-long', 'boss-wof',
+    'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera'
+}
 
 
 def contract_defect(r, trace, client, visitor=None):

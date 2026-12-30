@@ -64,20 +64,26 @@ internal static class CompanionInput
         return text.Length > 0;
     }
 
-    internal static bool IsConfirmation(string text) => text.IndexOfAny(['?', '？']) < 0 &&
-        MultiplayerLocalGoals.Normalize(text) is "确认" or "确认执行" or "就这么做" or "就这样做" or "开始吧" or "执行吧" or
-            "好，就这么做" or "好,就这么做";
+    internal enum Control { None, Confirm, RejectOffer, Dismiss, Stop }
 
-    internal static bool IsDismissal(string text) => MultiplayerLocalGoals.Normalize(text) is
-        "取消提议" or "不确认" or "取消确认" or "算了" or "算了吧" or "取消" or "不用了" or "别执行" or "不要执行";
-
-    internal static bool IsCancellation(string text)
+    // Packet construction and server routing must agree on which phrases reference an offer.
+    internal static Control ParseControl(string text, out string line)
     {
-        string line = MultiplayerLocalGoals.Normalize(text);
-        return IsDismissal(line) ||
-            MultiplayerLocalGoals.Parse(line) == MultiplayerLocalGoal.Stop ||
-            Regex.IsMatch(line, @"^(?:算了[，,]\s*)?(?:先|暂时)?(?:别|不要|不用)(?:再|继续)?(?:挖(?:矿)?|采集|做|施工|整理)(?:了|吧)?$");
+        line = MultiplayerLocalGoals.Normalize(text);
+        if (line is "取消提议" or "不确认" or "取消确认" or "别执行" or "不要执行")
+            return Control.RejectOffer;
+        if (line is "算了" or "算了吧" or "取消" or "不用了") return Control.Dismiss;
+        if (text.IndexOfAny(['?', '？']) < 0 && line is "确认" or "确认执行" or "就这么做" or "就这样做" or
+            "开始吧" or "执行吧" or "好，就这么做" or "好,就这么做")
+            return Control.Confirm;
+        if (MultiplayerLocalGoals.Parse(line) == MultiplayerLocalGoal.Stop ||
+            Regex.IsMatch(line, @"^(?:算了[，,]\s*)?(?:先|暂时)?(?:别|不要|不用)(?:再|继续)?(?:挖(?:矿)?|采集|做|施工|整理)(?:了|吧)?$"))
+            return Control.Stop;
+        return Control.None;
     }
+
+    internal static bool ReferencesOffer(string text) =>
+        ParseControl(text, out _) is Control.Confirm or Control.RejectOffer or Control.Dismiss;
 
     internal static bool IsSocial(string text) => text is "你好" or "嗨" or "谢谢" or "辛苦了" or "晚安" or "早上好" or
         "好" or "好的" or "可以";

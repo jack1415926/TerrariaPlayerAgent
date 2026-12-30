@@ -12,6 +12,7 @@ public sealed partial class MultiplayerTasks
         private ulong? started;
         internal ulong SafeAfter { get; private set; }
         internal string? Reason { get; private set; }
+        internal bool Announced;
         internal bool Active => started.HasValue;
         internal ulong Elapsed(ulong now) => started.HasValue ? now - started.Value : 0;
 
@@ -37,37 +38,26 @@ public sealed partial class MultiplayerTasks
     private MultiplayerCompanion.Perception localRisk;
     private ulong localRiskTick = ulong.MaxValue;
     private ulong? environmentSince;
-    private bool modelInputIssued;
-    private bool modelActionInterrupted;
     private int safetyResumes;
     private ulong resumedUntil, nextSafetyNotice, nextHelp;
 
-    private void RecordSafetyResume()
+    private void RecordSafetyResume(bool announce = true)
     {
         safetyResumes++;
         resumedUntil = Main.GameUpdateCount + 90;
-        SafetyNotice("安全了，我继续刚才的工作。");
+        if (announce) SafetyNotice("安全了，我继续刚才的工作。");
     }
 
-    private void SafetyNotice(string message)
+    private bool SafetyNotice(string message)
     {
-        if (Main.GameUpdateCount < nextSafetyNotice || !Probe.ControllerValid) return;
+        if (Main.GameUpdateCount < nextSafetyNotice || !Probe.ControllerValid) return false;
         nextSafetyNotice = Main.GameUpdateCount + 90;
         Probe.NotifyController("[TPA] " + message);
+        return true;
     }
 
     private static bool IsShortModelGoal(Goal? goal) =>
         goal is { hostSession.Length: > 0, RecipeRequest: null, woodAmount: null, pickupItemType: null, Plan: null, Intent: null };
-
-    private bool ModelInputActive => modelInputIssued && (Demo.MovementInputActive || Demo.AttackInputActive ||
-        goalAttackSequence != 0 && goalAttackSequence == Demo.AttackSequence &&
-        Demo.Actor is { } actor && (actor.itemAnimation > 0 || actor.itemTime > 0));
-
-    private void StopModelInput()
-    {
-        if (ModelInputActive) Demo.Stop();
-        modelInputIssued = false;
-    }
 
     private void ObserveLocalRisk()
     {
@@ -78,7 +68,7 @@ public sealed partial class MultiplayerTasks
         {
             companion.CheckEvent(Demo, Probe, actor);
             localRisk = companion.Observe(actor, Main.player[Probe.ControllerSlot],
-                Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && localCombat == null);
+                Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && combatSession.Local == null);
         }
         else
         {
@@ -115,14 +105,15 @@ public sealed partial class MultiplayerTasks
             worldWork?.Order.ResetRoute();
             autonomous?.Pause();
             craftAndEquip?.Pause();
-            SafetyNotice(usingSurvival ? "我先用一下补给。" : "有危险，我先避一下。");
+            workPause.Announced = SafetyNotice(usingSurvival ? "我先用一下补给。" : "有危险，我先避一下。");
             if (!usingSurvival) Demo.Stop();
             return;
         }
+        bool announced = workPause.Announced;
         if (workPause.Resume(now, Demo.AttackInputActive || Demo.MovementInputActive ||
             worker.itemAnimation > 0 || worker.itemTime > 0 || worker.reuseDelay > 0) is ulong elapsed)
         {
-            RecordSafetyResume();
+            RecordSafetyResume(announced);
             autonomous?.Resume(elapsed);
         }
     }
@@ -167,7 +158,7 @@ public sealed partial class MultiplayerTasks
         if (usingSurvival)
         {
             // Survival cleared the old control intent. It must not reappear after the animation.
-            modelInputIssued = false;
+            modelInput.Release();
             companion.YieldSafety(Demo, "survival_owns_input");
             localDecision.Forced(LocalBehavior.Survival, "authorized_consumable", tick, urgent: true);
             return;
@@ -179,14 +170,14 @@ public sealed partial class MultiplayerTasks
             localDecision.Forced(LocalBehavior.Wait, "actor_or_controller_unavailable", tick);
             return;
         }
-        if (ModelInputActive && IsShortModelGoal(activeGoal) && actor.itemAnimation == 0 && actor.itemTime == 0 &&
+        if (modelInput.Active(Demo) && IsShortModelGoal(activeGoal) && actor.itemAnimation == 0 && actor.itemTime == 0 &&
             (companion.Risk.IncomingShot || companion.Risk.Contacts > 1 && companion.Risk.Critical(actor)))
         {
-            modelActionInterrupted = true;
-            StopModelInput();
+            modelInput.Stop(Demo, interrupted: true);
         }
-        if (!ModelInputActive) modelInputIssued = false;
-        bool modelWaiting = IsShortModelGoal(activeGoal) && !modelInputIssued || ActivePlan is { IsWaiting: true };
+        bool hasModelInput = modelInput.Active(Demo);
+        if (!hasModelInput) modelInput.Release();
+        bool modelWaiting = IsShortModelGoal(activeGoal) && !hasModelInput || ActivePlan is { IsWaiting: true };
         bool interruptedWork = workPause.Active || woodCollection is { Paused: true };
         bool workRunning = activeGoal != null && !modelWaiting && !interruptedWork &&
             committedCraft == null && activeGoal.id != modelWoodResult?.id;
@@ -201,7 +192,7 @@ public sealed partial class MultiplayerTasks
         Player owner = Main.player[Probe.ControllerSlot];
         float gap = Vector2.Distance(owner.Center, actor.Center);
         int returnCost = (int)Math.Clamp((gap - 64) / 2, 0, 48);
-        var primary = workRunning ? new BehaviorCandidate(modelInputIssued ? LocalBehavior.Model : LocalBehavior.Work, 55, "authorized_task") :
+        var primary = workRunning ? new BehaviorCandidate(hasModelInput ? LocalBehavior.Model : LocalBehavior.Work, 55, "authorized_task") :
             interruptedWork ? new(LocalBehavior.SafetyWait, 20, workPause.Reason ?? "harvest_safety_window") :
             companion.Returning ? new(LocalBehavior.Return, 55 + returnCost, "player_return_order") :
             companion.Following ? new(LocalBehavior.Follow, 28 + returnCost, "player_follow_order") :
@@ -252,7 +243,7 @@ public sealed partial class MultiplayerTasks
         safeAfter = workPause.Active ? (ulong?)workPause.SafeAfter : null, environmentSince, safetyResumes
     };
 
-    private string InputOwner => survivalUse != null ? "survival" : ModelInputActive ? "model" :
+    private string InputOwner => survivalUse != null ? "survival" : modelInput.Active(Demo) ? "model" :
         companion.OwnsRetreatInput(Demo) ? "retreat" :
         companion.OwnsDefenseInput(Demo) ? "defense" :
         !Demo.MovementInputActive && !Demo.AttackInputActive &&

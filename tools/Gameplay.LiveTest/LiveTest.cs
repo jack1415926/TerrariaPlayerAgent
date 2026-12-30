@@ -97,6 +97,14 @@ public sealed partial class LiveTest : ModSystem
         if (suffix != "") index = Array.FindIndex(tests, t => t.id == "disk-reload");
         if (Main.dedServ)
         {
+            string diff = (Environment.GetEnvironmentVariable("TPA_LIVE_DIFFICULTY") ?? "master").Trim().ToLowerInvariant();
+            int targetMode = diff switch
+            {
+                "classic" or "normal" => GameModeID.Normal,
+                "expert" => GameModeID.Expert,
+                _ => GameModeID.Master
+            };
+            if (Main.GameMode != targetMode) Main.GameMode = targetMode;
             current = this;
             File.WriteAllText(PathOf("ready" + suffix), Main.versionNumber);
         }
@@ -116,7 +124,7 @@ public sealed partial class LiveTest : ModSystem
     }
 
     private void Log(string kind, object data) =>
-        File.AppendAllText(PathOf("events.jsonl"), JsonSerializer.Serialize(new
+        AppendLineShared(PathOf("events.jsonl"), JsonSerializer.Serialize(new
         {
             tick = Main.GameUpdateCount,
             time = DateTime.UtcNow,
@@ -213,9 +221,8 @@ public sealed partial class LiveTest : ModSystem
         Mirror();
         string request = PathOf($"request{suffix}-{serial + 1}");
         if (ticks % 2 != 0 || !File.Exists(request)) return;
-        string[] cmd;
-        try { cmd = File.ReadAllLines(request); }
-        catch (IOException) { return; } // transient sharing violation, retry on a later tick
+        string[]? cmd = TryReadLinesShared(request);
+        if (cmd == null) return; // transient sharing violation, retry on a later tick
         serial++;
         clientCase = cmd[5];
         if (ClientBaseCase == "handoff-msg" && cmd[0] == "message" && cmd[1] != "确认")
@@ -270,9 +277,11 @@ public sealed partial class LiveTest : ModSystem
 
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
     private int X => Id is "special-duke" or "boss-duke" ? 250 :
+        Id == "boss-wof" ? 500 :
         FullArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
-    private int Y => Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing" or "boss-plantera" ? (int)Main.rockLayer + 40 :
-        Id == "special-wall" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
+    private int Y => Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing"
+            or "boss-plantera" or "boss-eow" or "boss-boc" or "boss-bee" ? (int)Main.rockLayer + 40 :
+        Id is "special-wall" or "boss-wof" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
     {
@@ -289,16 +298,20 @@ public sealed partial class LiveTest : ModSystem
         }
         foreach (int slot in boxes) Main.chest[slot] = null!;
         boxes.Clear();
-        for (int x = X - 25; x <= X + (Id == "survey-long" ? 136 : 110); x++)
+        if (Id == "follow-cave")
+        {
+            if (!FindCaveFloor()) { Finish("BLOCKED", "No suitable existing cave floor in search area"); return; }
+        }
+        else for (int x = X - 25; x <= X + (Id == "survey-long" ? 136 : 110); x++)
             for (int y = Y - 30; y <= Y + 20; y++)
             {
                 var t = Main.tile[x, y];
                 t.ClearEverything();
                 if (y >= Y) t.ResetToType(TileID.Stone);
             }
-        p.Bottom = new Vector2(X * 16 + 8, Y * 16);
+        p.Bottom = Id == "follow-cave" ? caveStart : new Vector2(X * 16 + 8, Y * 16);
         p.velocity = Vector2.Zero;
-        p.fallStart = p.fallStart2 = Y;
+        p.fallStart = p.fallStart2 = (int)(p.Bottom.Y / 16);
         p.selectedItem = 0;
         if (Id is "life" or "life-id") p.inventory[0] = new Item(ItemID.LifeCrystal);
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);
@@ -450,7 +463,7 @@ public sealed partial class LiveTest : ModSystem
                 return;
             }
             File.WriteAllText(PathOf("current-case"), RunKey);
-            Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
+            Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY, Main.GameMode, Main.expertMode, Main.masterMode });
             if (enemy != null && ReferenceEquals(Main.npc[enemy.whoAmI], enemy)) enemy.active = false;
             enemy = null;
             if (p.dead)
@@ -591,6 +604,11 @@ public sealed partial class LiveTest : ModSystem
         EndPhysics();
         string? nextBaseId = index + 1 < tests.Length ? (tests[index + 1].baseId ?? tests[index + 1].id) : null;
         CleanupWorldAfterCase(nextBaseId == "event-supply");
+        if (Environment.GetEnvironmentVariable("TPA_LIVE_FAIL_FAST") == "1" && status != "PASS")
+        {
+            Done();
+            return;
+        }
         if (++index == tests.Length) { Done(); return; }
         replies = "";
         pending = "";

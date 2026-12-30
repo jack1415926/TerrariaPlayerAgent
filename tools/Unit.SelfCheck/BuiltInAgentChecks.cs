@@ -216,7 +216,7 @@ internal static class BuiltInAgentChecks
             () => ReadySettings(),
             _ => null);
 
-        r.Check("yields gracefully when external host owns lease", !readyCore.HeartbeatOnceAsync(CancellationToken.None).GetAwaiter().GetResult() && !readyCore.LeaseActive);
+        r.Check("remains inactive when the server rejects the lease", !readyCore.HeartbeatOnceAsync(CancellationToken.None).GetAwaiter().GetResult() && !readyCore.LeaseActive);
         serverAccepts = true;
         r.Check("acquires lease when server accepts", readyCore.HeartbeatOnceAsync(CancellationToken.None).GetAwaiter().GetResult() && readyCore.LeaseActive);
     }
@@ -388,13 +388,33 @@ internal static class BuiltInAgentChecks
                 return Task.FromResult(command switch
                 {
                     "host-poll" => ToJson(new { accepted = true, intentReady = true }),
-                    "intent-poll" => ToJson(new { accepted = true, intent = new { id = "intent1", text, round = 1, lastQuestion = "去哪？", answers = new[] { "跟我走" } } }),
+                    "intent-poll" => ToJson(new { accepted = true, intent = new
+                    {
+                        id = "intent1", text, round = 1, lastQuestion = "去哪？", answers = new[] { "跟我走" },
+                        skills = new object[]
+                        {
+                            new { id = "follow", description = "Follow", parameters = Array.Empty<object>() },
+                            new { id = "query_chest", description = "Read", parameters = new object[]
+                            {
+                                new { name = "chest", type = "integer", min = 1, max = 17, required = true },
+                                new { name = "item", type = "string", maxLength = 80, required = false }
+                            } }
+                        }
+                    } }),
                     _ => ToJson(new { accepted = false })
                 });
             }, (request, _) =>
             {
                 r.Check("interpretation receives the player text with no action tools",
                     request.Tools == null && request.Messages.Last().Content!.Contains(text));
+                using var context = JsonDocument.Parse(request.Messages.Last().Content!);
+                var skills = context.RootElement.GetProperty("skills");
+                var parameters = skills[1].GetProperty("parameters");
+                r.Check("compact intent preserves only supplied skills, required bounds and optional text length",
+                    !context.RootElement.TryGetProperty("id", out JsonElement _) && skills.GetArrayLength() == 2 &&
+                    skills[0].GetProperty("id").GetString() == "follow" &&
+                    parameters.GetProperty("chest").GetString() == "int[1,17]" &&
+                    parameters.GetProperty("item").GetString() == "string<=80?");
                 r.Check("interpretation receives the last question, answers and combined clarification option",
                     request.Messages[0].Content!.Contains("chest_quantity") &&
                     request.Messages.Last().Content!.Contains("去哪？") &&

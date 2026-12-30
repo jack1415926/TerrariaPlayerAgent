@@ -33,6 +33,7 @@ public sealed partial class MultiplayerTasks
         internal string Question { get; set; } = "";
         internal string? AssistQuestion { get; set; }
         internal string? LocalSurvey { get; set; }
+        internal bool LocalWood { get; set; }
         internal bool ForPlayer { get; set; }
         internal string? LocalCraftBase { get; set; }
         internal Point ChoiceOrigin { get; set; }
@@ -91,13 +92,14 @@ public sealed partial class MultiplayerTasks
         bool confirm = !natural && (normalized == "确认" || normalized.StartsWith("确认 ", StringComparison.Ordinal));
         bool supplement = normalized == "补充" || normalized.StartsWith("补充 ", StringComparison.Ordinal);
         // A bare relative answer is accepted only while the server is asking about candidates.
-        bool relative = pendingModel?.goal.Intent is { WaitingForAnswer: true } &&
+        var question = PendingQuestion();
+        bool relative = question != null &&
             System.Text.RegularExpressions.Regex.IsMatch(normalized,
                 @"^(?:左边|右边|上面|下面)(?:的)?(?:那个|那堆|那只)(?:箱子|宝箱|材料箱|矿石箱)?(?:[，,\s]|$)");
-        bool shortAnswer = natural && pendingModel?.goal.Intent is { WaitingForAnswer: true } waiting &&
+        bool shortAnswer = natural && question?.goal.Intent is { } waiting &&
             IsSpokenAnswer(waiting, normalized);
         if (!confirm && !supplement && !relative && !shortAnswer) return null;
-        if (pendingModel is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
+        if ((confirm ? pendingModel : question) is not { goal.Intent: { } intent } pending || !MatchesPending(pending) ||
             !CanOrderChest(sender, actor)) return false;
 
         if (confirm)
@@ -116,16 +118,41 @@ public sealed partial class MultiplayerTasks
             reply = "[TPA] 没有执行。原问题仍保留。" + intent.Question;
             return false;
         }
+        // A valid answer supersedes the intervening interpretation, preserving the original deadline.
+        if (!ReferenceEquals(pending, pendingModel))
+        {
+            RestoreOrClearPending(pendingModel!.goal.Intent!);
+            if (!ReferenceEquals(pending, pendingModel)) return false;
+        }
+        if (intent.LocalWood)
+        {
+            var count = WoodAnswer.Match(MultiplayerLocalGoals.Normalize(answer));
+            int quantity = WoodCollectionPolicy.ParseQuantity(count.Groups["n"].Value);
+            if (quantity is < 1 or > WoodCollectionPolicy.MaxQuantity)
+            {
+                reply = "[TPA] 未识别有效的采木数量。";
+                return RetryLocalAnswer(intent, answer, ref reply, intent.Question);
+            }
+            return QueueGoalWithSelection(sender, $"收集{quantity}个木材", selection, out reply, automatic: true);
+        }
         if (intent.LocalTransfer != null || intent.LocalSort)
             return AnswerLocalChest(pending, intent, sender, actor, answer, out reply);
         if (intent.AssistQuestion != null)
         {
-            string option = System.Text.RegularExpressions.Regex.Replace(MultiplayerLocalGoals.Normalize(answer), @"^(?:改成|改为)", "");
-            ClearPending();
-            return ConfigureAssistance(sender, text, "自主授权 " + option, actor, out reply) == true;
+            string option = GrantAnswer(MultiplayerLocalGoals.Normalize(answer));
+            if (option.Length == 0) reply = "[TPA] " + GrantHelp;
+            else if (ConfigureAssistance(sender, text, "自主授权 " + option, actor, out reply) == true) return true;
+            return RetryLocalAnswer(intent, answer, ref reply, "可改选其他授权项。");
         }
-        if (intent.LocalSurvey != null) return AnswerSurvey(intent, sender, actor, answer, out reply);
-        if (intent.LocalCraftBase != null) return AnswerLocalCraftSource(intent, sender, actor, answer, out reply);
+        if (intent.LocalSurvey != null || intent.LocalCraftBase != null)
+        {
+            bool accepted = intent.LocalSurvey != null
+                ? AnswerSurvey(intent, sender, actor, answer, out reply)
+                : AnswerLocalCraftSource(intent, sender, actor, answer, out reply);
+            // A duplicate of a running order reports progress without starting a new goal.
+            if (accepted && ReferenceEquals(pendingModel, pending)) ClearPending();
+            return accepted;
+        }
         intent.Answers.Add(answer);
         intent.Claimed = false;
         intent.WaitingForAnswer = false;
@@ -192,8 +219,7 @@ public sealed partial class MultiplayerTasks
                 intent.Enemies = Main.npc.Where(n => n is { active: true, life: > 0 } &&
                     (LocalCombat.IsHostile(n) || n.type == NPCID.TargetDummy) && actor.WithinRange(n.Center, LocalCombat.ObservationRange))
                     .OrderBy(n => Vector2.DistanceSquared(n.Center, actor.Center)).Take(12)
-                    .Select(n => new CombatTarget(n.whoAmI, n, n.type, n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity,
-                        n.ai[0], n.ai[1])).ToArray();
+                    .Select(CombatTarget.Capture).ToArray();
             }
             return new
             {

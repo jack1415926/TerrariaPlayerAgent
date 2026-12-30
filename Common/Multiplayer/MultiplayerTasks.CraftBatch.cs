@@ -19,11 +19,6 @@ public sealed partial class MultiplayerTasks
         bool companionMessage = false)
     {
         message = "[TPA] 可说「批量制作 木剑、木弓，材料在仓库里，存入 成品箱，余料归还」。";
-        if (normalized == "制作进度")
-        {
-            message = "[TPA] " + (ActivePlan?.Supplies != null ? Activity : craftBatch?.Activity ?? autonomous?.Activity ?? "当前没有自主制作订单");
-            return true;
-        }
         bool prepare = Regex.IsMatch(normalized, @"^(?:请)?(?:帮我)?(?:战前)?准备.+");
         if (prepare)
         {
@@ -139,10 +134,14 @@ public sealed partial class MultiplayerTasks
             return false;
         }
 
-        if (prepare && (magic || put || core != null || targets.Select(t => t.Type).Distinct().Count() != targets.Count ||
-            prepared && (source != null || purchase != null || woodBudget > 0)))
+        if (prepared && (source != null || magic || purchase != null || woodBudget > 0))
         {
-            message = "[TPA] 准备清单请合并同类目标，使用普通箱。「只用备料」不能同时授权取料、补采或购买。";
+            message = "[TPA] 「只用备料」不能同时授权取料、补采或购买。";
+            return false;
+        }
+        if (prepare && (magic || put || core != null || targets.Select(t => t.Type).Distinct().Count() != targets.Count))
+        {
+            message = "[TPA] 准备清单请合并同类目标，使用普通箱。";
             return false;
         }
         var nearby = source == null && destination == null ? [] : WorldChest.Nearby(actor).ToArray();

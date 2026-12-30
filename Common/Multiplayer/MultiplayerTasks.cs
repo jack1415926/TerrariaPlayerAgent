@@ -20,14 +20,9 @@ public sealed partial class MultiplayerTasks : ModSystem
     private RegisteredRecipes.CraftResult? committedCraft;
     private (string Id, long Lease)? receivedResult;
     internal bool AlreadyReported(string id) => receivedResult == (id, HostLease.Generation);
-    private CombatTarget? goalTarget;
-    private LocalCombat? localCombat;
+    private readonly CombatSession combatSession = new();
+    private readonly ModelInputSession modelInput = new();
     private ulong nextBiomeRefresh;
-    private (CombatTarget Target, int Generation, string Controller)? lastCombatTarget;
-    private object? goalHit;
-    private bool targetLost, retreatStarted;
-    private int goalAttackSequence, goalAttackAttempts, goalAttackDirection;
-    private float combatOriginX;
     private readonly MultiplayerCompanion companion = new();
     private WoodCollection? woodCollection;
     private sealed record HarvestBinding(Goal Goal, Action<WoodCollection.Result>? Deliver);
@@ -48,20 +43,20 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (HoldFire && (!protectedNpc.HasValue || npc.netID == protectedNpc ||
             protectedNpc == NPCID.TargetDummy && npc.type == NPCID.TargetDummy)) return false;
         if (!shot.Form.Summon()) return true;
-        if (goalTarget == null) return LocalCombat.IsHostile(npc);
-        return activeGoal != null && Matches(activeGoal) && IsBoundTarget(npc) &&
+        if (combatSession.Target == null) return LocalCombat.IsHostile(npc);
+        return activeGoal != null && Matches(activeGoal) && combatSession.Includes(npc) &&
             (projectile.minion || projectile.sentry || shot.Goal == CurrentGoalId);
     }
 
     internal void ObserveSummon(NativeCombat.WeaponShot shot)
     {
-        if (shot.Goal == CurrentGoalId) localCombat?.ObserveSummon(shot.AttackSequence);
+        if (shot.Goal == CurrentGoalId) combatSession.Local?.ObserveSummon(shot.AttackSequence);
     }
 
     internal void ObserveSummonHit(NPC npc, int type, int damage)
     {
-        if (localCombat is { } combat && combat.AcceptsSummon(type) &&
-            activeGoal is { } fight && Matches(fight) && IsBoundTarget(npc))
+        if (combatSession.Local is { } combat && combat.AcceptsSummon(type) &&
+            activeGoal is { } fight && Matches(fight) && combatSession.Includes(npc))
             combat.ObserveSummonHit(damage);
     }
 
@@ -130,7 +125,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                     {
                         // The expired foreground goal owns neither independent survival
                         // input nor a newer pending request under a valid lease.
-                        StopModelInput();
+                        modelInput.Stop(Demo);
                         CancelActiveGoal("模型宿主已离线、租约失效或任务超时", "model_expired");
                     }
                     else
@@ -145,11 +140,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 }
             }
         }
-        if (localCombat == null && goalTarget != null && goalHit == null && !targetLost && ResolveTarget() == null)
-        {
-            targetLost = true;
-            StopModelInput();
-        }
+        if (modelInput.Hit == null && combatSession.MarkLostIfMissing()) modelInput.Stop(Demo);
         ObserveLocalRisk();
         bool usingSurvival = UpdateSurvival();
         if (woodCollection is { Expired: false } collection &&
@@ -206,26 +197,12 @@ public sealed partial class MultiplayerTasks : ModSystem
                 requested => BeginCollection(equipmentGoal, equipment.Actor, requested,
                     parentDeadline: equipment.Deadline, deliver: equipment.RecordHarvest)) is { } result)
             EndCraftAndEquip(result.Status, result.Reason);
-        if (localCombat is { } combat && activeGoal is { } fight &&
-            combat.Advance(Demo, ResolveTarget(), companion.Risk) is { } combatResult)
+        if (combatSession.Local is { } combat && activeGoal is { } fight &&
+            combat.Advance(Demo, combatSession.Resolve(), companion.Risk) is { } combatResult)
         {
-            // Explicit "击败双子魔眼" defeats both Twins under the same goal & remaining deadline without substituting unrelated NPCs.
-            if (combat.IsSustainedBoss && fight.text.Contains("双子") &&
-                combat.BoundType is NPCID.Spazmatism or NPCID.Retinazer &&
-                goalTarget is { Npc.life: <= 0 } defeatedTwin &&
-                Demo.Actor is { dead: false } twinFighter &&
-                Main.npc.FirstOrDefault(n => n.active && n.life > 0 && LocalCombat.IsHostile(n) &&
-                    n.type == (combat.BoundType == NPCID.Spazmatism ? NPCID.Retinazer : NPCID.Spazmatism) &&
-                    twinFighter.WithinRange(n.Center, 960)) is { } sibling)
+            if (combatSession.TryTransfer(Demo.Actor, fight, out string? notice))
             {
-                int nextWeapon = combat.Flexible ? SurvivalEquipment.WeaponSlot(twinFighter, sibling) : -1;
-                int weaponType = nextWeapon >= 0 ? twinFighter.inventory[nextWeapon].type : combat.SelectedWeapon;
-                string firstName = defeatedTwin.Npc.FullName;
-                goalTarget = new CombatTarget(sibling.whoAmI, sibling, sibling.type,
-                    sibling.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, sibling.ai[0], sibling.ai[1]);
-                lastCombatTarget = (goalTarget, fight.actorGeneration, fight.controllerToken);
-                localCombat = LocalCombat.TransferSibling(twinFighter, sibling, combat, weaponType);
-                Probe.NotifyController($"[TPA {fight.id[..6]}] 已击败 {firstName}，继续对付 {sibling.FullName}。");
+                if (notice != null) Probe.NotifyController($"[TPA {fight.id[..6]}] {notice}");
             }
             else
             {
@@ -259,13 +236,14 @@ public sealed partial class MultiplayerTasks : ModSystem
                 _ when craftAndEquip != null => craftAndEquip.Activity,
                 _ when autonomous != null => autonomous.Activity,
                 _ when worldWork != null => worldWork.Order.Activity,
-                _ when localCombat is { WaitingForTarget: true } => "首领暂时离开范围，等待原目标返回",
-                _ when localCombat != null => $"战斗中，已命中 {localCombat.HitCount} 次",
+                _ when combatSession.Local is { WaitingForTarget: true } => "首领暂时离开范围，等待原目标返回",
+                _ when combatSession.Local != null => $"战斗中，已命中 {combatSession.Local.HitCount} 次",
                 _ when committedCraft != null => "已制作，等待回执",
                 _ when activeGoal != null && activeGoal.id == modelWoodResult?.id => "采集结束，等待回执",
                 _ when ActivePlan?.Encounter != null => "已确认生成，等待首领可攻击",
                 _ when ActivePlan?.Trigger != null => "准备特殊触发",
                 _ when activeGoal != null => "模型任务进行中",
+                _ when !companion.HasOrder && Demo.MovementInputActive => "正在移动",
                 _ => companion.Status
             };
             if (worldWork?.Order is ExplorationOrder exploring)
@@ -285,7 +263,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (survivalUse != null) activity += survivalUse.Healing ? " · 正在治疗" : " · 使用消耗品";
             if (companion.DefenseDecision == "approaching_threat") activity += " · 迎敌";
             if (companion.DefenseDecision == "target_found") activity += " · 自卫";
-            if (companion.DefenseDecision is "retreating" or "braking" || localCombat is { Evading: true }) activity += " · 闪避危险";
+            if (companion.DefenseDecision is "retreating" or "braking" || combatSession.Local is { Evading: true }) activity += " · 闪避危险";
             if (pendingModel != null) activity += pendingModel.goal.Intent switch
             {
                 { Offer: not null } => " · 等你确认",
@@ -329,21 +307,13 @@ public sealed partial class MultiplayerTasks : ModSystem
         if (text.Length is < 1 or > 500 || Demo.Actor is not { } actor ||
             !NativeCombat.IsAuthoritativeActor(actor)) return false;
         string normalized = MultiplayerLocalGoals.Normalize(text);
-        if (QueueSpecial(text, normalized, sender, actor, out message) is bool special) return special;
-        if (QueueGrowth(sender, text, normalized, actor, out message) is bool growth) return growth;
-        if (ConfigureAssistance(sender, text, normalized, actor, out message) is bool configured) return configured;
+        if (QueuePriorityRequest(sender, text, normalized, actor, out message) is bool priority) return priority;
         if (TryAnswerRoleQuery(text, normalized, actor, out message))
             return true;
         if (HandleIntentAnswer(sender, text, normalized, actor, selection, out message) is bool answer)
             return answer;
         if (MultiplayerLocalGoals.BlocksWrite(text, normalized) &&
-            !ChestCount.IsMatch(normalized) && !ChestView.IsMatch(normalized) &&
-            !IsReadOnlyNpcQuery(normalized) && !IsOpenContainerOrder(text, normalized) &&
-            !FishingPolicy.IsFishingQuery(normalized) &&
-            !SummonPolicy.IsSummonQuery(normalized) &&
-            !WiringPolicy.IsWiringQuery(normalized) &&
-            !WiringPolicy.IsLiquidQuery(normalized) &&
-            CompanionWorldQuery.Classify(normalized) == WorldSituationQueryKind.None &&
+            !IsDomainInquiry(normalized) && !IsOpenContainerOrder(text, normalized) &&
             !System.Text.RegularExpressions.Regex.IsMatch(normalized, @"^(?:你?有多少[^，,；;]+|[^，,；;]+(?:怎么做|配方|需要什么材料)|附近(?:有哪[些个]|有什么|有)(?:宝箱|箱子)(?:吗)?)$"))
         {
             message = "[TPA] 未执行动作。可用 /tpamp chat 提问，或明确下达单一目标。";
@@ -387,7 +357,8 @@ public sealed partial class MultiplayerTasks : ModSystem
     }
 
     private bool QueueLocalGoal(int sender, string text, string normalized, Player actor, out string message,
-        out bool unresolved, CombatTarget? requestedTarget = null, IntentSelection selection = default)
+        out bool unresolved, CombatTarget? requestedTarget = null, IntentSelection selection = default,
+        CraftingRequest? parsedCraft = null)
     {
         unresolved = false;
         message = "[TPA] 当前无法执行目标。";
@@ -406,48 +377,23 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = ModContent.GetInstance<AmbientReactions>().DescribeWorldSituation(actor, worldQuery);
             return true;
         }
-        if (QueueFishing(text, normalized, sender, actor, selection, out string fishingReply, out bool ambiguousFishing) is bool acceptedFishing)
-        {
-            unresolved = ambiguousFishing;
-            message = fishingReply;
-            return acceptedFishing;
-        }
-        if (QueueSummon(text, normalized, sender, actor, out string summonReply, out bool ambiguousSummon) is bool acceptedSummon)
-        {
-            unresolved = ambiguousSummon;
-            message = summonReply;
-            return acceptedSummon;
-        }
-        if (QueueWiringAndLiquid(text, normalized, sender, actor, selection, out string wireLiqReply) is bool acceptedWireLiq)
-        {
-            message = wireLiqReply;
-            return acceptedWireLiq;
-        }
-        if (QueueEngineering(text, normalized, sender, actor, selection, out string engReply) is bool acceptedEng)
-        {
-            message = engReply;
-            return acceptedEng;
-        }
+        if (QueueWorldAction(sender, text, normalized, actor, selection, out message, out unresolved) is bool world)
+            return world;
         if (normalized.Contains("光标处", StringComparison.Ordinal) || normalized.Contains("标记处", StringComparison.Ordinal))
         {
             message = ConstructionRequest.Usage;
             return false;
         }
         if (QueueMagic(text, normalized, sender, actor, out message) is bool acceptedMagic) return acceptedMagic;
+        if (IsWorkProgress(normalized))
+        {
+            message = DescribeWorkProgress(normalized, sender, actor);
+            return true;
+        }
         if (QueueCraftBatch(text, normalized, sender, actor, out message) is bool acceptedBatch) return acceptedBatch;
         if (QueueWarehouse(text, normalized, sender, actor, out message) is bool acceptedWarehouse) return acceptedWarehouse;
-        if (QueueNpcShop(text, normalized, sender, actor, out string npcReply, out bool ambiguousNpc) is bool acceptedNpc)
-        {
-            unresolved = ambiguousNpc;
-            message = npcReply;
-            return acceptedNpc;
-        }
-        if (QueueContainer(text, normalized, sender, actor, out string containerReply, out bool ambiguousContainer) is bool acceptedContainer)
-        {
-            unresolved = ambiguousContainer;
-            message = containerReply;
-            return acceptedContainer;
-        }
+        if (QueueTradeOrContainer(sender, text, normalized, actor, false, out message, out unresolved) is bool trade)
+            return trade;
         if (QueueSurvival(text, normalized, sender, actor, out string survivalReply) is bool acceptedSurvival)
         {
             message = survivalReply;
@@ -462,18 +408,6 @@ public sealed partial class MultiplayerTasks : ModSystem
         {
             string name = normalized[2..].Trim().TrimStart('一', '只').Trim();
             return QueueCapture(text, actor, name, out message);
-        }
-        if (normalized is "施工位置" or "build where")
-        {
-            Point human = Main.player[sender].Center.ToTileCoordinates();
-            Point worker = actor.Center.ToTileCoordinates();
-            message = $"[TPA] 图格坐标。你在 ({human.X}, {human.Y})，AI 在 ({worker.X}, {worker.Y})。X 向右增大，Y 向下增大。";
-            return true;
-        }
-        if (normalized is "查看施工进度" or "施工进度")
-        {
-            message = "[TPA] " + (building?.Activity ?? construction?.Activity ?? wiringOrLiquid?.Activity ?? engineering?.Activity ?? "当前无施工任务");
-            return true;
         }
         if (normalized == "停止施工")
         {
@@ -601,7 +535,10 @@ public sealed partial class MultiplayerTasks : ModSystem
             message = $"[TPA {equipmentGoal.id[..6]}] 已接单，将准备材料、制作一把木剑并换上。";
             return true;
         }
-        if (CraftingRequest.TryParsePlayer(normalized, out var recipeRequest, out bool delegateToModel, out string recipeError))
+        bool delegateToModel = false;
+        string recipeError = "";
+        var recipeRequest = parsedCraft;
+        if (recipeRequest != null || CraftingRequest.TryParsePlayer(normalized, out recipeRequest, out delegateToModel, out recipeError))
         {
             if (recipeRequest == null)
             {
@@ -847,10 +784,17 @@ public sealed partial class MultiplayerTasks : ModSystem
             // a request for a hand must never silently fall back to its head.
             const int TwinsPairSentinel = -2;
             const int GolemAnySentinel = -3;
+            const int EaterAnySentinel = -4;
             int bossPart = System.Text.RegularExpressions.Regex.Match(normalized,
-                $@"(?:攻击|击败|消灭|射击)\s*(克苏鲁之眼|克眼|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?|双子魔眼|双子眼|魔焰眼|激光眼|毁灭者|世纪之花|世花|猪龙鱼公爵|猪鲨|公爵|石巨人)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
+                $@"(?:攻击|击败|消灭|射击)\s*(史莱姆王|克苏鲁之眼|克眼|世界吞噬怪|世吞|克苏鲁之脑|克脑|蜂王|血肉墙|肉山|史莱姆皇后|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?|双子魔眼|双子眼|魔焰眼|激光眼|毁灭者|世纪之花|世花|猪龙鱼公爵|猪鲨|公爵|石巨人|光之女皇|光女|拜月教邪教徒|教徒|月球领主|月总)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
             {
+                "史莱姆王" => NPCID.KingSlime,
                 "克苏鲁之眼" or "克眼" => NPCID.EyeofCthulhu,
+                "世界吞噬怪" or "世吞" => EaterAnySentinel,
+                "克苏鲁之脑" or "克脑" => NPCID.BrainofCthulhu,
+                "蜂王" => NPCID.QueenBee,
+                "血肉墙" or "肉山" => NPCID.WallofFlesh,
+                "史莱姆皇后" => NPCID.QueenSlimeBoss,
                 "机械骷髅王" or "机械骷髅王头部" or "机骷" => NPCID.SkeletronPrime,
                 "骷髅王" or "骷髅王头部" => NPCID.SkeletronHead,
                 "骷髅王的手" or "骷髅王之手" or "骷髅王手部" => NPCID.SkeletronHand,
@@ -861,31 +805,29 @@ public sealed partial class MultiplayerTasks : ModSystem
                 "世纪之花" or "世花" => NPCID.Plantera,
                 "猪龙鱼公爵" or "猪鲨" or "公爵" => NPCID.DukeFishron,
                 "石巨人" => GolemAnySentinel,
+                "光之女皇" or "光女" => NPCID.HallowBoss,
+                "拜月教邪教徒" or "教徒" => NPCID.CultistBoss,
+                "月球领主" or "月总" => NPCID.MoonLordCore,
                 _ => 0
             };
             bool MatchesBossPart(NPC n) => bossPart switch
             {
                 TwinsPairSentinel => n.type is NPCID.Spazmatism or NPCID.Retinazer,
                 GolemAnySentinel => n.type is NPCID.Golem or NPCID.GolemHead or NPCID.GolemHeadFree,
+                EaterAnySentinel => LocalCombat.IsWormBoss(n.type),
                 _ => n.type == bossPart
             };
             bool blue = text.Contains("蓝史莱姆") || text.Contains("蓝色史莱姆");
             NPC? npc;
             if (repeat)
-            {
-                var previous = goalTarget ?? (lastCombatTarget is { } saved && saved.Generation == Demo.ActorGeneration &&
-                    saved.Controller == Probe.ControllerToken ? saved.Target : null);
-                npc = previous is { } bound && Main.npc[bound.Slot] is { active: true, life: > 0 } old &&
-                    LocalCombat.HasBoundSegmentInRange(actor, old, range) && MatchesTarget(bound, old) &&
-                    (bound.Type == NPCID.TargetDummy || LocalCombat.IsHostile(old)) ? old : null;
-            }
+                npc = combatSession.RepeatTarget(actor, Demo.ActorGeneration, Probe.ControllerToken, range);
             else if (requestedTarget is { } exact)
-                npc = MatchesTarget(exact, exact.Npc) && exact.Npc.active && exact.Npc.life > 0 &&
-                    (exact.Type == NPCID.TargetDummy || LocalCombat.IsHostile(exact.Npc)) && LocalCombat.HasBoundSegmentInRange(actor, exact.Npc, range) ? exact.Npc : null;
+                npc = exact.Matches(exact.Npc) && exact.Npc.active && exact.Npc.life > 0 &&
+                    (exact.Type == NPCID.TargetDummy || LocalCombat.IsBossEncounterActive(exact.Npc)) && LocalCombat.HasBoundSegmentInRange(actor, exact.Npc, range) ? exact.Npc : null;
             else
                 npc = Main.npc.Where(n => n.active && n.life > 0 &&
-                    (bossPart != 0 ? LocalCombat.HasBoundSegmentInRange(actor, n, normalized.StartsWith("击败", StringComparison.Ordinal) ? 960f : range) : actor.WithinRange(n.Center, range)) &&
-                    (wantsDummy ? n.type == NPCID.TargetDummy : LocalCombat.IsHostile(n) &&
+                    (bossPart != 0 ? LocalCombat.HasBoundSegmentInRange(actor, n, bossPart == NPCID.WallofFlesh ? 2400f : normalized.StartsWith("击败", StringComparison.Ordinal) ? 1280f : range) : actor.WithinRange(n.Center, range)) &&
+                    (wantsDummy ? n.type == NPCID.TargetDummy : (bossPart != 0 ? LocalCombat.IsBossEncounterActive(n) : LocalCombat.IsHostile(n)) &&
                      (bossPart != 0 ? MatchesBossPart(n) : blue ? n.netID == NPCID.BlueSlime : wantsSlime ? n.FullName.Contains("史莱姆") :
                       normalized.Contains("附近的怪") || normalized.Contains("这只怪") || normalized.Contains("敌怪") ||
                       n.FullName.Length > 0 && text.Contains(n.FullName, StringComparison.OrdinalIgnoreCase))))
@@ -917,7 +859,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return false;
             }
             weapon = actor.inventory[slot].type;
-            target = new CombatTarget(npc.whoAmI, npc, npc.type, npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, npc.ai[0], npc.ai[1]);
+            target = CombatTarget.Capture(npc);
         }
         if (!pickupRequested && !woodAmount.HasValue && mining == null && target == null)
         {
@@ -942,14 +884,13 @@ public sealed partial class MultiplayerTasks : ModSystem
         {
             StopGoal();
             activeGoal = goal;
-            goalTarget = target;
-            lastCombatTarget = (target, goal.actorGeneration, goal.controllerToken);
             if (target.Npc.boss && Main.netMode == NetmodeID.Server)
             {
                 NativeFishing.RefreshServerBiomes(actor);
                 nextBiomeRefresh = Main.GameUpdateCount + 60;
             }
-            localCombat = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
+            var local = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
+            combatSession.BindLocal(target, local, goal.actorGeneration, goal.controllerToken);
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。" +
                 (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? $"本次最多战斗约{LocalCombat.BossDuration(target.Npc, normalized) / 60}秒，超出范围停止追击，等原目标最多2秒。" : "");
             return true;
@@ -965,7 +906,7 @@ public sealed partial class MultiplayerTasks : ModSystem
 
     private bool TryModelHost(out string host, out string message)
     {
-        message = "[TPA] 未连接模型服务。请在 llm.json 配置 apiKey（输入 /tpamp llm 查看路径），或启动外部模型宿主；本地离线口令仍可正常使用。";
+        message = "[TPA] 未连接模型服务。请用 /tpamp llm 查看服务端配置。本地离线口令仍可正常使用。";
         return TryHost(out host);
     }
 
@@ -975,7 +916,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         // and delegated skills keep their existing authority until takeover.
         if (IsShortModelGoal(goal) && IsShortModelGoal(activeGoal))
         {
-            StopModelInput();
+            modelInput.Stop(Demo);
             ClearGoal();
         }
         if (pendingModel is { goal.Plan: not null } replaced)
@@ -1043,24 +984,19 @@ public sealed partial class MultiplayerTasks : ModSystem
     // when switching from Combat to Logistics, while preserving non-combat tasks and companion follow/wait.
     internal int RevokeCombatForLogisticsSwitch(Player actor)
     {
-        lastCombatTarget = null;
+        combatSession.ForgetPrevious();
         companion.ClearCombatOnly(Demo);
         Demo.StopCombatOnly();
 
         if (pendingModel is { } pending && (pending.target != null || pending.goal.Intent?.Offer?.IsCombat == true))
             ClearPending();
 
-        if (localCombat != null || goalTarget != null)
+        if (combatSession.Local != null || combatSession.Target != null)
         {
             if (activeGoal != null && unreadGoal?.id == activeGoal.id) unreadGoal = null;
             activeGoal = null;
-            localCombat = null;
-            goalTarget = null;
-            goalHit = null;
-            targetLost = retreatStarted = false;
-            goalAttackSequence = goalAttackAttempts = goalAttackDirection = 0;
-            modelInputIssued = false;
-            modelActionInterrupted = false;
+            combatSession.Clear();
+            modelInput.Reset();
             Demo.RequestStop();
         }
 
@@ -1072,8 +1008,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         CancelGoal();
         Demo.RequestStop();
         activeGoal = goal;
-        goalTarget = target;
-        combatOriginX = Demo.Actor!.position.X;
+        combatSession.BindModel(target);
+        modelInput.Reset(Demo.Actor!.position.X);
         goal.Deadline = Environment.TickCount64 + (goal.woodAmount.HasValue ? 210_000 : 90_000);
     }
 
@@ -1111,9 +1047,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         pendingModel = null;
     }
 
-    private bool IsSlimeGoal => goalTarget?.Type == NPCID.BlueSlime;
-
-    private static string WeaponName(int type) => type switch
+    internal static string WeaponName(int type) => type switch
     {
         ItemID.CopperShortsword => "铜短剑",
         ItemID.WoodenSword => "木剑",
@@ -1122,32 +1056,17 @@ public sealed partial class MultiplayerTasks : ModSystem
         _ => Lang.GetItemNameValue(type)
     };
 
-    private bool IsBoundTarget(NPC npc) => !targetLost && goalTarget is { } target &&
-        (MatchesTarget(target, npc) ||
-         npc.realLife >= 0 && npc.realLife == target.Slot && Main.npc[target.Slot] is { } head &&
-         MatchesTarget(target, head));
-
-    private static bool MatchesTarget(CombatTarget target, NPC npc) =>
-        ReferenceEquals(npc, target.Npc) && npc.type == target.Type &&
-        ReferenceEquals(npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, target.SpawnIdentity) &&
-        (target.Type != NPCID.TargetDummy || npc.ai[0] == target.TileX && npc.ai[1] == target.TileY);
-
-    private NPC? ResolveTarget() => goalTarget is { } target && Main.npc[target.Slot] is { active: true } npc &&
-        IsBoundTarget(npc) ? npc : null;
-
     internal void ObserveAttackHit(NPC npc, int attackSequence, int itemType, int damage, object hit)
     {
         companion.ObserveHit(Demo, Probe, npc, attackSequence, itemType, damage);
-        if (localCombat is { } combat && activeGoal is { } fight && Matches(fight) && IsBoundTarget(npc))
+        if (combatSession.Local is { } combat && activeGoal is { } fight && Matches(fight) && combatSession.Includes(npc))
         {
             combat.ObserveHit(attackSequence, itemType, damage);
             return;
         }
-        // Native hit hooks can report a killing blow after the NPC has gone inactive.
-        if (activeGoal == null || !Matches(activeGoal) || goalHit != null || goalAttackAttempts == 0 || damage <= 0 ||
-            attackSequence != goalAttackSequence || itemType != activeGoal.attackWeapon || !IsBoundTarget(npc)) return;
-        goalHit = hit;
-        Demo.Stop();
+        if (activeGoal is { } goal && Matches(goal) && combatSession.Includes(npc) &&
+            modelInput.RecordHit(attackSequence, itemType, goal.attackWeapon, damage, hit))
+            modelInput.Stop(Demo);
     }
 
     internal void ObserveWoodDrop(Item item, Point source)
@@ -1281,15 +1200,10 @@ public sealed partial class MultiplayerTasks : ModSystem
         workPause = default;
         resumedUntil = 0;
         environmentSince = null;
-        modelInputIssued = false;
-        modelActionInterrupted = false;
+        modelInput.Reset();
+        combatSession.Clear();
         committedCraft = null;
         craftAndEquip = null;
-        localCombat = null;
-        goalTarget = null;
-        goalHit = null;
-        targetLost = retreatStarted = false;
-        goalAttackSequence = goalAttackAttempts = goalAttackDirection = 0;
     }
 
     internal void ClearWorldState()
@@ -1297,7 +1211,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         CancelGoal("世界已退出", "world_unloaded");
         ResetAssistance();
         companion.ClearDefense();
-        lastCombatTarget = null;
+        combatSession.ForgetPrevious();
         lastHarvest = null;
         holdFireGeneration = -1;
         lastResult = lastResultController = null;
@@ -1396,7 +1310,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             if (pending != null) ClearPending();
             else
             {
-                StopModelInput();
+                modelInput.Stop(Demo);
                 ClearGoal();
             }
         }
@@ -1462,7 +1376,7 @@ public sealed partial class MultiplayerTasks : ModSystem
                 return new { id, ok = true, accepted = true, reply = "Model goal has not taken control.", state = Snapshot(next) };
             if (next.goal.recipeAction != null || next.goal.woodAmount.HasValue || next.goal.pickupItemType.HasValue || next.goal.Plan != null)
                 return new { id, ok = true, accepted = false, reply = "该目标仅授权其指定的技能。", state = Snapshot(next) };
-            if (next.target == null && !TryMovement(command, out _, out _))
+            if (next.target == null && !ModelInputSession.TryMovement(command, out _, out _))
                 return new { id, ok = true, accepted = false, reply = "未授权该动作，原任务继续。", state = Snapshot(next) };
             ActivateModelGoal(next.goal, next.target);
         }
@@ -1476,13 +1390,9 @@ public sealed partial class MultiplayerTasks : ModSystem
 
         try
         {
-            string reply = Execute(command);
+            string reply = modelInput.Execute(command, Demo, Probe, combatSession, activeGoal?.attackWeapon, HoldFire, protectedNpc);
             if (IsShortModelGoal(activeGoal) && activeGoal is { } running)
-            {
-                modelInputIssued = Demo.MovementInputActive || Demo.AttackInputActive;
-                modelActionInterrupted = false;
                 running.Deadline = Environment.TickCount64 + 90_000;
-            }
             return new { id, ok = true, accepted = true, reply, state = Snapshot() };
         }
         catch (InvalidOperationException ex)
@@ -1611,119 +1521,11 @@ public sealed partial class MultiplayerTasks : ModSystem
             Probe.NotifyController(craft.message);
     }
 
-    private bool OwnsRequest(Request request) => woodCollection == null && pickup == null && localCombat == null && OwnsModelGoal(request);
+    private bool OwnsRequest(Request request) => woodCollection == null && pickup == null && combatSession.Local == null && OwnsModelGoal(request);
 
     private bool OwnsModelGoal(Request request) => ActionsEnabled && request.agentMode == ServerAgentMode && activeGoal != null &&
         activeGoal.hostSession.Length != 0 &&
         RequestBindsGoal(request, activeGoal) && Matches(activeGoal) && HostValid(activeGoal);
-
-    private string Execute(string command)
-    {
-        if (command == "/tpa stop") { StopModelInput(); return "Input stopped."; }
-        if (command == "/tpa retreat")
-        {
-            if (!IsSlimeGoal || goalHit == null || retreatStarted || Demo.Actor is not { } actor ||
-                !NativeCombat.IsAuthoritativeActor(actor))
-                throw new InvalidOperationException("退避仅在命中指定蓝史莱姆后可执行一次。");
-            if (actor.itemAnimation > 0) throw new InvalidOperationException("请等待当前攻击动画结束后再退避。");
-            int toward = ResolveTarget() is { } slime && Math.Abs(slime.Center.X - actor.Center.X) > 4f ?
-                Math.Sign(slime.Center.X - actor.Center.X) : goalAttackDirection;
-            float retreatX = actor.position.X - 48f * toward;
-            if (Math.Abs(retreatX - combatOriginX) > 288f)
-                throw new InvalidOperationException("退避终点已超出本次战斗范围。");
-            if (!Demo.MoveTo(retreatX, 90, out string message)) throw new InvalidOperationException(message);
-            retreatStarted = true;
-            Probe.NotifyController("[TPA] 命中后正在退避。");
-            return message;
-        }
-        if (targetLost || goalHit != null) throw new InvalidOperationException("该战斗目标已结束出招。");
-        if (command == "/tpa approach")
-        {
-            if (!Demo.Role.AllowCombat)
-                throw new InvalidOperationException("当前角色定位为后勤助手，不允许执行战斗接近动作。");
-            if (ResolveTarget() is not { } npc || Demo.Actor is not { } player ||
-                !NativeCombat.IsAuthoritativeActor(player) ||
-                Math.Abs(IsSlimeGoal ? npc.Bottom.Y - player.Bottom.Y : npc.Center.Y - player.Center.Y) > 24f)
-                throw new InvalidOperationException("靠近需要同层的指定目标。");
-            float offset = npc.Center.X - player.Center.X;
-            float standOff = activeGoal?.attackWeapon == ItemID.WoodenBow ? 96 : 20;
-            float step = offset - Math.Clamp(offset, -standOff, standOff);
-            if (IsSlimeGoal)
-                step = Math.Clamp(step, -96f, 96f);
-            float targetX = player.position.X + step;
-            if (IsSlimeGoal && Math.Abs(targetX - combatOriginX) > 240f)
-                throw new InvalidOperationException("蓝史莱姆已超出本次战斗范围。");
-            if (!Demo.MoveTo(targetX, IsSlimeGoal ? 90 : 180, out string message)) throw new InvalidOperationException(message);
-            Probe.NotifyController(IsSlimeGoal ? "[TPA] 正在靠近蓝史莱姆。" : "[TPA] 正在靠近傀儡。");
-            return message;
-        }
-        string[] parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts is ["/tpa", "select", var slotText])
-        {
-            if (activeGoal?.attackWeapon is not int weapon || Demo.Actor is not { itemAnimation: 0 } player ||
-                !NativeCombat.IsAuthoritativeActor(player))
-                throw new InvalidOperationException("换装需要有效的战斗目标，且须等待攻击动画结束。");
-            if (!int.TryParse(slotText, NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
-                slot is < 0 or >= 50 || player.inventory[slot].type != weapon ||
-                !NativeCombat.IsSupportedServerWeapon(player.inventory[slot]))
-                throw new InvalidOperationException($"该槽位没有本目标指定的{WeaponName(weapon)}。");
-            if (!Demo.SelectItem(slot)) throw new InvalidOperationException("无法选中该槽位。");
-            return $"已选中{WeaponName(weapon)}（槽位 {slot}）。";
-        }
-        if (parts.Length >= 2 && parts[0] == "/tpa" && parts[1] == "attack")
-        {
-            if (!Demo.Role.AllowCombat)
-                throw new InvalidOperationException("当前角色定位为后勤助手，不允许执行战斗攻击。");
-            if (ResolveTarget() is not { } npc || goalAttackAttempts >= 3 ||
-                Demo.Actor is not { itemAnimation: 0 } actor || actor.HeldItem.type != activeGoal?.attackWeapon ||
-                !NativeCombat.IsSupportedServerWeapon(actor.HeldItem) ||
-                !MultiplayerAttackPolicy.TryParseCommand(parts[1..], out string action, out int duration) ||
-                !MultiplayerAttackPolicy.TryDirection(action, out int direction))
-                throw new InvalidOperationException("攻击需要指定目标、已就绪的指定武器和剩余次数。");
-            if (HoldFire && (!protectedNpc.HasValue || protectedNpc == npc.netID ||
-                protectedNpc == NPCID.TargetDummy && npc.type == NPCID.TargetDummy))
-                throw new InvalidOperationException("当前禁攻限制禁止攻击该目标。");
-            float dx = npc.Center.X - actor.Center.X;
-            bool bow = NativeCombat.IsWoodenBow(actor.HeldItem);
-            if (!bow && IsSlimeGoal && (Math.Abs(actor.position.X - combatOriginX) > 240f ||
-                Math.Abs(npc.Bottom.Y - actor.Bottom.Y) > 24f || Math.Abs(dx) > 44f || dx * direction < -4f))
-                throw new InvalidOperationException("请根据蓝史莱姆的当前位置调整距离或攻击方向。");
-            string? invalid = MultiplayerAttackPolicy.Validate(Probe.ControllerValid, true, !actor.dead,
-                NativeCombat.IsAuthoritativeActor(actor), actor.HeldItem.type, direction, duration);
-            if (invalid != null) throw new InvalidOperationException(invalid);
-            if (bow && !NativeCombat.HasWoodenArrow(actor, actor.HeldItem))
-                throw new InvalidOperationException("木弓缺少原生优先选中的木箭。");
-            if (bow && (actor.itemTime > 0 || !CanBowShot(actor, npc, direction)))
-                throw new InvalidOperationException("请等武器冷却，并确认目标在射击距离内、方向正确且无遮挡。");
-            int ticks = bow ? 1 : duration * 60;
-            Demo.Attack(direction, ticks, bow ? npc.Center : null,
-                bow ? () => ResolveTarget() == npc && CanBowShot(actor, npc, direction) : null);
-            goalAttackAttempts++;
-            goalAttackSequence = Demo.AttackSequence;
-            goalAttackDirection = direction;
-            Demo.RecordAttackStart(direction, ticks);
-            return $"开始使用{WeaponName(actor.HeldItem.type)}攻击。";
-        }
-        if (IsSlimeGoal) throw new InvalidOperationException("蓝史莱姆目标使用 approach、attack 和 retreat 控制战斗范围。");
-        if (!TryMovement(command, out string side, out double seconds))
-            throw new InvalidOperationException("Only /tpa left/right [0-3 seconds] and /tpa stop are supported.");
-        Demo.Move(side == "left" ? -1 : 1, (int)Math.Ceiling(seconds * 60));
-        Probe.NotifyController($"[TPA] 正在向{(side == "left" ? "左" : "右")}移动，最多 {seconds:F1} 秒。");
-        return $"Moving {side} for {seconds:F2}s.";
-    }
-
-    private static bool TryMovement(string command, out string side, out double seconds)
-    {
-        string[] parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        seconds = 2;
-        side = "";
-        if (parts.Length is < 2 or > 3 || parts[0] != "/tpa" || parts[1] is not ("left" or "right") ||
-            (parts.Length == 3 && !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)) ||
-            !double.IsFinite(seconds) || seconds <= 0 || seconds > 3)
-            return false;
-        side = parts[1];
-        return true;
-    }
 
     private object? ObserveTarget(NPC? npc)
     {
@@ -1734,15 +1536,12 @@ public sealed partial class MultiplayerTasks : ModSystem
             velocityX = npc.velocity.X, velocityY = npc.velocity.Y, life = npc.life, distancePixels = offset.Length() };
     }
 
-    private static bool CanBowShot(Player actor, NPC target, int direction) =>
-        LocalCombat.CanAimAt(actor, target, actor.HeldItem.type, direction);
-
     private object Snapshot(PendingModel? pending = null)
     {
         Goal? goal = pending?.goal ?? activeGoal;
-        CombatTarget? target = pending == null ? goalTarget : pending.target;
-        NPC? npc = pending == null ? ResolveTarget() :
-            target is { Npc: { active: true } pendingNpc } && MatchesTarget(target, pendingNpc) ? pendingNpc : null;
+        CombatTarget? target = pending == null ? combatSession.Target : pending.target;
+        NPC? npc = pending == null ? combatSession.Resolve() :
+            target is { Npc: { active: true } pendingNpc } && target.Matches(pendingNpc) ? pendingNpc : null;
         return new
         {
         agentMode = ServerAgentMode,
@@ -1770,7 +1569,7 @@ public sealed partial class MultiplayerTasks : ModSystem
         attackTargetSlot = goal?.attackTargetSlot,
         attackTargetKind = target == null ? null : target.Type == NPCID.BlueSlime ? "slime" : "dummy",
         attackWeapon = goal?.attackWeapon,
-        attackHit = pending == null ? goalHit : null,
+        attackHit = pending == null ? modelInput.Hit : null,
         attackTarget = ObserveTarget(npc),
         activity = Activity,
         role = new
@@ -1783,8 +1582,8 @@ public sealed partial class MultiplayerTasks : ModSystem
         },
         inputOwner = InputOwner,
         decision = DecisionSnapshot(),
-        modelInputActive = pending == null && ModelInputActive,
-        modelActionInterrupted = pending == null && modelActionInterrupted,
+        modelInputActive = pending == null && modelInput.Active(Demo),
+        modelActionInterrupted = pending == null && modelInput.Interrupted,
         worldWork = worldWork?.Snapshot(workPause),
         lastWorldWork,
         survivalUse = lastSurvivalUse,
@@ -1823,5 +1622,4 @@ public sealed partial class MultiplayerTasks : ModSystem
         public string? recipeAction => RecipeRequest?.Command;
     }
     internal sealed record PendingModel(Goal goal, CombatTarget? target, long baseRevision, WoodCollection.Result? woodRejection = null);
-    internal sealed record CombatTarget(int Slot, NPC Npc, int Type, object? SpawnIdentity, float TileX, float TileY);
 }

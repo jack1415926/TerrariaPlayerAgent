@@ -54,7 +54,7 @@
     "id": "boss-flame", "suite":"combat", "command":"原地等候", "expect":"魔焰眼自然变身，观察喷射期或冲锋并核实伤害", "entry":"goal", "setup":"boss", "limit":650
   },
   {
-    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"同一指令、满血机械骷髅王，独立核实击杀，不以短时存活替代", "entry":"goal", "setup":"boss", "limit":4900,
+    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"大师 2P 满血机械骷髅王完整击杀（含真实敌弹伤害、边跑边喝药与主动冲刺躲避）", "entry":"goal", "setup":"boss", "limit":14500,
     "contract":{"requireAttributedHit":true}
   },
   {
@@ -796,6 +796,15 @@
     "limit": 2200
   },
   {
+    "id": "model-quantity",
+    "suite": "model",
+    "command": "从补给箱里给你自己拿些木材备用",
+    "expect": "先问数量，答八块后只提议一次，确认后箱减八且背包增八",
+    "entry": "message",
+    "setup": "box",
+    "limit": 3200
+  },
+  {
     "id": "special-capture",
     "suite": "special",
     "command": "捕捉七彩草蛉",
@@ -881,14 +890,105 @@
     }
   },
   {
+    "id": "boss-king-slime",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败史莱姆王",
+    "expect": "大师 2P 满血史莱姆王完整击杀，同时实证开战后自动喝背包战斗增益药水与躲避尖刺史莱姆",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 10900,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-eye-long",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败克苏鲁之眼",
+    "expect": "大师 2P 满血克苏鲁之眼完整击杀，撑过二阶段高频连冲并实证背包自动增益与边跑边喝药",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 10900,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-eow",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败世界吞噬怪",
+    "expect": "大师 2P 腐化场地满血世界吞噬怪完整击杀，穿透输出、应对魔唾液并无缝转火全部裂段",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 10900,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-boc",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败克苏鲁之脑",
+    "expect": "大师 2P 猩红洞穴满血克苏鲁之脑完整击杀，一阶段先清飞眼怪，二阶段识别真身击退击杀",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 9700,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-bee",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败蜂王",
+    "expect": "大师 2P 地下丛林满血蜂王完整击杀，保持地下防狂暴并躲避水平连冲与毒刺弹幕",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 10900,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-skull-long",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败骷髅王",
+    "expect": "大师 2P 满血骷髅王完整击杀，先拆双手破高防、躲避大师追踪头骨与旋转追击",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 14500,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
+    "id": "boss-wof",
+    "suite": "combat",
+    "handler": "boss",
+    "command": "击败血肉墙",
+    "expect": "大师 2P 地狱长桥满血血肉墙完整击杀，单向持续拉扯、清理饿鬼并集火零防双目",
+    "entry": "goal",
+    "setup": "boss",
+    "limit": 14500,
+    "contract": {
+      "requireAttributedHit": true
+    }
+  },
+  {
     "id": "boss-twins-dual",
     "suite": "combat",
     "handler": "boss",
     "command": "击败双子魔眼",
-    "expect": "双子魔眼同时在场，满血正常配装先集火魔焰眼再转火激光眼并完整击杀两眼",
+    "expect": "大师 2P 双子魔眼同场满血双杀（含真实激光/咒火伤害与神圣甲闪避），先魔焰眼后无缝转火激光眼",
     "entry": "goal",
     "setup": "boss",
-    "limit": 7300,
+    "limit": 16300,
     "contract": {
       "requireAttributedHit": true
     }
@@ -898,10 +998,10 @@
     "suite": "combat",
     "handler": "boss",
     "command": "击败毁灭者",
-    "expect": "机械前代达罗斯风暴弓+圣箭满血毁灭者，验证多节身体实伤、星落次级弹幕与完整击杀",
+    "expect": "大师 2P 满血毁灭者完整击杀（约 20 万血），含真实激光伤害躲避、星落次级弹幕与探测怪清理",
     "entry": "goal",
     "setup": "boss",
-    "limit": 10900,
+    "limit": 18100,
     "contract": {
       "requireAttributedHit": true
     }
@@ -911,10 +1011,10 @@
     "suite": "combat",
     "handler": "boss",
     "command": "击败世纪之花",
-    "expect": "地下丛林场地满血世纪之花，保持地下不狂暴并撑过二阶段追击完成击杀",
+    "expect": "大师 2P 地下丛林满血世纪之花完整击杀，保持地下防狂暴、躲避种子/刺球并撑过二阶段追击",
     "entry": "goal",
     "setup": "boss",
-    "limit": 7300,
+    "limit": 14500,
     "contract": {
       "requireAttributedHit": true
     }

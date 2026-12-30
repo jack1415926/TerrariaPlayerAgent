@@ -24,28 +24,34 @@ public sealed partial class MultiplayerTasks
         $@"{ChestCourtesy}(?:看看|查看|看一下|查一下|查询)\s*{ChestName}(?:\s*(?:里面|里)\s*(?:有什么|的东西)|\s*的内容)?$");
     private static readonly Regex ChestOrdinal = new(@"^第\s*(?<index>[0-9]+|[一二两三四五六七八九十]{1,3})\s*(?:个|号)(?:宝箱|箱子)?$");
 
+    private static Match MatchChestTransfer(string normalized, out bool taking)
+    {
+        Match match = ChestTake.Match(normalized);
+        taking = match.Success;
+        if (taking) return match;
+        match = ChestPut.Match(normalized);
+        return match.Success ? match : ChestPutInto.Match(normalized);
+    }
+
+    private static bool IsChestListQuery(string normalized) =>
+        normalized is "附近有哪些宝箱" or "附近有什么宝箱" or "附近有宝箱吗" or "附近宝箱" or
+            "看看附近的宝箱" or "找找附近的宝箱" or "附近有哪些箱子" or "附近有什么箱子";
+
     // null leaves unrelated goals to their normal handlers.
     private bool? QueueNaturalChest(string text, string normalized, int sender, Player actor, out string message, out bool ambiguous)
     {
         ambiguous = false;
         message = "[TPA] 需要存活的控制者和 AI。";
         if (normalized == "查看背包") return null;
-        if (normalized is "附近有哪些宝箱" or "附近有什么宝箱" or "附近有宝箱吗" or "附近宝箱" or
-            "看看附近的宝箱" or "找找附近的宝箱" or "附近有哪些箱子" or "附近有什么箱子")
+        if (IsChestListQuery(normalized))
         {
             if (!CanOrderChest(sender, actor)) return false;
             message = DiscoverChests(actor);
             return true;
         }
 
-        string action = "take";
-        Match match = ChestTake.Match(normalized);
-        if (!match.Success)
-        {
-            action = "put";
-            match = ChestPut.Match(normalized);
-            if (!match.Success) match = ChestPutInto.Match(normalized);
-        }
+        Match match = MatchChestTransfer(normalized, out bool taking);
+        string action = taking ? "take" : "put";
         if (!match.Success)
         {
             action = "view";

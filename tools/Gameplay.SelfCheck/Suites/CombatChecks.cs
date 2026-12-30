@@ -649,7 +649,8 @@ internal sealed partial class GameplayFixture
             "restored mana enables a native staff shot without replacing the order");
         actor.statMana = 0;
         actor.inventory[54] = new Item(ItemID.MusketBall, 10);
-        var runningCombat = tasks.GetType().GetField("localCombat", all)!.GetValue(tasks)!;
+        var session = tasks.GetType().GetField("combatSession", all)!.GetValue(tasks)!;
+        var runningCombat = Property(session, "Local")!;
         Check((bool)Call(runningCombat, "HasReadyAlternative")!, "loaded gun can defer a mana potion on flexible orders");
         actor.inventory[54].TurnToAir();
         Check(!(bool)Call(runningCombat, "HasReadyAlternative")!, "unreachable melee cannot replace mana recovery");

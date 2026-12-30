@@ -28,6 +28,9 @@ class RunnerTests(unittest.TestCase):
         self.args.allow_online = False
         self.args.suite = 'model'
         cases = run.select(self.args)
+        self.assertEqual([c['id'] for c in cases], ['model-take'])
+        self.args.max_cases = 2
+        self.assertEqual([c['id'] for c in run.select(self.args)], ['model-take', 'model-quantity'])
         with self.assertRaises(ValueError):
             run.model_enabled(self.args, cases)
         self.args.allow_online = True
@@ -224,6 +227,70 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(resolved[1]['version'], '2.1.0')
             with self.assertRaises(FileNotFoundError):
                 mods.resolve_extra_mods(['MissingMod'], root, root, mod_roots=[root])
+
+    def test_lock_owner_metadata_and_rerun_failed_and_boss_brief_diagnostics(self):
+        import analysis_report
+        import lifecycle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            job1 = lifecycle.Job(base, metadata=dict(cases=['boss-plantera'], totalCases=1, startedAt='2026-12-30T19:00:00'))
+            job1.set_metadata(outDir='20261230-190000-12345678')
+            try:
+                with self.assertRaises(RuntimeError) as ctx:
+                    lifecycle.Job(base, wait_seconds=0)
+                msg = str(ctx.exception)
+                self.assertIn('boss-plantera', msg)
+                self.assertIn('20261230-190000-12345678', msg)
+            finally:
+                job1.close()
+            self.assertFalse((base / 'runner.lock.info').exists())
+
+            # --rerun-failed dedupes repeated baseIds and targets requested run
+            run_dir = base / '20261230-190000-deadbeef'
+            run_dir.mkdir()
+            rep = dict(results=[
+                dict(id='boss-twins-dual', baseId='boss-twins-dual', status='PASS'),
+                dict(id='boss-plantera__r1', baseId='boss-plantera', status='FAIL'),
+                dict(id='boss-plantera__r2', baseId='boss-plantera', status='FAIL'),
+            ])
+            (run_dir / 'report.json').write_text(json.dumps(rep), 'utf8')
+            with patch.object(run, 'BASE', base):
+                a = SimpleNamespace(suite='all', case=None, retry=False, report=False, rerun_failed='latest')
+                picked = run.select(a)
+                self.assertEqual([c['id'] for c in picked], ['boss-plantera'])
+
+        # Brief boss tactical diagnostics: projectile names, phase split, mobility summary, build fingerprint
+        fake_report = dict(
+            runId='20261230-190000-abcd1234', seconds=60.0, buildCached=True, commit='058a50fb',
+            sha256='abcdef1234567890', sourceHash='fedcba0987654321',
+            world='W', player='P', difficulty='master', transport='off',
+            summary=dict(FAIL=1),
+            results=[dict(id='boss-twins-dual', suite='combat', entry='goal', phase='execution',
+                          status='FAIL', reason='Defeat not confirmed', ticks=3600)]
+        )
+        traces = [
+            dict(id='boss-twins-dual', tick=100, kind='before', data=dict(life=400, max=400, x=40000, y=4064)),
+            dict(id='boss-twins-dual', tick=700, kind='reply', data='[TPA] 已使用 强效治疗药水，已确认消耗及效果。'),
+            dict(id='boss-twins-dual', tick=124, kind='boss-state', data=dict(age=24, x=2480.0, y=254.0, vx=18.5, vy=0.0, wing=90.0, ground=True, asphalt=True, phase='p1')),
+            dict(id='boss-twins-dual', tick=2124, kind='boss-state', data=dict(age=2024, x=2550.0, y=232.0, vx=6.8, vy=-5.0, wing=50.0, ground=False, asphalt=False, phase='p2')),
+            dict(id='boss-twins-dual', tick=200, kind='boss-hurt', data=dict(age=100, damage=50, life=430, npc=-1, projectile=96, x=2490.0, y=254.0, vx=18.0, vy=0.0, L=False, R=True, J=False, wing=100.0, phase='p1', range=380.0, edgeDist=160.0)),
+            dict(id='boss-twins-dual', tick=2200, kind='boss-hurt', data=dict(age=2100, damage=85, life=200, npc=-1, projectile=101, x=2540.0, y=240.0, vx=6.7, vy=0.0, L=False, R=True, J=False, wing=40.0, phase='p2', range=240.0, edgeDist=640.0)),
+            dict(id='boss-twins-dual', tick=3700, kind='boss-metrics', data=dict(
+                bossHits=900, bodyDamage=45000, handDamage=0, dotDamage=300, envDamage=0, starDamage=1100,
+                initialLife=59383, injuries=2, lostLife=135, closeTicks=10, meanRange=420.0, turns=8, potions=9,
+                zeroInputPct=0.2, jumpLockTicks=4, elapsedTicks=3600)),
+        ]
+        brief = analysis_report.render_brief(fake_report, traces)
+        self.assertIn('tmod=abcdef123456 src=fedcba098765', brief)
+        self.assertIn('CursedFlame(96)×1', brief)
+        self.assertIn('EyeFire(101)×1', brief)
+        self.assertIn('asphalt=50%', brief)
+        self.assertIn('potions@10.0s', brief)
+        self.assertIn('p1:', brief)
+        self.assertIn('p2:', brief)
+        self.assertIn('jumpLock=4t', brief)
+        self.assertIn('star=1100', brief)
 
 
 if __name__ == '__main__':

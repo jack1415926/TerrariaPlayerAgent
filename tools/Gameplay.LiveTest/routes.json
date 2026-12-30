@@ -30,7 +30,7 @@
     "entry": "goal",
     "setup": "survey",
     "limit": 1700,
-    "expect": "通道探索遭蓝史莱姆打断，实际自卫命中并恢复原单，标矿后返回"
+    "expect": "通道探索遭蓝史莱姆打断，铁阔剑自卫命中并恢复原单，标矿后返回"
   },
   {
     "id": "survey-corridor",

@@ -244,7 +244,22 @@ internal sealed partial class GameplayFixture
         Step();
         Check(Property(tasks, "CurrentGoalId") != null && Property(demo, "AttackAim") is Vector2 twinAim && twinAim.X > actor.Center.X,
             "explicit dual Twins command binds and aims at Spazmatism first");
+        var twinGoal = Property(tasks, "CurrentGoalId");
+        var engagement = tasks.GetType().GetField("combatSession", all)!.GetValue(tasks)!;
+        var twinDeadline = Property(Property(engagement, "Local")!, "Deadline");
+        spaz.life = 0;
+        spaz.active = false;
+        Step();
+        Check(Equals(twinGoal, Property(tasks, "CurrentGoalId")) && ReferenceEquals(Call(engagement, "Resolve"), ret) &&
+            Equals(twinDeadline, Property(Property(engagement, "Local")!, "Deadline")),
+            "sibling handoff preserves the original goal and combat deadline");
         Order("停止");
+        var reusedSlot = Spawn(79, NPCID.Retinazer, NPCAIStyleID.Retinazer, -140);
+        reusedSlot.boss = true;
+        Check(Property(engagement, "Local") == null && Property(engagement, "Target") == null &&
+            Goal("再次攻击", out string staleTarget) is false && staleTarget.Contains("已失效") &&
+            Property(tasks, "CurrentGoalId") == null, "stop clears active combat and repeat refuses a reused NPC slot");
+        reusedSlot.active = false;
         spaz.active = ret.active = false;
 
         var dest = Spawn(80, NPCID.TheDestroyer, NPCAIStyleID.TheDestroyer, 400);
@@ -257,10 +272,10 @@ internal sealed partial class GameplayFixture
         var segInRange = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!.GetMethod("HasBoundSegmentInRange", all)!;
         var resolveAim = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!.GetMethod("ResolveAimTarget", all)!;
         Check((bool)segInRange.Invoke(null, [actor, dest, 544f])!, "exposed Destroyer body segment keeps bound worm in range");
-        var probeChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false])!;
+        var probeChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false, ""])!;
         Check(ReferenceEquals(probeChoice, probe), "Destroyer aiming clears close swarming Probe first for survival and heart drops");
         probe.active = false;
-        var aimChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false])!;
+        var aimChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false, ""])!;
         Check(ReferenceEquals(aimChoice, body), "Destroyer aiming switches to unobstructed bound body segment when head is far");
         dest.active = body.active = false;
 
@@ -275,6 +290,10 @@ internal sealed partial class GameplayFixture
         Check(!((bool)station.Invoke(null, [actor, plantera, new Vector2(actor.Bottom.X, 90 * 16)])!) &&
             (bool)station.Invoke(null, [actor, plantera, new Vector2(actor.Bottom.X, 120 * 16)])!,
             "Plantera station guard rejects surface tiles and keeps combat underground");
+        var tentacle = Spawn(86, NPCID.PlanterasTentacle, 0, 96);
+        var tentacleChoice = (NPC)resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""])!;
+        Check(ReferenceEquals(tentacleChoice, tentacle), "Plantera Phase 2 clears crowding close Tentacle first");
+        tentacle.active = false;
         Terraria.Main.worldSurface = oldSurface;
         plantera.active = false;
 
@@ -288,5 +307,278 @@ internal sealed partial class GameplayFixture
             "Pumpkin Moon event priority ranks Mourning Wood mini-boss above basic Scarecrow");
         woodBoss.active = scarecrow.active = false;
         Terraria.Main.pumpkinMoon = oldPumpkin;
+
+        // Master Mode Stage 1 checks: full Pre-Hardmode roster tactics, Master risk math,
+        // server-side hostile projectile damage, native dodges, non-blocking QuickHeal/combat buffs, and Master 6-7 slots.
+        int savedMode = Terraria.Main.GameMode;
+        bool savedExtraAcc = actor.extraAccessory;
+        try
+        {
+            Terraria.Main.GameMode = GameModeID.Master;
+            actor.statLife = actor.statLifeMax = actor.statLifeMax2 = 400;
+            actor.ResetEffects();
+            actor.statLife = actor.statLifeMax = actor.statLifeMax2 = 400;
+            actor.statDefense += 40;
+            actor.endurance = 0.17f;
+
+            // 1. Master Mode hostile projectile 2x damage & 1.0x defense risk valuation + EyeFire inflate.
+            var laser = Terraria.Main.projectile[67] = new Projectile
+            {
+                active = true, whoAmI = 67, type = ProjectileID.DeathLaser, hostile = true, friendly = false,
+                damage = 50, timeLeft = 60, width = 8, height = 8, tileCollide = false,
+                velocity = new Vector2(-10, 0), Center = actor.Center + new Vector2(40, 0)
+            };
+            Call(danger, "Observe", actor);
+            int expectedLoss = (int)Property(danger, "ExpectedLoss")!;
+            // 50 * 2 = 100 raw, - 40*1.0 defense = 60, * (1 - 0.17) ~= 50.
+            Check(expectedLoss is >= 45 and <= 55, $"Master risk valuation applies 2x hostile proj, 1.0x defense and endurance (got {expectedLoss})");
+            laser.active = false;
+
+            // 2. Server-side hostile projectile ACTUALLY damages the authoritative AI and applies debuffs.
+            Terraria.Main.netMode = NetmodeID.Server;
+            Terraria.Main.myPlayer = 255;
+            actor.immune = false;
+            actor.immuneTime = 0;
+            for (int b = 0; b < Player.MaxBuffs; b++) { actor.buffType[b] = 0; actor.buffTime[b] = 0; }
+            var flame = Terraria.Main.projectile[68] = new Projectile
+            {
+                active = true, whoAmI = 68, owner = 255, type = ProjectileID.CursedFlameHostile,
+                hostile = true, friendly = false, damage = 60, timeLeft = 60, width = 16, height = 16,
+                tileCollide = false, velocity = new Vector2(-4, 0), Center = actor.Center
+            };
+            int hpBeforeProj = actor.statLife;
+            flame.Damage();
+            Check(actor.statLife < hpBeforeProj, $"dedicated-server hostile projectile actually hurts authoritative AI ({hpBeforeProj} -> {actor.statLife})");
+            flame.active = false;
+
+            // 3. Native Hallowed ShadowDodge works on server-side authoritative AI.
+            actor.immune = false;
+            actor.immuneTime = 0;
+            actor.shadowDodge = true;
+            actor.shadowDodgeTimer = 0;
+            actor.AddBuff(BuffID.ShadowDodge, 600, quiet: true);
+            int hpBeforeDodge = actor.statLife;
+            actor.Hurt(Terraria.DataStructures.PlayerDeathReason.ByNPC(0), 200, 1, dodgeable: true);
+            Check(actor.statLife == hpBeforeDodge && actor.immune, "native Hallowed ShadowDodge blocks damage on server-side AI");
+            actor.shadowDodge = false;
+            actor.immune = false;
+            actor.immuneTime = 0;
+
+            // 4. Master 6th accessory slot (slot 9) & Demon Heart 7th slot (slot 8) legality.
+            var equipType = asm.GetType("TerrariaPlayerAgent.Common.SurvivalEquipment")!;
+            var legalMethod = equipType.GetMethod("Legal", all)!;
+            var eocShield = new Item(ItemID.EoCShield);
+            var wormScarf = new Item(ItemID.WormScarf);
+            actor.extraAccessory = false;
+            Check((bool)legalMethod.Invoke(null, [actor, eocShield, 9])! &&
+                !(bool)legalMethod.Invoke(null, [actor, wormScarf, 8])!,
+                "Master Mode unlocks slot 9 by default while slot 8 requires Demon Heart extraAccessory");
+            actor.extraAccessory = true;
+            Check((bool)legalMethod.Invoke(null, [actor, wormScarf, 8])!,
+                "Master Mode + Demon Heart extraAccessory unlocks 7th accessory slot 8");
+
+            // 5. Stage 1 Pre-Hardmode Boss tactics & multi-part targeting.
+            var ks = Spawn(87, NPCID.KingSlime, NPCAIStyleID.KingSlime, 120);
+            ks.boss = true;
+            ks.velocity = new Vector2(0, -8);
+            Check(Pattern(ks) == "Charge", "King Slime airborne jump recognized as Charge");
+            ks.ai[1] = 5;
+            Check(Pattern(ks) == "Transform", "King Slime teleport recognized as Transform");
+            ks.active = false;
+
+            var qb = Spawn(88, NPCID.QueenBee, NPCAIStyleID.QueenBee, 140);
+            qb.boss = true;
+            qb.ai[0] = 0; qb.ai[1] = 1;
+            Check(Pattern(qb) == "Charge", "Queen Bee horizontal dash recognized as Charge");
+            qb.ai[0] = 3;
+            Check(Pattern(qb) == "Barrage", "Queen Bee stinger volley recognized as Barrage");
+            qb.active = false;
+
+            var brain = Spawn(89, NPCID.BrainofCthulhu, NPCAIStyleID.BrainOfCthulhu, 150);
+            brain.boss = true;
+            brain.dontTakeDamage = true;
+            var creeper = Spawn(90, NPCID.Creeper, 0, 110);
+            var activeEnc = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!.GetMethod("IsBossEncounterActive", all)!;
+            Check((bool)activeEnc.Invoke(null, [brain])! && Pattern(brain) == "Transform",
+                "Brain of Cthulhu Phase 1 remains active bound encounter while Creepers shield it");
+            var creeperPick = (NPC)resolveAim.Invoke(null, [actor, brain, actor.inventory[0], true, false, ""])!;
+            Check(ReferenceEquals(creeperPick, creeper), "Brain of Cthulhu Phase 1 resolves aim onto Creepers first");
+            creeper.active = brain.active = false;
+
+            var skHead = Spawn(91, NPCID.SkeletronHead, NPCAIStyleID.SkeletronHead, 140);
+            skHead.boss = true;
+            var skHand = Spawn(92, NPCID.SkeletronHand, NPCAIStyleID.SkeletronHand, 120);
+            skHand.ai[1] = skHead.whoAmI;
+            var masterHandPick = (NPC)resolveAim.Invoke(null, [actor, skHead, actor.inventory[0], true, false, "击败骷髅王"])!;
+            var pinnedHeadPick = (NPC)resolveAim.Invoke(null, [actor, skHead, actor.inventory[0], true, false, "攻击骷髅王头部"])!;
+            Check(ReferenceEquals(masterHandPick, skHand) && ReferenceEquals(pinnedHeadPick, skHead),
+                "Master Skeletron clears hands first on general defeat order while respecting explicit head pin");
+            skHead.active = skHand.active = false;
+
+            var wof = Spawn(93, NPCID.WallofFlesh, NPCAIStyleID.WallOfFleshMouth, 180);
+            wof.boss = true;
+            var wofEye = Spawn(94, NPCID.WallofFleshEye, NPCAIStyleID.WallOfFleshEye, 160);
+            wofEye.realLife = wof.whoAmI;
+            var hungry = Spawn(95, NPCID.TheHungry, 0, 120);
+            Check(Pattern(wof) == "Pursuit", "Wall of Flesh recognized as continuous Pursuit");
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, wof, actor.inventory[0], true, false, "击败血肉墙"]), hungry),
+                "Wall of Flesh clears close crowding Hungry first");
+            hungry.active = false;
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, wof, actor.inventory[0], true, false, "击败血肉墙"]), wofEye),
+                "Wall of Flesh prefers 0-defense Eye over 12-defense Mouth");
+            wof.active = wofEye.active = false;
+
+            var eowHead = Spawn(96, NPCID.EaterofWorldsHead, NPCAIStyleID.Worm, 140);
+            var eowSpit = Spawn(97, NPCID.VileSpitEaterOfWorlds, 0, 100);
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, eowHead, actor.inventory[0], true, false, "击败世界吞噬怪"]), eowSpit),
+                "Eater of Worlds clears incoming close Vile Spit");
+            eowSpit.active = eowHead.active = false;
+
+            // 6. Non-blocking in-combat QuickHeal & auto combat buffing preserve movement and selectedItem.
+            eye.active = false;
+            var bossTarget = Spawn(98, NPCID.EyeofCthulhu, NPCAIStyleID.EyeOfCthulhu, 150);
+            bossTarget.boss = true;
+            bossTarget.life = bossTarget.lifeMax = 6265;
+            actor.inventory[0] = new Item(ItemID.Handgun);
+            actor.inventory[54] = new Item(ItemID.MusketBall, 100);
+            actor.inventory[3] = new Item(ItemID.GreaterHealingPotion, 2);
+            actor.inventory[4] = new Item(ItemID.IronskinPotion, 1);
+            actor.inventory[5] = new Item(ItemID.SpelunkerPotion, 1);
+            actor.inventory[6] = new Item(ItemID.RegenerationPotion, 1) { favorited = true };
+            actor.selectedItem = 0;
+            actor.statLife = 220;
+            actor.potionDelay = 0;
+            for (int b = 0; b < Player.MaxBuffs; b++) { actor.buffType[b] = 0; actor.buffTime[b] = 0; }
+            Order("击败克苏鲁之眼");
+            Call(demo, "Move", 1, 30);
+            actor.itemAnimation = 8;
+            Field(tasks, "nextSurvivalCheck", Terraria.Main.GameUpdateCount);
+            Step();
+            Check(actor.statLife == 370 && actor.inventory[3].stack == 1 && actor.potionDelay > 0 &&
+                actor.selectedItem == 0 && (bool)Property(demo, "MovementInputActive")!,
+                $"in-combat Master QuickHeal heals mid-animation without stopping movement or swapping weapon (hp={actor.statLife}/{actor.statLifeMax2}, stack={actor.inventory[3].stack}, cd={actor.potionDelay}, sel={actor.selectedItem}, mov={Property(demo, "MovementInputActive")}, goal={Property(tasks, "CurrentGoalId")})");
+            actor.statLife = 400;
+            Field(tasks, "nextSurvivalCheck", Terraria.Main.GameUpdateCount);
+            Step(6);
+            Check(actor.HasBuff(BuffID.Ironskin) && actor.inventory[4].IsAir &&
+                actor.inventory[5].stack == 1 && actor.inventory[6].stack == 1,
+                "sustained Boss combat auto-drinks unfavorited combat buffs while skipping non-combat and favorited potions");
+            Order("停止");
+            bossTarget.active = false;
+            actor.itemAnimation = actor.itemTime = 0;
+
+            // 7. Millisecond combat-physics invariants (guard against regressions that previously cost full LiveTest runs).
+            // 7a. Long-horizon direct projectile hit (t=24 > Horizon=16) must yield strictly positive Cost, never negative.
+            var costMethod = danger.GetType().GetMethod("Cost", all)!;
+            var longShot = Terraria.Main.projectile[14];
+            longShot.SetDefaults(ProjectileID.CursedFlameHostile);
+            longShot.active = true;
+            longShot.hostile = true;
+            longShot.damage = 50;
+            longShot.timeLeft = 180;
+            longShot.Center = actor.Center + new Vector2(360f, 0f);
+            longShot.velocity = new Vector2(-15f, 0f); // Direct hit at t = 24 ticks (> Horizon = 16)
+            actor.velocity = Vector2.Zero;
+            Call(danger, "Observe", actor);
+            float directCost = (float)costMethod.Invoke(danger, [Vector2.Zero])!;
+            float dodgeCost = (float)costMethod.Invoke(danger, [new Vector2(0f, -140f)])!;
+            Check(directCost > 100f && directCost > dodgeCost + 100f,
+                $"long-horizon direct projectile hit (t=24 > Horizon) stays strictly positive and penalizes collision (direct={directCost:F0}, dodge={dodgeCost:F0})");
+            longShot.active = false;
+            Call(danger, "Clear");
+
+            // 7b. Grounded releaseJump == false with VerticalMode == 1 must pulse Jump=false for 1 tick, then jump cleanly.
+            var kiteType = danger.GetType().GetNestedType("KiteState", all)!;
+            var evalKite = danger.GetType().GetMethod("TryEvaluateKite", all)!;
+            var kiteBoss = Spawn(99, NPCID.Spazmatism, NPCAIStyleID.Spaazmatism, 520);
+            kiteBoss.boss = true;
+            kiteBoss.ai[0] = 0; kiteBoss.ai[1] = 0;
+            int prevWings = actor.wingsLogic;
+            float prevWingTime = actor.wingTime;
+            bool prevReleaseJump = actor.releaseJump;
+            actor.wingsLogic = 7;
+            actor.wingTime = 100;
+            actor.releaseJump = false;
+            object kiteState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(kiteState, 1);
+            kiteType.GetField("VerticalMode", all)!.SetValue(kiteState, 1);
+            kiteType.GetField("VerticalUntil", all)!.SetValue(kiteState, Terraria.Main.GameUpdateCount + 40);
+            object?[] kiteArgs1 = [demo, actor, kiteBoss, actor.Bottom, 1600f, 960f, kiteState, null];
+            bool ok1 = (bool)evalKite.Invoke(danger, kiteArgs1)!;
+            bool jump1 = (bool)kiteArgs1[7]!.GetType().GetProperty("Jump", all)!.GetValue(kiteArgs1[7])!;
+            actor.releaseJump = true;
+            object?[] kiteArgs2 = [demo, actor, kiteBoss, actor.Bottom, 1600f, 960f, kiteArgs1[6]!, null];
+            bool ok2 = (bool)evalKite.Invoke(danger, kiteArgs2)!;
+            bool jump2 = (bool)kiteArgs2[7]!.GetType().GetProperty("Jump", all)!.GetValue(kiteArgs2[7])!;
+            Check(ok1 && !jump1 && ok2 && jump2,
+                $"grounded releaseJump=false pulses Jump=false for 1 tick then launches immediately (tick1={jump1}, tick2={jump2})");
+
+            // 7c. Native TileID.Asphalt runway hugs Asphalt on calm barrage while hopping over close head-on Twin.
+            int floorTx = (int)(actor.Center.X / 16f);
+            int floorTy = (int)(actor.Bottom.Y / 16f);
+            var savedFloor = new ushort[21];
+            for (int dx = -10; dx <= 10; dx++)
+            {
+                savedFloor[dx + 10] = Terraria.Main.tile[floorTx + dx, floorTy].TileType;
+                Terraria.Main.tile[floorTx + dx, floorTy].ResetToType(TileID.Asphalt);
+            }
+            object asphState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(asphState, 1);
+            kiteBoss.ai[0] = 3; kiteBoss.ai[1] = 0; // Barrage pattern
+            kiteBoss.Center = actor.Center + new Vector2(-460f, 0f);
+            kiteBoss.velocity = new Vector2(6f, 0f);
+            actor.velocity = new Vector2(14f, 0f);
+            object?[] asphCalm = [demo, actor, kiteBoss, actor.Bottom, 3200f, 2200f, asphState, null];
+            bool okCalm = (bool)evalKite.Invoke(danger, asphCalm)!;
+            bool jumpCalm = (bool)asphCalm[7]!.GetType().GetProperty("Jump", all)!.GetValue(asphCalm[7])!;
+            kiteBoss.Center = actor.Center + new Vector2(200f, 0f);
+            kiteBoss.velocity = new Vector2(-8f, 0f);
+            object?[] asphHeadOn = [demo, actor, kiteBoss, actor.Bottom, 3200f, 2200f, asphCalm[6]!, null];
+            bool okHeadOn = (bool)evalKite.Invoke(danger, asphHeadOn)!;
+            bool jumpHeadOn = (bool)asphHeadOn[7]!.GetType().GetProperty("Jump", all)!.GetValue(asphHeadOn[7])!;
+            for (int dx = -10; dx <= 10; dx++)
+                Terraria.Main.tile[floorTx + dx, floorTy].ResetToType(savedFloor[dx + 10]);
+            Check(okCalm && !jumpCalm && okHeadOn && jumpHeadOn,
+                $"native TileID.Asphalt hugs runway during calm barrage and hops over head-on Twin (calmJump={jumpCalm}, headOnJump={jumpHeadOn})");
+
+            // 7d. Non-blocking arena station geometry: Campfire & CatBast on floor + HeartLantern high overhead keep corridor clear & grant buffs.
+            bool corridorClear = !Terraria.Collision.SolidCollision(actor.position - new Vector2(160f, 240f), 320, 224);
+            Terraria.Main.tile[floorTx - 2, floorTy - 1].ResetToType(TileID.Campfire);
+            Terraria.Main.tile[floorTx + 2, floorTy - 1].ResetToType(TileID.CatBast);
+            Terraria.Main.tile[floorTx, floorTy - 24].ResetToType(TileID.WoodBlock);
+            var lanternTile = Terraria.Main.tile[floorTx, floorTy - 23];
+            lanternTile.ResetToType(TileID.HangingLanterns);
+            lanternTile.TileFrameY = 9 * 36;
+            for (int b = 0; b < Player.MaxBuffs; b++) { actor.buffType[b] = 0; actor.buffTime[b] = 0; }
+            int savedNetMode = Terraria.Main.netMode;
+            bool gotAuras;
+            try
+            {
+                Terraria.Main.netMode = NetmodeID.Server;
+                var refreshBiomes = asm.GetType("TerrariaPlayerAgent.Common.NativeFishing")!.GetMethod("RefreshServerBiomes", all)!;
+                refreshBiomes.Invoke(null, [actor]);
+                gotAuras = actor.HasBuff(BuffID.Campfire) && actor.HasBuff(BuffID.HeartLamp) && actor.HasBuff(BuffID.CatBast);
+            }
+            finally
+            {
+                Terraria.Main.netMode = savedNetMode;
+                for (int dx = -4; dx <= 4; dx++)
+                    for (int dy = 1; dy <= 24; dy++)
+                        Terraria.Main.tile[floorTx + dx, floorTy - dy].ClearEverything();
+            }
+            Check(corridorClear && gotAuras,
+                $"arena stations keep flight corridor obstacle-free and mirror Campfire/HeartLamp/CatBast buffs natively (clear={corridorClear}, auras={gotAuras})");
+
+            kiteBoss.active = false;
+            actor.wingsLogic = prevWings;
+            actor.wingTime = prevWingTime;
+            actor.releaseJump = prevReleaseJump;
+            actor.velocity = Vector2.Zero;
+        }
+        finally
+        {
+            Terraria.Main.GameMode = savedMode;
+            actor.extraAccessory = savedExtraAcc;
+        }
     }
 }

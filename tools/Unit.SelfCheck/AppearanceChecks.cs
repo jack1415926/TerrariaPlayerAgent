@@ -154,6 +154,20 @@ internal static class AppearanceChecks
 
     private static void RenameMentionRouting(CheckRunner r)
     {
+        foreach (var (text, expected, token) in new[]
+        {
+            ("确认执行。", CompanionInput.Control.Confirm, true),
+            ("好，就这么做", CompanionInput.Control.Confirm, true),
+            ("不确认", CompanionInput.Control.RejectOffer, true),
+            ("算了吧", CompanionInput.Control.Dismiss, true),
+            ("取消任务", CompanionInput.Control.Stop, false),
+            ("算了，先别挖了。", CompanionInput.Control.Stop, false),
+            ("确认？", CompanionInput.Control.None, false),
+            ("算了，回来吧", CompanionInput.Control.None, false),
+            ("好的", CompanionInput.Control.None, false)
+        })
+            r.Check("companion control and packet token agree: " + text,
+                CompanionInput.ParseControl(text, out _) == expected && CompanionInput.ReferencesOffer(text) == token);
         r.Check("private and mention aliases reuse one item and equipment grammar",
             CompanionInput.TryAddress("@星尘：请把抓钩装上", false, "星尘", out string equip) &&
             CompanionInput.NormalizeSurvival(equip) == "装备抓钩" &&

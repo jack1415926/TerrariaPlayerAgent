@@ -82,6 +82,12 @@ internal sealed partial class GameplayFixture
         Step();
         string? scout = Id();
         Check(scout != null && Activity().Contains("自主协助"), $"autonomous scouting starts a real plan: {Status()}");
+        Check(Speak("自主授权").Contains("指定") && Speak("查看背包").Length > 0 &&
+            Speak("你在等什么").Contains("指定") && Speak("跟随").Contains("已授权") &&
+            Id() == scout && Status().Contains("跟随("), "bare follow answers the grant without taking over scouting");
+        Check(Speak("自主授权").Contains("指定") && Speak("自主授权 整理背包").Contains("已授权") &&
+            Speak("你在等什么").Contains("没有") && Speak("补充 补箭").Contains("失效") &&
+            !Status().Contains("补箭(") && Id() == scout, "complete grant consumes the open choice only");
         Check(Speak("进度").Contains("探索") && Speak("自主授权 采铁矿").Contains("确认") &&
             Speak("取消提议", Token()).Contains("已取消") && Id() == scout, "progress and refusal keep the live scout");
         owner.inventory[0] = new Item(ItemID.WoodenSword);
@@ -115,6 +121,35 @@ internal sealed partial class GameplayFixture
         box.name = "箭箱";
         box.item[2] = new Item(ItemID.Wood, 4);
         box.item[5] = new Item(ItemID.StoneBlock, 4);
+        Order("自主协助模式");
+        foreach (string option in new[] { "跟随", "拾取木箭", "补箭", "补箭，取料 箭箱", "整理 箭箱",
+            "整理背包", "快速堆叠 箭箱", "提升采矿", "探索", "采铁矿" })
+        {
+            string direct = Speak("自主授权 " + option);
+            if (direct.Contains("提议：")) Speak("取消提议", Token());
+            Order("指令模式");
+            Order("自主协助模式");
+            string prompt = Speak("自主授权");
+            string answer = Speak(option);
+            bool unavailableUpgrade = option == "提升采矿" && direct.EndsWith("只用背包现成材料，未授权。", StringComparison.Ordinal);
+            Check(prompt.Contains(option.Replace("箭箱", "箱名")) &&
+                (unavailableUpgrade
+                    ? answer == direct + " 可改选其他授权项。" && Speak("你在等什么") == prompt &&
+                        Speak("整理背包").Contains("已授权") && !Status().Contains("提升采矿(")
+                    : answer == direct && (answer.Contains("已授权") || answer.Contains("提议："))),
+                $"advertised option matches the direct decision: {option} / {direct} / {answer}");
+            if (answer.Contains("提议：")) Speak("取消提议", Token());
+            Order("指令模式");
+            Order("自主协助模式");
+        }
+        Speak("自主授权");
+        Check(Speak("快速堆叠 不存在箱").Contains("唯一") && Speak("你在等什么").Contains("指定") &&
+            Speak("改成快速堆叠 箭箱").Contains("提议：") && Speak("取消提议", Token()).Contains("已取消"),
+            "a wrong box can be corrected once without granting or repeating the request");
+        Speak("自主授权");
+        Speak("跟随我");
+        Check(Activity().Contains("跟随") && Speak("你在等什么").Contains("没有"), "explicit follow remains a replacement");
+        Order("停止");
         Order("自主协助模式");
         Check(Speak("自主授权 整理 箭箱").Contains("确认"), "single chest requires scoped approval");
         string consent = Token();

@@ -638,8 +638,10 @@ public sealed class DemoPlayerSystem : ModSystem
     {
         hurtCount++;
         int source = info.DamageSource.SourceNPCIndex;
+        int projType = info.DamageSource.SourceProjectileType;
         RecordCombat(new { kind = "hurt", tick = Main.GameUpdateCount, victim = Actor!.whoAmI,
-            npc = source, npcType = source >= 0 ? Main.npc[source].type : -1,
+            npc = source, npcType = source >= 0 && source < Main.maxNPCs ? Main.npc[source].type : -1,
+            projectile = projType,
             damage = info.Damage, lifeBefore = Actor.statLife });
     }
 
@@ -787,27 +789,6 @@ public sealed class DemoPlayerSystem : ModSystem
         if (moveTicks == 0) Actor.controlLeft = Actor.controlRight = false;
         Actor.controlJump = jumpTicks > 0;
         Actor.controlDown = dropTicks > 0;
-        if (dashTicks > 0)
-        {
-            if (!NativeDash.HasDash(Actor) || Actor.mount.Active || Actor.pulley || Actor.grapCount > 0 ||
-                navigation.AtOutwardBoundary(Actor, dashDirection, targetMove: false))
-            {
-                dashTicks = dashDirection = 0;
-            }
-            else if (Actor.dashDelay < 0)
-            {
-                // Native dash has launched; let native DashMovement complete deceleration.
-                dashTicks = dashDirection = 0;
-            }
-            else if (Actor.dashDelay > 0)
-            {
-                dashTicks = dashDirection = 0;
-            }
-            else
-            {
-                NativeDash.ApplyDoubleTapInput(Actor, dashDirection);
-            }
-        }
         if (routedInput is { } input && Main.GameUpdateCount - input.Tick < MultiplayerAgentBridge.TaskInterval &&
             NativeCombat.IsAuthoritativeActor(Actor))
         {
@@ -818,9 +799,12 @@ public sealed class DemoPlayerSystem : ModSystem
             Actor.controlDown = input.Vertical > 0;
             Actor.controlJump = input.Jump;
             groundJumpInput = input.GroundPress;
-            if (input.Dash != 0 && NativeDash.CanStartNow(Actor) &&
+            if (input.Dash != 0 && dashTicks == 0 && NativeDash.CanStartNow(Actor) &&
                 !navigation.AtOutwardBoundary(Actor, input.Dash, targetMove: false))
-                NativeDash.ApplyDoubleTapInput(Actor, input.Dash);
+            {
+                dashDirection = input.Dash;
+                dashTicks = 6;
+            }
             if (input.DismountCart && NativeMinecart.IsRidingCart(Actor))
                 NativeMinecart.DismountCleanly(Actor);
             if (input.MinecartTrack is { } track && !NativeMinecart.IsRidingCart(Actor) && !HasRouteHook && !Actor.dead)
@@ -838,6 +822,19 @@ public sealed class DemoPlayerSystem : ModSystem
                 : null;
         }
         else routedInput = null;
+        if (dashTicks > 0)
+        {
+            if (!NativeDash.HasDash(Actor) || Actor.mount.Active || Actor.pulley || Actor.grapCount > 0 ||
+                navigation.AtOutwardBoundary(Actor, dashDirection, targetMove: false) ||
+                Actor.dashDelay != 0)
+            {
+                dashTicks = dashDirection = 0;
+            }
+            else
+            {
+                NativeDash.ApplyDoubleTapInput(Actor, dashDirection);
+            }
+        }
         ModContent.GetInstance<NativeMining>().PrepareInput(Actor);
         if (Main.netMode == NetmodeID.Server)
         {

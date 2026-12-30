@@ -10,8 +10,27 @@ public sealed partial class MultiplayerTasks
         $@"{ChestCourtesy}(?:从\s*{ChestName}\s*(?:里面|里)?\s*)?(?:拿|取)(?:出)?\s*(?:一点|一些|点)\s*{ItemName}$");
     private static readonly Regex ReplyAmount = new(
         $@"^(?:还是|就)?(?:改成|改为|换成|只要|要)?(?<verb>拿出|取出|取|拿|存入|存|放入|放)?\s*(?<n>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份|瓶|件|把|支|根|枚|颗)?(?:就行|就好|吧)?$");
+    private static readonly Regex WoodAnswer = new(
+        $@"^(?:改成|改为|就|要)?\s*(?<n>{WoodCollectionPolicy.QuantityPattern})\s*(?:个|块|份)?(?:木材|木头)?(?:就好|就行|吧)?$");
     private static readonly Regex ReplyBox = new(
         @"^(?:改成|换成|换到|就选|选)?(?<from>从|往|向)?(?<box>.+?)(?<verb>拿出|取出|拿|取|存入|放入|存|放)?(?:吧)?$");
+
+    private PendingModel? PendingQuestion() => pendingModel is { goal.Intent.WaitingForAnswer: true } current
+        ? current : pendingModel?.goal.Intent?.PreviousPending is { goal.Intent.WaitingForAnswer: true } previous
+            ? previous : null;
+
+    private bool RetryLocalAnswer(IntentRun intent, string answer, ref string reply, string hint)
+    {
+        if (pendingModel?.goal.Intent != intent) return false;
+        intent.Answers.Add(answer);
+        if (intent.Round >= IntentMaxAnswers)
+        {
+            ClearPending();
+            reply += " 本次未执行，请重新说明完整目标。";
+        }
+        else reply += " " + hint;
+        return false;
+    }
 
     private string DescribePendingQuestion()
     {
@@ -31,23 +50,23 @@ public sealed partial class MultiplayerTasks
     {
         var match = SurveyAnswer.Match(MultiplayerLocalGoals.Normalize(answer));
         string name = match.Groups["ore"].Value;
-        if (!match.Success || NamedOre(name, actor) == null)
+        reply = "[TPA] 未识别矿物。";
+        if (match.Success && NamedOre(name, actor) != null)
         {
-            intent.Answers.Add(answer);
-            reply = "[TPA] 未识别矿物，请回复完整名称，例如「改成铁矿石」。";
-            if (intent.Round >= IntentMaxAnswers) ClearPending();
-            return false;
+            string full = Regex.Replace(intent.LocalSurvey!, @"矿石?", name);
+            if (QueueExploration(full, full, sender, actor, out reply) == true) return true;
         }
-        string full = Regex.Replace(intent.LocalSurvey!, @"矿石?", name);
-        ClearPending();
-        return QueueExploration(full, full, sender, actor, out reply) == true;
+        return RetryLocalAnswer(intent, answer, ref reply, "请回复完整矿物名，例如「改成铁矿石」。");
     }
+
+    private static string GrantAnswer(string text) => Regex.Replace(text, @"^(?:改成|改为)", "");
 
     private static bool IsSpokenAnswer(IntentRun intent, string text)
     {
+        if (intent.LocalWood) return WoodAnswer.IsMatch(text);
         if (intent.AssistQuestion == "")
-            return Regex.IsMatch(text, @"^(?:改成|改为)?(?:跟随|拾取木箭|补箭(?:，取料 .+)?|整理(?: .+)?|探索|采铁矿)$");
-        if (intent.LocalSurvey != null) return SurveyAnswer.IsMatch(text);
+            return ParseGrant(GrantAnswer(text), out _) != LocalBehavior.Wait;
+        if (intent.LocalSurvey != null) return SurveyAnswer.IsMatch(text) && !SurveyCommand.IsMatch(text);
         if (intent.LocalCraftBase == "准备") return Regex.IsMatch(text, @"^(?:改成|改为)?清单\s*.+$");
         if (intent.LocalCraftBase != null) return ReadCraftSource(text) != null;
         bool chestReply = ReadChestReply(intent, text, out _, out _, out string? error);

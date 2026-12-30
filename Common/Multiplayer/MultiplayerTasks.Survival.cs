@@ -54,7 +54,7 @@ public sealed partial class MultiplayerTasks
         if (text.StartsWith("panel item ", StringComparison.Ordinal))
             return QueuePanelItem(text, sender, actor, out message);
         message = "[TPA] 可说「使用弱效治疗药水」「穿戴木胸甲」「卸下装备槽 1」或「查看整备」。";
-        if (text is "查看整备" or "查看装备" or "查看弹药" or "gear status")
+        if (IsGearQuery(text))
         {
             message = DescribeSurvival(actor);
             return true;
@@ -527,8 +527,7 @@ public sealed partial class MultiplayerTasks
         int generation = Demo.ActorGeneration;
         long revision = Demo.StopRevision;
         string world = WorldId;
-        modelActionInterrupted |= ModelInputActive;
-        Demo.Stop();
+        modelInput.YieldToSurvival(Demo);
         survivalUse = new(actor, slot, ordered, () =>
             owner != null && Probe.ControllerToken == owner && Probe.ControllerSlot >= 0 &&
             !Main.player[Probe.ControllerSlot].dead && generation == Demo.ActorGeneration &&
@@ -567,27 +566,34 @@ public sealed partial class MultiplayerTasks
             Demo.Actor is not { dead: false } actor ||
             !NativeCombat.IsAuthoritativeActor(actor) || Main.GameUpdateCount < nextSurvivalCheck)
             return false;
-        bool busyAnimation = actor.itemAnimation > 0 || actor.itemTime > 0;
-        // Continuous autofire keeps itemAnimation > 0 on most polls; allow emergency/threshold
-        // healing to preempt combat autofire so StartSurvival stops the hold and drinks once idle.
-        if (busyAnimation && (localCombat == null || actor.HeldItem.channel))
-            return false;
-        nextSurvivalCheck = Main.GameUpdateCount + 12;
         bool threatened = localRisk.Hostile || localRisk.Environment;
+        bool inActiveCombat = combatSession.Local != null || companion.EventSupport != null ||
+            threatened && (companion.Risk.BossRush || companion.Risk.IncomingShot);
+        bool busyAnimation = actor.itemAnimation > 0 || actor.itemTime > 0;
+        if (busyAnimation && !inActiveCombat)
+            return false;
+        nextSurvivalCheck = Main.GameUpdateCount + (inActiveCombat ? 3u : 12u);
         int lifeMissing = actor.statLifeMax2 - actor.statLife;
         // Reserve enough life for the current exposure. The estimate never changes native Hurt or potion timers.
-        int reserve = threatened ? Math.Min(actor.statLifeMax2 / 2, companion.Risk.ExpectedLoss) : 0;
+        int reserve = threatened ? Math.Min(actor.statLifeMax2 * 3 / 5, companion.Risk.ExpectedLoss) : 0;
         bool emergency = threatened && companion.Risk.Critical(actor);
+        int threatenedHealPct = Main.masterMode ? 68 : Main.expertMode ? 62 : 55;
+        int reserveFloorPct = Main.masterMode ? 48 : 40;
         bool heal = lifeMissing > 0 && (emergency || lifeMissing >= 20 &&
-            (actor.statLife * 100 <= actor.statLifeMax2 * (threatened ? 55 : 30) ||
-             threatened && (actor.statLife <= 35 || actor.statLife - reserve <= actor.statLifeMax2 * 2 / 5)));
-        if (busyAnimation && !heal) return false;
-        bool mana = Demo.Role.AllowCombat && !HoldFire && (threatened || localCombat != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
+            (actor.statLife * 100 <= actor.statLifeMax2 * (threatened || inActiveCombat ? threatenedHealPct : 30) ||
+             (threatened || inActiveCombat) && (actor.statLife <= 35 || actor.statLife - reserve <= actor.statLifeMax2 * reserveFloorPct / 100)));
+        if (busyAnimation && !inActiveCombat && !heal) return false;
+        bool allowManaDuringSickness = combatSession.Local?.IsSustainedBoss == true &&
+            !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) && actor.statMana < actor.GetManaCost(actor.HeldItem);
+        bool mana = Demo.Role.AllowCombat && !HoldFire && (threatened || combatSession.Local != null) && actor.HeldItem.mana > 0 && NativeCombat.IsSupportedServerWeapon(actor.HeldItem) &&
             CombatWeapon.HasRoom(actor, actor.HeldItem, CombatWeapon.Form(actor.HeldItem)) &&
             !actor.CheckMana(actor.HeldItem, pay: false, blockQuickMana: true) &&
-            NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0 && localCombat?.HasReadyAlternative() != true;
+            (NativeSurvival.BuffTime(actor, BuffID.ManaSickness) == 0 || allowManaDuringSickness) &&
+            combatSession.Local?.HasReadyAlternative() != true;
         bool food = !heal && !mana && !threatened && actor.HasBuff(BuffID.Starving);
-        if (!heal && !mana && !food) return false;
+        bool wantCombatBuff = !heal && !mana && !food && inActiveCombat &&
+            (combatSession.Local?.IsSustainedBoss == true || companion.EventSupport != null);
+        if (!heal && !mana && !food && !wantCombatBuff) return false;
         int SelectRestore(bool life)
         {
             int missing = life ? lifeMissing : actor.statManaMax2 - actor.statMana;
@@ -598,13 +604,45 @@ public sealed partial class MultiplayerTasks
                 .Select(e => (e.Slot, Restore: food ? e.Item.buffTime :
                     life ? actor.GetHealLife(e.Item, true) : actor.GetHealMana(e.Item, true)))
                 .Where(e => e.Restore > 0)
-                .OrderByDescending(e => life && emergency && actor.statLife + e.Restore > reserve)
-                .ThenBy(e => food ? 0 : Math.Max(0, missing - e.Restore) / (threatened ? 5 : 2) + Math.Max(0, e.Restore - missing))
+                .OrderByDescending(e => life && (emergency || Main.masterMode && inActiveCombat) && actor.statLife + e.Restore > reserve)
+                .ThenBy(e => food ? 0 : Math.Max(0, missing - e.Restore) / (threatened || inActiveCombat ? 5 : 2) + Math.Max(0, e.Restore - missing))
                 .ThenBy(e => e.Restore).Select(e => e.Slot).DefaultIfEmpty(-1).First();
         }
-        int slot = SelectRestore(heal);
+        int SelectCombatBuff()
+        {
+            bool allowLava = actor.position.Y / 16f > Main.UnderworldLayer - 40 ||
+                combatSession.Local?.BoundType == NPCID.WallofFlesh;
+            return Enumerable.Range(0, 50).Select(i => (Slot: i, Item: actor.inventory[i]))
+                .Where(e => warehouse?.CargoSlot != e.Slot && craftBatch?.Protects(e.Slot) != true &&
+                    NativeSurvival.IsCombatBuffItem(actor, e.Item, allowLava))
+                .OrderByDescending(e => NativeSurvival.Food(e.Item.buffType) ? 3 :
+                    e.Item.buffType is BuffID.Ironskin or BuffID.Endurance or BuffID.Lifeforce or BuffID.Regeneration or BuffID.Swiftness ? 2 : 1)
+                .Select(e => e.Slot).DefaultIfEmpty(-1).First();
+        }
+        int slot = wantCombatBuff ? SelectCombatBuff() : SelectRestore(heal);
         if (slot < 0 && heal && mana && !emergency) slot = SelectRestore(false);
+        if (slot < 0 && inActiveCombat && (combatSession.Local?.IsSustainedBoss == true || companion.EventSupport != null))
+        {
+            slot = SelectCombatBuff();
+            wantCombatBuff = slot >= 0;
+        }
         if (slot < 0) return false;
+        // During active combat, drink potions/buffs natively without Demo.Stop() so movement,
+        // wings, dashes, and autofire never freeze in front of a Master Mode Boss.
+        if (inActiveCombat)
+        {
+            if (NativeSurvival.TryQuickConsume(actor, slot, out string? quickReply, out object? quickResult))
+            {
+                lastSurvivalUse = quickResult;
+                nextSurvivalCheck = Main.GameUpdateCount + (wantCombatBuff ? 6u : 12u);
+                if (!wantCombatBuff && quickReply != null)
+                {
+                    Remember(quickReply);
+                    Probe.NotifyController($"[TPA] {lastResult}。");
+                }
+            }
+            return false;
+        }
         StartSurvival(actor, slot, false);
         return true;
     }

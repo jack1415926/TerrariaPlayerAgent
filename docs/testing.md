@@ -18,7 +18,7 @@
 | C# 领域游戏逻辑（战斗/钓鱼/电路/移动等） | `dotnet build -p:BuildMod=false` + `Gameplay.SelfCheck -- --suite <受影响套件[,...]>` |
 | 公共底座重构（主循环/协议/权限/存档/移动核心） | `dotnet build -p:BuildMod=false` + `Unit.SelfCheck` 全量 + `Gameplay.SelfCheck` 全量 |
 | Magic Storage 适配 | `Gameplay.SelfCheck -- --suite storage` + `tools/Storage.SelfCheck/run.ps1`（需安装 0.7.0.11 + SerousCommonLib 1.0.7） |
-| 外部 Python 宿主 / 命名管道 | `agent/test_run.py`（可指定测试类/方法）+ 改管道时补跑 `agent/test_pipe_transport.py`（跨进程命名管道需 Windows 沙箱外运行） |
+| 内置宿主与游戏线程通信 | `Unit.SelfCheck -- --suite agent` 与 `Gameplay.SelfCheck -- --suite intent,plan`，隔离实机用 `-Suite protocol` 核对确认、迟到回包与请求预算 |
 | 正式发包或联机大版本验收 | `Unit.SelfCheck` 全量 + `Gameplay.SelfCheck` 全量 + `scripts/build.ps1` 生成 `.tmod` 并记录 SHA-256，双端同包按下方清单实测 |
 
 ### 常用离线命令
@@ -51,17 +51,6 @@ dotnet run --project tools/Unit.SelfCheck -c Release -- --suite engineering
 dotnet run --project tools/Unit.SelfCheck -c Release
 ```
 
-3. **Python 兼容宿主与 Windows 跨进程命名管道检查**：
-
-```powershell
-New-Item -ItemType Directory -Force .local/test-mailbox | Out-Null
-$env:TPA_TEST_MAILBOX = "$PWD\.local\test-mailbox"
-python -B -m unittest discover -s agent -p test_run.py -v
-
-$env:TPA_PIPE_SMOKE_DLL = "$PWD\tools\Unit.SelfCheck\bin\Release\net8.0\Unit.SelfCheck.dll"
-python -B -m unittest discover -s agent -p test_pipe_transport.py -v
-```
-
 > 证据口径：程序集夹具证明原生调用、输入边界、权限与内存库存事务，**不等同于**完整游戏物理主循环（`Main.DoUpdate`）、多端网络表现或真实 LLM 语义准确度；后者须以真实双端 Host & Play / 专服结果为准。
 
 ---
@@ -89,6 +78,8 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ./scripts/live-test.ps1 -ExtraMods MagicStorage,BossChecklist,WingSlotExtra -Validate
 ./scripts/live-test.ps1 -Suite protocol
 ./scripts/live-test.ps1 -Soak
+./scripts/live-test.ps1 -Case boss-twins-dual -Brief
+./scripts/live-test.ps1 -RerunFailed latest -FailFast -WaitLock 60 -Brief
 ./scripts/live-test.ps1 -RetryFailed
 ./scripts/live-test.ps1 -Report
 ./scripts/live-test.ps1 -Diagnose -View auto -Baseline 20261230-022434-4f99a3c1
@@ -109,12 +100,15 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 **选集与开销**
 
 - 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite` 或 `-Changed`（按当前 `git` 改动自动映射套件，可配合 `-List` 预览、配合 `-Fast` 跳过 `limit >= 1500` 的长耗时用例）。`-Case` 优先于套件。`-Validate` 在不启服的情况下预检清单格式、依赖、tML 与存档前提，并交叉静检 `handler`、声明式 `contract` 类型及 `mp2` 访客探针数量；附加 `-CompileCheck` 可在隔离目录（`.local/live-tests/.compile-check/`）用增量 `dotnet build -p:LiveTestCheck=true -p:DefineConstants=TPA_LIVE` 约 5 秒完成全部 LiveTest C# 源码编译预检（不打包不启服，不污染主 `bin`/`obj`）。`-Baseline` 接受运行编号或 report.json 路径，并在精简摘要与报告中输出跨源码/状态变化的数值 **Delta 对照表**。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
-- 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB）及阶段耗时拆分（`compile / boot / run / report`），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun`、`-Case`、`-Baseline` 与 `-View auto|boss|route|all` 只读提炼非 PASS 用例的卡点、状态差值、去重回复、Boss 战术视图（分段 DPS、受伤快照、环境伤害与停顿率）、探索卡点热区及关键事件时间线。
+- 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译），报告与 `brief.md` 头部显式输出 `tmod=<sha12> src=<hash12>` 构建指纹以便一眼核对缓存命中。默认难度已切换为**大师模式**（`-Difficulty master`，支持 `classic`/`expert`/`master`）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB）及阶段耗时拆分（`compile / boot / run / report`），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun`、`-Case`、`-Baseline` 与 `-View auto|boss|route|all` 只读提炼非 PASS 用例的卡点、状态差值、去重回复、Boss 战术视图（分段 DPS、弹幕名称+ID 与接触双维度受伤分类、前 6 + 末尾 6 死亡链快照、P1/P2 阶段切片、`Mobility` 空间/地面/沥青/燃料/喝药时点一行摘要、AI DoT/落星/环境伤分账与跳锁检测）、探索卡点热区及关键事件时间线。
+- 复测与并发护栏：`-RerunFailed latest|<runId>` 自动去重 `baseId` 只重跑上次失败项（Boss 调优阶段一律单用例 `-Case boss-xxx` 逐个复测，不打包重跑已通过 Boss）；`-FailFast` 在服务端遇首个非 PASS 即收束跳过后续用例；`-WaitLock <秒>` 遇同机并发锁时等待释放，锁冲突时通过旁路 `runner.lock.info` 打印占用进程 PID、用例、启动时间与目录；双端事件日志（`events.jsonl`/`client-events.jsonl`）统一使用 `FileShare.ReadWrite | FileShare.Delete` 共享流与退避重试，消除 Windows 共享锁 `IOException` 噪声。
 - `-Repeat N` 支持在**同一次启服会话内**对选定用例连续重置场地复测 N 轮（不重复编译与重启，禁用于 `disk-reload`/`soak`/`protocol`，`mp2-late-join` 仅引导一次），并在报告与精简摘要中自动汇总通过率及核心指标的 `min / median / max`。
 - 引导抖动容错：`-BootRetries`（默认 `1`，传 `0` 禁用）区分引导期（`startup`/`join` 超过 60 秒无进展或未进入执行前早退）与运行期失败，引导卡死时保留首轮日志（`*-boot-attempt1.log`）并自动重拉进程一次，结果显式记录 `bootRetries` 与尾日志，不掩盖稳定性问题。
 - `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
-- `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、访客干预期间的协防、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
+- `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、访客干预期间的协防、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。
+
+- 在线测试需明确授权。`-Suite model -AllowOnline -MaxCases 1 -MaxRequests 1` 仅测明确取料。改成 `-MaxCases 2 -MaxRequests 3` 加测缺数量时追问一次、补答「八块」后再提议。两例均检查确认前库存不变及确认后箱减八、背包增八。测试进程的 `model.jsonl` 记录 HTTP 状态、到读完响应的耗时（毫秒）、请求体字节数和接口上报的输入、输出、缓存命中 Token，缺失为 null。用 `events.jsonl` 的 `received` 至 `host-result` 核对服务端等待时间。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
 - 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，要求实际击杀且 AI 归因伤害达到主体门槛（默认 ≥ 90% 且与环境伤害之和覆盖满血）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。`-Prune`（默认 `-Keep 10`）批量清理旧已完成 v2 运行的副本 `bin`/`obj`，保留报告、精简摘要、事件与存档。
 
 **运行与恢复**
@@ -124,6 +118,8 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 ```powershell
 ./scripts/live-test.ps1 -Stop
 ./scripts/live-test.ps1 -Report -FromRun $id
+./scripts/live-test.ps1 -Case boss-twins-dual -Brief
+./scripts/live-test.ps1 -RerunFailed latest -FailFast -WaitLock 60 -Brief
 ./scripts/live-test.ps1 -RetryFailed -FromRun $id
 ./scripts/live-test.ps1 -Recover $id
 ./scripts/live-test.ps1 -CleanRun $id
@@ -163,7 +159,10 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 ### 3. 战斗、生存、召唤与钓鱼（16ABC / 16DE / 17AB / 17C）
 - **Boss 阶段战术**。程序集 `--suite boss,combat,survival,role,mobility,intent`。隔离专服 `./scripts/live-test.ps1 -Case boss-eye,boss-skull` 在夜间平地使用相同火枪、弹药、大剑、治疗药水及 400 生命。仅测试布场设置克眼初始生命为 45% 或骷髅王悬停计时为 720，之后由原生 AI 运行。核对 `events.jsonl` 中 `boss-state` 与 `boss-metrics` 的阶段、归因命中、头手伤害、受伤、近身刻数、换向和消耗。通过条件验证关键阶段和实际输出，效果对照另看数据。双端另验专家连冲、真实头骨弹、平台与飞行抓钩、两真人协防、长战换令和后勤禁攻。
 - **机械首领与海岸战**。按需运行 `./scripts/live-test.ps1 -Case boss-laser,boss-flame,boss-prime,boss-duke`。两只魔眼分别以三分之一生命起步，激光眼明确攻击，魔焰眼原地守卫。公爵在海岸以 45% 生命起步，使用精金装备、靴、盾及强效治疗药。检查输出、存活、阶段与治疗。死亡须按失败记录，后续测试重生不算本场恢复。
-- **机械骷髅王与多 Boss 完整击杀专项**。场地与装备参考[机械骷髅王攻略](https://terraria.wiki.gg/wiki/Skeletron_Prime_strategies)、[双子魔眼攻略](https://terraria.wiki.gg/zh/wiki/The_Twins_strategies)及对应阶段常规配装，动作以本机游戏为准。按需运行 `./scripts/live-test.ps1 -Brief -Case boss-prime,boss-prime-post,boss-prime-long,boss-twins-dual,boss-destroyer,boss-plantera`。机械骷髅王与双子魔眼采用精金射手套、巨兽鲨、水晶子弹、闪电靴、黑曜石护盾、鸟妖之翼、游侠徽章、神话护身符、强效治疗药水及 151 格宽三层平台；毁灭者采用对应阶段代达罗斯风暴弓配圣箭；世纪之花采用地下丛林三层平台、叶绿射手套与叶绿子弹（核对服务端 `ZoneJungle` 群系同步与地下防狂暴约束）。布场按原生道具预置铁皮、再生、敏捷、耐力和南瓜派效果，不验证喝药过程；满血首领均从正常计时启动，核对完整击杀、双子魔眼先魔焰后激光无间断转火、毁灭者多节输出与探测怪清理、生存及药水消耗。
+- **大师模式一阶段全 Boss 完整击杀专项（2P 血量单刷）**。默认 `-Difficulty master` 下在隔离专服运行（含专服真实敌对弹幕结算、原生闪避、场地站台光环与不打断机动喝药/喝 Buff），调优阶段每次仅单跑一个目标用例（`./scripts/live-test.ps1 -Brief -Case boss-<id>`）：
+  - **肉前 7 Boss**：`boss-king-slime`（金套+金弓+冻伤箭，背包药水自动喝 Buff）、`boss-eye-long`（铂金套+铂金弓+冻伤箭，背包自动喝 Buff）、`boss-eow`（铂金套+魔光弓+小丑箭，腐化地下）、`boss-boc`（铂金套+肌腱弓+小丑箭，猩红地下）、`boss-bee`（猩红套+虚幻熔火之怒+邪箭+护佑，地下丛林）、`boss-skull-long`（熔岩套+虚幻熔火之怒+邪箭+护佑）、`boss-wof`（死灵套+虚幻凤凰爆破枪+流星弹+护佑，地狱 1400 格灰桥）；
+  - **困难模式 4 Boss**：`boss-destroyer`（精金射手套+虚幻代达罗斯风暴弓+圣箭+副武发条式突击步枪+护佑+十字项链）、`boss-twins-dual` 与 `boss-prime-long`（机械一王后神圣射手套+虚幻巨兽鲨+水晶子弹+两栖靴+蠕虫围巾+护佑+正统 440 格蒸汽朋克人沥青空桥）、`boss-plantera`（三王后 500 HP 神圣射手套+烈焰之翼+虚幻巨兽鲨+护佑，124 格地下丛林洞穴与深刺球坑）。
+  - 归因按 `bodyDamage + dotDamage` 对比扣除随机落星（`starDamage`）后的有效血量，并独立约束非 AI 外部环境伤（`envDamage`）。短阶段对照另可用 `boss-eye,boss-skull,boss-laser,boss-flame,boss-prime,boss-prime-post,boss-duke`。
 - **事件刷分与双端**。布场参考[南瓜月攻略](https://terraria.wiki.gg/zh/wiki/Pumpkin_Moon_Strategies)和[霜月攻略](https://terraria.wiki.gg/zh/wiki/Guide%3AFrost_Moon_strategies)。按需运行 `./scripts/live-test.ps1 -Brief -Case pumpkin-field,frost-field,pumpkin-waves`，石巨人后甲虫防御套、泰拉刃、盾、靴、悬浮板、战士徽章与神话护身符，三层平台和上述增益；事件从零分自然刷怪，`pumpkin-waves` 观察 120 秒自然计分推进至第 2 波及死亡重生后的持续输出贡献，死亡单列不直接判缺陷。双端 `mp2` 用 `./scripts/live-test.ps1 -Brief -Case mp2-late-join,mp2-defense,mp2-boss-coop,mp2-class-switch` 分别验证访客镜像与越权拒绝后的持续协防、Boss 战期间 3 次访客干预拒绝与中途换令/停止、跨职业换武（耗尽枪弹自动切法杖耗魔）及双端库存隔离。
 - **持续协防与换波**。按需运行 `./scripts/live-test.ps1 -Case guard-night,guard-pumpkin`。血月布场约 90 秒分批投放近敌，检查末段命中与解除事件跟随。南瓜月从第一波门槛前两分开始，需实际击杀计分、出现第二波提示，并命中两波各自新生成的稻草人。另验未预置进度的整夜守点、阵地边缘击退和控制者受袭。入侵交接用 `./scripts/live-test.ps1 -Case goblins,event-supply`。
 - **常规与特殊攻击**。按需运行 `./scripts/live-test.ps1 -Case melee-step,ranged-cover,throw-star,minion,sentry,whip,flail,yoyo,missile,charge,channel,auto-heal,fish-defense`。分别核对命令序列、弹药和魔力实际消耗、命中归因、钓鱼中断及恢复。首击不能证明完整引导或长期持续输出。
@@ -182,7 +181,7 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - **三入口、面板输入法与闲聊保留**：公共聊天发普通话与 `@其他玩家` 不误拦截，`@队友` 与按 `P` 私聊正常隔离（第二名玩家看不到私聊）；面板「记录」用中文输入法发送消息后核对移动键不卡死；生成待确认提议后插发「今天天气不错」「你还剩多少血？」确认提议不丢失、再回复「确认」正常执行。
 - **日常指令免确认**：通过私聊、面板和 `@队友` 分别指定补给箱取木材、存回木材、在工作台旁用队友背包材料做一把木剑。核对实际库存和产物，均不弹确认。多箱存取和单箱整理仅澄清目标。选定后验证箱名、库存、操作方向。仓库整理先核对范围，确认前改箱名应失效。普通仓库和魔法存储批量存入时，提议后新获得的另一堆材料应留在背包，原定材料被改动不得误存。先从指定箱取 1，再经选箱取 2，重发第一句应回第一单收据，合计只取 3。比较「帮我做套木甲，只用备料」和问来源后答「只用备料」，两者均无确认。仓库取料须显示箱名，确认前改名应拒绝执行。
 - **补答与改口**：左右各放一个箱子，发「帮我拿点木材」，插问「刚才问什么」后回答「左边那个，拿三个」。查左箱减 3、右箱不变、队友增 3，无二次确认。再试先报数量、先选箱、临时改口和改名失效。拒绝方向相反、重复数量、问句及换令后迟到的补答。模型夹具核对合并提问和上一轮上下文，真实模型输出需单独验收。
-- **查询与取消**：砍树期间发「整理仓库」，穿插「施工位置」「制作进度」、背包页共享权限。核对提议保留。近处查箱直接读，远处查箱和仓库盘点不应换掉采集。点击「取消提议」后原采集继续，旧确认失效。另用「停止任务」验证前台和待答同时结束。离线核对「给我两个木材」「附近掉落物」「攻击蓝史莱姆一次」「查询魔法存储中的铁锭」「继续采集」能执行或解释具体条件。
+- **查询与取消**：砍树期间发「整理仓库」，穿插「施工位置」「制作进度」、背包页共享权限。用队友消息和固定目标分别问「查询不存在的物品配方」，应报告未识别物品，保留原采集任务和同一提议。近处查箱直接读，远处查箱和仓库盘点不应换掉采集。点击「取消提议」后原采集继续，旧确认失效。另用「停止任务」验证前台和待答同时结束。离线核对「给我两个木材」「附近掉落物」「攻击蓝史莱姆一次」「查询魔法存储中的铁锭」「继续采集」能执行或解释具体条件。
 - **施工魔杖显示与口语提议**：核对魔杖图标、手持翻转、单点十字、选区 L 形角点预览与缩放对齐；单点放置、开门和选区单件家具直接执行，拆除前改变目标、批量施工确认前改选区均应使旧提议作废。
 - **NPC 商店（15A）**：试「附近有哪些 NPC」「跟护士对话」「看看旅商今天卖什么」「去护士那里买 5 个火把」（拒单）、「去商人那里买 20 个火把」（走位扣钱找零入包）；卖 3 把普通木剑并核对收藏木剑受保护。
 - **容器与传送（15B / 15C）**：开克苏鲁之眼宝藏袋（确认后多件掉落）、3 个木匣中途停止只扣 1 个、满包溢出地面双端可见、收藏容器与无钥匙金锁盒拒单；测魔法海螺、恶魔海螺（先确认）、贝壳电话切换模式、传送药水（含半途停止不扣）与同队/无队虫洞药水对照。
@@ -198,16 +197,21 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - `./scripts/live-test.ps1 -Case pack-sort,pack-stack` 覆盖离线消息、整理零确认、跨两箱一次确认、收藏与快捷栏、控制者库存隔离。程序集定向运行 `--suite backpack,storage,assistance,intent`。
 - 双端检查物品页按钮、任务进行中保留预留物资、采集或探索返程后的一次自主存入，以及自定义 ModItem 数据不同或拒绝合堆时的数量与附加数据。复核远处授权箱路线受阻时的反馈。
 
+#### 跟随中补答制作
+
+仅在需要验证跨任务连续性时运行 `./scripts/live-test.ps1 -Case follow-craft -Difficulty classic -Brief`。测试客户端发送「跟随我」，队友等路时发「帮我制作一套木甲」并问「你怎么还没弄好？」。队友应保留跟随与待答问题，不提前消耗木材。测试场地打开通道，队友追上并站稳后答「改成只用备料」。核对同一制作任务的成功收据、材料差额及三件成品，再发「补充 只用备料」验证旧答失效。交互计数包含最后一条负面对照。
+
 #### 自主行为实机验收
 
 - 无 Key 进入游戏，检查总览模式按钮、普通和测试面板布局。按[逐项授权](guide.md#自主行为与逐项授权)设置低箭量场景，先观察建议去重及未授权时材料不变，再授权并让队友在工作台旁补箭。记录确认次数、取料箱、原料变化与实际箭量。
-- 在自主探索期间插入进度查询、闲聊和拒绝其他提议。观察玩家战斗时的让位、恢复、换令和停止，切换后勤定位确认不攻击。核对授权箱换名、占用及玩家远离时的处理。
+- 在自主探索期间发「自主授权」，插入进度查询，再答「跟随」。应保留探索并显示待用跟随授权，无额外确认。插入闲聊和拒绝其他提议，观察玩家战斗时的让位、恢复、换令和停止，切换后勤定位确认不攻击。核对授权箱换名、占用及玩家远离时的处理。
 - 常规游戏跨昼夜观察任务切换、提醒间隔、冷却与跟随回摆。断开控制者、死亡及重进世界后确认没有旧授权或任务恢复。检查模型请求日志，区分玩家聊天和本地行为决策。
 
 #### 地下探索实机验收
 
+- 跟随连续性按需选择 `follow-reopen`、`follow-sealed`、`follow-wait-replace` 校验平路开通、持续封堵及换令后不恢复。用 `follow-shuttle` 检查单次跟随多段折返。用 `follow-cave` 检查副本已有干燥岩层洞穴，选点不足记为布场阻塞。与预设岔洞 `survey-cave-branch` 区分。
 - 隔离专服定向运行 `./scripts/live-test.ps1 -Case survey-corridor,survey-defense,survey-mine,follow-mixed`。核对 `survey` 事件的父任务、最远距离、重新观察次数、采矿分配与实收。标记场景必须保留目标矿，遇敌场景须暂停、自卫命中、恢复同一单并实际回到起点。岩层场景核对两处矿格和背包。混合地形检查入水、出水、再起跳与最终落地。
-- `./scripts/live-test.ps1 -Brief -Case survey-long,disk-reload` 分别验证 118 格外铁矿及真实退服重载。采矿布场使用铜短剑、铜镐、木甲、火把、绳索与弱效治疗药。重载前实际观察 17 格外铁矿并回到起点，重启后核对矿格、记忆、可关联的路段与旧授权清除。复杂地下进阶按需运行 `./scripts/live-test.ps1 -Brief -Case survey-cave-branch,survey-broken-return,survey-recall-landing`：分别核对天然双岔洞避开 4 格深水坑经绳索/平台竖井下探采矿返程、返程原桥被破坏后立即失效旧路标并经下层洞道绕路返程、以及封路触发 `return_blocked` 后经 1 次确认授权使用魔镜真实传送回出生点与落点核验。按需单独运行 `./scripts/live-test.ps1 -Soak` 验证持续移动、停止与状态查询。复杂路线另记搜索峰值、换向、重复起跳和卡死情况。
+- `./scripts/live-test.ps1 -Brief -Case survey-long,disk-reload` 分别验证 118 格外铁矿及真实退服重载。采矿布场使用铜短剑、铜镐、木甲、火把、绳索与弱效治疗药。重载前实际观察 17 格外铁矿并回到起点，重启后核对矿格、记忆、可关联的路段与旧授权清除。复杂地下进阶按需运行 `./scripts/live-test.ps1 -Brief -Case survey-cave-branch,survey-broken-return,survey-recall-landing`：分别核对预设双岔洞避开 4 格深水坑经绳索/平台竖井下探采矿返程、返程原桥被破坏后立即失效旧路标并经下层洞道绕路返程、以及封路触发 `return_blocked` 后经 1 次确认授权使用魔镜真实传送回出生点与落点核验。按需单独运行 `./scripts/live-test.ps1 -Soak` 验证持续移动、停止与状态查询。复杂路线另记搜索峰值、换向、重复起跳和卡死情况。
 
 - 在隔离世界选择带岔路、可见矿和墙后矿的洞口，按[使用指南](guide.md)下达有界探索。检查观察范围、暂停自卫、路线受阻换向、低血量回溯及实际返回位置。记下进度和探索记忆，重进后核对历史仍可读且无任务自动恢复。
 - 只找矿时观察零破坏，明确授权后核对镐力、实际破坏数和实收入包。准备两件铁甲及部分原料，确认组合任务只补缺口。途中插入查询、拒绝其他提议、停止或换令，分别记录澄清次数、确认次数和最终物资。
@@ -232,7 +236,7 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - 无 Key 时用模糊战前目标补答清单，插入进度查询和闲聊，再取消另一项提议。在线时检查模型提议的物品、授权箱和上限，确认前无写入。换令后迟到答复不能生效。分别记录澄清和确认次数、实际收货及双端表现。
 
 ### 7. 内置 C# 模型与创意工坊普通启动
-直接从 Steam / tModLoader 启动（不运行 `scripts/play.ps1` 与 `run-agent.ps1`）：
+直接从 Steam / tModLoader 启动（不运行 `scripts/play.ps1`）：
 - 无 `llm.json` 时离线能力全通，控制面板无测试作弊按钮。
 - `/tpamp llm` 查看路径填入真实 API Key（或本机 Ollama）→ `/tpamp llm reload`，连续 3 轮对话记住上下文并结合实时环境；切世界清空记忆。
 - 填错 Key 时 `/tpamp chat` 返回友好中文错误且不卡顿帧率；退出世界无残留后台线程。
@@ -256,7 +260,7 @@ Get-Content -LiteralPath (Join-Path $logRoot 'server.log') -Tail 100
 Get-Content -LiteralPath (Join-Path $logRoot 'client.log') -Tail 100
 ```
 
-加载或联机握手失败另查 `Launch.log` 与 `environment-client.log`。模型任务报告位于 `.local/test-results/goal-<ID>.json`，外部宿主日志为 `host-*.stdout.log` / `host-*.stderr.log`。
+加载或联机握手失败另查 `Launch.log` 与 `environment-client.log`。内置宿主初始化、租约和模型错误可在服务端日志中搜索 `[TPA-BuiltIn]`。
 
 ### 常见现象排查表
 
@@ -268,7 +272,7 @@ Get-Content -LiteralPath (Join-Path $logRoot 'client.log') -Tail 100
 | 有挥动但未计命中 | 以 `server.log` 的 `item-hit` / `projectile-hit` 攻击序号与目标实例为准；固定傀儡须由真人靠近激活；`/tpamp combat` 可开 20 秒选敌采样 |
 | 采集、制作、箱务或钓鱼数量不符 | 对照服务端终态收据、实际掉落与库存前后快照，核对是否触及收藏品保护、满包溢出或真人占用宝箱 |
 | 穿戴、用药或传送未生效 | 先发「查看整备」查槽位/冷却/条件；虫洞药水核对同色非零队伍与非收藏槽；后勤模式禁攻与 Boss 战切换锁定为预期行为 |
-| 外部管道探针报 `WinError 2` | 核对游戏与 Python 为同一 Windows 用户、同机运行，检查两端启动日志中的管道名及 `TPA_BRIDGE_DIR`；沙箱内命名管道会失败，须在宿主环境运行 |
+| 模型已配置但未启动 | 用 `/tpamp llm` 检查配置与禁用状态，核对服务端进程是否设置了 `TPA_BUILTIN_AGENT=0`。迁移方法见[在线模型配置](guide.md#三在线模型llm配置) |
 | 反馈晚到或未执行 | 按目标 ID 对照接单、`stopRevision`、角色代次与宿主租约；确认是否为非控制者发令或模型等待期间被新指令替换 |
 
 反馈问题请附：`git rev-parse --short HEAD`、`git status --short`、tModLoader 版本、启动模式、指令、预期与实际行为及相关日志片段。

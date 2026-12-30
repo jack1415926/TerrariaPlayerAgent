@@ -275,6 +275,21 @@ def _repeat_table(repeat_rows):
     return lines
 
 
+_BOSS_PROJ_NAMES = {
+    55: 'Stinger', 83: 'EyeLaser', 84: 'PinkLaser', 96: 'CursedFlame', 100: 'DeathLaser',
+    101: 'EyeFire', 102: 'PrimeBomb', 258: 'Fireball', 270: 'Skull', 275: 'Seed',
+    276: 'PoisonSeed', 277: 'ThornBall', 326: 'GreekFire', 327: 'GreekFire', 328: 'GreekFire',
+    329: 'FlamingWood', 385: 'SharknadoBolt', 467: 'PhantasmalDeathray', 605: 'SlimeSpike',
+}
+
+
+def _proj_label(proj_id):
+    if not isinstance(proj_id, int) or proj_id <= 0:
+        return None
+    name = _BOSS_PROJ_NAMES.get(proj_id)
+    return f'{name}({proj_id})' if name else f'proj#{proj_id}'
+
+
 def _boss_tactical_view(case, events):
     base_id = case.get('baseId') or case.get('id', '')
     boss_m = next((e['data'] for e in reversed(events) if e.get('kind') == 'boss-metrics' and isinstance(e.get('data'), dict)), None)
@@ -295,8 +310,9 @@ def _boss_tactical_view(case, events):
         body = boss_m.get('bodyDamage', 0)
         sec_dmg = boss_m.get('secondDamage', 0)
         hand = boss_m.get('handDamage', 0)
-        env = boss_m.get('envDamage', 0)
-        env2 = boss_m.get('secondEnvDamage', 0)
+        dot = (boss_m.get('dotDamage') or 0) + (boss_m.get('secondDotDamage') or 0)
+        env = (boss_m.get('envDamage') or 0) + (boss_m.get('secondEnvDamage') or 0)
+        star = (boss_m.get('starDamage') or 0) + (boss_m.get('secondStarDamage') or 0)
         init_hp = boss_m.get('initialLife') or 0
         init_hp2 = boss_m.get('secondInitialLife') or 0
         total_boss_dmg = body + sec_dmg
@@ -304,10 +320,14 @@ def _boss_tactical_view(case, events):
         if sec_dmg:
             bits.append(f"second={sec_dmg}")
         bits.append(f"hand={hand}")
-        if env or env2:
-            bits.append(f"env={env + env2}")
+        if dot:
+            bits.append(f"dot={dot}")
+        if env:
+            bits.append(f"env={env}")
+        if star:
+            bits.append(f"star={star}")
         if init_hp > 0:
-            ratio = round(100.0 * total_boss_dmg / (init_hp + init_hp2), 1)
+            ratio = round(100.0 * (total_boss_dmg + dot) / max(1, init_hp + init_hp2 - star), 1)
             bits.append(f"primaryRatio={ratio}%")
         if sec > 0:
             bits.append(f"dur={sec:.1f}s")
@@ -323,12 +343,57 @@ def _boss_tactical_view(case, events):
                 bits.append(f"turns={turns} ({turns / (sec / 60.0):.1f}/min)")
         if boss_m.get('zeroInputPct') is not None:
             bits.append(f"zero_LRJ={boss_m['zeroInputPct']}%")
+        if boss_m.get('jumpLockTicks'):
+            bits.append(f"jumpLock={boss_m['jumpLockTicks']}t")
         if boss_m.get('controllerDeaths'):
             bits.append(f"ctrlDeaths={boss_m['controllerDeaths']}")
         lines.append('- Boss Tactical: ' + ' | '.join(bits))
     elif combat_hits and sec > 0:
         total_dmg = sum(e['data'].get('damage', 0) for e in combat_hits)
         lines.append(f"- Boss Tactical: hits={len(combat_hits)} | dmg={total_dmg} | dur={sec:.1f}s | dps={total_dmg / sec:.1f}")
+    # Spatial & mobility profile + potion timings (1-line instant diagnosis)
+    if boss_states:
+        xs = [s['data']['x'] for s in boss_states if isinstance(s['data'].get('x'), (int, float))]
+        ys = [s['data']['y'] for s in boss_states if isinstance(s['data'].get('y'), (int, float))]
+        vxs = [abs(s['data']['vx']) for s in boss_states if isinstance(s['data'].get('vx'), (int, float))]
+        wings = [s['data']['wing'] for s in boss_states if isinstance(s['data'].get('wing'), (int, float))]
+        g_flags = [bool(s['data']['ground']) for s in boss_states if 'ground' in s['data']]
+        a_flags = [bool(s['data']['asphalt']) for s in boss_states if 'asphalt' in s['data']]
+        mob = []
+        if xs and ys:
+            mob.append(f"x=[{min(xs):.1f}..{max(xs):.1f}] y=[{min(ys):.1f}..{max(ys):.1f}]")
+        if g_flags:
+            gpct = round(100.0 * sum(g_flags) / len(g_flags))
+            asph = f" (asphalt={round(100.0 * sum(a_flags) / len(a_flags))}%)" if any(a_flags) else ''
+            mob.append(f"ground={gpct}%{asph}")
+        if vxs:
+            mob.append(f"maxVx={max(vxs):.1f}")
+        if wings:
+            mob.append(f"avgWing={sum(wings) / len(wings):.0f}")
+        potion_times = [round(max(0, (e.get('tick', t0) - t0)) / 60.0, 1) for e in events
+                        if e.get('kind') == 'reply' and isinstance(e.get('data'), str) and '治疗药水' in e['data']]
+        if potion_times:
+            mob.append('potions@' + ','.join(f'{pt}s' for pt in potion_times))
+        if mob:
+            lines.append('- Mobility: ' + ' | '.join(mob))
+        # Phase breakdown (P1 vs P2 / T2) when phase tags are present
+        phase_ages = defaultdict(list)
+        for s in boss_states:
+            ph = s['data'].get('phase')
+            if ph and isinstance(s['data'].get('age'), (int, float)):
+                phase_ages[ph].append(s['data']['age'])
+        if len(phase_ages) > 1:
+            ph_hurts = defaultdict(list)
+            for h in boss_hurts:
+                ph = h['data'].get('phase') or 'p1'
+                ph_hurts[ph].append(h['data'].get('damage', 0))
+            ph_bits = []
+            for ph in sorted(phase_ages):
+                ages = phase_ages[ph]
+                dur_s = max(0.0, (max(ages) - min(ages) + 24) / 60.0)
+                hl = ph_hurts.get(ph, [])
+                ph_bits.append(f"{ph}:{dur_s:.1f}s hurts={len(hl)}({sum(hl)}hp)")
+            lines.append('- Phases: ' + ' | '.join(ph_bits))
     # Per-10s segmented DPS from attributed combat hits
     if combat_hits:
         buckets = defaultdict(int)
@@ -338,17 +403,38 @@ def _boss_tactical_view(case, events):
         if buckets:
             seg_parts = [f"{b * 10}-{(b + 1) * 10}s:{round(buckets[b] / 10.0)}" for b in sorted(buckets)[:18]]
             lines.append('- DPS/10s: ' + ' | '.join(seg_parts))
-    # Injury windows: prefer boss-hurt, fallback to combat:hurt + nearest boss-state/position
+    # Injury windows: categorize by BOTH projectile name/ID AND contact NPC; show head + tail so death chain is always visible
     if boss_hurts:
-        by_npc = Counter(e['data'].get('npc', -1) for e in boss_hurts)
-        src_txt = ', '.join(f"npc#{k}×{v}" for k, v in by_npc.most_common(4) if k != -1)
-        lines.append(f"- Injuries ({len(boss_hurts)}): {src_txt or 'recorded'}")
-        for e in boss_hurts[:8]:
+        by_proj = Counter(e['data'].get('projectile', 0) for e in boss_hurts if (e['data'].get('projectile') or 0) > 0)
+        by_npc = Counter(e['data'].get('npc', -1) for e in boss_hurts if e['data'].get('npc', -1) != -1 and not (e['data'].get('projectile') or 0))
+        parts = []
+        if by_proj:
+            parts.append('proj=' + ', '.join(f"{_proj_label(k)}×{v}" for k, v in by_proj.most_common(6)))
+        if by_npc:
+            parts.append('contact=' + ', '.join(f"npc#{k}×{v}" for k, v in by_npc.most_common(5)))
+        lines.append(f"- Injuries ({len(boss_hurts)}): {' | '.join(parts) or 'recorded'}")
+
+        def _fmt_hurt(e):
             d = e['data']
             inp = ('L' if d.get('L') else '') + ('R' if d.get('R') else '') + ('J' if d.get('J') else '') or 'none'
-            lines.append(f"  - +{d.get('age')}t -{d.get('damage')}hp (hp={d.get('life')}) pos=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) in={inp} range={d.get('range')} edge={d.get('edgeDist')}")
-        if len(boss_hurts) > 8:
-            lines.append(f"  - …(+{len(boss_hurts) - 8} more injuries)")
+            src = _proj_label(d.get('projectile')) or (f"npc#{d.get('npc')}" if d.get('npc', -1) != -1 else '')
+            extra = f" src={src}" if src else ''
+            if d.get('wing') is not None:
+                extra += f" wing={d['wing']}"
+            if d.get('phase'):
+                extra += f" [{d['phase']}]"
+            return (f"  - +{d.get('age')}t -{d.get('damage')}hp (hp={d.get('life')}) "
+                    f"pos=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) in={inp} range={d.get('range')} edge={d.get('edgeDist')}{extra}")
+
+        if len(boss_hurts) <= 12:
+            for e in boss_hurts:
+                lines.append(_fmt_hurt(e))
+        else:
+            for e in boss_hurts[:6]:
+                lines.append(_fmt_hurt(e))
+            lines.append(f"  - …({len(boss_hurts) - 12} middle injuries omitted)")
+            for e in boss_hurts[-6:]:
+                lines.append(_fmt_hurt(e))
     else:
         raw_hurts = [e for e in events if e.get('kind') == 'combat' and isinstance(e.get('data'), dict)
                      and e['data'].get('kind') == 'hurt']
@@ -638,11 +724,14 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
     run_id = report.get('runId') or report.get('start', 'unknown')
     build_info = 'cached' if report.get('buildCached') else (f"{report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'n/a')
     commit = (report.get('commit') or '')[:7]
+    pkg_sha = (report.get('sha256') or '')[:12]
+    src_sha = (report.get('sourceHash') or '')[:12]
+    fp_bit = f" · tmod={pkg_sha}" + (f" src={src_sha}" if src_sha else '') if pkg_sha else ''
     summary = report.get('summary') or {}
     summary_str = ', '.join(f'{k}={v}' for k, v in summary.items())
     lines = [
         f"# Brief {run_id} | {summary_str or 'empty'} | {report.get('seconds')}s (build {build_info}) | {commit}",
-        f"World: {report.get('world')}/{report.get('player')} · transport={report.get('transport', 'off')} · truncated={bool(report.get('truncated'))}"
+        f"World: {report.get('world')}/{report.get('player')} · difficulty={report.get('difficulty', 'master')} · transport={report.get('transport', 'off')} · truncated={bool(report.get('truncated'))}{fp_bit}"
     ]
     timings = report.get('timings')
     if isinstance(timings, dict) and any(timings.get(k) is not None for k in ('compile', 'boot', 'run', 'report')):

@@ -9,12 +9,17 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed class NativeSurvival : ModSystem
 {
+    private static Item? forcedQuickHealItem;
+    private static Item? forcedQuickManaItem;
+
     public override void Load()
     {
         IL_Player.UpdateBuffs += PetOwners;
         IL_Player.UpdatePet += PetOwner;
         IL_Player.UpdatePetLight += PetOwner;
         On_Player.QuickMount_GetItemToUse += EquippedMount;
+        On_Player.QuickHeal_GetItemToUse += ForcedQuickHeal;
+        On_Player.QuickMana_GetItemToUse += ForcedQuickMana;
         On_Player.Spawn += TrackSpawn;
         On_Player.Teleport += TrackTeleport;
         On_RemoteClient.CheckSection += SkipVirtualCheckSection;
@@ -31,6 +36,9 @@ public sealed class NativeSurvival : ModSystem
         IL_Player.UpdatePet -= PetOwner;
         IL_Player.UpdatePetLight -= PetOwner;
         On_Player.QuickMount_GetItemToUse -= EquippedMount;
+        On_Player.QuickHeal_GetItemToUse -= ForcedQuickHeal;
+        On_Player.QuickMana_GetItemToUse -= ForcedQuickMana;
+        forcedQuickHealItem = forcedQuickManaItem = null;
         On_Player.Spawn -= TrackSpawn;
         On_Player.Teleport -= TrackTeleport;
         On_RemoteClient.CheckSection -= SkipVirtualCheckSection;
@@ -75,6 +83,135 @@ public sealed class NativeSurvival : ModSystem
         if (!ServerActor(player) || chosen == null) return chosen!;
         return ReferenceEquals(chosen, player.miscEquips[3]) && WorldChest.Available(chosen) &&
             SurvivalEquipment.Rideable(chosen) ? chosen : null!;
+    }
+
+    private static Item ForcedQuickHeal(On_Player.orig_QuickHeal_GetItemToUse orig, Player player) =>
+        ServerActor(player) && forcedQuickHealItem != null ? forcedQuickHealItem : orig(player);
+
+    private static Item ForcedQuickMana(On_Player.orig_QuickMana_GetItemToUse orig, Player player) =>
+        ServerActor(player) && forcedQuickManaItem != null ? forcedQuickManaItem : orig(player);
+
+    internal static bool IsCombatBuffItem(Player actor, Item item, bool allowLavaBuffs = false)
+    {
+        if (item.IsAir || !item.consumable || item.healLife > 0 || item.healMana > 0 || item.damage > 0 ||
+            item.buffType <= 0 || item.buffType >= BuffLoader.BuffCount || item.buffTime <= 0 ||
+            item.ModItem != null || !WorldChest.Available(item))
+            return false;
+        int buff = item.buffType;
+        if (actor.buffImmune[buff] || Main.debuff[buff] || Main.vanityPet[buff] || Main.lightPet[buff])
+            return false;
+        if (Food(buff))
+        {
+            if (BuffTime(actor, BuffID.WellFed3) > 180) return false;
+            if (buff != BuffID.WellFed3 && BuffTime(actor, BuffID.WellFed2) > 180) return false;
+            if (buff == BuffID.WellFed && BuffTime(actor, BuffID.WellFed) > 180) return false;
+            return true;
+        }
+        if (BuffTime(actor, buff) > 180) return false;
+        if (buff is BuffID.Ironskin or BuffID.Regeneration or BuffID.Swiftness or BuffID.Endurance or
+            BuffID.Lifeforce or BuffID.Wrath or BuffID.Rage or BuffID.Heartreach or BuffID.Thorns or
+            BuffID.Inferno or BuffID.Warmth or BuffID.Titan)
+            return true;
+        if (allowLavaBuffs && buff is BuffID.ObsidianSkin or BuffID.WaterWalking)
+            return true;
+        bool hasRanged = false, hasMagic = false, hasSummon = false, hasMeleeOrWhip = false;
+        for (int i = 0; i < 50; i++)
+        {
+            Item w = actor.inventory[i];
+            if (w.IsAir || w.damage <= 0) continue;
+            if (w.DamageType.CountsAsClass(DamageClass.Ranged)) hasRanged = true;
+            if (w.DamageType.CountsAsClass(DamageClass.Magic)) hasMagic = true;
+            if (w.DamageType.CountsAsClass(DamageClass.Summon)) hasSummon = true;
+            if (w.DamageType.CountsAsClass(DamageClass.Melee) ||
+                w.shoot > ProjectileID.None && ProjectileID.Sets.IsAWhip[w.shoot]) hasMeleeOrWhip = true;
+        }
+        if (hasRanged && buff is BuffID.Archery or BuffID.AmmoReservation) return true;
+        if (hasMagic && buff is BuffID.MagicPower or BuffID.ManaRegeneration) return true;
+        if (hasSummon && buff == BuffID.Summoning) return true;
+        if (hasMeleeOrWhip && buff < Main.meleeBuff.Length && Main.meleeBuff[buff])
+        {
+            // Only one weapon imbue flask can be active at a time.
+            for (int b = 0; b < Player.MaxBuffs; b++)
+                if (actor.buffType[b] > 0 && actor.buffType[b] < Main.meleeBuff.Length &&
+                    Main.meleeBuff[actor.buffType[b]] && actor.buffTime[b] > 180)
+                    return false;
+            return true;
+        }
+        return false;
+    }
+
+    // Native non-blocking in-combat consumption via Player.QuickHeal / QuickMana / QuickBuff semantics.
+    // Preserves movement, flight, dashes, selectedItem, and weapon autofire without calling Demo.Stop().
+    internal static bool TryQuickConsume(Player actor, int slot, out string? reply, out object? result)
+    {
+        reply = null;
+        result = null;
+        if (!ServerActor(actor) || slot is < 0 or >= 50 || actor.cursed || actor.CCed)
+            return false;
+        Item item = actor.inventory[slot];
+        if (CannotUse(actor, item, explicitOrder: false) != null)
+            return false;
+        string name = item.AffixName();
+        int type = item.type;
+        int stackBefore = item.stack;
+        int lifeBefore = actor.statLife;
+        int manaBefore = actor.statMana;
+        int buff = item.buffType;
+        int buffBefore = BuffTime(actor, buff);
+
+        if (item.potion && item.healLife > 0)
+        {
+            forcedQuickHealItem = item;
+            try { actor.QuickHeal(); }
+            finally { forcedQuickHealItem = null; }
+        }
+        else if (item.healMana > 0 && !item.potion)
+        {
+            forcedQuickManaItem = item;
+            try { actor.QuickMana(); }
+            finally { forcedQuickManaItem = null; }
+        }
+        else if (item.consumable && buff > 0 && item.buffTime > 0 && actor.CountBuffs() < Player.MaxBuffs)
+        {
+            if (!CombinedHooks.CanUseItem(actor, item)) return false;
+            ItemLoader.UseItem(item, actor);
+            actor.AddBuff(buff, item.buffTime, quiet: true);
+            if (ItemLoader.ConsumeItem(item, actor))
+            {
+                item.stack--;
+                if (item.stack <= 0) item.TurnToAir();
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        Item balance = actor.inventory[slot];
+        int used = stackBefore - (balance.type == type ? balance.stack : 0);
+        int lifeGain = actor.statLife - lifeBefore;
+        int manaGain = actor.statMana - manaBefore;
+        int duration = BuffTime(actor, buff);
+        bool effect = lifeGain > 0 || manaGain > 0 || duration > buffBefore;
+        if (used <= 0 && !effect) return false;
+        string status = used == 1 && effect ? "succeeded" : "partial";
+        result = new
+        {
+            status,
+            quick = true,
+            type,
+            slot,
+            used,
+            lifeGain,
+            manaGain,
+            buff,
+            duration,
+            potionDelay = actor.potionDelay
+        };
+        reply = status == "succeeded"
+            ? $"已使用 {name}，已确认消耗及效果"
+            : $"使用 {name} 后未同时确认一次消耗和实际效果";
+        return true;
     }
 
     private static void TrackSpawn(On_Player.orig_Spawn orig, Player player, PlayerSpawnContext context)

@@ -332,7 +332,7 @@ internal sealed partial class GameplayFixture
         var clarifiedIntent = ClaimIntent();
         int chestChoice = clarifiedIntent.GetProperty("facts").GetProperty("chests").EnumerateArray()
             .Single(entry => entry.GetProperty("X").GetInt32() == 44).GetProperty("Choice").GetInt32();
-        var proposedTake = new { chest = chestChoice, item = $"#{ItemID.Wood}", quantity = 1 };
+        var proposedTake = new { chest = chestChoice, item = "木头", quantity = 1 };
         Check(clarifiedIntent.GetProperty("round").GetInt32() == 1 &&
             !Accepted(IntentResult(firstIntent, "propose", "take_chest", proposedTake)) &&
             Accepted(IntentResult(clarifiedIntent, "propose", "take_chest", proposedTake)) &&
@@ -426,16 +426,43 @@ internal sealed partial class GameplayFixture
         intentScope.GetType().GetProperty("Deadline", all)!.SetValue(intentScope, Environment.TickCount64 - 1);
         Check(!Accepted(IntentResult(timedIntent, "propose", "take_chest", proposedTake)), "expired interpretation cannot publish a proposal");
         Order("停止");
+        var selectionType14P = asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!;
+        var emptySelection14P = Activator.CreateInstance(selectionType14P)!;
+        string Speak14P(string message, string token = "") =>
+            (string)Call(tasks, "RouteCompanionMessage", 0, message, actor, emptySelection14P, token)!;
+        Order("自主协助模式");
+        Speak14P("自主授权");
+        Speak14P("劳驾把木头拿来");
+        var intervening = ClaimIntent();
+        Check(Speak14P("你在等什么").Contains("指定"), "model interpretation temporarily preserves the grant question");
+        Speak14P("撤销自主授权");
+        Order("自主协助模式");
+        Check(Accepted(IntentResult(intervening, "no_action")) && Speak14P("你在等什么").Contains("没有") &&
+            Speak14P("补充 补箭").Contains("失效"), "a late model reply cannot restore a revoked grant question");
+        Order("跟随我");
+        Check(Speak14P("你怎么还没弄好？").Contains("跟随") && Speak14P("你先忙你的").Contains("跟随") &&
+            !Accepted(Pipe("intent-poll")), "progress and reassurance stay local with the model online");
+        Speak14P("自主授权");
+        Speak14P("劳驾把木头拿来");
+        var dismissed = ClaimIntent();
+        Check(Speak14P("算了").Contains("取消本次询问") && Activity().Contains("跟随") &&
+            !Accepted(IntentResult(dismissed, "no_action")) && Speak14P("你在等什么").Contains("没有"),
+            "dismissal during interpretation cancels the suspended question without stopping manual follow");
+        Speak14P("自主授权");
+        Speak14P("劳驾把木头拿来");
+        var superseded = ClaimIntent();
+        Check(Speak14P("跟随？").Contains("仍保留") && Speak14P("你在等什么").Contains("指定") &&
+            Speak14P("跟随").Contains("已授权") && Activity().Contains("跟随") &&
+            !Accepted(IntentResult(superseded, "propose", "take_chest", proposedTake)) &&
+            Speak14P("你在等什么").Contains("没有"),
+            "answering the displayed question supersedes an in-flight interpretation without a stale offer");
+        Order("停止");
         Field(builtIn, "core", null);
         Check(Goal("劳驾把木头拿来", out _) is false && Goal("等候", out _) is true &&
             Goal("向右走三秒", out _) is true && Poll().ValueKind == JsonValueKind.Null,
             "model offline keeps fixed local commands usable");
         Order("停止");
         Pipe("host-disconnect");
-        var selectionType14P = asm.GetType("TerrariaPlayerAgent.Common.IntentSelection")!;
-        var emptySelection14P = Activator.CreateInstance(selectionType14P)!;
-        string Speak14P(string message, string token = "") =>
-            (string)Call(tasks, "RouteCompanionMessage", 0, message, actor, emptySelection14P, token)!;
         string OfferToken14P()
         {
             var pending = tasks.GetType().GetField("pendingModel", all)!.GetValue(tasks)!;
@@ -460,6 +487,13 @@ internal sealed partial class GameplayFixture
             "automatic offline entry executes follow, reads health and sends questions to read-only chat");
         Item previousTool14P = actor.inventory[4];
         actor.inventory[4] = new Item(ItemID.CopperAxe);
+        Check(Speak14P("不要帮我弄十块木头").Contains("未连接模型") &&
+            Speak14P("你去帮我弄点木头？").Contains("未连接模型") &&
+            Speak14P("你在等什么").Contains("没有") && Activity().Contains("跟随"),
+            "negation and a wood question neither start a job nor arm a quantity prompt");
+        Speak14P("向右走三秒");
+        Check(Speak14P("怎么还没弄好？").Contains("正在移动"), "timed movement is not reported as idle");
+        Order("停止");
         Check(Speak14P("帮我砍二十个木材。").Contains("开始收集 20") && Property(tasks, "CurrentGoalId") != null,
             "a bounded spoken wood order starts the native collection without a model or confirmation");
         Speak14P("算了，先别挖了。");
@@ -476,6 +510,9 @@ internal sealed partial class GameplayFixture
         actor.position.X = 46 * 16;
         string prompt = Speak14P("帮我拿点木材");
         string pendingChoice = OfferToken14P();
+        foreach (string query in new[] { "找找附近的宝箱", "附近有哪些箱子？", "附近有什么箱子", "看看附近的宝箱" })
+            Check(Speak14P(query).Contains("补给箱") && OfferToken14P() == pendingChoice,
+                "nearby chest aliases read locally without consuming the pending choice: " + query);
         Check(prompt.Contains("数量") && prompt.Contains("宝箱") && Speak14P("刚才问什么？") == prompt &&
             Speak14P("进度怎么样？").Contains("等你补充") && OfferToken14P() == pendingChoice,
             "one prompt requests missing quantity and chest, and follow-ups preserve the same order");
@@ -595,17 +632,42 @@ internal sealed partial class GameplayFixture
         Step();
         Check(replacement.item[0].stack == 11, "repeated transfer balances actual stock");
         actor.inventory[4] = new Item(ItemID.CopperAxe);
+        Order("跟随我");
+        Check(Speak14P("你去帮我弄点木头").Contains("砍树收集多少") && Activity().Contains("跟随") &&
+            Speak14P("十块？").Contains("仍保留") && Speak14P("你先忙你的").Contains("等你补充") &&
+            Speak14P("201块").Contains("1–200") && Speak14P("改成十块吧").Contains("开始收集 10") &&
+            Property(tasks, "CurrentGoalId") != null && replacement.item[0].stack == 11,
+            "wood clarification keeps follow through a question and corrects an excessive count without chest access");
+        var woodId = Property(tasks, "CurrentGoalId");
+        Check(Speak14P("补充 十块").Contains("失效") && Speak14P("你怎么还没弄好").Contains("采集") &&
+            Equals(woodId, Property(tasks, "CurrentGoalId")), "a repeated answer and progress do not restart harvesting");
+        Check(Speak14P("帮我砍点木材").Contains("多少") && Speak14P("算了").Contains("取消本次询问") &&
+            Equals(woodId, Property(tasks, "CurrentGoalId")), "cancelling a quantity prompt preserves existing work");
+        Check(Speak14P("收集木头").Contains("多少") && Speak14P("算了，回来吧").Contains("回到你身边") &&
+            Speak14P("补充 十个").Contains("失效") && Property(tasks, "CurrentGoalId") == null,
+            "return replaces harvesting and invalidates its pending answer");
+        Order("停止");
+        Check(Speak14P("你去帮我弄十块木头吧").Contains("开始收集 10") &&
+            Speak14P("你在等什么").Contains("没有"), "complete spoken wood order starts directly");
+        Order("停止");
         Speak14P("帮我砍十个木材");
         object? running = Property(tasks, "CurrentGoalId");
         Check(running != null && Speak14P("整理仓库").Contains("提议"), "local work coexists with a pending offer");
         string pendingSort = OfferToken14P();
+        Check(Speak14P("你先忙你的吧").Contains("等你确认") && Speak14P("怎么还没做好？").Contains("采集") &&
+            OfferToken14P() == pendingSort && Equals(running, Property(tasks, "CurrentGoalId")),
+            "casual follow-ups neither approve nor replace a pending warehouse offer");
         foreach (string query in new[] { "施工进度", "施工位置", "制作进度", "仓库进度", "共享授权", "附近掉落物" })
         {
             string answer = Speak14P(query);
-            Check(!answer.Contains("模型") && OfferToken14P() == pendingSort && Equals(running, Property(tasks, "CurrentGoalId")),
-                "inspection keeps pending and foreground: " + query);
+            Check(!answer.Contains("模型") && Goal(query, out string fixedReply) is true && fixedReply == answer &&
+                OfferToken14P() == pendingSort && Equals(running, Property(tasks, "CurrentGoalId")),
+                "both inspection routes agree and keep pending and foreground: " + query);
         }
-        Check(Goal("共享授权", out _) is true && OfferToken14P() == pendingSort, "inventory panel query preserves the offer");
+        const string missingRecipe = "查询不存在的物品配方";
+        Check(Goal(missingRecipe, out string lookupError) is false && lookupError.Contains("无法识别") &&
+            Speak14P(missingRecipe) == lookupError && OfferToken14P() == pendingSort &&
+            Equals(running, Property(tasks, "CurrentGoalId")), "a failed recipe read cannot replace the pending offer");
         string nearView = Speak14P("看看补给箱里有什么");
         Check(nearView.Contains("×11") && Equals(running, Property(tasks, "CurrentGoalId")),
             "in-reach inventory is read without starting an order");
@@ -825,13 +887,29 @@ internal sealed partial class GameplayFixture
             Check(Swords() == swordsBefore + 1 && actor.inventory[0].stack == 73,
                 "explicit single craft commits once without confirmation: " + singleCraft);
             Check(Speak14P("帮我找矿").Contains("哪种矿") && Speak14P("探索记忆").Contains("历史") &&
+                Speak14P("不存在矿石").Contains("未识别") &&
                 Speak14P("你在等什么").Contains("哪种矿") && Speak14P("改成铁矿石").Contains("已接"),
                 "survey asks once, preserves its question through memory reads and starts without extra confirmation");
             string surveyId = (string)Property(tasks, "CurrentGoalId")!;
+            Speak14P("帮我找矿");
+            Speak14P("铁矿石");
+            Check(Speak14P("你在等什么").Contains("没有") && Equals(Property(tasks, "CurrentGoalId"), surveyId) &&
+                Speak14P("补充 铜矿石").Contains("失效"), "a repeated survey answer closes the question without restarting");
             Check(Speak14P("探索附近，允许开路1块").Contains("确认") &&
                 Speak14P("取消提议", OfferToken14P()).Contains("已取消") && Equals(Property(tasks, "CurrentGoalId"), surveyId),
                 "rejecting terrain edits preserves a running observation order");
             Order("停止");
+            Speak14P("帮我找矿，允许开路1块");
+            Check(Speak14P("帮我找铁矿").Contains("已接") && Speak14P("你在等什么").Contains("没有"),
+                "a complete survey replaces the question without inheriting its terrain permission");
+            Order("停止");
+            Speak14P("帮我找矿");
+            Speak14P("不存在矿石");
+            Check(Speak14P("不存在矿石").Contains("重新说明") && Speak14P("补充 铁矿石").Contains("失效") &&
+                Property(tasks, "CurrentGoalId") == null, "exhausted survey answers cannot start a late order");
+            Check(Speak14P("帮我准备一下今晚打 Boss 的东西").Contains("清单") &&
+                Speak14P("算了").Contains("取消本次询问") && Property(tasks, "CurrentGoalId") == null,
+                "casual boss preparation asks for one list without granting a summon");
             Check(Speak14P("帮我准备今晚打 Boss 所需的装备和补给").Contains("清单") &&
                 Speak14P("进度").Length > 0 && Speak14P("你在等什么").Contains("清单") &&
                 Speak14P("清单 #999999，只用备料").Contains("改成清单") &&
@@ -841,6 +919,10 @@ internal sealed partial class GameplayFixture
             Check(Speak14P("准备 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
                 "explicit preparation with prepared stock needs zero confirmations");
             var preparationId = Property(tasks, "CurrentGoalId");
+            Speak14P("战前准备");
+            Speak14P("清单 木剑，只用备料");
+            Check(Speak14P("你在等什么").Contains("没有") && Equals(Property(tasks, "CurrentGoalId"), preparationId),
+                "a repeated preparation answer leaves only the original running plan");
             Check(Speak14P("准备 木剑，取料 补给箱").Contains("回复「确认」") &&
                 Speak14P("进度").Contains("额度") && Equals(Property(tasks, "CurrentGoalId"), preparationId),
                 "asking about a storage proposal leaves preparation running");
@@ -849,6 +931,10 @@ internal sealed partial class GameplayFixture
             Check(Speak14P("确认", rejectedPreparation).Contains("失效") && Equals(Property(tasks, "CurrentGoalId"), preparationId),
                 "reject and late consent preserve old foreground");
             Order("停止");
+            Check(Speak14P("批量制作 木剑，只用备料，取料 补给箱").Contains("不能同时") &&
+                Speak14P("批量制作 木剑，魔法存储取料，只用备料").Contains("不能同时") &&
+                Speak14P("你在等什么").Contains("没有") && Property(tasks, "CurrentGoalId") == null,
+                "prepared-only never silently broadens the batch source");
             Check(Speak14P("批量制作 木剑，只用备料").Contains("已接") && Property(tasks, "CurrentGoalId") != null,
                 "a local prepared-only batch starts directly");
             Order("停止");
@@ -858,7 +944,13 @@ internal sealed partial class GameplayFixture
             Order("停止");
 
             Speak14P("帮我制作一套木甲");
-            Check(Speak14P("从补给箱取料吧").Contains("补给箱") && Speak14P("要确认什么？").Contains("取料箱") &&
+            string armorQuestion = OfferToken14P();
+            Check(Speak14P("从不存在箱取料").Contains("唯一材料箱") && OfferToken14P() == armorQuestion &&
+                Speak14P("你在等什么").Contains("材料来源") && Speak14P("改成只用备料").Contains("0 个授权箱"),
+                "wrong material box keeps the question and allows a backpack-only correction");
+            Order("停止");
+            Speak14P("帮我制作一套木甲");
+            Check(Speak14P("改为从补给箱取料吧").Contains("补给箱") && Speak14P("要确认什么？").Contains("取料箱") &&
                 Property(tasks, "CurrentGoalId") == null, "a named material answer still requires storage consent");
             Speak14P("取消提议", OfferToken14P());
             Speak14P("帮我制作一套木甲");

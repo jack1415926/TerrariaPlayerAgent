@@ -381,7 +381,18 @@ internal sealed class NativeDash : ModSystem
 
     internal DashSafetyAssessment AssessDashSafety(Player actor, Vector2 from, Vector2 to, int direction,
         int generation, bool combatAllowed, int? protectedNpc = null, float? maxCheckDistance = null,
-        bool skipCorridorSweep = false)
+        bool skipCorridorSweep = false) =>
+        AssessDashSafetyCore(actor, from, to, direction, generation, combatAllowed, protectedNpc,
+            maxCheckDistance, skipCorridorSweep, allowAirborne: false);
+
+    internal DashSafetyAssessment AssessAirborneDashSafety(Player actor, Vector2 from, Vector2 to, int direction,
+        int generation, bool combatAllowed, int? protectedNpc = null) =>
+        AssessDashSafetyCore(actor, from, to, direction, generation, combatAllowed, protectedNpc,
+            maxCheckDistance: null, skipCorridorSweep: false, allowAirborne: true);
+
+    private DashSafetyAssessment AssessDashSafetyCore(Player actor, Vector2 from, Vector2 to, int direction,
+        int generation, bool combatAllowed, int? protectedNpc, float? maxCheckDistance,
+        bool skipCorridorSweep, bool allowAirborne)
     {
         if (direction == 0 || !CanStartNow(actor))
             return new(DashSafetyStatus.Unavailable, false, false, 0f, 0f, "冲刺当前不可用或处于冷却");
@@ -435,7 +446,20 @@ internal sealed class NativeDash : ModSystem
         // Check landing standability & fall safety at destination (when target differs from origin).
         if (targetSpan > 1f)
         {
-            if (!TerrainRoute.Standable(actor, to) || !LocalTerrain.AllowsDryFall(actor, from, to))
+            if (allowAirborne)
+            {
+                if (!CorridorPointSafe(actor, to))
+                    return new(DashSafetyStatus.BlockedByObstacle, false, cap.IsUncertain,
+                        checkedDist, requiredSafety, "空中冲刺目标存在障碍或危险液体");
+                bool protectedFall = actor.wingsLogic > 0 || actor.noFallDmg || actor.slowFall;
+                if (!protectedFall && !TerrainRoute.Standable(actor, to) &&
+                    (!LocalTerrain.TryLandingBelow(actor, to, to.Y + 384f, true, out Vector2 airBelow) ||
+                     !LocalTerrain.AllowsDryFall(actor, from, airBelow) ||
+                     HasDangerousLiquid(actor, airBelow)))
+                    return new(DashSafetyStatus.UnsafeLanding, false, cap.IsUncertain,
+                        checkedDist, requiredSafety, "空中冲刺下方无安全落点");
+            }
+            else if (!TerrainRoute.Standable(actor, to) || !LocalTerrain.AllowsDryFall(actor, from, to))
                 return new(DashSafetyStatus.UnsafeLanding, false, cap.IsUncertain,
                     checkedDist, requiredSafety, "冲刺落点不可安全站立或存在摔落风险");
 
@@ -453,7 +477,7 @@ internal sealed class NativeDash : ModSystem
             // Overshoot check: if active burst exceeds target distance and there is no backstop wall,
             // verify the actor will not immediately overshoot off a cliff into lava or lethal drop.
             float overshoot = cap.ActiveBurstReach - targetSpan;
-            if (overshoot > 24f)
+            if (!allowAirborne && overshoot > 24f)
             {
                 float probeDist = Math.Min(overshoot, 96f);
                 int steps = Math.Max(1, (int)MathF.Ceiling(probeDist / 16f));

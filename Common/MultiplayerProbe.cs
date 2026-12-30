@@ -282,7 +282,7 @@ public sealed class MultiplayerProbe : ModSystem
         packet.Write(automatic ? CompanionMessageKind : GoalKind);
         packet.Write(++sentGoalSequence);
         packet.Write(text);
-        if (automatic) packet.Write(CompanionInput.IsConfirmation(text) || CompanionInput.IsDismissal(text) ? ConfirmationToken : "");
+        if (automatic) packet.Write(CompanionInput.ReferencesOffer(text) ? ConfirmationToken : "");
         var selection = Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>();
         bool hasWand = Main.LocalPlayer.HasItem(ModContent.ItemType<ConstructionWand>());
         packet.Write(hasWand && selection.Mark.HasValue);

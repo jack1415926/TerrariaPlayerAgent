@@ -12,13 +12,14 @@ namespace TerrariaPlayerAgent.Common;
 public sealed class LiveRunner : ModPlayer
 {
     internal int Remaining;
+    internal bool Left;
 
     public override void SetControls()
     {
         if (Remaining <= 0 || Main.netMode != NetmodeID.MultiplayerClient || Player.whoAmI != Main.myPlayer) return;
         Remaining--;
-        Player.controlLeft = false;
-        Player.controlRight = Remaining > 0;
+        Player.controlLeft = Left && Remaining > 0;
+        Player.controlRight = !Left && Remaining > 0;
     }
 }
 
@@ -29,14 +30,61 @@ public sealed partial class MultiplayerTasks
 
 public sealed partial class LiveTest
 {
-    private static void ControlRunner(string cmd) =>
-        Main.LocalPlayer.GetModPlayer<LiveRunner>().Remaining = cmd == "start" ? 100 : 1;
+    private static void ControlRunner(string cmd)
+    {
+        var input = Main.LocalPlayer.GetModPlayer<LiveRunner>();
+        input.Left = cmd == "left";
+        input.Remaining = cmd is "start" or "left" ? 100 : 1;
+    }
+
+    private int followLeg, followLegStart;
+    private float controllerLegX, followerLegX;
 
     private bool enteredPool, jumpedAfterPool, sawGrapple;
     private bool followingCase, ownerMoving, fixtureChanged, discontinuity, sawDash, sawRope, sawCart, sawFlight;
-    private int settleTicks, elapsedMotion, searchesAtStart, desiredMount, rightPresses, firstNear, legSamples;
+    private int settleTicks, elapsedMotion, searchesAtStart, searchesAtWait, desiredMount, rightPresses, firstNear, legSamples;
     private float maxBeyond, movingGap, legDistance;
     private Vector2 ownerStart, originalOwner, previousFeet;
+    private Vector2 caveStart, caveEnd;
+
+    // Select a dry section of the copied world's existing rock layer, outside the fixture arenas.
+    private bool FindCaveFloor()
+    {
+        static bool Floor(int x, int y, bool landing = false)
+        {
+            var ground = Main.tile[x, y];
+            if (!ground.HasTile || !Main.tileSolid[ground.TileType] || landing && !WorldGen.SolidTile(x, y)) return false;
+            for (int i = 1; i <= 3; i++)
+            {
+                var tile = Main.tile[x, y - i];
+                if (tile.LiquidAmount != 0 || tile.HasTile && Main.tileSolid[tile.TileType]) return false;
+            }
+            return true;
+        }
+        const int span = 18;
+        for (int y = (int)Main.rockLayer + 12; y < Math.Min(Main.maxTilesY - 64, (int)Main.rockLayer + 360); y++)
+        for (int x = Math.Max(48, X - 960); x < X - 160; x++)
+        {
+            if (!Floor(x, y, true) || !Floor(x - 1, y) || !Floor(x + 1, y)) continue;
+            int h = y, i = 1;
+            for (; i <= span; i++)
+            {
+                if (Floor(x + i, h)) continue;
+                if (Floor(x + i, h - 1)) h--;
+                else if (Floor(x + i, h + 1)) h++;
+                else if (Floor(x + i, h - 2)) h -= 2;
+                else if (Floor(x + i, h + 2)) h += 2;
+                else break;
+            }
+            if (i <= span || Math.Abs(y - h) < 2 || !Floor(x + span, h, true) ||
+                !Floor(x + span - 1, h) || !Floor(x + span + 1, h)) continue;
+            caveStart = new Vector2(x * 16 + 8, y * 16);
+            caveEnd = new Vector2((x + span) * 16 + 8, h * 16);
+            Log("cave-floor", new { x, y, span, endY = h });
+            return true;
+        }
+        return false;
+    }
     private Player? runner;
     private object MotionTrace => new
     {
@@ -84,6 +132,7 @@ public sealed partial class LiveTest
         desiredMount = -1;
         ownerMoving = fixtureChanged = discontinuity = sawDash = sawRope = sawCart = sawFlight = false;
         searchesAtStart = Demo.LiveSearches;
+        followLeg = followLegStart = 0;
         previousFeet = p.Bottom;
         if (Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves")
         {
@@ -146,6 +195,9 @@ public sealed partial class LiveTest
                     for (int k = 0; k < 5; k++) Main.tile[X + x, Y + k].ClearEverything();
                 break;
             case "follow-wall": Pillar(10, 3); break;
+            case "follow-wait-replace":
+            case "follow-craft":
+            case "follow-reopen":
             case "follow-sealed": Pillar(10, 27); break;
             case "slime-equipped":
             case "slime-follow":
@@ -206,8 +258,8 @@ public sealed partial class LiveTest
         }
         runner = Main.player[Probe.ControllerSlot];
         originalOwner = runner.position;
-        ownerStart = new Vector2((X + end) * 16 + 8, (Y - rise) * 16);
-        NetMessage.SendTileSquare(runner.whoAmI, X - 5, Y - 28, 90, 36);
+        ownerStart = Id == "follow-cave" ? caveEnd : new Vector2((X + end) * 16 + 8, (Y - rise) * 16);
+        if (Id != "follow-cave") NetMessage.SendTileSquare(runner.whoAmI, X - 5, Y - 28, 90, 36);
         RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
     }
 
@@ -303,12 +355,77 @@ public sealed partial class LiveTest
             }
             return WaitFor($"interrupt: sawDash={sawDash}, stopped={stopped}, rev={Demo.StopRevision}/{revision}, following={Tasks.LiveFollowing}");
         }
-        if (Id == "follow-sealed")
+        if (Id == "follow-craft" && conversationStep >= 3)
         {
-            if (p.Center.X > (X + 10) * 16) { Finish("FAIL", "Crossed sealed wall"); return true; }
-            if (age >= 90 && !Tasks.LiveFollowing && accepted == true && !discontinuity && Math.Abs(p.velocity.X) < .05f &&
-                (replies.Contains("停下") || replies.Contains("阻") || replies.Contains("路线"))) { Pass(); return true; }
-            return WaitFor($"sealed: following={Tasks.LiveFollowing}, vx={p.velocity.X:F2}, accepted={accepted}");
+            if (Tasks.LiveIntent == "confirmation" || discontinuity || runner.dead)
+            { Finish("FAIL", "Unexpected confirmation or invalid follow handoff"); return true; }
+            if (Tasks.CurrentGoalId == null && Receipt("list_complete", out var proof))
+            {
+                if (Tasks.LiveFollowing || Tasks.LiveIntent != "none" || Number(proof, "made") != 3 ||
+                    Count(p, ItemID.Wood) != 25 || Count(p, ItemID.WoodHelmet) != 1 ||
+                    Count(p, ItemID.WoodBreastplate) != 1 || Count(p, ItemID.WoodGreaves) != 1)
+                { Finish("FAIL", "Craft receipt, inventory or foreground mismatch"); return true; }
+                if (conversationStep == 3) Turn("补充 只用备料");
+                else if (age - lastTurn >= 30 && replies.Contains("已失效")) { Pass(); return true; }
+            }
+            return WaitFor("Waiting for craft receipt and stale reply rejection");
+        }
+        if (Id is "follow-reopen" or "follow-wait-replace" or "follow-sealed" or "follow-craft")
+        {
+            if (!fixtureChanged && p.Center.X > (X + 10) * 16) { Finish("FAIL", "Crossed sealed wall"); return true; }
+            if (stopped == 0 && Tasks.CompanionMovement == "waiting_for_path")
+            {
+                stopped = age;
+                revision = Demo.StopRevision;
+                stopX = p.Center.X;
+                searchesAtWait = Demo.LiveSearches;
+                Log("blocked-follow", new { age, Tasks.LiveFollowing, route = Demo.LiveRoute });
+                if (Id == "follow-wait-replace") Send("goal", "向左走两秒");
+                if (Id == "follow-craft") Turn("帮我制作一套木甲");
+            }
+            if (stopped == 0) return WaitFor("Waiting for blocked follow");
+            if (Id == "follow-craft")
+            {
+                if (!Tasks.LiveFollowing || Demo.StopRevision != revision || discontinuity ||
+                    Tasks.CurrentGoalId != null || Count(p, ItemID.Wood) != 100 || proposals != 0)
+                { Finish("FAIL", "Question changed follow or consumed materials"); return true; }
+                if (conversationStep == 1 && Tasks.LiveIntent == "clarification" && replies.Contains("材料来源"))
+                    Turn("你怎么还没弄好？");
+                if (conversationStep != 2 || !replies.Contains("跟随受阻，等你开路 · 等你补充信息"))
+                    return WaitFor("Waiting for progress during blocked follow");
+                if (Tasks.LiveIntent != "clarification")
+                { Finish("FAIL", "Lost source question while following"); return true; }
+            }
+            if (!fixtureChanged && Demo.LiveSearches != searchesAtWait)
+            { Finish("FAIL", "Repeated searches while waiting"); return true; }
+            if (Id == "follow-sealed")
+            {
+                if (!Tasks.LiveFollowing)
+                {
+                    if (age - stopped is >= 297 and <= 306 && accepted == true && !discontinuity &&
+                        Math.Abs(p.velocity.X) < .05f && replies.Contains("停下等候")) Pass();
+                    else Finish("FAIL", "Unbounded or premature follow termination");
+                    return true;
+                }
+                return WaitFor("Waiting for sealed follow expiry");
+            }
+            if (age - stopped < 60) return WaitFor("Waiting for passage");
+            if (!fixtureChanged)
+            {
+                for (int k = 1; k <= 3; k++) Main.tile[X + 10, Y - k].ClearEverything();
+                NetMessage.SendTileSquare(-1, X + 10, Y - 2, 5);
+                fixtureChanged = true;
+                Log("passage-open", new { age, Tasks.LiveFollowing });
+            }
+            if (Id == "follow-wait-replace")
+            {
+                if (Tasks.LiveFollowing || Demo.StopRevision <= revision || p.Center.X > stopX - 32 || discontinuity)
+                { Finish("FAIL", "Replacement lost or old follow resumed"); return true; }
+                if (age - stopped >= 330) { Pass(); return true; }
+                return WaitFor("Observing replacement past the old deadline");
+            }
+            if (!Tasks.LiveFollowing || Demo.StopRevision != revision)
+            { Finish("FAIL", "Follow changed while waiting"); return true; }
         }
         if (age >= 30 && !Tasks.LiveFollowing && Id != "return-to-player" && replies.Contains("停下等候"))
         { Finish("FAIL", "Follow stopped before arrival"); return true; }
@@ -320,6 +437,40 @@ public sealed partial class LiveTest
         bool near = Math.Abs(gap) <= FollowMovement.ChaseDistance && Math.Abs(p.Bottom.Y - runner.Bottom.Y) <= 24;
         if (near && firstNear == 0) firstNear = age;
         settleTicks = near && Math.Abs(p.velocity.X) < .1f && Math.Abs(runner.velocity.X) < .1f ? settleTicks + 1 : 0;
+        if (Id == "follow-craft" && settleTicks >= 15)
+        {
+            if (!fixtureChanged || p.Center.X - start < 320 || runner.dead)
+            { Finish("FAIL", "Did not reach the workbench under original follow"); return true; }
+            Turn("改成只用备料");
+            return true;
+        }
+        if (Id == "follow-shuttle")
+        {
+            if (age > 30 && (!Tasks.LiveFollowing || p.dead || runner.dead || discontinuity ||
+                followLeg > 0 && Demo.StopRevision != revision))
+            { Finish("FAIL", "Lost continuous follow or observed a position correction"); return true; }
+            if (age - followLegStart > 420)
+            { Finish("FAIL", $"Follow leg {followLeg} failed to settle, gap={gap:F1}"); return true; }
+            if (settleTicks < 15 || age - followLegStart < 165) return WaitFor($"shuttle leg {followLeg}");
+            if (followLeg > 0)
+            {
+                int direction = followLeg % 2 == 1 ? 1 : -1;
+                float ownerTravel = (runner.Center.X - controllerLegX) * direction;
+                float travel = (p.Center.X - followerLegX) * direction;
+                Log("follow-leg", new { followLeg, ownerTravel, travel, gap, age });
+                if (ownerTravel < 160) { Finish("BLOCKED", "Controller did not complete the test leg"); return true; }
+                if (travel < 64) { Finish("FAIL", "Companion did not follow the reversal"); return true; }
+                if (followLeg == 24) { Pass(); return true; }
+            }
+            else revision = Demo.StopRevision;
+            ownerMoving = true;
+            controllerLegX = runner.Center.X;
+            followerLegX = p.Center.X;
+            followLegStart = age;
+            settleTicks = 0;
+            Send("runner", ++followLeg % 2 == 1 ? "start" : "left");
+            return true;
+        }
         if (age >= Case.limit && Id is "slime-follow" or "slime-moving" or "bunny-follow" &&
             !lostMount && !discontinuity && Tasks.LiveFollowing && rightPresses >= 30 && distance < 100 && runner.active && !runner.dead)
         { Finish("FAIL", "Mounted follow under 100 px after full window with directional input"); return true; }
@@ -337,7 +488,7 @@ public sealed partial class LiveTest
             "follow-mixed" => jumpedAfterPool && !p.wet && LocalTerrain.Grounded(p),
             "soaring" => sawFlight && p.empressBrooch,
             "slime-equipped" => !p.mount.Active && p.miscEquips[3].type == ItemID.SlimySaddle,
-            "follow-edit" => fixtureChanged,
+            "follow-edit" or "follow-reopen" => fixtureChanged,
             _ => true
         };
         if (discontinuity || runner.dead) Finish("INCONCLUSIVE", "Position correction or controller death");

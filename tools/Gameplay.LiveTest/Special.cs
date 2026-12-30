@@ -10,7 +10,7 @@ public sealed partial class MultiplayerTasks
 {
     internal object? TriggerReceipt(string? id) => planReceipt is { } r && r.Goal.id == id &&
         r.Goal.Plan?.Trigger != null ? r.Evidence : null;
-    internal bool Fighting(int type) => localCombat != null && ResolveTarget()?.type == type;
+    internal bool Fighting(int type) => combatSession.Local != null && combatSession.Resolve()?.type == type;
 }
 
 public sealed partial class LiveTest

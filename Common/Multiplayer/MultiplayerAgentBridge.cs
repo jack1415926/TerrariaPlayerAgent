@@ -9,15 +9,13 @@ using TerrariaPlayerAgent.Common.BuiltInAgent;
 
 namespace TerrariaPlayerAgent.Common;
 
-// The default bridge is read-only; goal-bound actions require a separate opt-in.
-// Clients must never consume it; only the authoritative server answers.
+// Only the authoritative server services the in-process model queue.
 public sealed class MultiplayerAgentBridge : ModSystem
 {
     public const string ServerAgentMode = MultiplayerTasks.ServerAgentMode;
     internal const int TaskInterval = 3;
     private int pollTicks;
     private string directory = "";
-    private WindowsAgentPipe? pipe;
     private Conversation? conversation;
     private long nextChatAt;
     private bool measureUpdates;
@@ -37,18 +35,11 @@ public sealed class MultiplayerAgentBridge : ModSystem
     public override void PostUpdateEverything()
     {
         if (Main.netMode != NetmodeID.Server || !MultiplayerTasks.Enabled) return;
-        if (OperatingSystem.IsWindows() && directory.Length != 0 && pipe == null)
-        {
-            string name = WindowsAgentPipe.NameFor(directory);
-            pipe = new WindowsAgentPipe(name);
-            Mod.Logger.Info($"[TPA-MP] pipe={name}");
-        }
         if (directory.Length != 0)
             ModContent.GetInstance<BuiltInAgentSystem>()?.EnsureStarted(directory);
         if (++pollTicks % TaskInterval != 0) return;
         long started = measureUpdates ? Stopwatch.GetTimestamp() : 0;
         // Keep dispatch and task updates in the same hook so requests take effect before tasks advance.
-        if (OperatingSystem.IsWindows()) pipe?.Dispatch(ProcessRequest);
         ModContent.GetInstance<BuiltInAgentSystem>()?.Dispatch(ProcessRequest);
         Tasks.UpdateOwnershipAndCompanion();
         UpdateConversation();
@@ -110,7 +101,7 @@ public sealed class MultiplayerAgentBridge : ModSystem
             return roleReply;
         }
         if (!Tasks.TryHost(out string hostSession))
-            return "[TPA] 未连接模型服务。请在本机 llm.json 配置 apiKey（输入 /tpamp llm 查看路径），或启动外部宿主。";
+            return "[TPA] 未连接模型服务。请用 /tpamp llm 查看服务端配置，修改后用 /tpamp llm reload 重载。";
         long now = Environment.TickCount64;
         if (conversation != null || now < nextChatAt) return "[TPA] 请稍后再发一条对话。";
         conversation = new Conversation(Guid.NewGuid().ToString("N"), text, MultiplayerTasks.WorldId, Demo.ActorGeneration,
@@ -158,15 +149,6 @@ public sealed class MultiplayerAgentBridge : ModSystem
         conversation = null;
         nextChatAt = 0;
         Tasks.HostLease.Clear();
-        ClosePipe();
-    }
-
-    public override void Unload() => ClosePipe();
-
-    private void ClosePipe()
-    {
-        if (OperatingSystem.IsWindows()) pipe?.Dispose();
-        pipe = null;
     }
 
     private static string Text(JsonElement root, string key) => root.ValueKind == JsonValueKind.Object &&

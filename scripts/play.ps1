@@ -26,6 +26,7 @@ $environment = @{ TPA_NORMAL_PLAY = if ($NormalPlay) { '1' } else { '0' } }
 # Host & Play forwards neither -tpatest nor custom flags, but its server inherits the environment.
 if ($MultiplayerBridge -or $MultiplayerAgent -or $NormalPlay) { $environment.TPA_MP_READONLY_BRIDGE = '1' }
 if ($MultiplayerAgent -or $NormalPlay) { $environment.TPA_MP_AGENT = '1' }
+elseif ($MultiplayerBridge) { $environment.TPA_MP_AGENT = '0' }
 # Test equipment is a separate opt-in; normal -MultiplayerAgent sessions stay fixture-free.
 if ($MultiplayerTestEquip) { $environment.TPA_MP_TEST_EQUIP = '1' }
 else { $environment.TPA_MP_TEST_EQUIP = '0' }

@@ -197,7 +197,8 @@ public sealed partial class LiveTest
             if (mp2Step == 0 && age >= 15)
             {
                 mp2OldGameMode = Main.GameMode;
-                Main.GameMode = GameModeID.Expert;
+                int scaleMode = Main.masterMode ? GameModeID.Master : GameModeID.Expert;
+                Main.GameMode = scaleMode;
                 mp2CombatPlayers = NPC.GetActivePlayerCount();
                 int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + 240, (int)p.Center.Y - 120, NPCID.EyeofCthulhu);
                 if (slot >= Main.maxNPCs) { Finish("BLOCKED", "No NPC slot for combat scaling check"); return true; }
@@ -213,7 +214,8 @@ public sealed partial class LiveTest
             }
             if (mp2Step == 1 && Demo.Role.IsLogistics && age >= 45)
             {
-                Main.GameMode = GameModeID.Expert;
+                int scaleMode = Main.masterMode ? GameModeID.Master : GameModeID.Expert;
+                Main.GameMode = scaleMode;
                 int logisticsPlayers = NPC.GetActivePlayerCount();
                 int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + 240, (int)p.Center.Y - 120, NPCID.EyeofCthulhu);
                 if (slot >= Main.maxNPCs) { Finish("BLOCKED", "No NPC slot for logistics scaling check"); return true; }

@@ -29,23 +29,64 @@ public sealed partial class MultiplayerTasks
         command.StartsWith("查询魔法存储", StringComparison.Ordinal) ||
         command.StartsWith("魔法存储 查询 ", StringComparison.Ordinal);
 
+    // Domain handlers return null only for unrelated input. A refusal ends routing just like acceptance.
+    private bool? QueuePriorityRequest(int sender, string text, string normalized, Player actor, out string reply) =>
+        QueueSpecial(text, normalized, sender, actor, out reply) ??
+        QueueGrowth(sender, text, normalized, actor, out reply) ??
+        ConfigureAssistance(sender, text, normalized, actor, out reply);
+
+    private bool? QueueWorldAction(int sender, string text, string normalized, Player actor,
+        IntentSelection selection, out string reply, out bool unresolved) =>
+        QueueFishing(text, normalized, sender, actor, selection, out reply, out unresolved) ??
+        QueueSummon(text, normalized, sender, actor, out reply, out unresolved) ??
+        QueueWiringAndLiquid(text, normalized, sender, actor, selection, out reply) ??
+        QueueEngineering(text, normalized, sender, actor, selection, out reply);
+
+    private bool? QueueTradeOrContainer(int sender, string text, string normalized, Player actor,
+        bool companionMessage, out string reply, out bool unresolved) =>
+        QueueNpcShop(text, normalized, sender, actor, out reply, out unresolved, companionMessage) ??
+        QueueContainer(text, normalized, sender, actor, out reply, out unresolved, companionMessage);
+
+    private static bool IsGearQuery(string command) =>
+        command is "查看整备" or "查看装备" or "查看弹药" or "gear status";
+
+    private static bool IsFacilityQuery(string command) =>
+        command is "已知设施" or "设施记忆" or "共享授权" or "share list" ||
+        command.StartsWith("记忆库存 ", StringComparison.Ordinal);
+
+    private static bool IsWarehouseQuery(string command) =>
+        command == "仓库进度" || command.StartsWith("仓库查询 ", StringComparison.Ordinal);
+
+    private static bool IsChestRead(string command) => ChestCount.IsMatch(command) || ChestView.IsMatch(command);
+
+    private static bool IsDomainInquiry(string command) =>
+        IsChestRead(command) || IsReadOnlyNpcQuery(command) || FishingPolicy.IsFishingQuery(command) ||
+        SummonPolicy.IsSummonQuery(command) || WiringPolicy.IsWiringQuery(command) || WiringPolicy.IsLiquidQuery(command) ||
+        CompanionWorldQuery.Classify(command) != WorldSituationQueryKind.None;
+
+    private static bool IsWorkProgress(string command) =>
+        command is "制作进度" or "施工位置" or "build where" or "查看施工进度" or "施工进度";
+
+    private string DescribeWorkProgress(string command, int sender, Player actor)
+    {
+        if (command == "制作进度")
+            return "[TPA] " + (ActivePlan?.Supplies != null ? Activity : craftBatch?.Activity ?? autonomous?.Activity ?? "当前没有自主制作订单");
+        if (command is "施工位置" or "build where")
+        {
+            var human = Main.player[sender].Center.ToTileCoordinates();
+            var worker = actor.Center.ToTileCoordinates();
+            return $"[TPA] 图格坐标。你在 ({human.X}, {human.Y})，AI 在 ({worker.X}, {worker.Y})。X 向右增大，Y 向下增大。";
+        }
+        return "[TPA] " + (building?.Activity ?? construction?.Activity ?? wiringOrLiquid?.Activity ?? engineering?.Activity ?? "当前无施工任务");
+    }
+
     private static bool IsInspection(string command) =>
-        command is "探索记忆" or "制作进度" or "施工位置" or "build where" or "查看施工进度" or "施工进度" or
-            "仓库进度" or "共享授权" or "share list" or "已知设施" or "设施记忆" or
-            "查看背包" or "背包" or "你背包里有什么" or "查看整备" or "查看装备" or "查看弹药" or
-            "gear status" or "附近掉落物" or "chest list" or "附近有哪些宝箱" or "附近有什么宝箱" or
-            "附近有宝箱吗" or "附近宝箱" or "看看附近的宝箱" or "找找附近的宝箱" or "附近有哪些箱子" or "附近有什么箱子" ||
-        command.StartsWith("记忆库存 ", StringComparison.Ordinal) ||
-        command.StartsWith("仓库查询 ", StringComparison.Ordinal) ||
+        command is "探索记忆" or "查看背包" or "背包" or "你背包里有什么" or "附近掉落物" or "chest list" ||
+        IsWorkProgress(command) || IsGearQuery(command) || IsFacilityQuery(command) || IsWarehouseQuery(command) ||
         command.StartsWith("chest view ", StringComparison.Ordinal) ||
         command.StartsWith("share refresh ", StringComparison.Ordinal) ||
-        IsMagicInquiry(command) || ChestCount.IsMatch(command) || ChestView.IsMatch(command) ||
-        IsReadOnlyNpcQuery(command) || FishingPolicy.IsFishingQuery(command) || FishingPolicy.IsAnglerQuestQuery(command) ||
-        SummonPolicy.IsSummonQuery(command) || WiringPolicy.IsWiringQuery(command) || WiringPolicy.IsLiquidQuery(command) ||
-        CompanionWorldQuery.Classify(command) != WorldSituationQueryKind.None ||
-        MultiplayerInventory.IsCountQuery(command) ||
-        CraftingRequest.TryParsePlayer(command, out var recipe, out bool delegated, out _) &&
-            !delegated && recipe?.Action == CraftingRequest.Query;
+        IsMagicInquiry(command) || IsChestListQuery(command) || IsDomainInquiry(command) ||
+        MultiplayerInventory.IsCountQuery(command) || CraftingRequest.IsLocalQuery(command);
 
     private static bool IsSingleCombatInstruction(string command)
     {
