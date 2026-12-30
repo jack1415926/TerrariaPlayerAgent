@@ -86,10 +86,6 @@ internal sealed record LiquidRequest(
 // Pure C# policy & command parsing for 18C wiring, mechanisms, and native liquids (zero game dependency).
 internal static class WiringPolicy
 {
-    private static readonly Regex CoordsPair = new(
-        @"(?<x1>[0-9]{1,5})\s+(?<y1>[0-9]{1,5})\s+(?<x2>[0-9]{1,5})\s+(?<y2>[0-9]{1,5})");
-    private static readonly Regex CoordsSingle = new(@"(?<x>[0-9]{1,5})\s+(?<y>[0-9]{1,5})");
-
     internal static string ColorName(WireColor color) => color switch
     {
         WireColor.Red => "红色电线",

@@ -431,13 +431,7 @@ public sealed partial class MultiplayerTasks
                     var order = WiringAndLiquidOrder.PrepareWiring(g.id, actor, req, intent.Selection,
                         Demo.Role.AllowCombat && !HoldFire, out string err);
                     if (order == null) return (false, "[TPA] " + err);
-                    StartWorldWork(g, order, (fin, res, ev) =>
-                    {
-                        lastConstruction = ev;
-                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
-                        Remember(res.Description);
-                        Probe.NotifyController($"[TPA] {res.Description}");
-                    });
+                    StartConstructionWork(g, order);
                     return (true, $"[TPA] 已接电路/机关任务：{order.Activity}。");
                 }, NeedsSelection: needsSel);
             }
@@ -480,13 +474,7 @@ public sealed partial class MultiplayerTasks
                     var order = WiringAndLiquidOrder.PrepareLiquid(g.id, actor, req, intent.Selection,
                         Demo.Role.AllowCombat && !HoldFire, out string err);
                     if (order == null) return (false, "[TPA] " + err);
-                    StartWorldWork(g, order, (fin, res, ev) =>
-                    {
-                        lastConstruction = ev;
-                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
-                        Remember(res.Description);
-                        Probe.NotifyController($"[TPA] {res.Description}");
-                    });
+                    StartConstructionWork(g, order);
                     return (true, $"[TPA] 已接液体作业：{order.Activity}。");
                 }, NeedsSelection: needsSel);
             }
@@ -531,13 +519,7 @@ public sealed partial class MultiplayerTasks
                     var order = EngineeringOrder.Prepare(g.id, Probe.ControllerToken ?? "", actor, spec,
                         intent.Selection, [], null, out string err);
                     if (order == null) return (false, "[TPA] " + err);
-                    StartWorldWork(g, order, (fin, res, ev) =>
-                    {
-                        lastConstruction = ev;
-                        if (!Probe.ControllerValid || fin.controllerToken != Probe.ControllerToken) return;
-                        Remember(res.Description);
-                        Probe.NotifyController($"[TPA] {res.Description}");
-                    });
+                    StartConstructionWork(g, order);
                     return (true, $"[TPA] 已接工程施工任务：{order.Activity}。");
                 }, NeedsSelection: needsSel);
             }

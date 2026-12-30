@@ -289,6 +289,15 @@ internal sealed partial class GameplayFixture
             if (Terraria.Main.ItemDropsDB.GetRulesForItemID(ItemID.EyeOfCthulhuBossBag).Count == 0)
                 Terraria.Main.ItemDropsDB.Populate();
             Terraria.Main.ItemDropSolver = new Terraria.GameContent.ItemDropRules.ItemDropResolver(Terraria.Main.ItemDropsDB);
+            var containerApi = asm.GetType("TerrariaPlayerAgent.Common.NativeContainer")!;
+            var modeSwitch = new Item(ItemID.Gel);
+            typeof(Item).GetProperty("ModItem", all)!.SetValue(modeSwitch,
+                System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SampleModeSwitch)));
+            Check(Terraria.ModLoader.ItemLoader.CanRightClick(modeSwitch) &&
+                !(bool)containerApi.GetMethod("IsStandardContainer", all)!.Invoke(null, [modeSwitch])! &&
+                !(bool)containerApi.GetMethod("IsStandardContainer", all)!.Invoke(null,
+                    [new Item { type = int.MaxValue, stack = 1 }])!,
+                "Right-click alone and stale item ids must not authorize a container open");
             Terraria.Main.GameMode = GameModeID.Expert;
             actor.position = new Vector2(40 * 16, 60 * 16 - actor.height);
             for (int i = 0; i < 58; i++) actor.inventory[i] = new Item();

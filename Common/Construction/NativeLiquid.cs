@@ -54,9 +54,6 @@ internal static class NativeLiquid
     internal static bool HasLavaProtection(Player actor) =>
         actor.lavaImmune || actor.HasBuff(BuffID.ObsidianSkin) || actor.lavaMax > 0 || actor.fireWalk;
 
-    internal static bool HasWaterMobility(Player actor) =>
-        actor.gills || actor.accDivingHelm || actor.accFlipper || actor.waterWalk || actor.waterWalk2;
-
     internal static bool IsInfinitePourBucket(int itemType, LiquidKind kind) => kind switch
     {
         LiquidKind.Water => itemType == ItemID.BottomlessBucket,

@@ -11,6 +11,8 @@
   <ItemGroup>
     <!-- Pure C# modules with zero game dependency (or covered by local TerrariaShim). -->
     <Compile Include="..\..\Common\AmbientDialogue.cs" Link="Shared\AmbientDialogue.cs" />
+    <Compile Include="..\..\Common\AmbientReactionEngine.cs" Link="Shared\AmbientReactionEngine.cs" />
+    <Compile Include="..\..\Common\CompanionWorldQuery.cs" Link="Shared\CompanionWorldQuery.cs" />
     <Compile Include="..\..\Common\DisplaySync.cs" Link="Shared\DisplaySync.cs" />
     <Compile Include="..\..\Common\HeldItemWire.cs" Link="Shared\HeldItemWire.cs" />
     <Compile Include="..\..\Common\AvatarPoseWire.cs" Link="Shared\AvatarPoseWire.cs" />

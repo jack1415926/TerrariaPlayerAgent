@@ -66,6 +66,7 @@ internal static class ModProgressionCatalog
             if (raw is not Dictionary<string, Dictionary<string, object>> dict || dict.Count == 0)
                 return false;
 
+            var parsed = new List<ModProgressionEntry>(dict.Count);
             foreach (var (dictKey, info) in dict)
             {
                 if (info == null) continue;
@@ -81,11 +82,12 @@ internal static class ModProgressionCatalog
                 Func<bool>? downed = info.TryGetValue("downed", out object? dObj) ? dObj as Func<bool> : null;
                 Func<bool>? available = info.TryGetValue("availability", out object? aObj) ? aObj as Func<bool> : null;
 
-                Entries.Add(new ModProgressionEntry(
+                parsed.Add(new ModProgressionEntry(
                     key, modSource, displayName, progression, isBoss, isMiniboss, isEvent,
                     npcIds, spawnItems, downed, available));
             }
-            return Entries.Count > 0;
+            Entries.AddRange(parsed);
+            return parsed.Count > 0;
         }
         catch (Exception ex)
         {
@@ -112,7 +114,8 @@ internal static class ModProgressionCatalog
                 b.Key, "FargowiltasSouls", b.Name, b.Prog,
                 IsBoss: true, IsMiniboss: false, IsEvent: false,
                 NpcIds: [], SpawnItemIds: [],
-                DownedCheck: () => ModCompatRegistry.TryCallBool(fargoSouls, call),
+                // IsDowned distinguishes failed queries from a confirmed undefeated boss.
+                DownedCheck: () => (bool)fargoSouls.Call(call),
                 AvailableCheck: null));
         }
     }
@@ -127,7 +130,7 @@ internal static class ModProgressionCatalog
 
             foreach (int itemId in entry.SpawnItemIds)
             {
-                if (itemId <= ItemID.Count) continue; // Never override vanilla summon descriptors.
+                if (itemId < ItemID.Count || itemId >= ItemID.Sets.BossBag.Length) continue;
                 if (!ContentSamples.ItemsByType.TryGetValue(itemId, out Item? sample) || sample == null || sample.IsAir)
                     continue;
                 if (sample.ModItem == null || sample.useStyle <= ItemUseStyleID.None ||

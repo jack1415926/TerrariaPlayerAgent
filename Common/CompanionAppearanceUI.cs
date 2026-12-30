@@ -103,7 +103,6 @@ internal sealed class CompanionAppearanceModal : UIState
     internal UIElement? ExtensionContainer { get; private set; }
 
     internal bool IsOpen => isOpen;
-    internal bool IsEditMode => editMode;
     internal bool OwnsTextInput => isOpen && (editingName || nameInputTick == Main.GameUpdateCount);
 
     private static MultiplayerProbe Probe => ModContent.GetInstance<MultiplayerProbe>();

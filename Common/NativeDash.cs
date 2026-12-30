@@ -370,15 +370,6 @@ internal sealed class NativeDash : ModSystem
             Math.Max(32f, estBurst), Math.Max(48f, estReach), estSafetyReach, Sampled: false);
     }
 
-    internal float EstimateSpeed(Player actor, int generation) =>
-        EvaluateCapability(actor, generation).EstimatedSpeed;
-
-    internal float EstimateReach(Player actor, int generation) =>
-        EvaluateCapability(actor, generation).EstimatedReach;
-
-    internal float SafetyReach(Player actor, int generation) =>
-        EvaluateCapability(actor, generation).SafetyCorridorReach;
-
     internal DashSafetyAssessment AssessDashSafety(Player actor, Vector2 from, Vector2 to, int direction,
         int generation, bool combatAllowed, int? protectedNpc = null, float? maxCheckDistance = null,
         bool skipCorridorSweep = false) =>

@@ -15,7 +15,7 @@ using TerrariaPlayerAgent.Common.BuiltInAgent;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Disposable test-world probe. This is not a network-connected vanilla client.
+// Owns multiplayer controller binding, request routing and the client-side companion mirror.
 public sealed class MultiplayerProbe : ModSystem
 {
     private const byte RequestKind = 1, ReplyKind = 3, GoalKind = 4, StateKind = 5, ChatKind = 6, PanelInventoryKind = 7, SpeechKind = 8;

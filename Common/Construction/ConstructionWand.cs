@@ -55,9 +55,6 @@ public sealed class ConstructionWandSelection : ModPlayer
     internal Point? Mark { get; private set; }
     internal Rectangle? Area { get; private set; }
     internal Point[] Waypoints => waypoints.ToArray();
-    internal Point? StartPoint => waypoints.Count >= 1 ? waypoints[0] : Mark;
-    internal Point? EndPoint => waypoints.Count >= 2 ? waypoints[^1] : null;
-
     public override void OnEnterWorld()
     {
         mode = SelectionMode.SinglePoint;

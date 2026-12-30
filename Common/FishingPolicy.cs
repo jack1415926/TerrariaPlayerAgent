@@ -124,9 +124,6 @@ internal sealed class FishingProgress
     internal int CountForItem(int itemType) =>
         catches.TryGetValue(itemType, out var entry) ? entry.Received + entry.Overflow : 0;
 
-    internal int ReceivedCountForItem(int itemType) =>
-        catches.TryGetValue(itemType, out var entry) ? entry.Received : 0;
-
     internal int TargetProgress(FishingGoalMode mode, int targetItemType) => mode switch
     {
         FishingGoalMode.FishCount => FishReceivedItems,

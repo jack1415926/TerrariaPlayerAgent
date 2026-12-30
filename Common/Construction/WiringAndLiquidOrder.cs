@@ -18,11 +18,8 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
     private readonly bool allowCombat;
     private readonly List<Point> wirePlan = [];
     private readonly List<Point> liquidTargets = [];
-    private readonly TerrainRoute route = new();
+    private readonly WorkApproach approach = new(240);
     private readonly List<object> receipts = [];
-    private Vector2[]? approaches;
-    private int approachIdx;
-    private ulong approachDeadline;
     private ulong nextActionTick;
     private ulong settleUntilTick;
     private int stepIndex;
@@ -72,12 +69,26 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
         this.allowCombat = allowCombat;
     }
 
-    internal override void ResetRoute()
+    internal override void ResetRoute() => approach.Reset();
+
+    // Only wire placement and removal may expand wand waypoints into a path.
+    private bool AddSelection(WiringRequest req, IntentSelection selection)
     {
-        route.Clear();
-        approaches = null;
-        approachIdx = 0;
-        approachDeadline = 0;
+        if (req.Area is { } a)
+            wirePlan.AddRange(WorldConstruction.Cells(new Rectangle(a.X, a.Y, a.Width, a.Height)));
+        else if (selection.Area is { } sa)
+            wirePlan.AddRange(WorldConstruction.Cells(sa));
+        else if (req.Target is { } t)
+            wirePlan.Add(new Point(t.X, t.Y));
+        else if ((req.Action is WiringAction.PlaceWire or WiringAction.RemoveWire) && selection.Points.Length >= 2)
+        {
+            var path = WiringPolicy.BuildWireRoute(selection.Points.Select(p => (p.X, p.Y)).ToArray());
+            wirePlan.AddRange(path.Select(p => new Point(p.X, p.Y)));
+        }
+        else if (selection.Mark is { } m)
+            wirePlan.Add(m);
+        else return false;
+        return true;
     }
 
     internal static WiringAndLiquidOrder? PrepareWiring(string id, Player actor, WiringRequest req,
@@ -96,20 +107,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             {
                 if (NativeWiring.FindPlacementTool(actor, color) < 0)
                 { reason = $"背包缺少放置{WiringPolicy.ColorName(color)}的扳手或综合布线工具。"; return null; }
-                if (req.Area is { } a)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(new Rectangle(a.X, a.Y, a.Width, a.Height)));
-                else if (selection.Area is { } sa)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(sa));
-                else if (req.Target is { } t)
-                    order.wirePlan.Add(new Point(t.X, t.Y));
-                else if (selection.Points.Length >= 2)
-                {
-                    var path = WiringPolicy.BuildWireRoute(selection.Points.Select(p => (p.X, p.Y)).ToArray());
-                    order.wirePlan.AddRange(path.Select(p => new Point(p.X, p.Y)));
-                }
-                else if (selection.Mark is { } m)
-                    order.wirePlan.Add(m);
-                else return null;
+                if (!order.AddSelection(req, selection)) return null;
 
                 int needed = order.wirePlan.Count(pt => WorldGen.InWorld(pt.X, pt.Y, 3) && !NativeWiring.HasWire(pt, color));
                 if (needed == 0) { reason = $"指定位置已存在{WiringPolicy.ColorName(color)}，无需重复布线。"; return null; }
@@ -120,20 +118,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             {
                 if (NativeWiring.FindCutterTool(actor) < 0)
                 { reason = "背包缺少未收藏的钢丝钳或综合拆线工具。"; return null; }
-                if (req.Area is { } a)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(new Rectangle(a.X, a.Y, a.Width, a.Height)));
-                else if (selection.Area is { } sa)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(sa));
-                else if (req.Target is { } t)
-                    order.wirePlan.Add(new Point(t.X, t.Y));
-                else if (selection.Points.Length >= 2)
-                {
-                    var path = WiringPolicy.BuildWireRoute(selection.Points.Select(p => (p.X, p.Y)).ToArray());
-                    order.wirePlan.AddRange(path.Select(p => new Point(p.X, p.Y)));
-                }
-                else if (selection.Mark is { } m)
-                    order.wirePlan.Add(m);
-                else return null;
+                if (!order.AddSelection(req, selection)) return null;
 
                 order.wirePlan.RemoveAll(pt => !WorldGen.InWorld(pt.X, pt.Y, 3) || !NativeWiring.HasWire(pt, color));
                 if (order.wirePlan.Count == 0) { reason = $"指定范围内没有可拆除的{WiringPolicy.ColorName(color)}。"; return null; }
@@ -222,15 +207,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             {
                 if (NativeWiring.FindActuatorSlot(actor) < 0)
                 { reason = "背包缺少未收藏的制动器。"; return null; }
-                if (req.Area is { } a)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(new Rectangle(a.X, a.Y, a.Width, a.Height)));
-                else if (selection.Area is { } sa)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(sa));
-                else if (req.Target is { } t)
-                    order.wirePlan.Add(new Point(t.X, t.Y));
-                else if (selection.Mark is { } m)
-                    order.wirePlan.Add(m);
-                else return null;
+                if (!order.AddSelection(req, selection)) return null;
                 order.wirePlan.RemoveAll(pt => !WorldGen.InWorld(pt.X, pt.Y, 3) || !Main.tile[pt.X, pt.Y].HasTile || NativeWiring.HasActuator(pt));
                 if (order.wirePlan.Count == 0) { reason = "指定位置没有需要安装制动器的方块。"; return null; }
                 return order;
@@ -239,15 +216,7 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
             {
                 if (NativeWiring.FindCutterTool(actor) < 0)
                 { reason = "背包缺少未收藏的钢丝钳或综合拆线工具。"; return null; }
-                if (req.Area is { } a)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(new Rectangle(a.X, a.Y, a.Width, a.Height)));
-                else if (selection.Area is { } sa)
-                    order.wirePlan.AddRange(WorldConstruction.Cells(sa));
-                else if (req.Target is { } t)
-                    order.wirePlan.Add(new Point(t.X, t.Y));
-                else if (selection.Mark is { } m)
-                    order.wirePlan.Add(m);
-                else return null;
+                if (!order.AddSelection(req, selection)) return null;
                 order.wirePlan.RemoveAll(pt => !WorldGen.InWorld(pt.X, pt.Y, 3) || !NativeWiring.HasActuator(pt));
                 if (order.wirePlan.Count == 0) { reason = "指定范围内没有可拆除的制动器。"; return null; }
                 return order;
@@ -1009,20 +978,8 @@ internal sealed class WiringAndLiquidOrder : WorldWorkOrder
 
     private bool Approach(DemoPlayerSystem demo, Point target)
     {
-        approaches ??= FindStandingPositions(target).Distinct().OrderBy(f => Vector2.DistanceSquared(f, Actor.Bottom)).Take(10).ToArray();
-        while (approachIdx < approaches.Length)
-        {
-            if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 240;
-            Vector2 feet = approaches[approachIdx];
-            if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
-                route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
-                return true;
-            demo.Stop();
-            route.Clear();
-            approachDeadline = 0;
-            approachIdx++;
-        }
-        return false;
+        if (!approach.Initialized) approach.SetNearest(Actor, FindStandingPositions(target), 10);
+        return approach.Advance(demo, Actor);
     }
 
     private IEnumerable<Vector2> FindStandingPositions(Point target)

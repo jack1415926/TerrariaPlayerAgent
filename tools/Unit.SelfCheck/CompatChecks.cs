@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using TerrariaPlayerAgent.Common;
 
@@ -34,6 +35,8 @@ internal static class CompatChecks
             new ModProgressionEntry("Fargo Hidden", "FargowiltasSouls", "不可用首领", 10f, true, false, false, [903], [], () => false, () => false),
             new ModProgressionEntry("Fargo Throwing", "FargowiltasSouls", "异常回调首领", 15f, true, false, false, [904], [],
                 () => throw new InvalidOperationException("boom"), () => true),
+            new ModProgressionEntry("Fargo Uncertain", "FargowiltasSouls", "条件异常首领", 19f, true, false, false, [905], [],
+                () => false, () => throw new InvalidOperationException("boom")),
             new ModProgressionEntry("Fargo Event", "FargowiltasSouls", "自定义事件", 9f, false, false, true, [], [], () => false, () => true)
         };
 
@@ -45,7 +48,10 @@ internal static class CompatChecks
 
         // Falls back to earlier undefeated modded bosses when nothing is >= minProgression
         string[] fallback = ModCompatLogic.SelectNextModdedTargets(prog, minProgression: 30f, maxCount: 2);
-        r.Check("fallback modded targets when past stage", fallback.Length == 2 && fallback[0] == "异常回调首领" && fallback[1] == "憎恶");
+        r.Check("fallback modded targets when past stage", fallback.Length == 2 && fallback[0] == "憎恶" && fallback[1] == "突变体");
+
+        r.Check("failed progression checks are neither recommended nor reported as defeated",
+            ModCompatLogic.SelectNextModdedTargets(prog, 0, 10).SequenceEqual(new[] { "憎恶", "突变体" }));
 
         // 3. ModAccessorySlot lossless restore reconciliation
         var records = new[]

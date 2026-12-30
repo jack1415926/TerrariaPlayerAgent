@@ -26,8 +26,6 @@ internal sealed class TemporaryFacilities : ModSystem
     private const int MaxTrackedRecords = 2048;
     private readonly List<FacilityRecord> records = [];
 
-    internal IReadOnlyList<FacilityRecord> Records => records;
-
     public override void OnWorldUnload() => records.Clear();
 
     internal void RecordPlaced(Point tile, int tileType, int itemType, int style, string projectId, string controllerToken)

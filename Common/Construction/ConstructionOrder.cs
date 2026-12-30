@@ -14,11 +14,8 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     private readonly Rectangle area;
     private readonly WorldConstruction.Cell[] before;
     private readonly WorldChest? chest;
-    private readonly TerrainRoute route = new();
+    private readonly WorkApproach approach = new(240);
     private readonly List<(int Type, int Count)> drops = [];
-    private Vector2[]? approaches;
-    private int approach;
-    private ulong approachDeadline;
     private bool observingDrops, started;
     private (Item Item, int Type, int Prefix, ulong Start, int Duration)? animation;
 
@@ -52,10 +49,7 @@ internal sealed class ConstructionOrder : WorldWorkOrder
     internal override void ResetRoute()
     {
         animation = null;
-        route.Clear();
-        approaches = null;
-        approach = 0;
-        approachDeadline = 0;
+        approach.Reset();
     }
 
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
@@ -186,20 +180,8 @@ internal sealed class ConstructionOrder : WorldWorkOrder
 
     private bool Approach(DemoPlayerSystem demo)
     {
-        approaches ??= StandingPositions().Distinct().OrderBy(feet => Vector2.DistanceSquared(feet, Actor.Bottom)).Take(8).ToArray();
-        while (approach < approaches.Length)
-        {
-            if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 240;
-            Vector2 feet = approaches[approach];
-            if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
-                route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
-                return true;
-            demo.Stop();
-            route.Clear();
-            approachDeadline = 0;
-            approach++;
-        }
-        return false;
+        if (!approach.Initialized) approach.SetNearest(Actor, StandingPositions(), 8);
+        return approach.Advance(demo, Actor);
     }
 
     private IEnumerable<Vector2> StandingPositions()

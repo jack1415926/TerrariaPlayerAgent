@@ -109,7 +109,7 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 - `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、访客干预期间的协防、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。
 
 - 在线测试需明确授权。`-Suite model -AllowOnline -MaxCases 1 -MaxRequests 1` 仅测明确取料。改成 `-MaxCases 2 -MaxRequests 3` 加测缺数量时追问一次、补答「八块」后再提议。两例均检查确认前库存不变及确认后箱减八、背包增八。测试进程的 `model.jsonl` 记录 HTTP 状态、到读完响应的耗时（毫秒）、请求体字节数和接口上报的输入、输出、缓存命中 Token，缺失为 null。用 `events.jsonl` 的 `received` 至 `host-result` 核对服务端等待时间。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
-- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，要求实际击杀且 AI 归因伤害达到主体门槛（默认 ≥ 90% 且与环境伤害之和覆盖满血）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。`-Prune`（默认 `-Keep 10`）批量清理旧已完成 v2 运行的副本 `bin`/`obj`，保留报告、精简摘要、事件与存档。
+- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，要求实际击杀且 AI 归因伤害达到主体门槛（默认 ≥ 90% 且与环境伤害之和覆盖满血）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。
 
 **运行与恢复**
 
@@ -127,6 +127,7 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 
 - `-Stop` 向当前运行投递停止标记，也可以按 Ctrl+C。默认游戏总时限 1200 秒，可用 `-Timeout` 修改。编译另限 120 秒，启动或游戏进度超过 90 秒无更新则超时。退出码 0 表示全通过或只读操作成功，1 表示存在未通过项目，2 表示工具错误，非法参数非零退出。
 - 报告和重试默认用最后完成的报告。只重试非 PASS、非 SKIP 项，使用新副本；自定义档名和安装路径需重传。协议测试按整组复验。尚未运行的场景另用原选集重跑。
+- `-Prune` 默认保留最近 10 次已完成的 v2 运行，可用 `-Keep` 调整。工具只删除更早且清单身份匹配的运行副本中的 `bin` 和 `obj`。源码快照、测试包、存档、事件和报告均保留。检索当前源码时使用默认遵守 `.gitignore` 的 `rg`，避免把 `.local/` 的历史副本算入项目。
 - `-Recover` 使用本版 manifest、双端事件和单例 JSON 生成 recovered.json 与 recovered.md，不覆盖原报告。`-CleanRun` 仅清理已结束且归属可核对的本版源码副本 bin/obj，保留报告、包及配对存档。首版历史目录不支持上述两个写操作。
 
 **如何读报告**

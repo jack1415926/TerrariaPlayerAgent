@@ -106,6 +106,9 @@ class RunnerTests(unittest.TestCase):
         cases, notes = run.changed_selection(catalog, changed_paths=['Common/FishingOrder.cs'], json_ids=set())
         self.assertEqual({c['suite'] for c in cases}, {'fishing'})
         self.assertFalse(notes)
+        approaches, _ = run.changed_selection(catalog, changed_paths=['Common/Multiplayer/WorkApproach.cs'], json_ids=set())
+        self.assertEqual({c['suite'] for c in approaches},
+                         {'construction', 'engineering', 'wiring', 'liquid', 'storage', 'shop'})
         cases2, notes2 = run.changed_selection(
             catalog,
             changed_paths=['Common/FishingOrder.cs', 'Common/BuiltInAgent/BuiltInAgentSystem.cs'],

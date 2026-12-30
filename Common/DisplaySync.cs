@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Client-side display smoothing for the multiplayer probe.
+// Client-side display smoothing for the companion mirror.
 // This file deliberately has no Terraria or XNA dependency so it can be replayed offline.
 public struct SyncSnapshot
 {

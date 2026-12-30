@@ -16,7 +16,6 @@ public sealed class DemoPlayerSystem : ModSystem
     internal CompanionRoleConfig Role { get; private set; } = CompanionRoleConfig.Default;
     internal CompanionRoleMode RoleMode => Role.Mode;
     internal bool CanParticipateInCombat => Actor != null && Role.AllowCombat;
-    internal bool CountsForMultiplayerDifficulty => Actor != null && Role.CountInDifficultyScaling;
     internal long StopRevision { get; private set; }
     private Player? previousSlot;
     private int moveDirection;

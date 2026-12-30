@@ -222,8 +222,6 @@ public sealed partial class MultiplayerTasks : ModSystem
     internal string? CompanionStatus => ActionsEnabled ? companion.Status : null;
     internal string CompanionDefense => companion.DefenseDecision;
     internal string CompanionMovement => companion.MovementDecision;
-    internal string? ResourceProgress => woodCollection?.Progress;
-    internal string? PickupProgress => pickup?.Progress;
     internal string Activity
     {
         get

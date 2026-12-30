@@ -69,37 +69,38 @@ internal static class ModAccessorySlots
         var list = new List<FunctionalSlotEntry>(count);
         for (int i = 0; i < count; i++)
         {
-            ModAccessorySlot? slot;
             bool enabled;
+            try { enabled = loader.ModdedIsItemSlotUnlockedAndUsable(i, actor); }
+            catch { enabled = false; }
+            // A broken availability check blocks equipping, but must not hide saved items.
+            if (enabledOnly && !enabled) continue;
             try
             {
-                slot = loader.Get(i, actor);
-                if (slot == null) continue;
-                enabled = loader.ModdedIsItemSlotUnlockedAndUsable(i, actor);
+                var slot = loader.Get(i, actor);
+                if (slot?.FunctionalItem is not Item item) continue;
+                list.Add(new FunctionalSlotEntry(ToVirtualSlot(i), i, slot.FullName, slot.Name, item, enabled));
             }
-            catch
-            {
-                continue;
-            }
-            if (enabledOnly && !enabled) continue;
-            Item item = slot.FunctionalItem ?? new Item();
-            list.Add(new FunctionalSlotEntry(ToVirtualSlot(i), i, slot.FullName, slot.Name, item, enabled));
+            catch when (enabledOnly) { continue; }
         }
         return list.ToArray();
     }
 
-    internal static Item GetFunctionalItem(Player actor, int virtualSlot)
+    // Empty is safe for display only. Writes require a successful read and the same live item.
+    internal static Item GetFunctionalItem(Player actor, int virtualSlot) =>
+        ReadFunctionalItem(actor, virtualSlot) ?? new Item();
+
+    private static Item? ReadFunctionalItem(Player actor, int virtualSlot)
     {
         if (!IsModSlot(virtualSlot) || !TryGetLoader(out var loader) || loader == null ||
             !TryGetSlotPlayer(actor, out var modPlayer) || modPlayer == null)
-            return new Item();
+            return null;
         int type = ToModSlotType(virtualSlot);
-        if (type < 0 || type >= Math.Min(LoadedSlotCount, modPlayer.SlotCount)) return new Item();
-        try { return loader.Get(type, actor)?.FunctionalItem ?? new Item(); }
-        catch { return new Item(); }
+        if (type < 0 || type >= Math.Min(LoadedSlotCount, modPlayer.SlotCount)) return null;
+        try { return loader.Get(type, actor)?.FunctionalItem; }
+        catch { return null; }
     }
 
-    internal static bool TrySetFunctionalItem(Player actor, int virtualSlot, Item item)
+    private static bool TrySetFunctionalItem(Player actor, int virtualSlot, Item item, Item? expected = null)
     {
         if (!IsModSlot(virtualSlot) || !TryGetLoader(out var loader) || loader == null ||
             !TryGetSlotPlayer(actor, out var modPlayer) || modPlayer == null)
@@ -109,8 +110,11 @@ internal static class ModAccessorySlots
         try
         {
             ModAccessorySlot? slot = loader.Get(type, actor);
-            if (slot == null) return false;
-            slot.FunctionalItem = item ?? new Item();
+            if (slot?.FunctionalItem is not Item current) return false;
+            // Restore only into empty slots. A failed restore stays in the existing overflow list.
+            if (expected == null ? !current.IsAir : !ReferenceEquals(current, expected) || current.favorited)
+                return false;
+            slot.FunctionalItem = item;
             return true;
         }
         catch
@@ -225,9 +229,10 @@ internal static class ModAccessorySlots
             !ReferenceEquals(actor.inventory[inventorySlot], expected))
             return false;
 
-        Item current = GetFunctionalItem(actor, virtualSlot);
-        if (current.favorited || !CanEquip(actor, expected, virtualSlot)) return false;
-        if (!TrySetFunctionalItem(actor, virtualSlot, expected)) return false;
+        Item? current = ReadFunctionalItem(actor, virtualSlot);
+        if (current == null || current.favorited || !CanEquip(actor, expected, virtualSlot)) return false;
+        if (!ReferenceEquals(actor.inventory[inventorySlot], expected) || expected.stack != 1 ||
+            !WorldChest.Available(expected) || !TrySetFunctionalItem(actor, virtualSlot, expected, current)) return false;
         actor.inventory[inventorySlot] = current;
         return true;
     }
@@ -235,11 +240,11 @@ internal static class ModAccessorySlots
     internal static bool TryRemoveToInventory(Player actor, int virtualSlot)
     {
         if (!IsModSlot(virtualSlot)) return false;
-        Item current = GetFunctionalItem(actor, virtualSlot);
-        if (!WorldChest.Available(current)) return false;
+        Item? current = ReadFunctionalItem(actor, virtualSlot);
+        if (current == null || !WorldChest.Available(current)) return false;
         int empty = Array.FindIndex(actor.inventory, 0, WorldChest.InventorySlots, item => item.IsAir);
         if (empty < 0) return false;
-        if (!TrySetFunctionalItem(actor, virtualSlot, new Item())) return false;
+        if (!TrySetFunctionalItem(actor, virtualSlot, new Item(), current)) return false;
         actor.inventory[empty] = current;
         return true;
     }
@@ -285,10 +290,19 @@ internal static class ModAccessorySlots
         for (int i = 0; i < entries.Count; i++)
         {
             TagCompound raw = entries[i];
-            string fullName = raw.ContainsKey("slot") ? raw.GetString("slot") : "";
-            Item item = raw.ContainsKey("item") ? ItemIO.Load(raw.GetCompound("item")) : new Item();
-            loadedItems[i] = item;
-            records[i] = new SavedModSlotRecord(fullName, item.ModItem is UnloadedItem, i);
+            try
+            {
+                string fullName = raw.ContainsKey("slot") ? raw.GetString("slot") : "";
+                Item item = ItemIO.Load(raw.GetCompound("item"));
+                loadedItems[i] = item;
+                records[i] = new SavedModSlotRecord(fullName, item.IsAir || item.ModItem is UnloadedItem, i);
+            }
+            catch (Exception)
+            {
+                // One incompatible ModItem must not discard the rest of the saved slots.
+                loadedItems[i] = new Item();
+                records[i] = new SavedModSlotRecord("", true, i);
+            }
         }
 
         var emptyBag = new List<int>();
@@ -299,7 +313,6 @@ internal static class ModAccessorySlots
         foreach (var d in decisions)
         {
             Item item = loadedItems[d.SourceIndex];
-            if (item.IsAir) continue;
             switch (d.Action)
             {
                 case ModSlotRestoreAction.RestoreToModSlot when slotLookup.TryGetValue(d.SlotFullName, out int vSlot) &&

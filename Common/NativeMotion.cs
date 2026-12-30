@@ -1,7 +1,6 @@
 using System;
 using System.Reflection;
 using Terraria;
-using Terraria.ID;
 using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
@@ -13,7 +12,7 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
     float MaxRunSpeed, float Acceleration, float Slowdown)
 {
     private static readonly MethodInfo? HoverIgnoresFatigueMethod =
-        typeof(Mount).GetMethod("DoesHoverIgnoresFatigue", BindingFlags.Instance | BindingFlags.NonPublic);
+        NativeMethods.Find(typeof(Mount), "DoesHoverIgnoresFatigue", BindingFlags.Instance, typeof(bool));
 
     internal static bool HasInfiniteFlight(Player actor) =>
         actor.empressBrooch && (actor.wingsLogic > 0 || actor.rocketBoots > 0) ||
@@ -38,20 +37,6 @@ internal readonly record struct NativeMotion(ulong Tick, int Generation, int Hol
                 : 0;
         int wing = actor.wingsLogic > 0 ? Math.Max(0, (int)MathF.Ceiling(actor.wingTime)) : 0;
         int rocket = actor.rocketBoots > 0 ? Math.Max(0, actor.rocketTime) * (actor.wingsLogic > 0 ? 6 : 10) : 0;
-        return wing + rocket;
-    }
-
-    internal static int MaxPropulsionTicks(Player actor)
-    {
-        if (HasInfiniteFlight(actor)) return 600;
-        if (actor.mount.Active)
-        {
-            if (actor.mount.Cart || Mount.mounts == null || actor.mount.Type < MountID.Rudolph || actor.mount.Type >= Mount.mounts.Length)
-                return 0;
-            return Math.Max(0, Mount.mounts[actor.mount.Type].flightTimeMax);
-        }
-        int wing = actor.wingsLogic > 0 ? Math.Max(0, actor.wingTimeMax) : 0;
-        int rocket = actor.rocketBoots > 0 ? Math.Max(0, actor.rocketTimeMax) * (actor.wingsLogic > 0 ? 6 : 10) : 0;
         return wing + rocket;
     }
 

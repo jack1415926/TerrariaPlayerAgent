@@ -377,6 +377,21 @@ internal sealed partial class GameplayFixture
         Check(!Accepted(IntentResult(suppliesIntent, "propose", "prepare_supplies", suppliesArgs)) &&
             Property(tasks, "CurrentGoalId") == null, "late model preparation cannot resume a cancelled plan");
 
+        Item priorPick = actor.inventory[4];
+        actor.inventory[4] = new Item(ItemID.CopperPickaxe);
+        Field(tasks, "lastConstruction", new { id = "prior-build" });
+        Order("劳驾帮我处理一下这里的工程");
+        var shaftIntent = ClaimIntent();
+        Check(Accepted(IntentResult(shaftIntent, "propose", "engineering_build",
+            new { kind = "shaft", depth = 5, width = 3 })) &&
+            TaskState().GetProperty("construction").GetProperty("id").GetString() == "prior-build",
+            "a proposal alone keeps the previous construction receipt");
+        Check(Goal(ConfirmIntent(shaftIntent), out _) is true && Property(tasks, "CurrentGoalId") != null &&
+            TaskState().GetProperty("construction").ValueKind == JsonValueKind.Null,
+            "confirmed engineering cannot display a previous construction result");
+        Order("停止");
+        actor.inventory[4] = priorPick;
+
         foreach (string skill in new[] { "sort_warehouse", "craft_armor_set" })
         {
             Order("劳驾帮我处理一下物资");

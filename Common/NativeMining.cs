@@ -194,9 +194,6 @@ public sealed class NativeMining : ModSystem
         return true;
     }
 
-    internal bool StartSurfacePick(Player player, int x, int y, SurfaceMining area) =>
-        StartGather(player, x, y, area, null);
-
     internal bool StartGather(Player player, int x, int y, SurfaceMining area, Point? opening)
     {
         if (Main.netMode != NetmodeID.Server || !NativeCombat.IsAuthoritativeActor(player) ||

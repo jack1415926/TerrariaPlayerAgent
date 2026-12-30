@@ -21,30 +21,29 @@ internal static class NativeContainer
         RewardEntry[] Overflow,
         string? FailureReason);
 
-    private static readonly MethodInfo? OpenLegacyPresentMethod =
-        typeof(Player).GetMethod("OpenLegacyPresent", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-    private static readonly MethodInfo? RightClickCallHooksMethod =
-        typeof(ItemLoader).GetMethod("RightClickCallHooks", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly MethodInfo? RightClickCallHooksMethod = NativeMethods.Find(
+        typeof(ItemLoader), "RightClickCallHooks", BindingFlags.Static, typeof(void), typeof(Item), typeof(Player));
 
     internal static bool IsStandardContainer(Item item)
     {
         if (item == null || item.IsAir || item.type <= ItemID.None) return false;
-        if (NativeSummon.IsBossOrEventTriggerItem(item)) return false;
         int type = item.type;
+        if (type >= ItemID.Sets.BossBag.Length || type >= ItemID.Sets.IsFishingCrate.Length ||
+            type >= ItemID.Sets.OpenableBag.Length || NativeSummon.IsBossOrEventTriggerItem(item)) return false;
         if (ItemID.Sets.BossBag[type] || ItemID.Sets.IsFishingCrate[type] || ItemID.Sets.OpenableBag[type])
             return true;
         if (type is ItemID.BluePresent or ItemID.GreenPresent or ItemID.YellowPresent)
             return true;
-        if (!ItemLoader.CanRightClick(item)) return false;
-        if (Main.ItemDropsDB != null && Main.ItemDropsDB.GetRulesForItemID(type).Count > 0)
-            return true;
-        return item.ModItem != null;
+        // A modded right-click can change modes or open a UI without being a loot container.
+        return Main.ItemDropsDB != null && Main.ItemDropsDB.GetRulesForItemID(type).Count > 0 &&
+            ItemLoader.CanRightClick(item);
     }
 
     internal static string? CannotOpen(Player actor, Item item)
     {
         if (actor.dead || !WorldChest.Available(item)) return "角色或未收藏物品不可用";
         if (!IsStandardContainer(item)) return $"{item.Name} 不属于受支持的原生右键开启容器";
+        if (RightClickCallHooksMethod == null) return "原生容器回调不可用，未开启或消耗物品";
         if (item.type == ItemID.LockBox && !HasKey(actor, ItemID.GoldenKey))
             return "打开金锁盒需要金钥匙";
         if (item.type == ItemID.ObsidianLockbox && !actor.HasItemInInventoryOrOpenVoidBag(ItemID.ShadowKey))
@@ -88,7 +87,6 @@ internal static class NativeContainer
 
         int type = item.type;
         int beforeStack = item.stack;
-        bool hasDropRules = Main.ItemDropsDB != null && Main.ItemDropsDB.GetRulesForItemID(type).Count > 0;
 
         // Snapshot ground items and inventory before invoking native open routines so every
         // spawned drop and direct inventory addition is attributed strictly from real game state.
@@ -100,17 +98,9 @@ internal static class NativeContainer
         }
         var invBefore = SnapshotInventory(actor);
 
-        if (hasDropRules || ItemID.Sets.BossBag[type] || ItemID.Sets.IsFishingCrate[type] ||
-            ItemID.Sets.OpenableBag[type] || type is ItemID.BluePresent or ItemID.GreenPresent or ItemID.YellowPresent)
-        {
-            if (!InvokeVanillaOpen(actor, type))
-                return new(false, 0, [], [], "未满足原生容器开启前置条件");
-            InvokeRightClickHooks(item, actor);
-        }
-        else
-        {
-            InvokeRightClickHooks(item, actor);
-        }
+        if (!InvokeVanillaOpen(actor, type))
+            return new(false, 0, [], [], "未满足原生容器开启前置条件");
+        RightClickCallHooksMethod!.Invoke(null, [item, actor]);
 
         if (ItemLoader.ConsumeItem(item, actor))
         {
@@ -211,21 +201,12 @@ internal static class NativeContainer
                 return true;
             case ItemID.Present: actor.OpenPresent(type); return true;
             case ItemID.BluePresent or ItemID.GreenPresent or ItemID.YellowPresent:
-                if (OpenLegacyPresentMethod != null) OpenLegacyPresentMethod.Invoke(actor, [type]);
-                else actor.DropFromItem(type);
+                actor.OpenLegacyPresent(type);
                 return true;
             default:
                 actor.DropFromItem(type);
                 return true;
         }
-    }
-
-    private static void InvokeRightClickHooks(Item item, Player actor)
-    {
-        if (RightClickCallHooksMethod != null)
-            RightClickCallHooksMethod.Invoke(null, [item, actor]);
-        else
-            item.ModItem?.RightClick(actor);
     }
 
     private static Dictionary<(int Type, int Prefix), (string Name, int Stack)> SnapshotInventory(Player actor)

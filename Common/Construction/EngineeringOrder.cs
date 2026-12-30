@@ -19,7 +19,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
     private readonly string id;
     private readonly string controllerToken;
     private readonly EngineeringSpec spec;
-    private readonly TerrainRoute route = new();
+    private readonly WorkApproach approach = new(240);
     private readonly List<object> receipts = [];
     private CraftBatchOrder? supply;
     private bool supplied;
@@ -44,9 +44,6 @@ internal sealed class EngineeringOrder : WorldWorkOrder
     private Rectangle? tunnelArea;
 
     // Per-cell execution & approach state
-    private Vector2[]? approaches;
-    private int approachIdx;
-    private ulong approachDeadline;
     private ulong nextActionTick;
     private int stalledTicks;
     private int tilesDug;
@@ -80,10 +77,7 @@ internal sealed class EngineeringOrder : WorldWorkOrder
 
     internal override void ResetRoute()
     {
-        route.Clear();
-        approaches = null;
-        approachIdx = 0;
-        approachDeadline = 0;
+        approach.Reset();
         supply?.ResetRoute();
     }
 
@@ -742,19 +736,8 @@ internal sealed class EngineeringOrder : WorldWorkOrder
 
     private bool Approach(DemoPlayerSystem demo, Point target, Func<bool> owns, bool allowScaffolding)
     {
-        approaches ??= FindApproachFeet(target).Distinct().OrderBy(f => Vector2.DistanceSquared(f, Actor.Bottom)).Take(12).ToArray();
-        while (approachIdx < approaches.Length)
-        {
-            if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 240;
-            Vector2 feet = approaches[approachIdx];
-            if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
-                route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
-                return true;
-            demo.Stop();
-            route.Clear();
-            approachDeadline = 0;
-            approachIdx++;
-        }
+        if (!approach.Initialized) approach.SetNearest(Actor, FindApproachFeet(target), 12);
+        if (approach.Advance(demo, Actor)) return true;
 
         // If local path exhausted and temporary facilities are authorized, try placing a real stepping platform/scaffold toward target.
         if (allowScaffolding)

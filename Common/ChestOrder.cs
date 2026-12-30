@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Microsoft.Xna.Framework;
 using Terraria;
 
 namespace TerrariaPlayerAgent.Common;
@@ -9,10 +7,7 @@ namespace TerrariaPlayerAgent.Common;
 internal sealed class ChestOrder(Player actor, WorldChest target, string action, int type, int quantity, long receipt)
     : WorldWorkOrder(actor, 1200)
 {
-    private readonly TerrainRoute route = new();
-    private Vector2[]? approaches;
-    private int approach;
-    private ulong approachDeadline;
+    private readonly WorkApproach approach = new(300);
 
     internal IReadOnlySet<int>? ReservedInventory { get; init; }
     internal long Receipt => receipt;
@@ -21,13 +16,7 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
     internal override string Activity => $"正在前往宝箱「{target.Name}」";
     internal override string TimeoutReason => "宝箱交互超时";
 
-    internal override void ResetRoute()
-    {
-        route.Clear();
-        approaches = null;
-        approach = 0;
-        approachDeadline = 0;
-    }
+    internal override void ResetRoute() => approach.Reset();
 
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
@@ -50,20 +39,8 @@ internal sealed class ChestOrder(Player actor, WorldChest target, string action,
         if (CheckTarget() is { } failure) return (false, failure);
         if (!target.InReach(Actor))
         {
-            approaches ??= target.StandingPositions(Actor).Distinct()
-                .OrderBy(feet => Vector2.DistanceSquared(Actor.Bottom, feet)).ToArray();
-            while (approach < approaches.Length)
-            {
-                if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 300;
-                Vector2 feet = approaches[approach];
-                if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
-                    route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
-                    return null;
-                demo.Stop();
-                route.Clear();
-                approachDeadline = 0;
-                approach++;
-            }
+            if (!approach.Initialized) approach.SetNearest(Actor, target.StandingPositions(Actor));
+            if (approach.Advance(demo, Actor)) return null;
             return (false, "没有到达合法的宝箱交互位置");
         }
 

@@ -43,13 +43,11 @@ internal sealed record CustomSummonAdapter(
 // Executes strictly through Terraria/tModLoader's real ItemCheck pipeline (never calls NPC.NewNPC directly to fake a summon).
 public sealed class NativeSummon : ModSystem
 {
-    private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
-    private static readonly MethodInfo UseEventItemsMethod =
-        typeof(Player).GetMethod("ItemCheck_UseEventItems", PrivateInstance)
-        ?? throw new InvalidOperationException("TPA could not locate Player.ItemCheck_UseEventItems.");
-    private static readonly MethodInfo UseBossSpawnersMethod =
-        typeof(Player).GetMethod("ItemCheck_UseBossSpawners", PrivateInstance)
-        ?? throw new InvalidOperationException("TPA could not locate Player.ItemCheck_UseBossSpawners.");
+    private static readonly MethodInfo? UseEventItemsMethod = NativeMethods.Find(
+        typeof(Player), "ItemCheck_UseEventItems", BindingFlags.Instance, typeof(void), typeof(Item));
+    private static readonly MethodInfo? UseBossSpawnersMethod = NativeMethods.Find(
+        typeof(Player), "ItemCheck_UseBossSpawners", BindingFlags.Instance, typeof(void), typeof(int), typeof(Item));
+    private static bool CanRunOwnerCode => UseEventItemsMethod != null && UseBossSpawnersMethod != null;
 
     private static readonly Dictionary<int, CustomSummonAdapter> CustomAdapters = new();
 
@@ -119,12 +117,18 @@ public sealed class NativeSummon : ModSystem
 
     public override void Load()
     {
+        if (!CanRunOwnerCode)
+        {
+            Mod.Logger.Warn("[TPA] 原生召唤方法签名不匹配，已停用队友直接使用召唤物。");
+            return;
+        }
         On_Player.ItemCheck_OwnerOnlyCode += RunServerSummonOwnerCode;
         On_Player.ItemCheck_UseEventItems += CompleteServerEventTrigger;
     }
 
     public override void Unload()
     {
+        if (!CanRunOwnerCode) return;
         On_Player.ItemCheck_OwnerOnlyCode -= RunServerSummonOwnerCode;
         On_Player.ItemCheck_UseEventItems -= CompleteServerEventTrigger;
     }
@@ -148,6 +152,7 @@ public sealed class NativeSummon : ModSystem
         if (!ServerActor(player) || player.whoAmI == Main.myPlayer || !Tasks.UsingSummonItem(player))
             return;
         // Run strictly the native event & boss spawner helpers (never PlaceThing, buckets, mining, or wiring).
+        if (UseEventItemsMethod == null || UseBossSpawnersMethod == null) return;
         UseEventItemsMethod.Invoke(player, [sItem]);
         UseBossSpawnersMethod.Invoke(player, [player.whoAmI, sItem]);
     }
@@ -303,6 +308,8 @@ public sealed class NativeSummon : ModSystem
         if (desc.Category == SummonCategory.Special)
             return new(false, false, desc.UnsupportedReason ?? "该物品需要特殊场景交互触发，不能直接使用", null);
 
+        if (!CanRunOwnerCode)
+            return new(false, false, "原生召唤接口不可用，无法直接使用召唤物", null);
         NativeFishing.RefreshServerBiomes(actor);
 
         if (CustomAdapters.TryGetValue(item.type, out var custom) && custom.EvaluateConditions != null)

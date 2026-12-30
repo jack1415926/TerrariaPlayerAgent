@@ -14,11 +14,23 @@ namespace TerrariaPlayerAgent.Common;
 // Mount.SetMount / Dismount, and real TileID.MinecartTrack frames — no fake track physics or teleports.
 internal sealed class NativeMinecart : ModSystem
 {
-    private static readonly MethodInfo LaunchMinecartHookMethod =
-        typeof(Player).GetMethod("LaunchMinecartHook", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("TPA could not locate Player.LaunchMinecartHook.");
-    public override void Load() => IL_Player.GrappleMovement += TrackHookOwner;
-    public override void Unload() => IL_Player.GrappleMovement -= TrackHookOwner;
+    private static readonly MethodInfo? LaunchMinecartHookMethod = NativeMethods.Find(
+        typeof(Player), "LaunchMinecartHook", BindingFlags.Instance, typeof(void), typeof(int), typeof(int));
+
+    public override void Load()
+    {
+        if (LaunchMinecartHookMethod == null)
+        {
+            Mod.Logger.Warn("[TPA] 原生矿车挂钩接口不可用，已停用队友上轨路线。");
+            return;
+        }
+        IL_Player.GrappleMovement += TrackHookOwner;
+    }
+
+    public override void Unload()
+    {
+        if (LaunchMinecartHookMethod != null) IL_Player.GrappleMovement -= TrackHookOwner;
+    }
 
     private static void TrackHookOwner(ILContext il)
     {
@@ -62,14 +74,6 @@ internal sealed class NativeMinecart : ModSystem
         return MountID.MinecartWood;
     }
 
-    internal static bool HasEquippedCart(Player actor)
-    {
-        Item equipped = actor.miscEquips[Player.miscSlotCart];
-        return !equipped.IsAir && equipped.mountType >= MountID.Rudolph &&
-            equipped.mountType < MountID.Sets.Cart.Length && MountID.Sets.Cart[equipped.mountType] &&
-            (!equipped.expertOnly || Main.expertMode) && (!equipped.masterOnly || Main.masterMode);
-    }
-
     internal static float CartRunSpeed(Player actor, int cartMountType)
     {
         if (Mount.mounts == null || cartMountType < 0 || cartMountType >= Mount.mounts.Length || Mount.mounts[cartMountType] is not { } data)
@@ -77,15 +81,6 @@ internal sealed class NativeMinecart : ModSystem
         if (actor.UsingSuperCart && data.MinecartUpgradeRunSpeed > 0f)
             return data.MinecartUpgradeRunSpeed;
         return data.runSpeed > 0f ? data.runSpeed : 10f;
-    }
-
-    internal static float CartAcceleration(Player actor, int cartMountType)
-    {
-        if (Mount.mounts == null || cartMountType < 0 || cartMountType >= Mount.mounts.Length || Mount.mounts[cartMountType] is not { } data)
-            return 0.1f;
-        if (actor.UsingSuperCart && data.MinecartUpgradeAcceleration > 0f)
-            return data.MinecartUpgradeAcceleration;
-        return data.acceleration > 0f ? data.acceleration : 0.1f;
     }
 
     internal static int CartHeight(int cartMountType) => 42 + Math.Max(0, Mount.GetHeightBoost(cartMountType));
@@ -108,7 +103,7 @@ internal sealed class NativeMinecart : ModSystem
 
     internal static bool CanBoardAt(Player actor, Vector2 feet, Point trackTile, int cartMountType)
     {
-        if (!IsTrack(trackTile.X, trackTile.Y) || actor.dead || actor.frozen || actor.webbed ||
+        if (LaunchMinecartHookMethod == null || !IsTrack(trackTile.X, trackTile.Y) || actor.dead || actor.frozen || actor.webbed ||
             actor.stoned || actor.tongued || actor.gravDir != 1)
             return false;
         if (!ClearCartBody(actor, trackTile, cartMountType)) return false;
@@ -283,7 +278,7 @@ internal sealed class NativeMinecart : ModSystem
     // or if TrackHook already attached/snap is immediate, lets native Minecart.GetOnTrack + SetMount engage.
     internal static bool TryTriggerNativeBoard(Player actor, Point trackTile, int direction)
     {
-        if (!IsTrack(trackTile.X, trackTile.Y) || actor.dead || actor.mount.Active && actor.mount.Cart)
+        if (LaunchMinecartHookMethod == null || !IsTrack(trackTile.X, trackTile.Y) || actor.dead || actor.mount.Active && actor.mount.Cart)
             return false;
         actor.direction = direction != 0 ? direction : (trackTile.X * 16 + 8 >= actor.Center.X ? 1 : -1);
         actor.minecartLeft = actor.direction < 0;

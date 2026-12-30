@@ -12,6 +12,11 @@ internal sealed class SampleModBossSummon : ModItem
 {
 }
 
+internal sealed class SampleModeSwitch : ModItem
+{
+    public override bool CanRightClick() => true;
+}
+
 internal sealed class RecordingSocket : Terraria.Net.Sockets.TcpSocket, Terraria.Net.Sockets.ISocket
 {
     internal List<byte[]> Packets { get; } = [];

@@ -28,18 +28,18 @@ internal sealed record ModProgressionEntry(
     internal bool IsModded => !string.IsNullOrWhiteSpace(ModSource) &&
         !string.Equals(ModSource, "Terraria", StringComparison.OrdinalIgnoreCase);
 
-    internal bool IsDowned()
+    internal bool? IsDowned()
     {
         if (DownedCheck == null) return false;
         try { return DownedCheck(); }
-        catch { return false; }
+        catch { return null; }
     }
 
     internal bool IsAvailable()
     {
         if (AvailableCheck == null) return true;
         try { return AvailableCheck(); }
-        catch { return true; }
+        catch { return false; }
     }
 }
 
@@ -99,7 +99,7 @@ internal static class ModCompatLogic
     }
 
     internal static string[] SelectDownedModdedLabels(IEnumerable<ModProgressionEntry> entries) =>
-        entries.Where(e => e.IsModded && !string.IsNullOrWhiteSpace(e.DisplayName) && e.IsDowned())
+        entries.Where(e => e.IsModded && !string.IsNullOrWhiteSpace(e.DisplayName) && e.IsDowned() == true)
             .OrderBy(e => e.Progression)
             .ThenBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase)
             .Select(e => e.DisplayName)
@@ -112,7 +112,7 @@ internal static class ModCompatLogic
         if (maxCount <= 0) return [];
         var candidates = entries
             .Where(e => e.IsModded && (e.IsBoss || e.IsMiniboss) && !string.IsNullOrWhiteSpace(e.DisplayName) &&
-                !e.IsDowned() && e.IsAvailable())
+                e.IsDowned() == false && e.IsAvailable())
             .OrderBy(e => e.Progression)
             .ThenBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();

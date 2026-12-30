@@ -13,11 +13,8 @@ internal sealed class NpcShopOrder(
     int quantity) : WorldWorkOrder(actor, 1200)
 {
     internal Func<int>? RemainingNeed { get; init; }
-    private readonly TerrainRoute route = new();
-    private Vector2[]? approaches;
+    private readonly WorkApproach approach = new(300);
     private Vector2 approachedNpcPosition;
-    private int approach;
-    private ulong approachDeadline;
     private WorldNpcShop.TradeSummary? summary;
 
     internal override string Kind => "npc_shop";
@@ -31,13 +28,7 @@ internal sealed class NpcShopOrder(
     };
     internal override string TimeoutReason => $"前往 {target.DisplayName} 交互超时";
 
-    internal override void ResetRoute()
-    {
-        route.Clear();
-        approaches = null;
-        approach = 0;
-        approachDeadline = 0;
-    }
+    internal override void ResetRoute() => approach.Reset();
 
     internal override WorldWorkResult? AdvanceWork(DemoPlayerSystem demo, Func<bool> authorized)
     {
@@ -48,26 +39,12 @@ internal sealed class NpcShopOrder(
 
         if (!WorldNpcShop.InReach(Actor, target.Instance))
         {
-            if (approaches == null || Vector2.DistanceSquared(approachedNpcPosition, target.Instance.Center) > 48f * 48f)
+            if (!approach.Initialized || Vector2.DistanceSquared(approachedNpcPosition, target.Instance.Center) > 48f * 48f)
             {
                 approachedNpcPosition = target.Instance.Center;
-                approaches = WorldNpcShop.StandingPositions(Actor, target.Instance);
-                approach = 0;
-                approachDeadline = 0;
-                route.Clear();
+                approach.Reset(WorldNpcShop.StandingPositions(Actor, target.Instance));
             }
-            while (approach < approaches.Length)
-            {
-                if (approachDeadline == 0) approachDeadline = Main.GameUpdateCount + 300;
-                Vector2 feet = approaches[approach];
-                if (Main.GameUpdateCount < approachDeadline && TerrainRoute.Standable(Actor, feet) &&
-                    route.Advance(demo, Actor, feet, findDetour: true) == RouteProgress.Moving)
-                    return null;
-                demo.Stop();
-                route.Clear();
-                approachDeadline = 0;
-                approach++;
-            }
+            if (approach.Advance(demo, Actor)) return null;
             return new("failed", "npc_unreachable", $"无法到达 {target.DisplayName} 的合法交互位置");
         }
 

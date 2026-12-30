@@ -44,15 +44,7 @@ public sealed partial class MultiplayerTasks
         var order = ConstructionBatch.Plan(goal.id, actor, area, clauses[0],
             construction?.NextEdit ?? building?.NextEdit ?? constructionReadyAt, boxes, network, craft, out string failure);
         if (order == null) { message = "[TPA] " + failure; return false; }
-        StartWorldWork(goal, order, (finished, result, evidence) =>
-        {
-            constructionReadyAt = order.Current?.NextEdit ?? order.NextEdit;
-            lastConstruction = evidence;
-            if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-            Remember(result.Description);
-            Probe.NotifyController($"[TPA] {result.Description}");
-        });
-        lastConstruction = null;
+        StartConstructionWork(goal, order);
         message = $"[TPA] 已接{order.Activity}。预计材料 {order.Estimate}。" +
             (craft ? "本单允许按原生配方制作缺少的材料。" : "本单只使用已有成品。");
         return true;
@@ -97,19 +89,26 @@ public sealed partial class MultiplayerTasks
             message = $"[TPA] {failure ?? "目标无效"}。";
             return false;
         }
-        StartWorldWork(goal, order, (finished, result, evidence) => PublishConstruction(order, finished, result, evidence));
-        lastConstruction = null;
+        StartConstructionWork(goal, order);
         message = $"[TPA {goal.id[..6]}] 已接施工指令。{order.Activity}。";
         return true;
     }
 
-    private void PublishConstruction(ConstructionOrder order, Goal goal, WorldWorkResult result, object evidence)
+    private void StartConstructionWork(Goal goal, WorldWorkOrder order)
     {
-        constructionReadyAt = order.NextEdit;
-        lastConstruction = evidence;
-        if (!Probe.ControllerValid || goal.controllerToken != Probe.ControllerToken) return;
-        Remember(result.Description);
-        Probe.NotifyController($"[TPA {goal.id[..6]}] {result.Description}。");
+        StartWorldWork(goal, order, (finished, result, evidence) =>
+        {
+            if (order is ConstructionOrder edit) constructionReadyAt = edit.NextEdit;
+            else if (order is ConstructionBatch batch) constructionReadyAt = batch.Current?.NextEdit ?? batch.NextEdit;
+            lastConstruction = evidence;
+            if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
+            Remember(result.Description);
+            Probe.NotifyController(order is ConstructionOrder
+                ? $"[TPA {finished.id[..6]}] {result.Description}。"
+                : $"[TPA] {result.Description}");
+        });
+        // Starting work can synchronously publish the cancelled predecessor's receipt.
+        lastConstruction = null;
     }
 
     internal void ObserveConstructionDrop(Item item, Point source) => construction?.ObserveDrop(item, source);
@@ -119,75 +118,33 @@ public sealed partial class MultiplayerTasks
     {
         message = "";
         WiringRequest? wireReq = WiringPolicy.TryParseWiring(text, normalized);
-        if (wireReq != null)
+        LiquidRequest? liqReq = wireReq == null ? WiringPolicy.TryParseLiquid(text, normalized) : null;
+        if (wireReq == null && liqReq == null) return null;
+        if (wireReq?.Action == WiringAction.Query || liqReq?.Action == LiquidAction.Query)
         {
-            if (wireReq.Action == WiringAction.Query)
-            {
-                message = NativeWiring.DescribeStatus(actor);
-                return true;
-            }
-            if (!CanOrderChest(sender, actor))
-            {
-                message = "[TPA] 电路与机关操作需要存活的控制者和 AI。";
-                return false;
-            }
-            IntentSelection validated = ValidateIntentSelection(sender, selection);
-            if (!validated.SameAs(selection))
-            {
-                message = "[TPA] 施工魔杖或选区无效，请重新标记。";
-                return false;
-            }
-            bool allowCombat = Demo.Role.AllowCombat && !HoldFire;
-            Goal goal = CreateGoal(text, "");
-            var order = WiringAndLiquidOrder.PrepareWiring(goal.id, actor, wireReq, validated, allowCombat, out string fail);
-            if (order == null) { message = "[TPA] " + fail; return false; }
-            StartWorldWork(goal, order, (finished, result, evidence) =>
-            {
-                lastConstruction = evidence;
-                if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-                Remember(result.Description);
-                Probe.NotifyController($"[TPA] {result.Description}");
-            });
-            lastConstruction = null;
-            message = $"[TPA] 已接电路/机关任务：{order.Activity}。";
+            message = wireReq != null ? NativeWiring.DescribeStatus(actor) : NativeLiquid.DescribeStatus(actor);
             return true;
         }
-
-        LiquidRequest? liqReq = WiringPolicy.TryParseLiquid(text, normalized);
-        if (liqReq != null)
+        if (!CanOrderChest(sender, actor))
         {
-            if (liqReq.Action == LiquidAction.Query)
-            {
-                message = NativeLiquid.DescribeStatus(actor);
-                return true;
-            }
-            if (!CanOrderChest(sender, actor))
-            {
-                message = "[TPA] 液体操作需要存活的控制者和 AI。";
-                return false;
-            }
-            IntentSelection validated = ValidateIntentSelection(sender, selection);
-            if (!validated.SameAs(selection))
-            {
-                message = "[TPA] 施工魔杖或选区无效，请重新标记。";
-                return false;
-            }
-            bool allowCombat = Demo.Role.AllowCombat && !HoldFire;
-            Goal goal = CreateGoal(text, "");
-            var order = WiringAndLiquidOrder.PrepareLiquid(goal.id, actor, liqReq, validated, allowCombat, out string fail);
-            if (order == null) { message = "[TPA] " + fail; return false; }
-            StartWorldWork(goal, order, (finished, result, evidence) =>
-            {
-                lastConstruction = evidence;
-                if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-                Remember(result.Description);
-                Probe.NotifyController($"[TPA] {result.Description}");
-            });
-            lastConstruction = null;
-            message = $"[TPA] 已接液体作业：{order.Activity}。";
-            return true;
+            message = wireReq != null ? "[TPA] 电路与机关操作需要存活的控制者和 AI。" : "[TPA] 液体操作需要存活的控制者和 AI。";
+            return false;
         }
-        return null;
+        IntentSelection validated = ValidateIntentSelection(sender, selection);
+        if (!validated.SameAs(selection))
+        {
+            message = "[TPA] 施工魔杖或选区无效，请重新标记。";
+            return false;
+        }
+        bool allowCombat = Demo.Role.AllowCombat && !HoldFire;
+        Goal goal = CreateGoal(text, "");
+        var order = wireReq != null
+            ? WiringAndLiquidOrder.PrepareWiring(goal.id, actor, wireReq, validated, allowCombat, out string fail)
+            : WiringAndLiquidOrder.PrepareLiquid(goal.id, actor, liqReq!, validated, allowCombat, out fail);
+        if (order == null) { message = "[TPA] " + fail; return false; }
+        StartConstructionWork(goal, order);
+        message = wireReq != null ? $"[TPA] 已接电路/机关任务：{order.Activity}。" : $"[TPA] 已接液体作业：{order.Activity}。";
+        return true;
     }
 
     internal bool? QueueEngineering(string text, string normalized, int sender, Player actor,
@@ -223,14 +180,7 @@ public sealed partial class MultiplayerTasks
         Goal goal = CreateGoal(text, "");
         var order = EngineeringOrder.Prepare(goal.id, Probe.ControllerToken ?? "", actor, spec, validated, boxes, network, out string fail);
         if (order == null) { message = "[TPA] " + fail; return false; }
-        StartWorldWork(goal, order, (finished, result, evidence) =>
-        {
-            lastConstruction = evidence;
-            if (!Probe.ControllerValid || finished.controllerToken != Probe.ControllerToken) return;
-            Remember(result.Description);
-            Probe.NotifyController($"[TPA] {result.Description}");
-        });
-        lastConstruction = null;
+        StartConstructionWork(goal, order);
         message = $"[TPA] 已接工程施工任务：{order.Activity}。";
         return true;
     }

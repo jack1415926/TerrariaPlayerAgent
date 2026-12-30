@@ -1,6 +1,6 @@
 # 当前技术设计与实现
 
-更新于 2026-12-26（对应工作树 **18.1P**，目标基线 Terraria 1.4.4.9 / tModLoader 2026.10.3.1）。本文按子系统维护现行架构、模块职责、通信协议、原生机制边界与扩展入口。长期开发规范见 [AGENTS.md](../AGENTS.md)，历史阶段审查与演进脉络归档于 [docs/archive](archive/README.md)。
+目标基线为 Terraria 1.4.4.9 / tModLoader 2026.10.3.1。本文按子系统维护现行架构、模块职责、通信协议、原生机制边界与扩展入口。长期开发规范见 [AGENTS.md](../AGENTS.md)，历史阶段审查与演进脉络归档于 [docs/archive](archive/README.md)。
 
 ---
 
@@ -181,7 +181,7 @@ flowchart LR
   - `MagicNetwork` 经 `ModCompatRegistry.TryGetMagicStorage` 按最低版本（`>= 0.7.0.0`）与一次性反射签名核验绑定 **Magic Storage**（无硬 DLL 依赖，签名变更即安全降级），校验 `SecuritySystem` 与网络拓扑，支持观察、存取、网络工作台环境与 `HandleCraftWithdrawAndDeposit` 扣料。
 - **NPC 商店、容器与传送（15A / 15B / 15C / 第十二批）**：
   - `WorldNpcShop` / `NpcShopOrder` 在窄窗口将专服哨兵 `Main.player[255]` 映射给 AI 以运行 `SetupShop`/`GetChat`/`ModifyActiveShop`，走原生价格/找零/满包回滚，拒特殊货币与自定义 UI。
-  - `NativeContainer` / `ContainerOrder` 经 `BossBag`/`IsFishingCrate`/`OpenableBag`/`ItemDropsDB`/`CanRightClick` 通用识别容器，锁盒预检钥匙，克隆掉落经 `Player.GetItem` 入包、溢出留在地面并同步。
+  - `NativeContainer` / `ContainerOrder` 接受 `BossBag`、`IsFishingCrate`、`OpenableBag` 或旧版礼物。其他物品须同时有 `ItemDropsDB` 规则和 `CanRightClick` 许可。旧礼物直接调用公开的 `Player.OpenLegacyPresent`。开启前核对完整右键回调与锁盒钥匙，克隆掉落经 `Player.GetItem` 入包、溢出留在地面并同步。
   - 传送与回城复用 `NativeSurvival`：适配 `On_RemoteClient.CheckSection`、`On_Player.Teleport`（清旧路线并刷新群落与风险）、精确单 Tick 触发海螺/贝壳电话/传送药水（中途取消不扣药水），虫洞药水核对同色非零队伍并保护收藏槽；另支持 5 个 `miscEquips` 槽（宠物/照明宠物/矿车/坐骑/抓钩）与 `UpdatePet`/`UpdatePetLight` 适配。
 
 ---
@@ -189,6 +189,8 @@ flowchart LR
 ## 六、施工、电路、液体与复杂工程
 
 - **公共工作生命周期（`WorldWorkOrder`）**：箱务、施工、电路液体、工程、钓鱼、商店、容器、召唤与指定拾取共用唯一 `WorldWork` 槽，经历 `accepted → running ⇄ paused → succeeded / failed / cancelled / partial / unknown`；结果未知先对账绝不盲目重放。
+- **订单站位**。[WorkApproach](../Common/Multiplayer/WorkApproach.cs) 按订单保存候选、当前索引、单站超时和 `TerrainRoute`。宝箱与商店每站 300 tick，NPC 移动超过 48 px 后按商店规则重新选点。单点施工、电路液体和工程每站 240 tick，分别最多选 8、10、12 处。候选耗尽由订单决定失败或使用已获准的临时设施。调用方负责复核交互范围和提交权限，暂停清理路线时保留总期限。
+- **施工接单与回执**。[StartConstructionWork](../Common/Multiplayer/MultiplayerTasks.Construction.cs) 统一处理单点、批量、电路、液体和工程订单。提议期间保留原回执，接管完成后清除旧施工快照，终态再写入本单证据。布线和拆线可以展开魔杖路径，制动器只使用区域或单点。
 - **施工魔杖与单格/批量施工**：
   - `ConstructionWand` 支持单格（青蓝十字）、24×12 选区（L 形角点 + 实时尺寸预览）与起止点/多点连线（最多 8 点）；持握绘制仅在原生持有物渲染期间替换独立贴图。
   - `WorldConstruction` 调用原生 `PlaceTile`/`PlaceWall`/`TileObject.Place`/`PlaceChest`/`PickTile`/`PickWall`/锤击与门/椅/床/活板门交互，提交前按原生物品动画时长表现挥动并在动作结束重验授权；普通拆改默认保护非空/锁定/被占宝箱与带线/制动器方块。
@@ -213,7 +215,7 @@ flowchart LR
 - **消息路由**。[CompanionInput](../Common/Multiplayer/CompanionInput.cs) 统一识别确认、拒绝提议、取消和停止。客户端据此附带令牌，服务端重新解析并核对。[RouteCompanionMessage](../Common/Multiplayer/MultiplayerTasks.CompanionInput.cs) 按控制消息、会话状态、特殊触发与成长设置、现场查询、闲聊与补答、写入限制、领域指令、模型理解的顺序分发。固定目标保留编号确认和独立的拒绝反馈。两入口共用特殊触发与成长设置、商店与容器、钓鱼与召唤及工程等处理顺序。领域处理器返回 `null` 才继续，明确拒绝时保留其原因，固定目标仅在领域标记歧义且无需保留旧询问时转入模型。制作和施工进度直接读取，配方查询即使物品名解析失败也保留原提议。
 - **交互决策**：[MultiplayerTasks.Interaction](../Common/Multiplayer/MultiplayerTasks.Interaction.cs) 集中判断查询上下文、前台占用、批量制作影响与模型查询特例。先区分能直接读取的状态与需要启动世界订单的查询，后者不能隐式接管已有工作。近处箱读取复核实例、距离和可用性。自然语言转移按启动目标 ID 回填回执，网络序列去重独立。批量制作和补答共用领域解析，按实际来源、成品去向决定是否提议，确认时重验原绑定的箱名、实例及网络。模型写入仍走原提议校验。单箱整理限定原箱并保留箱名，跨箱整理绑定已展示的箱集合。普通仓库和魔法存储共用 `WorldChest.MaterialSnapshot`，批量存入只处理提议时记录的槽位与物品，逐笔沿用领域校验。模型提议引用普通箱时，取用、整理和套装取料均复核初始箱名与实例。标记拆除在确认与施工时核对现场快照。商店、容器与传送按领域解析后的动作、物品和去向决定是否需要提议。新增入口应复用同一领域判断，覆盖直达、澄清、拒绝、旧回复和交互次数。
 - **补答和改口**：[Clarification](../Common/Multiplayer/MultiplayerTasks.Clarification.cs) 在现有 `IntentRun` 上解析箱子、数量与存取方向。候选实例、显示名、相对方位取自首次提问，补答不刷新授权和期限。一次答复有冲突时不提交部分字段，选定后复验名称、实例和可用性。普通查询可重显当前问题，不消耗轮次。队友消息的采木缺量沿用同一待答对象，补齐数量后经 `QueueGoalWithSelection` 提交标准采木指令。口语进度查询与「你先忙你的」只读当前活动，不接管任务。自主授权的完整指令和选项补答共用 `ParseGrant`。只有等待授权选项时，「跟随」作为补答优先于移动命令。撤销或完成授权时同时清除暂存在 `PreviousPending` 的旧授权问题。模型核对期间仍能回答或取消暂存的询问。有效补答沿用原问题身份和期限，取消只清除待答请求，两者都使被取代的模型回包失效。制作、探索和授权补答共用原有两轮上限，失败后仅在同一问题仍有效时允许更正。重复补答命中运行中的同一制作或探索订单时只返回进度并结束询问。模型判定为新提议或新澄清时解除旧提议关联，普通闲聊仍可恢复原有效问题。
-- **离线环境反应（`AmbientReactions` / `AmbientDialogue`）**：服务端只读观测 59 类情境（439 句中文台词），含昼夜/天气/群系（2.5 s 迟滞）、Boss 击杀（`AmbientBossKillObserver` 区分击杀与脱战）、入侵、双方残血/溺水/阵亡/走散、严格视线内去重发现（生命水晶/被绑 NPC/旅商/稀有怪/野外探险箱）及木屋/仓储/制作里程碑。日常反应仅发头顶气泡与面板「记录」，高优预警与在线聊天同步进入原版聊天栏。
+- **离线环境反应**。[AmbientDialogue](../Common/AmbientDialogue.cs) 保存观测结构与台词，[AmbientReactionEngine](../Common/AmbientReactionEngine.cs) 管理事件、冷却与上下文摘要，[CompanionWorldQuery](../Common/CompanionWorldQuery.cs) 处理只读世界问答。服务端只读观测 59 类情境（439 句中文台词），含昼夜/天气/群系（2.5 s 迟滞）、Boss 击杀（`AmbientBossKillObserver` 区分击杀与脱战）、入侵、双方残血/溺水/阵亡/走散、严格视线内去重发现（生命水晶/被绑 NPC/旅商/稀有怪/野外探险箱）及木屋/仓储/制作里程碑。日常反应仅发头顶气泡与面板「记录」，高优预警与在线聊天同步进入原版聊天栏。
 
 ---
 
@@ -267,4 +269,6 @@ flowchart LR
 - **共享静态字段隔离**：`Player.tileTargetX/Y`（挖掘/施工/液体）与 `Main.SceneMetrics`（群落刷新）均为全局共享状态，必须在游戏线程窄窗口内暂存并在 `finally` 恢复；`Player.UpdateJumpHeight` 写静态 `jumpHeight`/`jumpSpeed`，因此跳跃采样只能在权威角色自身更新钩子内进行。
 - **方块与工具规则**：树干下方支撑方块 `WorldGen.CanKillTile` 返回 `false`；草地挖掘先转为泥土再真正移除，必须以最终移除与入包确认进度；`Player.CanDoWireStuffHere` 在击杀石巨人前阻止丛林神庙墙布线。
 - **专服视觉与近战框差异**：`Main.dedServ` 下跳过部分使用样式旋转，近战命中框基于 `itemLocation`，且部分物品事件包在 `netMode == 2` 下需服务端直接落盘状态并广播 `WorldData`/`SendTileSquare`/`sendWater`/`SyncProjectile`。
+- **可选原生接口**。矿车挂钩、悬浮续航、召唤物与容器使用 [NativeMethods](../Common/NativeMethods.cs) 核对方法名、实例或静态范围、参数与返回类型。接口缺失时分别排除上轨候选、不推断坐骑无限续航、拒绝直接召唤或拒绝开箱。召唤物识别仍保留，防止绕道开箱。核心 IL 校验仍在匹配失败时中止加载。已进入写入阶段的异常沿用工作订单的结果未知处理，不能自动重放。
+- **扩展饰品与进度**。换装前复核背包来源与目标槽原物品，读取失败不允许覆盖。恢复只写空槽，无法解析或无法安置的记录沿用档案的溢出列表。第三方进度目录解析成功后统一加入，击败或可用性查询抛错时不推荐该目标，卸载时移除目录注册的召唤适配。
 - **第三方 Mod 兼容原则**：优先走 tModLoader 原生注册表与钩子（`Main.recipe`、`ItemDropsDB`、`NPCShopDatabase`、`ItemID.Sets`、`CombinedHooks`、`NPCLoader.ApplyDifficultyAndPlayerScaling`）。直接硬编码遍历 `Main.player[i].active`、绕过 `Player.DashMovement` 的自定义速度位移、自定义交易 UI、自定义钓鱼小游戏或带任意全局副作用的配方回调，属于明确兼容边界，按实测逐项适配，不宣称无条件覆盖。
