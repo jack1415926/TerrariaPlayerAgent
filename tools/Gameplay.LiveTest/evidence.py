@@ -33,6 +33,10 @@ def count(s, item):
     return sum(i['stack'] for i in s['bag'] if i['type']==item)
 
 
+def _base_id(r):
+    return r.get('baseId') or r['id']
+
+
 def defect(r, trace, client):
     """Return a reason to quarantine a proposed PASS, including corrupt evidence."""
     by = lambda kind: [e for e in trace if e['kind']==kind]
@@ -55,7 +59,7 @@ def defect(r, trace, client):
     receipt = r.get('receipt')
     if receipt and receipt['acceptedTick']<r['inputTick']:
         return 'stale receipt'
-    case=r['id']
+    case=_base_id(r)
     if case in ('life','life-id','life-msg','restore','disk-reload'):
         if count(a,29)!=1 or count(b,29)!=0 or b['max']-a['max']!=20:
             return 'growth without consumption'
@@ -81,29 +85,30 @@ def mirror_defect(r,trace,client):
     if len(frames)<2:
         return 'INCONCLUSIVE','Too few mirror samples'
     a=r['after']
+    case=_base_id(r)
     def match(f):
         if f['name']!=a['name'] or f['hair']!=a['hair']:
             return False
-        if r['id']=='sync-role':
+        if case=='sync-role':
             return f['role']=='combat'
-        if r['id']=='sync-hook':
+        if case=='sync-hook':
             return f['gear'][4]==a['gear'][4] and f['gear'][4]!=0
-        if r['id']=='sync-life':
+        if case=='sync-life':
             return f['max']==a['max'] and f['life']==a['life']
-        if r['id']=='sync-mount':
+        if case=='sync-mount':
             return f['mounted'] and f['mount']==a['mount']
-        if r['id']=='sync-teleport':
+        if case=='sync-teleport':
             return abs(f['x']-a['x'])<16 and abs(f['y']-a['y'])<16
-        if r['id']=='sync-death':
+        if case=='sync-death':
             return not f['dead'] and f['life']>0
         return False
-    if r['id']=='sync-role':
+    if case=='sync-role':
         changes=[f for f in frames if f['name']=='松果验证员' and f['role']=='logistics' and f['hairRgb']=='#336699']
         if len(changes)<2:
             return 'INCONCLUSIVE','No sustained client name, color and role update'
         if not any(e['kind']=='chat-input' and e['data']['raw'].startswith('@松果验证员') for e in client):
             return 'ERROR','No named chat dispatch'
-    if r['id']=='sync-death':
+    if case=='sync-death':
         death=next((i for i,f in enumerate(frames) if f['dead']),None)
         if death is None:
             return 'INCONCLUSIVE','No client death sample'
@@ -145,17 +150,38 @@ def _auto_attributed_hit(case_id, suite):
     return case_id.startswith('boss-')
 
 
+_FULL_KILL_BOSSES = {'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera'}
+
+
 def contract_defect(r, trace, client, visitor=None):
     by = lambda kind: [e for e in trace if e['kind'] == kind]
     before = by('before')[0]['data']
     after = r['after']
+    case = _base_id(r)
     contract = dict(r.get('contract') or {})
-    if _auto_attributed_hit(r['id'], r.get('suite')) and 'requireAttributedHit' not in contract:
+    if _auto_attributed_hit(case, r.get('suite')) and 'requireAttributedHit' not in contract:
         contract['requireAttributedHit'] = True
     if contract.get('requireAttributedHit'):
         hits = [e['data'] for e in by('combat') if e['data'].get('kind') in ('item-hit', 'projectile-hit') and e['data'].get('damage', 0) > 0]
         if not hits:
             return 'ERROR', 'evidence', 'missing attributed combat hit'
+    min_ratio = contract.get('minPrimaryDamageRatio')
+    if min_ratio is None and case in _FULL_KILL_BOSSES:
+        min_ratio = 0.90
+    if min_ratio is not None:
+        boss_m = next((e['data'] for e in reversed(by('boss-metrics')) if isinstance(e.get('data'), dict)), None)
+        if boss_m and isinstance(boss_m.get('initialLife'), int) and boss_m['initialLife'] > 0:
+            max_hp = boss_m['initialLife']
+            ai_dmg = boss_m.get('bodyDamage', 0)
+            env_dmg = boss_m.get('envDamage', 0)
+            if ai_dmg < int(max_hp * min_ratio) or ai_dmg + env_dmg < max_hp:
+                return 'FAIL', 'evidence', f'insufficient primary AI boss damage ({ai_dmg}+{env_dmg}env / {max_hp}, minRatio={min_ratio})'
+            max_hp2 = boss_m.get('secondInitialLife') or 0
+            if isinstance(max_hp2, int) and max_hp2 > 0:
+                ai_dmg2 = boss_m.get('secondDamage', 0)
+                env_dmg2 = boss_m.get('secondEnvDamage', 0)
+                if ai_dmg2 < int(max_hp2 * min_ratio) or ai_dmg2 + env_dmg2 < max_hp2:
+                    return 'FAIL', 'evidence', f'insufficient secondary AI boss damage ({ai_dmg2}+{env_dmg2}env / {max_hp2}, minRatio={min_ratio})'
     if 'requireReceipt' in contract:
         allowed = contract['requireReceipt']
         allowed = [allowed] if isinstance(allowed, str) else list(allowed)
@@ -207,12 +233,13 @@ def contract_defect(r, trace, client, visitor=None):
             return 'FAIL', 'client-sync', 'Visitor client leaked private reply'
     if contract.get('requireVisitorDenied'):
         v = visitor or []
+        req_probes = 3 if contract['requireVisitorDenied'] is True else int(contract['requireVisitorDenied'])
         start = next(e['time'] for e in trace if e['kind'] == 'received')
         end = next(e['time'] for e in trace if e['kind'] == 'result')
         dispatches = [e['data'] for e in v if e['kind'] == 'dispatch' and start <= e['time'] <= end]
         vreplies = [e['data'].get('text', '') for e in v if e['kind'] == 'client-reply' and start <= e['time'] <= end]
-        if len(dispatches) < 3:
-            return 'INCONCLUSIVE', 'client-sync', 'Visitor did not dispatch expected probe commands'
+        if len(dispatches) < req_probes:
+            return 'INCONCLUSIVE', 'client-sync', f'Visitor dispatched {len(dispatches)}/{req_probes} expected probe commands'
         if not any('只有当前控制者' in t for t in vreplies):
             return 'FAIL', 'client-sync', 'Visitor did not receive controller-only denial'
     return None
@@ -240,8 +267,9 @@ def validate(r, trace, client, visitor=None):
             if differences:
                 r.update(status='FAIL', phase='interaction', reason=', '.join(differences))
                 return
-        if not problem and (r.get('suite')=='sync' or r['id']=='handoff-msg'):
-            sync=delivery_defect(trace,client) if r['id']=='handoff-msg' else mirror_defect(r,trace,client)
+        case = _base_id(r)
+        if not problem and (r.get('suite')=='sync' or case=='handoff-msg'):
+            sync=delivery_defect(trace,client) if case=='handoff-msg' else mirror_defect(r,trace,client)
             if sync:
                 r.update(status=sync[0],phase='client-sync',reason=sync[1])
                 return

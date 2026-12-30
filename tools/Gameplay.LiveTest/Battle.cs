@@ -20,8 +20,8 @@ public sealed partial class LiveTest
     private int weaponType, battleGeneration, hitCount, manaBefore, manaLow, summonTick, enemyStep, firstDamage;
     private int nextGroup, lastHit, waveHits, targetWave;
     private bool MoonField => Id is "pumpkin-field" or "frost-field" or "pumpkin-waves";
-    private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldBossHits, fieldReengageTick;
-    private bool fieldWasDead, fieldAccepted;
+    private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldCtrlDeaths, fieldBossHits, fieldReengageTick;
+    private bool fieldWasDead, fieldCtrlWasDead, fieldAccepted;
     private int FieldGroup => Id == "frost-field" ? -1 : -2;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
@@ -100,8 +100,8 @@ public sealed partial class LiveTest
                 else Main.startPumpkinMoon();
                 if (MoonField)
                 {
-                    fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldBossHits = fieldReengageTick = 0;
-                    fieldWasDead = fieldAccepted = false;
+                    fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldCtrlDeaths = fieldBossHits = fieldReengageTick = 0;
+                    fieldWasDead = fieldCtrlWasDead = fieldAccepted = false;
                     PrepareArena(p);
                     p.ConsumedLifeFruit = 20;
                     p.armor[4] = new Item(ItemID.LightningBoots);
@@ -229,6 +229,8 @@ public sealed partial class LiveTest
             if (accepted == true) fieldAccepted = true;
             if (p.dead && !fieldWasDead) fieldDeaths++;
             fieldWasDead = p.dead;
+            if (Controller.dead && !fieldCtrlWasDead) fieldCtrlDeaths++;
+            fieldCtrlWasDead = Controller.dead;
             // In extended multi-wave Moon runs, if the 100-HP AFK test controller died and respawned,
             // return them to the arena and re-issue the Moon support order to verify post-death re-engagement.
             if (Id == "pumpkin-waves" && fieldAccepted && runner != null && !runner.dead && runner.statLife > 0 &&
@@ -245,7 +247,7 @@ public sealed partial class LiveTest
                 : p.dead || Controller.dead || accepted == false || age >= targetTicks;
             if (terminal || age % 600 == 0)
                 Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldBossHits, fieldDamage,
-                    fieldHurt, fieldDeaths, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
+                    fieldHurt, fieldDeaths, controllerDeaths = fieldCtrlDeaths, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
             if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, deaths={fieldDeaths}");
             if (Id == "pumpkin-waves")
             {

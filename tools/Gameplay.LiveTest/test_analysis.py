@@ -7,8 +7,8 @@ from pathlib import Path
 from analysis_report import enrich, render_brief
 
 
-def scenario(name, status='PASS', **data):
-    return dict(id=name, status=status, suite='control', **data)
+def scenario(name, status='PASS', suite='control', **data):
+    return dict(id=name, status=status, suite=suite, **data)
 
 
 def report(*cases):
@@ -162,6 +162,62 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn('正在加载世界数据', with_logs)
         self.assertIn('Connect failed', with_logs)
         self.assertNotIn('Skipped Mod', with_logs)
+
+    def test_tactical_views_repeat_summary_baseline_delta_and_timings(self):
+        r1 = scenario('boss-prime-long__r1', 'PASS', baseId='boss-prime-long', repeatIndex=1, repeatTotal=3,
+                      suite='combat', entry='goal', phase='execution', ticks=4400)
+        r2 = scenario('boss-prime-long__r2', 'PASS', baseId='boss-prime-long', repeatIndex=2, repeatTotal=3,
+                      suite='combat', entry='goal', phase='execution', ticks=4600)
+        r3 = scenario('boss-prime-long__r3', 'FAIL', baseId='boss-prime-long', repeatIndex=3, repeatTotal=3,
+                      suite='combat', entry='goal', phase='execution', ticks=2800, reason='dead')
+        traces = [
+            dict(id='boss-prime-long__r1', tick=10, time='2026-12-30T00:00:01Z', kind='before', data=dict(life=400, max=400)),
+            dict(id='boss-prime-long__r1', tick=100, time='2026-12-30T00:00:02Z', kind='combat', data=dict(kind='projectile-hit', damage=3200)),
+            dict(id='boss-prime-long__r1', tick=4410, time='2026-12-30T00:01:15Z', kind='boss-metrics', data=dict(
+                bossHits=1200, bodyDamage=28010, handDamage=3000, envDamage=0, initialLife=28000,
+                injuries=12, lostLife=300, closeTicks=60, meanRange=220.0, turns=25, potions=2,
+                elapsedTicks=4400, zeroInputPct=0.0)),
+            dict(id='boss-prime-long__r2', tick=10, time='2026-12-30T00:02:01Z', kind='boss-metrics', data=dict(
+                bossHits=1250, bodyDamage=27000, handDamage=3200, envDamage=1100, initialLife=28000,
+                injuries=16, lostLife=410, closeTicks=80, meanRange=210.0, turns=30, potions=1,
+                elapsedTicks=4600, zeroInputPct=1.5)),
+            dict(id='boss-prime-long__r3', tick=10, time='2026-12-30T00:04:01Z', kind='before', data=dict(life=400, max=400)),
+            dict(id='boss-prime-long__r3', tick=400, time='2026-12-30T00:04:08Z', kind='combat', data=dict(kind='projectile-hit', damage=2500)),
+            dict(id='boss-prime-long__r3', tick=420, time='2026-12-30T00:04:09Z', kind='boss-hurt', data=dict(
+                age=410, damage=45, life=355, npc=128, x=2500.0, y=250.0, vx=4.5, vy=0.0, L=False, R=True, J=False, range=64.0, edgeDist=320.0)),
+            dict(id='boss-prime-long__r3', tick=2810, time='2026-12-30T00:04:48Z', kind='boss-metrics', data=dict(
+                bossHits=400, bodyDamage=9000, handDamage=1500, envDamage=0, initialLife=28000,
+                injuries=22, lostLife=680, closeTicks=120, meanRange=160.0, turns=18, potions=1,
+                elapsedTicks=2800, zeroInputPct=12.4, controllerDeaths=1)),
+        ]
+        rep = report(r1, r2, r3)
+        rep.update(runId='20261230-070000-11223344', seconds=180.0, buildCached=True, buildSeconds=0.0,
+                   commit='abcdef1', summary=dict(PASS=2, FAIL=1), bootRetries=1,
+                   bootRetryReasons=['client boot/join timeout (>60s)'],
+                   timings=dict(compile=0.0, boot=18.5, run=160.2, report=0.3))
+        md_lines = enrich(rep, traces, self.folder)
+        self.assertEqual(rep['repeatSummary'][0]['passed'], 2)
+        self.assertEqual(rep['repeatSummary'][0]['total'], 3)
+        self.assertIn('## 多轮稳定性统计 (Repeat)', '\n'.join(md_lines))
+        brief = render_brief(rep, traces, folder=self.folder)
+        self.assertIn('Timings: compile=0.0s · boot=18.5s · run=160.2s · report=0.3s · bootRetries=1', brief)
+        self.assertIn('## 多轮稳定性统计 (Repeat)', brief)
+        self.assertIn('2/3 (66.7%)', brief)
+        self.assertIn('zero_LRJ=12.4%', brief)
+        self.assertIn('ctrlDeaths=1', brief)
+        self.assertIn('- DPS/10s:', brief)
+        self.assertIn('+410t -45hp (hp=355) pos=(2500.0,250.0)', brief)
+        # Baseline Delta table works even across different sourceHash and FAIL->PASS transitions
+        old_rep = report(scenario('boss-prime-long', 'FAIL', suite='combat', ticks=2878,
+                                  metrics=dict(kind='boss', bodyDmg=8486, injuries=24, potions=1)))
+        new_rep = report(scenario('boss-prime-long', 'PASS', suite='combat', ticks=4514,
+                                  metrics=dict(kind='boss', bodyDmg=28022, injuries=15, potions=2)))
+        new_rep['sourceHash'] = 'b'
+        enrich(new_rep, [], self.folder, old_rep)
+        brief_delta = render_brief(new_rep, [])
+        self.assertIn('## 基线对照 Delta', brief_delta)
+        self.assertIn('FAIL→PASS', brief_delta)
+        self.assertIn('injuries: 24→15 (-9)', brief_delta)
 
 
 if __name__ == '__main__':

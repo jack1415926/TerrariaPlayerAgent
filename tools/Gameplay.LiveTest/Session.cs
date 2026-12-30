@@ -58,11 +58,13 @@ public sealed partial class LiveTest
     internal static void ClientReply(string text) =>
         client?.ClientEvent("client-reply", new { text, canControl = Probe.CanControlActor });
 
+    private string ClientBaseCase => tests.FirstOrDefault(t => t.id == clientCase)?.baseId ?? clientCase;
+
     private int MirrorInterval()
     {
         if (isVisitor) return 6;
-        if (clientCase == "soak-motion") return 120;
-        if (clientCase == "handoff-msg") return 6;
+        if (ClientBaseCase == "soak-motion") return 120;
+        if (ClientBaseCase == "handoff-msg") return 6;
         Test? match = tests.FirstOrDefault(t => t.id == clientCase);
         if (match == null) return 30;
         return ResolveHandler(match) switch
@@ -78,7 +80,7 @@ public sealed partial class LiveTest
         if (!isVisitor && clientCase == "") return;
         int every = MirrorInterval();
         if (ticks % every != 0) return;
-        if (!isVisitor && clientCase == "handoff-msg") ClientEvent("inventory", DeliveryInventory(Main.LocalPlayer));
+        if (!isVisitor && ClientBaseCase == "handoff-msg") ClientEvent("inventory", DeliveryInventory(Main.LocalPlayer));
         var p = Probe.LiveMirror;
         ClientEvent("mirror", new
         {
@@ -140,34 +142,57 @@ public sealed partial class LiveTest
         else if (cmd[0] == "message") Probe.RequestCompanionMessage(cmd[1]);
     }
 
-    private void ResetFixture(Player p)
+    private void CleanupWorldAfterCase(bool preserveInvasion)
+    {
+        Main.pumpkinMoon = Main.snowMoon = Main.bloodMoon = Main.eclipse = Main.slimeRain = false;
+        Main.fastForwardTimeToDawn = Main.fastForwardTimeToDusk = false;
+        Main.raining = false;
+        Main.rainTime = 0;
+        Main.dayTime = true;
+        Main.time = 18000;
+        if (!preserveInvasion)
+        {
+            Main.invasionType = Main.invasionSize = Main.invasionSizeStart = 0;
+            NPC.waveNumber = 0;
+            NPC.waveKills = 0;
+            NPC.totalInvasionPoints = 0;
+        }
+        int aiSlot = Demo.Actor?.whoAmI ?? -1;
+        foreach (var q in Main.ActiveProjectiles)
+            if (q.hostile || (aiSlot >= 0 && q.owner == aiSlot)) q.active = false;
+        foreach (var n in Main.ActiveNPCs)
+            if (!n.friendly && !n.townNPC && (!preserveInvasion || InArena(n.Center))) n.active = false;
+    }
+
+    private void ResetWorldAndActors(Player p)
     {
         // Only after a genuine stop acknowledgement. Clear cached world/receipt state between tests.
         if (Tasks.LatestGoalId != null || Tasks.LiveIntent != "none")
-            throw new InvalidOperationException("Previous command still pending after stop");
+            throw new InvalidOperationException("dirty_fixture: Previous command still pending after stop");
         Tasks.ClearWorldState();
         memory ??= FacilityMemory.Current.Save();
         FacilityMemory.Current.Restore(memory);
-        Main.dayTime = true;
-        Main.time = 18000;
-        Main.raining = false;
-        Main.rainTime = 0;
-        // The dependent delivery case uses the real invasion from the preceding banner.
-        if (Id != "event-supply") Main.invasionType = Main.invasionSize = 0;
-        Main.bloodMoon = Main.eclipse = false;
-        foreach (var q in Main.ActiveProjectiles)
-            if (q.owner == p.whoAmI || q.hostile && InArena(q.Center)) q.active = false;
-        foreach (var n in Main.ActiveNPCs)
-            if (!n.friendly && InArena(n.Center)) n.active = false;
+        bool keepInvasion = Id == "event-supply";
+        CleanupWorldAfterCase(keepInvasion);
         foreach (var i in Main.ActiveItems)
             if (InArena(i.Center)) i.active = false;
+        // A shallow TurnToAir leaves wingSlot and other accessory fields on the item.
+        foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir(true);
         p.mount.Dismount(p);
         Array.Clear(p.buffType);
         Array.Clear(p.buffTime);
         p.immune = false;
         p.immuneTime = 0;
-        p.statMana = p.statManaMax = 20;
+        p.potionDelay = 0;
+        p.ConsumedLifeCrystals = p.ConsumedLifeFruit = p.ConsumedManaCrystals = 0;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = 100;
+        p.statMana = p.statManaMax = p.statManaMax2 = 20;
         p.manaRegenDelay = 0;
+        p.wingTime = p.wingTimeMax = 0;
+        p.rocketTime = 0;
+        p.empressBrooch = false;
+        p.noKnockback = false;
+        p.dashDelay = 0;
         p.direction = 1;
         p.releaseUseItem = true;
         p.itemTime = p.itemAnimation = p.reuseDelay = 0;
@@ -177,6 +202,27 @@ public sealed partial class LiveTest
         samples = 0;
         received = false;
         inputTick = 0;
+    }
+
+    private void VerifyCleanFixture(Player p)
+    {
+        if (!Controller.active || Controller.dead || Controller.statLife <= 0)
+            throw new InvalidOperationException($"dirty_fixture: Controller unavailable (active={Controller.active}, dead={Controller.dead}, life={Controller.statLife})");
+        if (Main.pumpkinMoon || Main.snowMoon || Main.bloodMoon || Main.eclipse)
+            throw new InvalidOperationException($"dirty_fixture: Active world event (pumpkin={Main.pumpkinMoon}, snow={Main.snowMoon}, blood={Main.bloodMoon}, eclipse={Main.eclipse})");
+        bool keepInvasion = Id == "event-supply";
+        if (!keepInvasion && Main.invasionType != 0)
+            throw new InvalidOperationException($"dirty_fixture: Residual invasionType={Main.invasionType}");
+        if (!keepInvasion)
+        {
+            foreach (var n in Main.ActiveNPCs)
+                if (!n.friendly && !n.townNPC && n.lifeMax > 5)
+                    throw new InvalidOperationException($"dirty_fixture: Residual hostile NPC #{n.type} at ({n.Center.X / 16f:F0},{n.Center.Y / 16f:F0})");
+        }
+        if (p.statLifeMax != 100 || p.statLifeMax2 != 100 || p.statManaMax != 20 || p.statManaMax2 != 20)
+            throw new InvalidOperationException($"dirty_fixture: Actor stats not reset (HP={p.statLifeMax}/{p.statLifeMax2}, MP={p.statManaMax}/{p.statManaMax2})");
+        if (Tasks.CurrentGoalId != null || Tasks.LiveIntent != "none")
+            throw new InvalidOperationException($"dirty_fixture: Residual task/intent (goal={Tasks.CurrentGoalId}, intent={Tasks.LiveIntent})");
     }
 
     private bool InArena(Microsoft.Xna.Framework.Vector2 point) =>

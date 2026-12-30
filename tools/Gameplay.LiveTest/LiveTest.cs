@@ -12,7 +12,7 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class LiveTest : ModSystem
 {
-    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null);
+    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null, string? baseId = null, int repeatIndex = 0, int repeatTotal = 0);
     private readonly System.Collections.Generic.HashSet<string> passed = [];
     private static LiveTest? current;
     private string root = "";
@@ -28,35 +28,40 @@ public sealed partial class LiveTest : ModSystem
     private int initialLife;
     private bool WaitFor(string note) { pending = note; return false; }
     private Test Case => tests[index];
-    private string Id => Case.id;
+    private string RunKey => Case.id;
+    private string Id => Case.baseId ?? Case.id;
     private string Handler => Case.handler ?? ResolveHandler(Case);
-    private static string ResolveHandler(Test t) => t.suite switch
+    private static string ResolveHandler(Test t)
     {
-        "soak" => "soak",
-        "sync" => "sync",
-        "protocol" or "model" => "protocol",
-        "mp2" => "mp2",
-        "assistance" => "extended",
-        "fishing" => "fishing",
-        "special" when t.setup != "flat" => "special",
-        "special" => "battle",
-        "follow" => "motion",
-        "mobility" when t.setup == "follow" => "motion",
-        "mobility" when t.setup == "survey" => "world",
-        "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering" => "world",
-        _ when t.setup == "boss" => "boss",
-        _ when t.id is "flat" or "walk-speed" or "mount-slime-movement" or "step" or "potion" => "physics",
-        _ when t.id is "guard-night" or "guard-pumpkin" or "auto-heal" or "heal-cooldown" or "no-potion"
-            or "melee" or "ranged" or "throw-star" or "melee-step" or "ranged-retreat" or "ranged-chase"
-            or "ranged-cover" or "single-hit" or "no-ammo" => "battle",
-        _ when t.id is "pick-combined" or "pick-revise" or "keep-moving" or "cancel-offer"
-            or "query-offer" or "double-confirm" or "replace-offer" || t.id.StartsWith("colloquial-") => "dialogue",
-        _ when t.id is "mention" or "private" or "bridge-cancel" or "replace" or "death" or "clarify"
-            or "social" or "stale" or "box-change" or "mine" or "crate" or "favorite" or "shop"
-            or "recall" or "day-eye" or "cancel-eye" or "night-eye" or "event-supply" or "goblins" => "recovery",
-        _ when t.id is "restore" or "life" or "life-id" or "life-msg" or "fruit" or "cancel" or "disk-reload" => "core",
-        _ => "interaction"
-    };
+        string tid = t.baseId ?? t.id;
+        return t.suite switch
+        {
+            "soak" => "soak",
+            "sync" => "sync",
+            "protocol" or "model" => "protocol",
+            "mp2" => "mp2",
+            "assistance" => "extended",
+            "fishing" => "fishing",
+            "special" when t.setup != "flat" => "special",
+            "special" => "battle",
+            "follow" => "motion",
+            "mobility" when t.setup == "follow" => "motion",
+            "mobility" when t.setup == "survey" => "world",
+            "storage" or "crafting" or "construction" or "wiring" or "liquid" or "engineering" => "world",
+            _ when t.setup == "boss" => "boss",
+            _ when tid is "flat" or "walk-speed" or "mount-slime-movement" or "step" or "potion" => "physics",
+            _ when tid is "guard-night" or "guard-pumpkin" or "auto-heal" or "heal-cooldown" or "no-potion"
+                or "melee" or "ranged" or "throw-star" or "melee-step" or "ranged-retreat" or "ranged-chase"
+                or "ranged-cover" or "single-hit" or "no-ammo" => "battle",
+            _ when tid is "pick-combined" or "pick-revise" or "keep-moving" or "cancel-offer"
+                or "query-offer" or "double-confirm" or "replace-offer" || tid.StartsWith("colloquial-") => "dialogue",
+            _ when tid is "mention" or "private" or "bridge-cancel" or "replace" or "death" or "clarify"
+                or "social" or "stale" or "box-change" or "mine" or "crate" or "favorite" or "shop"
+                or "recall" or "day-eye" or "cancel-eye" or "night-eye" or "event-supply" or "goblins" => "recovery",
+            _ when tid is "restore" or "life" or "life-id" or "life-msg" or "fruit" or "cancel" or "disk-reload" => "core",
+            _ => "interaction"
+        };
+    }
     private int SampleInterval => Handler switch
     {
         "soak" => 300,
@@ -115,7 +120,7 @@ public sealed partial class LiveTest : ModSystem
         {
             tick = Main.GameUpdateCount,
             time = DateTime.UtcNow,
-            id = Id,
+            id = RunKey,
             phase,
             kind,
             data
@@ -213,7 +218,7 @@ public sealed partial class LiveTest : ModSystem
         catch (IOException) { return; } // transient sharing violation, retry on a later tick
         serial++;
         clientCase = cmd[5];
-        if (clientCase == "handoff-msg" && cmd[0] == "message" && cmd[1] != "确认")
+        if (ClientBaseCase == "handoff-msg" && cmd[0] == "message" && cmd[1] != "确认")
             ClientEvent("inventory-before", DeliveryInventory(Main.LocalPlayer));
         ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1] });
         if (cmd[0] == "action" && cmd[1] == "stop")
@@ -252,14 +257,14 @@ public sealed partial class LiveTest : ModSystem
     private void Send(string entry, string command)
     {
         Log("send", new { serial = serial + 1, entry, command });
-        File.WriteAllLines(PathOf("next"), [entry, command, command == Command ? Case.setup : Id == "stale" && command == "确认" ? "changed" : "", TargetX.ToString(), TargetY.ToString(), Id]);
+        File.WriteAllLines(PathOf("next"), [entry, command, command == Command ? Case.setup : Id == "stale" && command == "确认" ? "changed" : "", TargetX.ToString(), TargetY.ToString(), RunKey]);
         File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
 
     private void SendVisitor(string entry, string command)
     {
         Log("send-visitor", new { serial = visitorSerial + 1, entry, command });
-        File.WriteAllLines(PathOf("next-visitor"), [entry, command, Id]);
+        File.WriteAllLines(PathOf("next-visitor"), [entry, command, RunKey]);
         File.Move(PathOf("next-visitor"), PathOf($"request-visitor-{++visitorSerial}"));
     }
 
@@ -271,7 +276,17 @@ public sealed partial class LiveTest : ModSystem
 
     private void Prepare(Player p)
     {
-        ResetFixture(p);
+        try
+        {
+            ResetWorldAndActors(p);
+            VerifyCleanFixture(p);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Log("dirty-fixture", new { reason = ex.Message });
+            Finish("BLOCKED", ex.Message);
+            return;
+        }
         foreach (int slot in boxes) Main.chest[slot] = null!;
         boxes.Clear();
         for (int x = X - 25; x <= X + (Id == "survey-long" ? 136 : 110); x++)
@@ -284,11 +299,6 @@ public sealed partial class LiveTest : ModSystem
         p.Bottom = new Vector2(X * 16 + 8, Y * 16);
         p.velocity = Vector2.Zero;
         p.fallStart = p.fallStart2 = Y;
-        // A shallow TurnToAir leaves wingSlot and other accessory fields on the item.
-        foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir(true);
-        p.mount.Dismount(p);
-        p.ConsumedLifeCrystals = p.ConsumedLifeFruit = p.ConsumedManaCrystals = 0;
-        p.statLife = p.statLifeMax = p.statLifeMax2 = 100;
         p.selectedItem = 0;
         if (Id is "life" or "life-id") p.inventory[0] = new Item(ItemID.LifeCrystal);
         if (Id == "fruit") p.inventory[0] = new Item(ItemID.LifeFruit);
@@ -439,7 +449,7 @@ public sealed partial class LiveTest : ModSystem
                 if (age >= 1190) Finish("BLOCKED", "Controller still awaiting native respawn");
                 return;
             }
-            File.WriteAllText(PathOf("current-case"), Id);
+            File.WriteAllText(PathOf("current-case"), RunKey);
             Log("controller", new { Probe.ControllerSlot, Demo.ActorGeneration, actor = p.whoAmI, Main.maxTilesX, Main.maxTilesY });
             if (enemy != null && ReferenceEquals(Main.npc[enemy.whoAmI], enemy)) enemy.active = false;
             enemy = null;
@@ -564,12 +574,12 @@ public sealed partial class LiveTest : ModSystem
     private void Finish(string status, string reason)
     {
         object? after = Demo.Actor is { } p ? Sample(p) : null;
-        if (status == "PASS") passed.Add(Id);
+        if (status == "PASS") { passed.Add(RunKey); passed.Add(Id); }
         string? pendingNote = status == "PASS" || pending == "" ? null : pending;
         Log("result", new { status, reason, pending = pendingNote, after });
-        File.WriteAllText(PathOf(Id + ".pending"), JsonSerializer.Serialize(new { status, reason, pending = pendingNote, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
+        File.WriteAllText(PathOf(RunKey + ".pending"), JsonSerializer.Serialize(new { status, reason, pending = pendingNote, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
-        File.Move(PathOf(Id + ".pending"), PathOf(Id + ".json"));
+        File.Move(PathOf(RunKey + ".pending"), PathOf(RunKey + ".json"));
         if (Id == "sync-role" && conversationStep is 1 or 2) Send("edit", "restore");
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)
@@ -579,6 +589,8 @@ public sealed partial class LiveTest : ModSystem
         if (Handler == "extended") EndExtended();
         if (Handler == "mp2") EndMp2();
         EndPhysics();
+        string? nextBaseId = index + 1 < tests.Length ? (tests[index + 1].baseId ?? tests[index + 1].id) : null;
+        CleanupWorldAfterCase(nextBaseId == "event-supply");
         if (++index == tests.Length) { Done(); return; }
         replies = "";
         pending = "";

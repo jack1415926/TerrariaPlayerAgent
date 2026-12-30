@@ -74,9 +74,11 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 
 ```powershell
 ./scripts/live-test.ps1 -Validate
+./scripts/live-test.ps1 -Validate -CompileCheck
 ./scripts/live-test.ps1 -List
 ./scripts/live-test.ps1 -Changed -Fast -List
 ./scripts/live-test.ps1 -Case pick-combined,pick-revise,keep-moving,source-full,source-local -Brief
+./scripts/live-test.ps1 -Case boss-prime,survey-broken-return -Repeat 2 -Brief -Baseline 20261230-035409-1f75a2c1
 ./scripts/live-test.ps1 -Case follow-flat,slime-equipped,slime-follow,slime-moving
 ./scripts/live-test.ps1 -Suite storage,crafting
 ./scripts/live-test.ps1 -Suite all -Baseline 20261227-035401-8fe8dc60
@@ -89,7 +91,7 @@ python -B -m unittest discover -s agent -p test_pipe_transport.py -v
 ./scripts/live-test.ps1 -Soak
 ./scripts/live-test.ps1 -RetryFailed
 ./scripts/live-test.ps1 -Report
-./scripts/live-test.ps1 -Diagnose
+./scripts/live-test.ps1 -Diagnose -View auto -Baseline 20261230-022434-4f99a3c1
 ./scripts/live-test.ps1 -Prune
 python -B -m unittest discover -s tools/Gameplay.LiveTest
 ```
@@ -106,12 +108,14 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 
 **选集与开销**
 
-- 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite` 或 `-Changed`（按当前 `git` 改动自动映射套件，可配合 `-List` 预览、配合 `-Fast` 跳过 `limit >= 1500` 的长耗时用例）。`-Case` 优先于套件。`-Validate` 在不启服的情况下预检清单格式、依赖、tML 与存档前提。`-Baseline` 接受运行编号或 report.json 路径。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
-- 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun` 与 `-Case` 只读提炼非 PASS 用例的卡点、状态差值、去重回复与关键事件时间线。
+- 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite` 或 `-Changed`（按当前 `git` 改动自动映射套件，可配合 `-List` 预览、配合 `-Fast` 跳过 `limit >= 1500` 的长耗时用例）。`-Case` 优先于套件。`-Validate` 在不启服的情况下预检清单格式、依赖、tML 与存档前提，并交叉静检 `handler`、声明式 `contract` 类型及 `mp2` 访客探针数量；附加 `-CompileCheck` 可在隔离目录（`.local/live-tests/.compile-check/`）用增量 `dotnet build -p:LiveTestCheck=true -p:DefineConstants=TPA_LIVE` 约 5 秒完成全部 LiveTest C# 源码编译预检（不打包不启服，不污染主 `bin`/`obj`）。`-Baseline` 接受运行编号或 report.json 路径，并在精简摘要与报告中输出跨源码/状态变化的数值 **Delta 对照表**。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
+- 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB）及阶段耗时拆分（`compile / boot / run / report`），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun`、`-Case`、`-Baseline` 与 `-View auto|boss|route|all` 只读提炼非 PASS 用例的卡点、状态差值、去重回复、Boss 战术视图（分段 DPS、受伤快照、环境伤害与停顿率）、探索卡点热区及关键事件时间线。
+- `-Repeat N` 支持在**同一次启服会话内**对选定用例连续重置场地复测 N 轮（不重复编译与重启，禁用于 `disk-reload`/`soak`/`protocol`，`mp2-late-join` 仅引导一次），并在报告与精简摘要中自动汇总通过率及核心指标的 `min / median / max`。
+- 引导抖动容错：`-BootRetries`（默认 `1`，传 `0` 禁用）区分引导期（`startup`/`join` 超过 60 秒无进展或未进入执行前早退）与运行期失败，引导卡死时保留首轮日志（`*-boot-attempt1.log`）并自动重拉进程一次，结果显式记录 `bootRetries` 与尾日志，不掩盖稳定性问题。
 - `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
 - `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、访客干预期间的协防、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。`model` 只在另行授权后显式使用 `-Suite model -AllowOnline -MaxCases 1 -MaxRequests 4`。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
-- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。`-Prune`（默认 `-Keep 10`）批量清理旧已完成 v2 运行的副本 `bin`/`obj`，保留报告、精简摘要、事件与存档。
+- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，要求实际击杀且 AI 归因伤害达到主体门槛（默认 ≥ 90% 且与环境伤害之和覆盖满血）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。`-Prune`（默认 `-Keep 10`）批量清理旧已完成 v2 运行的副本 `bin`/`obj`，保留报告、精简摘要、事件与存档。
 
 **运行与恢复**
 

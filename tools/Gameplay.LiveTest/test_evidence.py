@@ -165,3 +165,22 @@ class EvidenceGate(unittest.TestCase):
         evidence.validate(c_priv_leak, self.trace, self.client,
                           visitor=[dict(kind='client-reply', time='03', data=dict(text='leaked'))])
         self.assertEqual(c_priv_leak['status'], 'FAIL')
+
+    def test_boss_env_damage_and_repeat_base_id_gate(self):
+        self.trace.insert(-1, dict(kind='combat', tick=20, data=dict(kind='projectile-hit', damage=250)))
+        # Legit 97.5% AI kill + 2,013 Falling Star envDamage passes under repeat ID
+        self.trace.insert(-1, dict(kind='boss-metrics', tick=75, data=dict(
+            initialLife=80000, bodyDamage=78000, envDamage=2013)))
+        ok_case = dict(self.case, id='boss-destroyer__r2', baseId='boss-destroyer', repeatIndex=2, repeatTotal=3)
+        evidence.validate(ok_case, self.trace, self.client)
+        self.assertEqual(ok_case['status'], 'PASS')
+        # Excessive env damage (AI < 90%) fails
+        self.trace[-2]['data'] = dict(initialLife=80000, bodyDamage=60000, envDamage=20000)
+        low_ai = dict(self.case, id='boss-destroyer__r2', baseId='boss-destroyer')
+        evidence.validate(low_ai, self.trace, self.client)
+        self.assertEqual(low_ai['status'], 'FAIL')
+        # Zero env damage but short AI damage fails
+        self.trace[-2]['data'] = dict(initialLife=80000, bodyDamage=79000, envDamage=0)
+        short_ai = dict(self.case, id='boss-destroyer')
+        evidence.validate(short_ai, self.trace, self.client)
+        self.assertEqual(short_ai['status'], 'FAIL')

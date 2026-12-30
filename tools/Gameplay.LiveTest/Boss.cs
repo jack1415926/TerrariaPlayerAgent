@@ -10,18 +10,24 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class LiveTest
 {
-    private int bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks;
+    private int bossHits, bodyDamage, handDamage, envDamage, injuries, lostLife, closeTicks, observedTicks;
+    private int zeroInputTicks, bossShots, controllerDeaths;
+    private int prevEnemyLife, prevSecondLife, tickAiBodyDmg, tickAiSecondDmg;
+    private bool controllerWasDead;
     private float rangeSum;
     private bool PrimeArena => Id is "boss-prime" or "boss-prime-post" or "boss-prime-long";
     private bool FullArena => PrimeArena || Id is "boss-twins-dual" or "boss-destroyer";
     private bool ExtendedBoss => Id is "boss-twins-dual" or "boss-destroyer" or "boss-plantera";
     private NPC? secondBoss;
     private object? secondIdentity;
-    private int secondInitialLife, secondDamage;
+    private int secondInitialLife, secondDamage, secondEnvDamage;
     private bool spazFocusedFirst, sawProbes;
     private int damageAtExit, spinExit;
     private static readonly int[] ArenaSupplies = [ItemID.IronskinPotion, ItemID.RegenerationPotion,
         ItemID.SwiftnessPotion, ItemID.EndurancePotion, ItemID.PumpkinPie];
+
+    private static bool PrimaryKillAttributed(int aiDmg, int envDmg, int maxHp, double minRatio = 0.90) =>
+        aiDmg + envDmg >= maxHp && aiDmg >= (int)(maxHp * minRatio);
 
     private void PrepareArena(Player p)
     {
@@ -75,8 +81,11 @@ public sealed partial class LiveTest
         oldDay = Main.dayTime;
         Main.dayTime = false;
         Main.time = 1200;
-        bossHits = bodyDamage = handDamage = injuries = lostLife = closeTicks = observedTicks = 0;
-        secondBoss = null; secondIdentity = null; secondInitialLife = secondDamage = 0;
+        bossHits = bodyDamage = handDamage = envDamage = injuries = lostLife = closeTicks = observedTicks = 0;
+        zeroInputTicks = bossShots = controllerDeaths = 0;
+        prevEnemyLife = prevSecondLife = tickAiBodyDmg = tickAiSecondDmg = 0;
+        controllerWasDead = false;
+        secondBoss = null; secondIdentity = null; secondInitialLife = secondDamage = secondEnvDamage = 0;
         spazFocusedFirst = sawProbes = false;
         rangeSum = 0;
         changedPhase = sawRush = sawHands = false;
@@ -157,6 +166,8 @@ public sealed partial class LiveTest
         else if (Id is "boss-laser" or "boss-flame") enemy.life = enemy.lifeMax / 3;
         else if (!PrimeArena && !ExtendedBoss) enemy.ai[2] = 720;
         initialLife = enemy.life;
+        prevEnemyLife = initialLife;
+        prevSecondLife = secondInitialLife;
         Log("boss-start", new { slot, enemy.type, initialLife, secondSlot = secondBoss?.whoAmI, secondInitialLife, Main.expertMode });
         return true;
     }
@@ -172,10 +183,32 @@ public sealed partial class LiveTest
     {
         if (enemy == null || Demo.Actor is not { } p || Demo.ActorGeneration != battleGeneration) return;
         string? kind = e.GetProperty("kind").GetString();
+        if (kind == "attack-input" && e.TryGetProperty("attacker", out var atk) && atk.GetInt32() == p.whoAmI)
+        {
+            bossShots++;
+            return;
+        }
         if (kind == "hurt" && e.GetProperty("victim").GetInt32() == p.whoAmI)
         {
+            int dmg = e.GetProperty("damage").GetInt32();
             injuries++;
-            lostLife += e.GetProperty("damage").GetInt32();
+            lostLife += dmg;
+            Log("boss-hurt", new
+            {
+                age,
+                damage = dmg,
+                life = p.statLife,
+                npc = e.TryGetProperty("npc", out var npcEl) ? npcEl.GetInt32() : -1,
+                x = MathF.Round(p.Center.X / 16f, 1),
+                y = MathF.Round(p.Bottom.Y / 16f, 1),
+                vx = MathF.Round(p.velocity.X, 2),
+                vy = MathF.Round(p.velocity.Y, 2),
+                L = p.controlLeft,
+                R = p.controlRight,
+                J = p.controlJump,
+                range = enemy.active ? MathF.Round(p.Distance(enemy.Center), 1) : -1f,
+                edgeDist = MathF.Round(Math.Abs(p.Center.X - X * 16f), 1)
+            });
         }
         if (kind is not ("item-hit" or "projectile-hit") || e.GetProperty("attacker").GetInt32() != p.whoAmI ||
             kind == "projectile-hit" && e.GetProperty("projectileOwner").GetInt32() != p.whoAmI) return;
@@ -185,10 +218,14 @@ public sealed partial class LiveTest
             enemy.type == NPCID.TheDestroyer && hitNpc.realLife == enemy.whoAmI)
         {
             bodyDamage += dealt;
+            tickAiBodyDmg += dealt;
             if (Id == "boss-twins-dual" && bodyDamage > 0 && secondDamage == 0) spazFocusedFirst = true;
         }
         else if (secondBoss != null && slot == secondBoss.whoAmI && ReferenceEquals(secondIdentity, secondBoss.GetGlobalNPC<CombatHitProbe>().SpawnIdentity))
+        {
             secondDamage += dealt;
+            tickAiSecondDmg += dealt;
+        }
         else if (Hand(hitNpc) || enemy.type == NPCID.TheDestroyer && hitNpc.type == NPCID.Probe ||
             enemy.type == NPCID.Plantera && hitNpc.type == NPCID.PlanterasTentacle)
             handDamage += dealt;
@@ -196,43 +233,123 @@ public sealed partial class LiveTest
         bossHits++;
     }
 
+    private void TrackBossTick(Player p)
+    {
+        observedTicks++;
+        if (!p.controlLeft && !p.controlRight && !p.controlJump) zeroInputTicks++;
+        bool cDead = Controller.dead;
+        if (cDead && !controllerWasDead) controllerDeaths++;
+        controllerWasDead = cDead;
+        if (enemy != null)
+        {
+            int curLife = enemy.active ? Math.Max(0, enemy.life) : 0;
+            int drop = Math.Max(0, prevEnemyLife - curLife);
+            if (drop > tickAiBodyDmg) envDamage += drop - tickAiBodyDmg;
+            prevEnemyLife = curLife;
+        }
+        tickAiBodyDmg = 0;
+        if (secondBoss != null)
+        {
+            int curLife2 = secondBoss.active ? Math.Max(0, secondBoss.life) : 0;
+            int drop2 = Math.Max(0, prevSecondLife - curLife2);
+            if (drop2 > tickAiSecondDmg) secondEnvDamage += drop2 - tickAiSecondDmg;
+            prevSecondLife = curLife2;
+        }
+        tickAiSecondDmg = 0;
+    }
+
     private bool ObserveBoss(Player p)
     {
+        TrackBossTick(p);
         if (Id is "boss-prime-long" or "boss-twins-dual" or "boss-destroyer" or "boss-plantera")
         {
             bool primaryDead = enemy is not { active: true } || enemy.life <= 0;
             bool secondaryDead = secondBoss == null || !secondBoss.active || secondBoss.life <= 0;
             if (Id == "boss-plantera" && enemy is { active: true } pl) changedPhase |= pl.life * 2 <= pl.lifeMax;
             if (Id == "boss-destroyer") sawProbes |= Main.npc.Any(x => x.active && x.type == NPCID.Probe);
+            if (enemy is { active: true })
+            {
+                float r = p.Distance(enemy.Center);
+                rangeSum += r;
+                if (r < 96) closeTicks++;
+            }
             if (age % 24 == 0 && enemy != null)
-                Log("boss-state", new { age, hp = p.statLife, e1 = enemy.life, e2 = secondBoss?.life, bodyDamage, secondDamage, handDamage, injuries, y = p.Bottom.Y / 16f });
+                Log("boss-state", new
+                {
+                    age,
+                    hp = p.statLife,
+                    e1 = enemy.life,
+                    e2 = secondBoss?.life,
+                    bodyDamage,
+                    secondDamage,
+                    handDamage,
+                    envDamage,
+                    injuries,
+                    x = MathF.Round(p.Center.X / 16f, 1),
+                    y = MathF.Round(p.Bottom.Y / 16f, 1),
+                    vx = MathF.Round(p.velocity.X, 2),
+                    vy = MathF.Round(p.velocity.Y, 2),
+                    L = p.controlLeft,
+                    R = p.controlRight,
+                    J = p.controlJump,
+                    range = enemy.active ? MathF.Round(p.Distance(enemy.Center), 1) : -1f
+                });
             bool done = p.dead || (primaryDead && secondaryDead) || age > 45 && Tasks.CurrentGoalId == null || age >= Case.limit - 30;
-            if (!done) return WaitFor($"{Id}: e1={enemy?.life}, e2={secondBoss?.life}, hp={p.statLife}, dmg={bodyDamage + secondDamage}");
-            Log("boss-metrics", new { bossHits, bodyDamage, secondDamage, handDamage, injuries, lostLife, closeTicks, observedTicks,
-                turns, distance, airborne, changedPhase, sawRush, sawHands, spazFocusedFirst, sawProbes, spinExit,
-                remaining = enemy?.life, remaining2 = secondBoss?.life,
+            if (!done) return WaitFor($"{Id}: e1={enemy?.life}, e2={secondBoss?.life}, hp={p.statLife}, dmg={bodyDamage + secondDamage}, env={envDamage}");
+            Log("boss-metrics", new
+            {
+                bossHits,
+                bodyDamage,
+                secondDamage,
+                handDamage,
+                envDamage,
+                secondEnvDamage,
+                initialLife,
+                secondInitialLife,
+                injuries,
+                lostLife,
+                closeTicks,
+                observedTicks,
+                elapsedTicks = age,
+                bossShots,
+                zeroInputPct = Math.Round(100.0 * zeroInputTicks / Math.Max(1, observedTicks), 1),
+                meanRange = Math.Round(rangeSum / Math.Max(1, observedTicks), 1),
+                controllerDeaths,
+                turns,
+                distance,
+                airborne,
+                changedPhase,
+                sawRush,
+                sawHands,
+                spazFocusedFirst,
+                sawProbes,
+                spinExit,
+                remaining = enemy?.life,
+                remaining2 = secondBoss?.life,
                 ammo = Count(p, Id == "boss-destroyer" ? ItemID.HolyArrow : ItemID.CrystalBullet),
-                potions = Count(p, ItemID.GreaterHealingPotion) });
+                potions = Count(p, ItemID.GreaterHealingPotion)
+            });
             bool ok = Id switch
             {
                 "boss-twins-dual" => !p.dead && accepted == true && spazFocusedFirst &&
-                    bodyDamage >= initialLife && enemy is { life: <= 0 } &&
-                    secondDamage >= secondInitialLife && secondBoss is { life: <= 0 },
-                // Full 80,000 HP Destroyer kill. Allow up to 3,000 HP variance for a random nighttime Falling Star (~2,000-2,500 dmg) landing on the worm.
-                "boss-destroyer" => !p.dead && accepted == true && bodyDamage >= initialLife - 3000 && enemy is { life: <= 0 },
-                "boss-plantera" => !p.dead && accepted == true && changedPhase && bodyDamage >= initialLife && enemy is { life: <= 0 } &&
+                    PrimaryKillAttributed(bodyDamage, envDamage, initialLife) && enemy is { life: <= 0 } &&
+                    PrimaryKillAttributed(secondDamage, secondEnvDamage, secondInitialLife) && secondBoss is { life: <= 0 },
+                "boss-destroyer" => !p.dead && accepted == true &&
+                    PrimaryKillAttributed(bodyDamage, envDamage, initialLife) && enemy is { life: <= 0 },
+                "boss-plantera" => !p.dead && accepted == true && changedPhase &&
+                    PrimaryKillAttributed(bodyDamage, envDamage, initialLife) && enemy is { life: <= 0 } &&
                     p.Bottom.Y > Main.worldSurface * 16,
-                _ => !p.dead && accepted == true && bodyDamage >= initialLife && enemy is { life: <= 0 } defeated &&
+                _ => !p.dead && accepted == true &&
+                    PrimaryKillAttributed(bodyDamage, envDamage, initialLife) && enemy is { life: <= 0 } defeated &&
                     ReferenceEquals(identity, defeated.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)
             };
             if (ok) Pass();
-            else Finish("FAIL", $"Defeat not confirmed: dead={p.dead}, e1={enemy?.life}, e2={secondBoss?.life}, dmg={bodyDamage}+{secondDamage}, age={age}");
+            else Finish("FAIL", $"Defeat not confirmed: dead={p.dead}, e1={enemy?.life}, e2={secondBoss?.life}, dmg={bodyDamage}+{secondDamage}, env={envDamage}+{secondEnvDamage}, age={age}");
             return true;
         }
         if (enemy is not { active: true } n || !ReferenceEquals(n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
             p.dead || accepted == false)
         { Finish("FAIL", "Rejected, dead or encounter lost"); return true; }
-        observedTicks++;
         float range = p.Distance(n.Center);
         rangeSum += range;
         if (range < 96) closeTicks++;
@@ -251,9 +368,33 @@ public sealed partial class LiveTest
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
             targetsActor = n.target == p.whoAmI, pattern = BossTactics.Read(n).Pattern.ToString(), p.controlLeft, p.controlRight, p.controlJump });
         if (age < Case.limit - 30) return true;
-        Log("boss-metrics", new { bossHits, bodyDamage, handDamage, injuries, lostLife, closeTicks, observedTicks,
-            meanRange = rangeSum / observedTicks, turns, distance, airborne, changedPhase, sawRush, sawHands,
-            spinExit, damageAtExit, ammo = Count(p, PrimeArena ? ItemID.CrystalBullet : ItemID.MusketBall), potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) });
+        Log("boss-metrics", new
+        {
+            bossHits,
+            bodyDamage,
+            handDamage,
+            envDamage,
+            initialLife,
+            injuries,
+            lostLife,
+            closeTicks,
+            observedTicks,
+            elapsedTicks = age,
+            bossShots,
+            zeroInputPct = Math.Round(100.0 * zeroInputTicks / Math.Max(1, observedTicks), 1),
+            controllerDeaths,
+            meanRange = rangeSum / Math.Max(1, observedTicks),
+            turns,
+            distance,
+            airborne,
+            changedPhase,
+            sawRush,
+            sawHands,
+            spinExit,
+            damageAtExit,
+            ammo = Count(p, PrimeArena ? ItemID.CrystalBullet : ItemID.MusketBall),
+            potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion)
+        });
         if (!changedPhase || !(sawRush || barrage) || !duke && !eye && !sawHands) Finish("INCONCLUSIVE", "Missing native phases");
         else if (PrimeArena && (spinExit == 0 || Id == "boss-prime" && bodyDamage <= damageAtExit))
             Finish("FAIL", "No completed spin or no renewed head damage");

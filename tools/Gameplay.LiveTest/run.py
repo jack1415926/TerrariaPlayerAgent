@@ -28,8 +28,12 @@ VALID_HANDLERS = {
 }
 VALID_CONTRACT_KEYS = {
     'requireAttributedHit', 'requireReceipt', 'allowActiveGoal', 'requireCleanStop',
-    'minTravelPx', 'consumeItem', 'gainItem', 'preserveBag',
+    'minTravelPx', 'minPrimaryDamageRatio', 'consumeItem', 'gainItem', 'preserveBag',
     'requireVisitorMirror', 'requireVisitorPrivateSilence', 'requireVisitorDenied'
+}
+_BOOL_CONTRACT_KEYS = {
+    'requireAttributedHit', 'allowActiveGoal', 'requireCleanStop', 'preserveBag',
+    'requireVisitorMirror', 'requireVisitorPrivateSilence'
 }
 CACHE_LIMIT = 5
 
@@ -66,6 +70,121 @@ def validate_catalog_row(row, ids):
         c = row['contract']
         if not isinstance(c, dict) or not set(c) <= VALID_CONTRACT_KEYS:
             raise ValueError(f'Invalid contract keys in {key}')
+        for bk in _BOOL_CONTRACT_KEYS:
+            if bk in c and type(c[bk]) is not bool:
+                raise ValueError(f'Contract {bk} must be bool in {key}')
+        if 'requireVisitorDenied' in c:
+            rv = c['requireVisitorDenied']
+            if type(rv) is not bool and not (type(rv) is int and rv >= 1):
+                raise ValueError(f'Contract requireVisitorDenied must be bool or positive int in {key}')
+        if 'minTravelPx' in c:
+            mt = c['minTravelPx']
+            if type(mt) not in (int, float) or mt <= 0:
+                raise ValueError(f'Contract minTravelPx must be > 0 in {key}')
+        if 'minPrimaryDamageRatio' in c:
+            mr = c['minPrimaryDamageRatio']
+            if type(mr) not in (int, float) or not (0 < mr <= 1):
+                raise ValueError(f'Contract minPrimaryDamageRatio must be in (0, 1] in {key}')
+        if 'requireReceipt' in c:
+            rr = c['requireReceipt']
+            if isinstance(rr, str):
+                if not rr.strip():
+                    raise ValueError(f'Contract requireReceipt empty in {key}')
+            elif isinstance(rr, list) and rr and all(isinstance(x, str) and x.strip() for x in rr):
+                pass
+            else:
+                raise ValueError(f'Contract requireReceipt invalid in {key}')
+        for ik in ('consumeItem', 'gainItem'):
+            if ik in c:
+                spec = c[ik]
+                if (not isinstance(spec, dict) or type(spec.get('type')) is not int or spec['type'] <= 0 or
+                        not any(k in spec for k in ('exact', 'minDelta')) or
+                        any(k in spec and (type(spec[k]) is not int or spec[k] < 0) for k in ('exact', 'minDelta'))):
+                    raise ValueError(f'Contract {ik} invalid in {key}')
+
+
+def static_harness_checks(catalog):
+    """Cross-check manifest handlers and contracts against C# LiveTest sources."""
+    errors, warnings = [], []
+    lt_path = TOOLS / 'LiveTest.cs'
+    if lt_path.is_file():
+        lt_src = lt_path.read_text('utf8', errors='replace')
+        m = re.search(r'DispatchVerdict\([^)]*\)\s*=>\s*Handler switch\s*\{(.*?)\};', lt_src, flags=re.S)
+        if m:
+            cs_handlers = set(re.findall(r'"([a-z0-9]+)"\s*=>', m.group(1))) | {'interaction'}
+            for row in catalog:
+                h = row.get('handler')
+                if h and h not in cs_handlers:
+                    errors.append(f"Handler '{h}' in case '{row['id']}' not found in LiveTest.cs DispatchVerdict")
+    mp2_src = (TOOLS / 'Mp2.cs').read_text('utf8', errors='replace') if (TOOLS / 'Mp2.cs').is_file() else ''
+    mp2_obs_idx = mp2_src.find('ObserveMp2(')
+    mp2_obs = mp2_src[mp2_obs_idx:] if mp2_obs_idx >= 0 else mp2_src
+    boss_src = (TOOLS / 'Boss.cs').read_text('utf8', errors='replace') if (TOOLS / 'Boss.cs').is_file() else ''
+    for row in catalog:
+        cid = row['id']
+        if row['suite'] == 'mp2' and cid != 'mp2-late-join' and row.get('requires') != 'mp2-late-join':
+            errors.append(f"mp2 case '{cid}' must declare requires='mp2-late-join'")
+        rv = (row.get('contract') or {}).get('requireVisitorDenied')
+        if rv:
+            req_probes = 3 if rv is True else int(rv)
+            block_m = re.search(rf'Id == "{re.escape(cid)}"(.*?)(?=\n        if \(Id == |\n        return false;|\Z)', mp2_obs, flags=re.S)
+            if not block_m:
+                errors.append(f"Contract requireVisitorDenied on '{cid}' has no matching handler block in Mp2.cs")
+            else:
+                dispatches = len(re.findall(r'\bSendVisitor\s*\(', block_m.group(1)))
+                if dispatches < req_probes:
+                    errors.append(f"Case '{cid}' requires {req_probes} visitor denied probes, but Mp2.cs only has {dispatches} SendVisitor() calls")
+        if row.get('setup') == 'boss' and f'"{cid}"' not in boss_src and cid not in ('boss-eye', 'boss-skull'):
+            warnings.append(f"Boss case '{cid}' is not explicitly referenced in Boss.cs")
+    return errors, warnings
+
+
+def compile_check(tml):
+    """Fast incremental C# compile verification for LiveTest sources without building a .tmod or launching tML."""
+    out_root = BASE / '.compile-check'
+    obj_dir = str((out_root / 'obj').resolve()) + os.sep
+    bin_dir = str((out_root / 'bin').resolve()) + os.sep
+    cmd = [
+        'dotnet', 'build', str(ROOT / (MOD + '.csproj')),
+        '-p:BuildMod=false', '-p:LiveTestCheck=true', '-p:DefineConstants=TPA_LIVE',
+        f'-p:TmlInstallPath={Path(tml).resolve()}',
+        f'-p:BaseIntermediateOutputPath={obj_dir}',
+        f'-p:OutputPath={bin_dir}',
+    ]
+    t0 = time.monotonic()
+    proc = sp.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120)
+    elapsed = round(time.monotonic() - t0, 2)
+    lines = [ln.strip() for ln in (proc.stdout + '\n' + proc.stderr).splitlines() if ln.strip()]
+    diag = [ln for ln in lines if ': error ' in ln or ': warning ' in ln]
+    if proc.returncode != 0 and not diag:
+        diag = lines[-10:]
+    return proc.returncode == 0, elapsed, diag
+
+
+def expand_repeats(cases, repeat):
+    if repeat == 1:
+        return list(cases)
+    if repeat < 1:
+        raise ValueError('repeat must be >= 1')
+    blocked = [c['id'] for c in cases if c['id'] == 'disk-reload' or c['suite'] in ('soak', 'protocol')]
+    if blocked:
+        raise ValueError('Cannot use -Repeat > 1 with disk-reload/soak/protocol: ' + ', '.join(blocked))
+    selected_ids = {c['id'] for c in cases}
+    expanded = []
+    bootstrap = [c for c in cases if c['id'] == 'mp2-late-join' and len(cases) > 1]
+    body = [c for c in cases if c not in bootstrap]
+    expanded.extend(bootstrap)
+    for c in body:
+        if c.get('requires') and c['requires'] in selected_ids and c['requires'] != 'mp2-late-join':
+            continue
+        dependents = [d for d in body if d.get('requires') == c['id']]
+        for idx in range(1, repeat + 1):
+            run_id = f"{c['id']}__r{idx}"
+            expanded.append(dict(c, id=run_id, baseId=c['id'], repeatIndex=idx, repeatTotal=repeat))
+            for dep in dependents:
+                dep_run_id = f"{dep['id']}__r{idx}"
+                expanded.append(dict(dep, id=dep_run_id, baseId=dep['id'], requires=run_id, repeatIndex=idx, repeatTotal=repeat))
+    return expanded
 
 
 def catalog_rows():
@@ -289,8 +408,18 @@ def validate_environment(args, catalog=None):
             resolved_mods = mods.resolve_extra_mods(extra_names, tml, ROOT)
         except Exception as exc:
             errors.append(f'Extra mods error: {exc}')
+    h_errs, h_warns = static_harness_checks(catalog)
+    errors.extend(h_errs)
+    warnings.extend(h_warns)
+    compile_info = None
+    if getattr(args, 'compile_check', False) and not errors:
+        ok, elapsed, diag = compile_check(tml)
+        compile_info = dict(ok=ok, seconds=elapsed, diagnostics=diag)
+        if not ok:
+            errors.append(f'LiveTest C# compile check failed ({elapsed}s): ' + ('; '.join(diag[:5]) or 'build error'))
     summary = dict(totalCases=len(catalog), suites=len(suites), slowCases=len(slow_ids),
-                   world=args.world, player=args.player, tml=str(tml), extraMods=resolved_mods)
+                   world=args.world, player=args.player, tml=str(tml), extraMods=resolved_mods,
+                   compileCheck=compile_info)
     return errors, warnings, summary
 
 
@@ -303,8 +432,14 @@ def diagnose(args):
     report = read(target)
     traces = [e for e in evidence.records(folder / 'events.jsonl') if e]
     client_rows = [e for e in evidence.records(folder / 'client-events.jsonl') if e]
+    if getattr(args, 'baseline', None):
+        bpath = Path(args.baseline)
+        if not bpath.is_file():
+            bpath = BASE / args.baseline / 'report.json'
+        enrich(report, traces, folder, read(bpath))
     case_ids = args.case.split(',') if getattr(args, 'case', None) else None
-    print(render_brief(report, traces, client_rows, case_ids=case_ids, folder=folder), end='')
+    view = getattr(args, 'view', 'auto') or 'auto'
+    print(render_brief(report, traces, client_rows, case_ids=case_ids, folder=folder, view=view), end='')
     return 0
 
 
@@ -513,6 +648,18 @@ def run(args, cases):
     evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
     reload=False
     diagnostics={'server':[],'client':[]}
+    boot_retries_max = max(0, int(getattr(args, 'boot_retries', 1)))
+    boot_retries_used = 0
+    boot_retry_reasons = []
+    timings = dict(compile=0.0, boot=None, run=None, report=None)
+
+    def archive_log(name, attempt):
+        src_log = folder / (name + '.log')
+        if src_log.is_file():
+            try:
+                shutil.copy2(src_log, folder / f'{name}-boot-attempt{attempt}.log')
+            except OSError:
+                pass
 
     def launch(name, profile, *options, extra_env=None):
         cmd = [tml / 'dotnet/dotnet.exe', 'tModLoader.dll', '-tmlsavedirectory', profile,
@@ -529,11 +676,19 @@ def run(args, cases):
         info.dwFlags |= sp.STARTF_USESHOWWINDOW
         info.wShowWindow = sp.SW_HIDE
         with (folder / (name + ('-reload' if reload else '') + '.log')).open('wb') as log:
-            processes.append(sp.Popen(cmd, cwd=tml, env=child_env, stdout=log, stderr=sp.STDOUT, stdin=sp.PIPE,
-                                      startupinfo=info, creationflags=sp.CREATE_NO_WINDOW))
-
-            lease.own(processes[-1])
+            proc = sp.Popen(cmd, cwd=tml, env=child_env, stdout=log, stderr=sp.STDOUT, stdin=sp.PIPE,
+                            startupinfo=info, creationflags=sp.CREATE_NO_WINDOW)
+            processes.append(proc)
+            lease.own(proc)
             evidence.atomic(folder/'processes.json',json.dumps([p.pid for p in processes]))
+            return proc
+
+    def stop_one(proc):
+        if proc in processes:
+            processes.remove(proc)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
 
     def stop_games():
         for p in processes:
@@ -543,6 +698,8 @@ def run(args, cases):
         processes.clear()
 
     phase, state, reason = 'build', 'ERROR', 'Missing result'
+    boot_t0 = None
+    run_t0 = None
     try:
         files = source_files()
         source_hash = compute_source_hash(files)
@@ -558,6 +715,7 @@ def run(args, cases):
             report['sha256'] = cached_sha
             report['buildCached'] = True
             report['buildSeconds'] = 0.0
+            timings['compile'] = 0.0
             (folder / 'build.log').write_text(f'Cached build hit: {source_hash}\nsha256: {cached_sha}\n', 'utf8')
         else:
             for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
@@ -572,6 +730,7 @@ def run(args, cases):
                        cwd=ROOT, env=env, stdout=log, stderr=sp.STDOUT, timeout=120, check=True)
             report['buildCached'] = False
             report['buildSeconds'] = round(time.monotonic() - build_t0, 2)
+            timings['compile'] = report['buildSeconds']
             report['sha256'] = hashlib.sha256(package.read_bytes()).hexdigest()
             save_cached_tmod(cache_dir, package, folder / 'build.log', source_hash, tml_fp, report['sha256'], report['buildSeconds'])
         phase = 'profile'
@@ -617,6 +776,7 @@ def run(args, cases):
         if hashlib.sha256((client/'Mods'/package.name).read_bytes()).hexdigest()!=report['sha256']:
             raise RuntimeError('Package copy mismatch')
         phase = 'startup'
+        boot_t0 = time.monotonic()
         max_players = '4' if mp2 else '2'
         launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
                '-ip', '127.0.0.1', '-maxplayers', max_players)
@@ -624,6 +784,7 @@ def run(args, cases):
         heartbeat=time.monotonic()
         size=-1
         visitor_started = False
+        exec_started = False
         while not (folder / 'done').exists():
             if (folder / 'stop').exists():
                 raise KeyboardInterrupt
@@ -644,6 +805,29 @@ def run(args, cases):
                 heartbeat=time.monotonic()
                 continue
             if any(p.poll() is not None for p in processes):
+                if not exec_started and not reload and boot_retries_used < boot_retries_max:
+                    if len(processes) >= 2 and processes[0].poll() is None and processes[1].poll() is not None:
+                        boot_retries_used += 1
+                        boot_retry_reasons.append(f'client exited early ({processes[1].poll()}) during {phase}')
+                        archive_log('client', boot_retries_used)
+                        stop_one(processes[1])
+                        launch('client', client, '-join', '127.0.0.1', '-player', client / f'Players/{args.player}.plr')
+                        heartbeat = time.monotonic()
+                        continue
+                    if processes[0].poll() is not None:
+                        boot_retries_used += 1
+                        boot_retry_reasons.append(f'server exited early ({processes[0].poll()}) during {phase}')
+                        archive_log('server', boot_retries_used)
+                        stop_games()
+                        (folder / 'ready').unlink(missing_ok=True)
+                        with socket.socket() as sock:
+                            sock.bind(('127.0.0.1', 0))
+                            port = str(sock.getsockname()[1])
+                        phase = 'startup'
+                        launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
+                               '-ip', '127.0.0.1', '-maxplayers', max_players)
+                        heartbeat = time.monotonic()
+                        continue
                 raise RuntimeError('Game exited early '+str([p.poll() for p in processes]))
             if time.monotonic() > deadline:
                 state, reason = 'TIMEOUT', 'Watchdog'
@@ -651,6 +835,7 @@ def run(args, cases):
             if len(processes)==1 and (folder/('ready-reload' if reload else 'ready')).exists() and own_listener(processes[0],port):
                 phase = 'join'
                 launch('client', client, '-join', '127.0.0.1', '-player', client / f'Players/{args.player}.plr')
+                heartbeat = time.monotonic()
             if mp2 and not visitor_started and len(processes)==2 and (folder/'ready-visitor').exists() and own_listener(processes[0],port):
                 visitor_started = True
                 phase = 'join-visitor'
@@ -662,9 +847,40 @@ def run(args, cases):
                 if new_size!=size:
                     size=new_size
                     heartbeat=time.monotonic()
+                    if not exec_started and new_size > 0:
+                        exec_started = True
+                        now_m = time.monotonic()
+                        timings['boot'] = round(now_m - boot_t0, 2)
+                        run_t0 = now_m
                     phase='execution'
-            if time.monotonic()-heartbeat>90:
-                state,reason='TIMEOUT','No startup or server tick progress for 90s'
+            stall_s = time.monotonic() - heartbeat
+            if not exec_started and not reload and stall_s > 60 and boot_retries_used < boot_retries_max:
+                if phase == 'join' and len(processes) >= 2 and processes[0].poll() is None:
+                    boot_retries_used += 1
+                    boot_retry_reasons.append('client boot/join timeout (>60s)')
+                    archive_log('client', boot_retries_used)
+                    stop_one(processes[1])
+                    launch('client', client, '-join', '127.0.0.1', '-player', client / f'Players/{args.player}.plr')
+                    heartbeat = time.monotonic()
+                    continue
+                if phase == 'startup':
+                    boot_retries_used += 1
+                    boot_retry_reasons.append('server startup timeout (>60s)')
+                    archive_log('server', boot_retries_used)
+                    stop_games()
+                    (folder / 'ready').unlink(missing_ok=True)
+                    with socket.socket() as sock:
+                        sock.bind(('127.0.0.1', 0))
+                        port = str(sock.getsockname()[1])
+                    launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
+                           '-ip', '127.0.0.1', '-maxplayers', max_players)
+                    heartbeat = time.monotonic()
+                    continue
+            if stall_s > 90:
+                if not exec_started:
+                    state, reason = 'TIMEOUT', f'Boot stall in {phase} (>90s, retries={boot_retries_used})'
+                else:
+                    state, reason = 'TIMEOUT', 'No startup or server tick progress for 90s'
                 break
             time.sleep(.25)
         if (folder / 'error.txt').exists():
@@ -676,6 +892,11 @@ def run(args, cases):
     except Exception as exc:
         reason = str(exc)
     finally:
+        now_m = time.monotonic()
+        if run_t0 is not None:
+            timings['run'] = round(now_m - run_t0, 2)
+        elif boot_t0 is not None and timings['boot'] is None:
+            timings['boot'] = round(now_m - boot_t0, 2)
         try:
             stop_games()
         finally:
@@ -684,12 +905,14 @@ def run(args, cases):
                 diagnostics[side]+=diagnostic_frames(tml,folder,side)
             lease.close()
     report.update(diagnostics=diagnostics,phase=phase,runState=('completed' if (folder/'done').exists() and not (folder/'error.txt').exists() else state),runReason=reason,
+                  bootRetries=boot_retries_used,bootRetryReasons=boot_retry_reasons,timings=timings,
                   seconds=round((datetime.now()-start).total_seconds(),2))
     evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
-    return publish(folder,report,cases,args.baseline,brief=getattr(args,'brief',False))
+    return publish(folder,report,cases,args.baseline,brief=getattr(args,'brief',False),view=getattr(args,'view','auto'))
 
 
-def publish(folder,report,cases,baseline,rebuild=False,brief=False):
+def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
+    rep_t0 = time.monotonic()
     state,phase,reason=report.get('runState','ERROR'),report.get('phase','interrupted'),report.get('runReason','Missing result')
     if state=='completed': state='ERROR'
     start,online=report['start'],report['online']
@@ -723,7 +946,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
                           visitor=[e for e in visitor_rows if e and e['id']==r['id']])
         if trace:
             r['input'] = next((e['data']['text'] for e in trace if e['kind']=='received'), None)
-            r['ticks'] = None if r['id']=='disk-reload' else trace[-1]['tick'] - trace[0]['tick']
+            r['ticks'] = None if (r.get('baseId') or r['id'])=='disk-reload' else trace[-1]['tick'] - trace[0]['tick']
             r['before'] = next((e['data'] for e in trace if e['kind'] == 'before'), None)
     if (folder / 'ready').exists():
         report['terraria'] = (folder / 'ready').read_text('utf8')
@@ -741,11 +964,20 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
         report['denied']=sum(row['state']=='budget-denied' for row in calls)
     report.setdefault('seconds',None)
     summary=enrich(report,traces,folder,baseline)
+    if isinstance(report.get('timings'), dict):
+        report['timings']['report'] = round(time.monotonic() - rep_t0, 2)
     stem='recovered' if rebuild else 'report'
     brief_stem = 'recovered-brief' if rebuild else 'brief'
     evidence.atomic(folder/(stem+'.json'),json.dumps(report, ensure_ascii=False, indent=2))
     build_tag = 'cached' if report.get('buildCached') else (f"build {report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'build n/a')
     lines = [f"# LiveTest {start}", f"{report.get('sha256')} / {report['seconds']}s ({build_tag})", 'Dedicated server + TCP client, ' + ('online' if online else 'offline'), str(report['summary']), '']
+    if isinstance(report.get('timings'), dict):
+        t = report['timings']
+        t_parts = [f"{k}={t[k]}s" for k in ('compile', 'boot', 'run', 'report') if t.get(k) is not None]
+        if report.get('bootRetries'):
+            t_parts.append(f"bootRetries={report['bootRetries']}")
+        if t_parts:
+            lines.append('Timings: ' + ' · '.join(t_parts))
     lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']}",
                   f'Evidence: [brief]({brief_stem}.md) · [events](events.jsonl) · [report]({stem}.json)', ''])
     lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
@@ -755,7 +987,8 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
     lines.extend(summary)
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
-        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak','mp2':'-Suite mp2'}.get(r['suite'],'-Case '+r['id'])
+        rerun_id = r.get('baseId') or r['id']
+        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak','mp2':'-Suite mp2'}.get(r['suite'],'-Case '+rerun_id)
         lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 {retry}")
         if r.get('after'):
             a = r['after']
@@ -763,7 +996,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False):
         if r.get('replies'):
             lines.append('  - '+r['replies'].strip().replace('\n', ' / '))
     evidence.atomic(folder/(stem+'.md'),'\n'.join(lines))
-    brief_text = render_brief(report, traces, [e for e in client_rows if e], folder=folder)
+    brief_text = render_brief(report, traces, [e for e in client_rows if e], folder=folder, view=view)
     evidence.atomic(folder/(brief_stem+'.md'), brief_text)
     print(brief_text if brief else '\n'.join(lines), end='' if brief else '\n')
     return exit_code(results)
@@ -778,9 +1011,12 @@ if __name__ == '__main__':
     parser.add_argument('--allow-online', action='store_true')
     parser.add_argument('--retry', action='store_true')
     parser.add_argument('--report', action='store_true')
-    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','fast','changed','prune'):
+    for option in ('reverse','new-only','list','stop','no-cache','brief','diagnose','validate','compile-check','fast','changed','prune'):
         parser.add_argument('--'+option,action='store_true')
     parser.add_argument('--keep',type=int,default=10)
+    parser.add_argument('--repeat',type=int,default=1)
+    parser.add_argument('--boot-retries',type=int,default=1)
+    parser.add_argument('--view',default='auto',choices=('auto','boss','route','all'))
     parser.add_argument('--baseline')
     parser.add_argument('--clean')
     parser.add_argument('--from-run')
@@ -794,12 +1030,15 @@ if __name__ == '__main__':
     if args.clean:
         clean(args.clean)
         raise SystemExit(0)
-    if args.validate:
+    if args.validate or args.compile_check:
         errors, warnings, summary = validate_environment(args)
         if summary:
             print(f"LiveTest preflight: {summary['totalCases']} cases / {summary['suites']} suites ({summary['slowCases']} slow) · {summary['world']}/{summary['player']}")
             if summary.get('extraMods'):
                 print('Extra mods:', ', '.join(f"{m['name']} {m['version']}{'(dep)' if m['autoDep'] else ''}" for m in summary['extraMods']))
+            if summary.get('compileCheck'):
+                cc = summary['compileCheck']
+                print(f"Compile check: {'PASS' if cc['ok'] else 'FAIL'} ({cc['seconds']}s)")
         for w in warnings:
             print('WARN:', w)
         for e in errors:
@@ -813,7 +1052,7 @@ if __name__ == '__main__':
         try:
             manifest=read(folder/'manifest.json')
             if manifest.get('runId')!=folder.name: parser.error('Wrong run')
-            raise SystemExit(publish(folder,manifest,read(folder/'cases.json'),None,True,brief=args.brief))
+            raise SystemExit(publish(folder,manifest,read(folder/'cases.json'),None,True,brief=args.brief,view=args.view))
         finally:
             lease.close()
     if args.stop:
@@ -842,6 +1081,7 @@ if __name__ == '__main__':
     if args.reverse:
         if any(t.get('requires') for t in tests): parser.error('Cannot reverse dependent cases')
         tests.reverse()
-    tests.sort(key=lambda t:t['id']=='disk-reload')
+    tests = expand_repeats(tests, args.repeat)
+    tests.sort(key=lambda t:(t.get('baseId') or t['id'])=='disk-reload')
     if tests:
         raise SystemExit(run(args, tests))

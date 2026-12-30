@@ -125,6 +125,43 @@ class RunnerTests(unittest.TestCase):
             run.validate_catalog_row(dict(base, handler='nonexistent'), set())
         with self.assertRaises(ValueError):
             run.validate_catalog_row(dict(base, contract=dict(unknownKey=True)), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, contract=dict(preserveBag='yes')), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, contract=dict(minPrimaryDamageRatio=1.5)), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, contract=dict(consumeItem=dict(type=29))), set())
+        with self.assertRaises(ValueError):
+            run.validate_catalog_row(dict(base, contract=dict(requireVisitorDenied=0)), set())
+        run.validate_catalog_row(dict(base, contract=dict(minPrimaryDamageRatio=0.9, requireVisitorDenied=2)), set())
+
+    def test_static_harness_checks_and_expand_repeats(self):
+        catalog = run.catalog_rows()
+        errs, _ = run.static_harness_checks(catalog)
+        self.assertEqual(errs, [])
+        bad_mp2 = [dict(id='mp2-orphan', suite='mp2', command='x', expect='y', entry='goal', setup='flat', limit=100,
+                        handler='mp2', contract=dict(requireVisitorDenied=True))]
+        bad_errs, _ = run.static_harness_checks(bad_mp2)
+        self.assertTrue(any('requires' in e for e in bad_errs))
+        self.assertTrue(any('Mp2.cs' in e for e in bad_errs))
+        # Repeat expansion
+        prime = [c for c in catalog if c['id'] == 'boss-prime-long']
+        rep3 = run.expand_repeats(prime, 3)
+        self.assertEqual([c['id'] for c in rep3], ['boss-prime-long__r1', 'boss-prime-long__r2', 'boss-prime-long__r3'])
+        self.assertTrue(all(c['baseId'] == 'boss-prime-long' and c['repeatTotal'] == 3 for c in rep3))
+        # mp2 bootstrap stays single while dependent cases repeat
+        mp2_sel = [c for c in catalog if c['id'] in ('mp2-late-join', 'mp2-boss-coop')]
+        mp2_rep = run.expand_repeats(mp2_sel, 2)
+        self.assertEqual([c['id'] for c in mp2_rep], ['mp2-late-join', 'mp2-boss-coop__r1', 'mp2-boss-coop__r2'])
+        self.assertTrue(all(c['requires'] == 'mp2-late-join' for c in mp2_rep[1:]))
+        # Paired dependencies repeat together
+        pair = [c for c in catalog if c['id'] in ('goblins', 'event-supply')]
+        pair_rep = run.expand_repeats(pair, 2)
+        self.assertEqual([c['id'] for c in pair_rep], ['goblins__r1', 'event-supply__r1', 'goblins__r2', 'event-supply__r2'])
+        self.assertEqual(pair_rep[3]['requires'], 'goblins__r2')
+        # Disallowed suites
+        with self.assertRaises(ValueError):
+            run.expand_repeats([c for c in catalog if c['id'] == 'disk-reload'], 2)
 
     def test_mp2_isolated_from_all_and_prune_runs(self):
         all_cases = run.select(self.args)

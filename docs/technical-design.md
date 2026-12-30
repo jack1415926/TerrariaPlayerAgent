@@ -43,9 +43,9 @@ flowchart LR
 
 [编排器](../tools/Gameplay.LiveTest/run.py) 用 Windows 文件锁串行运行，Job Object 只管理本次子进程。客户端连接前核对本机监听端口和专服 PID。服务端仅在真实本机控制者绑定有效时准备场地。通过配对档副本启动的双端在 `PostUpdateEverything` 推进，测试文件只传达发令安排。客户端调用命令处理器、面板 `SendDraft`、队友公共消息入口或原生聊天钩子。服务端核验控制者并经原有授权和任务推进器执行。移动目标场景使用测试客户端的方向输入。场地和控制者起点仅在发令前设置，AI 的实际移动由生产输入和物理推进。
 
-每例发送停止，检查停止版本和待处理任务后重置临时状态、授权、设施记忆、测试掉落、敌怪和地形。状态清理用于隔离测试，不能作为生产取消通过的证据。任务中断、重发与恢复均在同例内先验收后清理。重启用例最后执行，进入 tML 2026.10.3.1 `DedServ_PostModLoad` 的原生退出保存分支，重新启动两端并加载同一副本，比较检查点。它与服内恢复分别计证。
+每例发送停止，检查停止版本和待处理任务后经统一 `ResetWorldAndActors` 与 `VerifyCleanFixture` 重置临时状态、时间/事件、全图敌怪弹幕、授权、设施记忆、测试掉落、角色属性与地形，脏状态直接报 `BLOCKED (dirty_fixture)`；支持同服 `-Repeat N` 复测（以 `RunKey` 区分轮次、沿用 `baseId` 领域路由）。状态清理用于隔离测试，不能作为生产取消通过的证据。任务中断、重发与恢复均在同例内先验收后清理。重启用例最后执行，进入 tML 2026.10.3.1 `DedServ_PostModLoad` 的原生退出保存分支，重新启动两端并加载同一副本，比较检查点。它与服内恢复分别计证。
 
-[服务端与客户端证据](../tools/Gameplay.LiveTest/Session.cs) 记录发包序号、控制代次、阶段变化和首尾状态；常规运行每 12 Tick 采样状态，每 6 Tick 采样位置及客户端镜像，长测降低频率。直接命中和弹射伤害由命令来源、攻击序号、武器和目标实例关联。领域订单按请求时点、目标身份和收据核对实际变化。[汇总校验](../tools/Gameplay.LiveTest/evidence.py) 会隔离断链或重复记录，再按同步用例独立验证客户端数据。[报告分析](../tools/Gameplay.LiveTest/analysis_report.py) 负责时序、异常归组和基线对照。测试用 [HTTP 处理器](../tools/Gameplay.LiveTest/LiveHttp.cs) 在后台线程计数，不访问游戏对象。
+[服务端与客户端证据](../tools/Gameplay.LiveTest/Session.cs) 记录发包序号、控制代次、阶段变化和首尾状态；常规运行每 12 Tick 采样状态，每 6 Tick 采样位置及客户端镜像，长测降低频率。直接命中和弹射伤害由命令来源、攻击序号、武器和目标实例关联，满血 Boss 同步按帧分账非 AI 环境伤害（`envDamage`）并单列控制者死亡数。领域订单按请求时点、目标身份和收据核对实际变化。[汇总校验](../tools/Gameplay.LiveTest/evidence.py) 会隔离断链或重复记录，再按同步与声明式契约独立验证客户端与主输出占比。[报告分析](../tools/Gameplay.LiveTest/analysis_report.py) 负责时序、异常归组、Boss/探索专项诊断视图、多轮统计与跨版本数值 Delta 基线对照。测试用 [HTTP 处理器](../tools/Gameplay.LiveTest/LiveHttp.cs) 在后台线程计数，不访问游戏对象。
 
 新增场景在 [工具目录](../tools/Gameplay.LiveTest) 的 JSON 数组定义输入、预期、入口、布置与 Tick 上限，在相应领域文件实现。可用 `requires` 引用更早的场景，依赖未通过时跳过。切勿用历史描述替代收据。运行说明见[专服实机自动化](testing.md#专服实机自动化)。
 
