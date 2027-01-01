@@ -14,7 +14,7 @@ public sealed partial class LiveTest : ModSystem
 {
     private record TestContract(bool requireOriginalGoal = false, double minPrimaryDamageRatio = 0,
         double maxEnvDamageRatio = 0, int envDamageFloor = 0, int observationTicks = 0,
-        int minWave = 0, int minWavePoints = 0, int minFieldHits = 0);
+        int minWave = 0, int minWavePoints = 0, int minFieldHits = 0, int minBossKills = 0);
     private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null, string? baseId = null, int repeatIndex = 0, int repeatTotal = 0, TestContract? contract = null);
     private readonly System.Collections.Generic.HashSet<string> passed = [];
     private static LiveTest? current;
@@ -246,7 +246,13 @@ public sealed partial class LiveTest : ModSystem
         if (cmd[0] == "action" && cmd[1] == "stop")
             Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().OnEnterWorld();
         if (cmd.Length > 2 && cmd[2] is "bridge" or "house" or "stale" or "changed") SelectArea(cmd[2], int.Parse(cmd[3]), int.Parse(cmd[4]));
-        if (cmd[0] == "runner") { ControlRunner(cmd[1]); return; }
+        if (cmd[0] == "runner")
+        {
+            if (ClientBaseCase == "event-recovery" && cmd[1] == "knockout")
+                Main.LocalPlayer.KillMe(PlayerDeathReason.ByCustomReason(Terraria.Localization.NetworkText.FromLiteral("LiveTest")), 9999, 0);
+            else ControlRunner(cmd[1]);
+            return;
+        }
         if (cmd[0] == "edit")
         {
             if (cmd[1] == "begin")
@@ -291,17 +297,25 @@ public sealed partial class LiveTest : ModSystem
     }
 
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
-    private int X => Id is "special-duke" or "boss-duke" ? 250 :
-        Id == "boss-wof" ? 500 :
+    private int X => Id is "special-duke" or "boss-duke" or "boss-duke-long" ? 250 :
+        Id == "event-recovery" ? Main.spawnTileX - 50 : Id == "boss-wof" ? 500 :
         FullArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
-    private int Y => Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing"
-            or "boss-plantera" or "boss-eow" or "boss-boc" or "boss-bee" ? (int)Main.rockLayer + 40 :
+    // Native respawn returns to spawnTileY. Keep it on the fighting surface,
+    // outside the solid foundation, without teleporting or healing after death.
+    private int Y => Id == "boss-destroyer" ? Main.spawnTileY - 70 :
+        FullNight || Id == "event-recovery" ? Main.spawnTileY : Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing"
+            or "boss-plantera" or "boss-golem" or "cave-water-fire" or "cave-water-volley" or "boss-eow" or "boss-boc" or "boss-bee" ? (int)Main.rockLayer + 40 :
         Id is "special-wall" or "boss-wof" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
 
     private void Prepare(Player p)
     {
         try
         {
+            if (LateBoss && !LateBossReady())
+            {
+                Finish("BLOCKED", "World progress incompatible with first challenge, see progress");
+                return;
+            }
             ResetWorldAndActors(p);
             VerifyCleanFixture(p);
         }

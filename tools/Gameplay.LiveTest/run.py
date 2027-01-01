@@ -29,7 +29,7 @@ VALID_HANDLERS = {
 }
 VALID_CONTRACT_KEYS = {
     'requireAttributedHit', 'requireReceipt', 'allowActiveGoal', 'requireCleanStop',
-    *evidence.MOON_DEFAULTS, 'requireOriginalGoal', 'maxEnvDamageRatio', 'envDamageFloor',
+    *evidence.MOON_DEFAULTS, 'minBossKills', 'requireOriginalGoal', 'maxEnvDamageRatio', 'envDamageFloor',
     'minTravelPx', 'minPrimaryDamageRatio', 'consumeItem', 'gainItem', 'preserveBag',
     'requireVisitorMirror', 'requireVisitorPrivateSilence', 'requireVisitorDenied'
 }
@@ -74,10 +74,17 @@ def validate_catalog_row(row, ids):
         c = row['contract']
         if not isinstance(c, dict) or not set(c) <= VALID_CONTRACT_KEYS:
             raise ValueError(f'Invalid contract keys in {key}')
+        if key in evidence.NIGHT_MOONS:
+            if (type(c.get('minBossKills')) is not int or c['minBossKills'] < 1
+                    or not c.get('observationTicks') or not c.get('requireAttributedHit')
+                    or c.keys() & {'minWave', 'minWavePoints', 'minFieldHits'}):
+                raise ValueError(f'Invalid full-night boss requirement in {key}')
+        elif 'minBossKills' in c:
+            raise ValueError(f'Unexpected boss requirement in {key}')
         for k in c.keys() & evidence.MOON_DEFAULTS.keys():
-            if key != 'pumpkin-waves' or type(c[k]) is not int or c[k] <= 0:
+            if key not in evidence.LONG_MOONS or type(c[k]) is not int or c[k] <= 0:
                 raise ValueError(f'Invalid {k} in {key}')
-        if key == 'pumpkin-waves' and c.get('observationTicks', 0) >= row['limit']:
+        if key in evidence.LONG_MOONS and c.get('observationTicks', 0) >= row['limit']:
             raise ValueError(f'Moon observation exceeds limit in {key}')
         if full and not (c.get('requireOriginalGoal') and c.get('requireAttributedHit')):
             raise ValueError(f'Full kill requires original goal and attributed hit in {key}')

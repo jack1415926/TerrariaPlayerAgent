@@ -11,9 +11,11 @@ public sealed partial class LiveTest
     // Independent of PrepareBoss. Only explicitly reviewed first-encounter kits may start.
     private string? CheckBossFixture(Player p)
     {
+        if (Id == "boss-destroyer" && (!Main.masterMode || !Main.hardMode || WorldGen.crimson || NPC.downedMechBossAny))
+            return "requires Master Corruption Hardmode before the first mechanical boss";
         bool bag = Id is "boss-king-slime" or "boss-eye-long";
         bool mech = Id is "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual" or "boss-laser" or "boss-flame";
-        bool hard = mech || Id is "boss-destroyer" or "boss-plantera" or "boss-duke";
+        bool hard = LateBoss || mech || Id is "boss-destroyer" or "boss-plantera" or "boss-duke";
         bool reforged = hard || Id is "boss-bee" or "boss-skull" or "boss-skull-long" or "boss-wof";
         int[] platinum = [I.PlatinumHelmet, I.PlatinumChainmail, I.PlatinumGreaves];
         int[] armor = Id switch
@@ -34,13 +36,13 @@ public sealed partial class LiveTest
             "boss-bee" => [I.EoCShield, I.LightningBoots, I.CloudinaBalloon, I.BrainOfConfusion, I.Bezoar, 0, I.SharkToothNecklace],
             "boss-skull" or "boss-skull-long" => [I.EoCShield, I.LightningBoots, I.CloudinaBalloon, I.CreativeWings, I.BrainOfConfusion, 0, I.StingerNecklace],
             "boss-wof" => [I.EoCShield, I.TerrasparkBoots, I.ObsidianShield, I.CreativeWings, I.BrainOfConfusion, 0, I.StingerNecklace],
-            "boss-destroyer" => [I.AmphibianBoots, I.ObsidianShield, I.HarpyWings, I.RangerEmblem, I.CharmofMyths, I.EoCShield, I.CrossNecklace],
+            "boss-destroyer" => [I.AmphibianBoots, I.ObsidianShield, I.FrozenWings, I.WormScarf, I.CharmofMyths, I.EoCShield, I.CrossNecklace],
             "boss-plantera" => [I.AmphibianBoots, I.ObsidianShield, I.FlameWings, I.MagicQuiver, I.CharmofMyths, I.CrossNecklace, I.BrainOfConfusion],
-            "boss-duke" => [I.LightningBoots, I.ObsidianShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, I.BrainOfConfusion],
+            _ when LateBoss || Id == "boss-duke" => [I.LightningBoots, I.ObsidianShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
             _ when mech => [I.AmphibianBoots, I.ObsidianShield, I.HarpyWings, Id is "boss-prime" or "boss-prime-post" ? I.CrossNecklace : I.RangerEmblem, I.CharmofMyths, Id == "boss-prime-post" ? I.FrozenTurtleShell : I.EoCShield, I.WormScarf],
             _ => []
         };
-        int life = Id switch { "boss-king-slime" => 300, "boss-prime" or "boss-prime-post" or "boss-plantera" or "boss-duke" => 500, _ => 400 };
+        int life = LateBoss ? 500 : Id switch { "boss-king-slime" => 300, "boss-prime" or "boss-prime-post" or "boss-plantera" or "boss-duke" => 500, _ => 400 };
         if (armor.Length != 3 || p.statLifeMax != life || p.extraAccessory != hard) return "unknown tier, life or accessory unlock";
         int slot = 0;
         foreach (int type in armor.Concat(accessories))
@@ -62,7 +64,7 @@ public sealed partial class LiveTest
             "boss-wof" => (I.PhoenixBlaster, 0, I.MeteorShot),
             "boss-destroyer" => (I.DaedalusStormbow, I.ClockworkAssaultRifle, I.HolyArrow),
             "boss-plantera" => (I.ChlorophyteShotbow, 0, I.IchorArrow),
-            "boss-duke" => (I.TacticalShotgun, 0, I.ChlorophyteBullet),
+            _ when LateBoss || Id == "boss-duke" => (I.TacticalShotgun, 0, I.ChlorophyteBullet),
             _ => (I.Megashark, 0, I.CrystalBullet)
         };
         int[] potions = [I.IronskinPotion, I.RegenerationPotion, I.SwiftnessPotion, I.ArcheryPotion, I.PumpkinPie];
@@ -89,7 +91,7 @@ public sealed partial class LiveTest
 
         int[] buffs = bag ? [] : hard ? Id is "boss-plantera" or "boss-destroyer" ? HardmodeArcherySupplies : HardmodeSupplies
             : Id is "boss-eow" or "boss-boc" or "boss-bee" or "boss-skull-long" ? ArcheryArenaSupplies : ArenaSupplies;
-        bool crimson = Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-plantera" or "boss-duke";
+        bool crimson = CrimsonKit;
         var required = buffs.Select(t => new Item(crimson && t == I.WrathPotion ? I.RagePotion : t).buffType).ToHashSet();
         foreach (int type in required)
             if (!p.HasBuff(type)) return $"missing buff {type}";

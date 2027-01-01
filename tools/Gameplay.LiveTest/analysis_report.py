@@ -98,12 +98,15 @@ def goal_continuity(case, events):
 def assistance_metrics(case, events, client):
     # Only the execution window is supplied here. "automatic" on a packet
     # identifies the chat transport, not who initiated a second instruction.
-    commands = [e['data'] for e in events if e['kind'] == 'send']
+    def death_fixture(d):
+        return case.get('id') == 'event-recovery' and d.get('purpose') == 'fixture-death' and (
+            (d.get('entry'), d.get('command')) in {('runner', 'knockout'), ('action', 'test_death')})
+    commands = [e['data'] for e in events if e['kind'] == 'send' and not death_fixture(e['data'])]
     first = commands[0] if commands else {}
     reissues = sum(c.get('purpose') == 'support-reissue' or
                    (c.get('entry'), c.get('command')) == (first.get('entry'), first.get('command'))
                    for c in commands[1:])
-    interventions = sum(e['kind'] == 'fixture-action' for e in events)
+    interventions = sum(e['kind'] == 'fixture-action' or e['kind'] == 'send' and death_fixture(e['data']) for e in events)
     packets = [e for e in events if e['kind'] == 'received']
     decisions = [e['data'] for e in events if e['kind'] == 'accepted']
     support = None
@@ -119,6 +122,10 @@ def assistance_metrics(case, events, client):
                 automatic += int(not resent)
             support = active
             resent = False
+    # Continuous support never toggles off while dead. Count the observed post-respawn
+    # hit separately from a false -> true follow transition.
+    if case.get('id') == 'event-recovery' and not reissues and any(e['kind'] == 'recovered' for e in events):
+        automatic += 1
     extra = max(0, len(commands) - 1)
     unpaired = max(0, len(packets) - len(commands))
     sent = {e['data'].get('sequence'): e['data'] for e in client if e['kind'] == 'sent'}
@@ -300,8 +307,9 @@ def _domain_metrics(case, events):
         return m
     field = next((e['data'] for e in reversed(events) if e.get('kind') == 'field' and isinstance(e.get('data'), dict)), None)
     if field:
-        return dict(kind='field', wave=field.get('waveNumber'), score=field.get('totalInvasionPoints'),
-                    hits=field.get('fieldHits'), bossHits=field.get('fieldBossHits'),
+        return dict(kind='field', wave=field.get('peakWave', field.get('waveNumber')),
+                    score=field.get('peakPoints', field.get('totalInvasionPoints')),
+                    hits=field.get('fieldHits'), bossHits=field.get('fieldBossHits'), bossKills=field.get('bossKills'),
                     damage=field.get('fieldDamage'), hurt=field.get('fieldHurt'),
                     aiDeaths=field.get('fieldDeaths'), ctrlDeaths=field.get('controllerDeaths'),
                     potions=field.get('potions'))

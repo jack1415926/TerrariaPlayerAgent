@@ -292,7 +292,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             return current;
         // During a Destroyer fight, clear close swarming Probes first (they fire laser barrages and drop 20 HP hearts).
         NPC? bestProbe = null;
-        float bestProbeDist = 260f;
+        // Avoid repeatedly interrupting the coil volley for distant Probes at high life.
+        // Keep the wider defensive sweep when injured, including opportunities for heart drops.
+        float bestProbeDist = actor.statLife * 4 >= actor.statLifeMax2 * 3 ? 176f : 260f;
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC probe = Main.npc[i];
@@ -357,6 +359,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private ulong retryStationAfter;
     private ulong? criticalSince, outsideSince;
     internal bool WaitingForTarget => outsideSince.HasValue;
+    // A full Destroyer dive may withdraw every linked segment at once.
+    // Wait in place for one turn without extending the attack radius or idle deadline.
+    internal ulong ReturnWaitTicks => sustainedBoss && target.type == NPCID.TheDestroyer ? 480UL : 120UL;
     private int attackDirection, runwayDirection;
     private int autofireSequence = -1;
     private CombatRisk.KiteState kiteState;
@@ -540,7 +545,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             bool laserReturning = hitLimit == null && !retreatBeforeShot && current.ModNPC == null &&
                 current.type == NPCID.Retinazer && current.target == actor.whoAmI &&
                 BossTactics.Read(current).Pattern == AttackPattern.Barrage;
-            if (!(sustainedBoss || laserReturning) || outsideSince is ulong left && now - left >= 120)
+            if (!(sustainedBoss || laserReturning) || outsideSince is ulong left && now - left >= ReturnWaitTicks)
                 return Fail("目标离开本次战斗范围。");
             if (outsideSince == null)
             {
@@ -1010,7 +1015,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (!checkResources && item.useAmmo != AmmoID.None &&
             CombatWeapon.TryResources(player, item, out _, out int loaded, out float loadedSpeed))
             (projectile, speed) = (loaded, loadedSpeed);
-        var path = CombatWeapon.Estimate(projectile, speed, extended, !player.wet && !npc.wet);
+        bool dry = !player.wet && !npc.wet;
+        var path = CombatWeapon.Estimate(projectile, speed, extended, dry);
         if (path.Speed <= 0 || offset.LengthSquared() > path.Distance * path.Distance) return false;
         Vector2 velocity = npc.type == NPCID.TargetDummy ? Vector2.Zero : npc.velocity;
         float flight = InterceptTime(offset, velocity, path.Speed);
@@ -1033,7 +1039,9 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         bool arrow = path.Model == CombatWeapon.Path.WoodenArrow;
         if (!float.IsFinite(flight) || flight * path.Speed > path.Distance) return false;
         aim += velocity * Math.Min(flight, 36);
-        if (arrow) aim.Y -= WoodenArrowDrop(flight * path.Updates);
+        // Estimate half travel per update only for fully submerged wooden arrows.
+        float travel = dry ? 1f : .5f;
+        if (arrow) aim.Y -= travel * WoodenArrowDrop(flight * path.Updates);
         else aim = ClearInterveningAppendage(start, npc, aim, Math.Min(flight, 18));
         if (!path.Collides || stormbow) return true;
         // Sample the predicted path itself. Short CanHitLine segments near the floor
@@ -1043,7 +1051,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         {
             float fraction = (float)step / steps;
             Vector2 point = Vector2.Lerp(start, aim, fraction);
-            if (arrow) point.Y += WoodenArrowDrop(flight * fraction * path.Updates);
+            if (arrow) point.Y += travel * WoodenArrowDrop(flight * fraction * path.Updates);
             if (Collision.SolidCollision(point - new Vector2(2), 4, 4)) return false;
         }
         return true;

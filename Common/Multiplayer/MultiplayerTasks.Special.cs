@@ -42,9 +42,8 @@ public sealed partial class MultiplayerTasks
         if (!WorldEvents.Active(kind))
         { reply = $"[TPA] {kind}当前未发生，不会代为触发。"; return false; }
         StopGoal();
-        companion.Start(MultiplayerLocalGoal.Follow, Demo, Probe.ControllerToken!);
-        companion.EventSupport = kind;
-        reply = $"[TPA] {WorldEvents.Describe()}。将跟随你协防，事件结束后停止跟随。";
+        companion.StartEvent(kind, Demo, Probe.ControllerToken!);
+        reply = $"[TPA] {WorldEvents.Describe()}。将跟随你协防。你倒下时我就地防守，重生后重新会合。事件结束、停止或换令时结束协防。";
         return true;
     }
 

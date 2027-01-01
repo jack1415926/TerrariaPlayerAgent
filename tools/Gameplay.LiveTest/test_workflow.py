@@ -35,7 +35,8 @@ class WorkflowTests(unittest.TestCase):
         rows = run.catalog_rows()
         selected, _ = run.changed_selection(rows, ['tools/Gameplay.LiveTest/BossFixture.cs'], [])
         self.assertEqual({r['id'] for r in selected}, {r['id'] for r in rows if r['setup']=='boss'})
-        self.assertEqual(len(selected), 18)
+        self.assertTrue({'boss-golem', 'boss-duke-long', 'boss-empress', 'boss-cultist', 'boss-moon-lord'}
+                        <= {r['id'] for r in selected})
 
     def test_archive_replay_and_partial_tail(self):
         with tempfile.TemporaryDirectory() as temp:

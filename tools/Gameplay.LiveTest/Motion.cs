@@ -265,7 +265,7 @@ public sealed partial class LiveTest
 
     private bool PhysicsReady(Player p)
     {
-        if ((followingCase || Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves"
+        if ((followingCase || MoonField || Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin"
             or "teleport-wormhole" or "assist-mode-readonly" or "assist-supply-arrows" or "assist-sort-chest") &&
             (runner == null || runner.dead || Vector2.Distance(runner.Bottom, ownerStart) > 12 ||
             desiredMount >= 0 && (!p.mount.Active || p.mount.Type != desiredMount)))

@@ -254,6 +254,60 @@ class EvidenceGate(unittest.TestCase):
         moon['age'] = 7199
         self.assertEqual(self.verdict('pumpkin-waves'), 'ERROR')
 
+    def test_night_requires_zero_start_and_dawn_but_preserves_peak(self):
+        self.case['contract'] = dict(observationTicks=32000, minWave=15, requireAttributedHit=True)
+        start = dict(time=0, waveNumber=1, waveKills=0, totalInvasionPoints=0, snowMoon=True)
+        end = dict(age=32390, waveNumber=0, totalInvasionPoints=0, peakWave=15, peakPoints=500,
+                   dayTime=True, fieldHits=100)
+        self.trace[-1:-1] = [dict(kind='wave-start', data=start, tick=1),
+                             dict(kind='combat', tick=12, data=dict(kind='projectile-hit', damage=100)),
+                             dict(kind='field', data=end, tick=32390)]
+        self.assertEqual(self.verdict('frost-night'), 'PASS')
+        end['peakWave'] = 14
+        self.assertEqual(self.verdict('frost-night'), 'FAIL')
+        end['peakWave'] = 15
+        end['dayTime'] = False
+        self.assertEqual(self.verdict('frost-night'), 'ERROR')
+        end['dayTime'] = True
+        start['waveNumber'] = 15
+        self.assertEqual(self.verdict('frost-night'), 'ERROR')
+
+    def test_night_needs_same_event_boss_spawn_but_not_wave_or_rare_drop(self):
+        self.case['contract'] = dict(observationTicks=32000, minBossKills=1, requireAttributedHit=True)
+        start = dict(time=0, waveNumber=1, waveKills=0, totalInvasionPoints=0, pumpkinMoon=True)
+        end = dict(age=32390, dayTime=True, peakWave=4, peakPoints=100, bossKills=1)
+        target = dict(spawn=1, type=325, whoAmI=12)
+        kill = target.copy()
+        self.trace[-1:-1] = [dict(kind='wave-start', data=start, tick=1),
+                             dict(kind='combat', tick=12, data=dict(kind='projectile-hit', damage=100)),
+                             dict(kind='moon-hit', tick=12, data=dict(target, dealt=100)),
+                             dict(kind='moon-kill', tick=65, data=kill),
+                             dict(kind='field', data=end, tick=32390)]
+        self.assertEqual(self.verdict('pumpkin-night'), 'PASS')
+        kill['spawn'] = 2
+        self.assertEqual(self.verdict('pumpkin-night'), 'ERROR')
+        end.update(peakWave=15, bossKills=0)
+        self.assertEqual(self.verdict('pumpkin-night'), 'FAIL')
+        kill.update(spawn=1, type=344)
+        self.assertEqual(self.verdict('pumpkin-night'), 'FAIL')
+
+    def test_event_recovery_requires_new_defense_input(self):
+        def mark(tick, kind, **data):
+            return dict(tick=tick, kind=kind, data=data)
+        self.trace[-1:-1] = [
+            dict(tick=4, kind='accepted', data=True), mark(5, 'owner-down'),
+            mark(6, 'recovery-hit', dead=True, dealt=10, ActorGeneration=5),
+            mark(10, 'owner-back', gap=700), mark(15, 'regrouped', gap=110),
+            dict(tick=16, kind='combat', data=dict(kind='death')),
+            dict(tick=20, kind='combat', data=dict(kind='respawn')),
+            dict(tick=21, kind='combat', data=dict(kind='attack-input', source='defense', attackSequence=4)),
+            dict(tick=25, kind='combat', data=dict(kind='projectile-hit', damage=9, attackSequence=4, npc=5)),
+            mark(25, 'recovery-hit', dead=False, dealt=9, ActorGeneration=6, npc=5),
+            mark(26, 'recovered')]
+        self.assertEqual(self.verdict('event-recovery'), 'PASS')
+        self.trace[-4]['tick'] = 15
+        self.assertEqual(self.verdict('event-recovery'), 'ERROR')
+
     def test_assisted_recovery_is_not_autonomous(self):
         send = dict(kind='send', data=dict(entry='goal', command='support'))
         change = lambda value: dict(kind='support-change', data=dict(following=value))

@@ -486,7 +486,15 @@ internal sealed class CombatRisk
             }
             bossDist = MathF.Sqrt(nearestSq);
         }
-        bool destroyerHeadDanger = destroyer && headDist < 340f;
+        // Master head contact can consume most of the health bar. Start braking before the
+        // head enters the 340px exclusion radius if this run would cross it within one horizon.
+        Vector2 closing = target.velocity - actor.velocity;
+        // Sample closest approach, not just the end of the interval: a fast pass
+        // may already be on the other side of the player at tick 16.
+        float approach = destroyer ? Math.Clamp(-Vector2.Dot(headOffset, closing) /
+            Math.Max(1f, closing.LengthSquared()), 0f, Horizon) : 0f;
+        bool crossingHead = approach > 0 && (headOffset + closing * approach).LengthSquared() < 340f * 340f;
+        bool destroyerHeadDanger = destroyer && (headDist < 340f || crossingHead);
         int bossSide = bossOffset.X < 0 ? -1 : 1;
         bool hasThreat = Imminent || IncomingShot || CloseArmThreat || DangerousHeadClose ||
             ClosestThreatDistance < (lowLife ? 240f : 190f);
@@ -596,14 +604,19 @@ internal sealed class CombatRisk
             WorldGen.InWorld(asphaltCheck.X, asphaltCheck.Y, 2) &&
             Main.tile[asphaltCheck.X, asphaltCheck.Y].HasUnactuatedTile &&
             Main.tile[asphaltCheck.X, asphaltCheck.Y].TileType == TileID.Asphalt;
-        float maxClimbY = plantera ? origin.Y - (tallOrbit ? 768f : 240f) : closePrime || closeLaser ? origin.Y - 192f :
+        // At the normal 25-tile ceiling, falling into a rising head can cost a full
+        // health reserve. Use up to 15 more open tiles only during that crossing.
+        bool risingHead = destroyerHeadDanger && headOffset.Y >= 0 && target.velocity.Y < 0;
+        float maxClimbY = risingHead ? origin.Y - 640f : plantera ? origin.Y - (tallOrbit ? 768f : 240f) : closePrime || closeLaser ? origin.Y - 192f :
             asphaltRunway ? origin.Y - 304f : origin.Y - 400f;
         bool highBand = feet.Y <= (plantera ? origin.Y - 128f : asphaltRunway ? origin.Y - 224f : origin.Y - 288f);
         bool canAscend = ceilingClear && feet.Y > maxClimbY && canClimb;
 
         // Finish or update an ongoing vertical maneuver.
         // VerticalMode: 1 = climb/fly up, -1 = drop through platform, -2 = airborne fast-fall to land & recharge wings, 0 = level.
-        bool wingFuelLow = !grounded && hasWings && !infiniteFlight && fuel <= 24;
+        // Spend the reserve to avoid dropping through a rising head. Normal
+        // landing/recharge resumes as soon as the crossing clears.
+        bool wingFuelLow = !grounded && hasWings && !infiniteFlight && fuel <= (risingHead ? 0 : 24);
         if (state.VerticalMode == -2)
         {
             // Stay in fast-fall until we actually touch down on the target runway to recharge 100% wing fuel!
@@ -626,8 +639,6 @@ internal sealed class CombatRisk
             bool outOfAirThrust = !grounded && actor.jump == 0 && !infiniteFlight && fuel <= 0 && extraJumps == 0;
             if (reachedUpperBand || wingFuelLow || outOfAirThrust || !ceilingClear || headOverhead || now >= state.VerticalUntil)
             {
-                // When finishing a high-sky wing climb, transition smoothly into a fast-fall back to the runway
-                // instead of bobbing in place 2 tiles below maxClimbY.
                 // When finishing a high-sky wing climb, transition smoothly into a fast-fall back to the runway
                 // instead of bobbing in place 2 tiles below maxClimbY.
                 if (!plantera && !grounded && (highBand || wingFuelLow || asphaltRunway))
@@ -653,13 +664,17 @@ internal sealed class CombatRisk
         if (destroyerHeadDanger)
         {
             // Never reverse into the Master Destroyer Head (~380 dmg): sprint/fly/dash strictly away from headOffset.
-            int fleeHead = headOffset.X < 0 ? 1 : -1;
+            // For a nearly vertical intercept carry lateral momentum across the
+            // head's path instead of braking on every change of side.
+            int fleeHead = risingHead && Math.Abs(headOffset.X) < 80f && Math.Abs(actor.velocity.X) >= 4f &&
+                Math.Abs(target.velocity.X) < Math.Abs(actor.velocity.X)
+                ? Math.Sign(actor.velocity.X) : headOffset.X < 0 ? 1 : -1;
             if (fleeHead != dir && DirectionPassable(fleeHead))
             {
                 dir = fleeHead;
                 turned = true;
             }
-            if (canAscend && !highBand && (infiniteFlight || fuel >= 18 || grounded))
+            if (canAscend && (!highBand || headOffset.Y >= 0) && (infiniteFlight || fuel >= 18 || grounded || risingHead))
             {
                 state.VerticalMode = 1;
                 state.VerticalStartY = feet.Y;
@@ -841,7 +856,7 @@ internal sealed class CombatRisk
 
         // Pair turnarounds with a vertical arc (orbital loop in enclosed caverns like Plantera/Queen Bee/BoC,
         // and clean jump-over/drop-under arcs on open arenas) so we never reverse flat into bosses or shots.
-        if (turned && !plantera && (bossDist < 620f || hasThreat || wallSoon))
+        if (turned && !destroyerHeadDanger && !plantera && (bossDist < 620f || hasThreat || wallSoon))
         {
             bool preferDrop = wallSoon || plantera
                 ? feet.Y < origin.Y - 16f
@@ -916,7 +931,9 @@ internal sealed class CombatRisk
                 // (never jitter mid-air over harmless near-misses). On Asphalt runways, hop crisply over direct shots!
                 float currentCost = state.VerticalMode == 1 ? upCost :
                     state.VerticalMode is -1 or -2 || !grounded ? downCost : flatCost;
-                float interruptThreshold = asphaltRunway ? 90f : 160f;
+                // React earlier to a predicted laser impact, without diving toward the head.
+                float interruptThreshold = asphaltRunway || destroyer && IncomingShot && !destroyerHeadDanger ? 90f : 160f;
+                if (destroyerHeadDanger && headOffset.Y > 0) downCost = float.PositiveInfinity;
                 if (currentCost >= interruptThreshold)
                 {
                     if (grounded && flatCost <= upCost && flatCost <= downCost && flatCost + 60f < currentCost && state.VerticalMode != 0)
@@ -1014,7 +1031,7 @@ internal sealed class CombatRisk
         // Skip blind sky-weaving on Asphalt runways (stay fast on Asphalt and hop reactively over direct shots/charges).
         bool sameHeightLine = Math.Abs(bossOffset.Y) < 96f && !plantera;
         bool chargeWeave = !plantera && !kingSlime && tactics.Pattern == AttackPattern.Charge;
-        bool barrageWeave = !plantera && !asphaltRunway && (tactics.Pattern == AttackPattern.Barrage || chargeWeave || wallOfFlesh || sameHeightLine && bossDist < 560f) &&
+        bool barrageWeave = !destroyerHeadDanger && !plantera && !asphaltRunway && (tactics.Pattern == AttackPattern.Barrage || chargeWeave || wallOfFlesh || sameHeightLine && bossDist < 560f) &&
             state.VerticalMode == 0 && bossDist < 720f && now >= state.LastWeaveTick + (Main.masterMode ? 8u : 28u);
         if (barrageWeave)
         {

@@ -170,6 +170,10 @@ internal static class CombatWeapon
             _ when sample.aiStyle == ProjAIStyleID.GemStaffBolt && sample.ModProjectile == null => Path.Direct,
             _ => Path.Unmodeled
         };
+        // Bound wet wooden-arrow attempts to the short arc. Longer shots lose
+        // horizontal travel in water and should use the normal approach route.
+        if (!dry && type == ProjectileID.WoodenArrowFriendly)
+            return new(Path.WoodenArrow, speed * updates * .5f, speed * updates * 20f, updates, sample.tileCollide);
         float horizon = model switch
         {
             Path.WoodenArrow => extended ? (type == ProjectileID.WoodenArrowFriendly ? 43 : 52) : 28,

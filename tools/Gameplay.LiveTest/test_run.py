@@ -34,6 +34,13 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(catalog[name]['contract'], run.evidence.KILL_DEFAULTS)
         self.assertTrue(catalog['boss-laser']['contract']['requireOriginalGoal'])
         self.assertNotIn('requireOriginalGoal', catalog['boss-prime-post']['contract'])
+        self.assertNotIn('frost-late', catalog)
+        for name in run.evidence.NIGHT_MOONS:
+            contract = catalog[name]['contract']
+            self.assertEqual(contract['minBossKills'], 1)
+            self.assertNotIn('minWave', contract)
+            with self.assertRaises(ValueError):
+                run.validate_catalog_row(dict(catalog[name], contract=dict(contract, minBossKills=0)), set())
         moon = catalog['pumpkin-waves']
         self.assertEqual(moon['contract']['minWave'], 2)
         for key, bad in (('minWave', 0), ('observationTicks', moon['limit'])):

@@ -50,6 +50,44 @@ internal sealed partial class GameplayFixture
         Check(Activity().Contains("跟随") && !actor.controlDown,
             "event defender stays near a sheltered controller without attempting to enter the sealed room");
         owner.position = beforeShelter;
+        object companion = tasks.GetType().GetField("companion", all)!.GetValue(tasks)!;
+        bool Supporting() => Property(companion, "EventSupport") is "血月";
+        void Revive()
+        {
+            actor.dead = false;
+            Call(demo, "RecordActorRespawn");
+            Tick(2);
+        }
+        owner.dead = true;
+        Tick(2);
+        Check(Supporting(), "event support stays active when the owner is down");
+        owner.dead = false;
+        actor.dead = true;
+        Tick(2);
+        Revive();
+        Check(Supporting(), "same actor native respawn continues only the event order");
+        actor.dead = true;
+        Tick(2);
+        Order("停止");
+        Revive();
+        Check(!Supporting() && !Activity().Contains("跟随"), "stop during death cancels event recovery");
+        Order("血月来了，协助我战斗");
+        Order("原地等候");
+        Tick(2);
+        Check(!Supporting(), "replacement order drops event support");
+        Order("血月来了，协助我战斗");
+        actor.dead = true;
+        Tick(2);
+        Game.bloodMoon = false;
+        Tick(2);
+        Game.bloodMoon = true;
+        Revive();
+        Check(!Supporting(), "event ending while dead cannot transfer to the next event");
+        Order("血月来了，协助我战斗");
+        Call(demo, "RecordActorRespawn");
+        Tick(2);
+        Check(!Supporting(), "unobserved generation replacement does not inherit the order");
+        Order("血月来了，协助我战斗");
         Game.bloodMoon = false;
         Tick(2);
         Check(!Activity().Contains("跟随"), "follow ends with event");

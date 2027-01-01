@@ -890,7 +890,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             var local = new LocalCombat(actor, target.Npc, combatWeapon, normalized, repeat, flexibleWeapon, requestedHits);
             combatSession.BindLocal(target, local, goal.actorGeneration, goal.controllerToken);
             message = $"[TPA {goal.id[..6]}] 正在用{WeaponName(combatWeapon)}对付 {target.Npc.FullName}。" +
-                (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? $"连续约{LocalCombat.BossIdleTicks(target.Npc, normalized) / 60}秒未有效命中时停止，超出范围停止追击，等原目标最多2秒。" : "");
+                (LocalCombat.Sustained(target.Npc, normalized, requestedHits) ? $"连续约{LocalCombat.BossIdleTicks(target.Npc, normalized) / 60}秒未有效命中时停止，超出范围停止追击，等原目标最多{local.ReturnWaitTicks / 60}秒。" : "");
             return true;
         }
         return false;

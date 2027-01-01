@@ -151,7 +151,8 @@ def _auto_attributed_hit(case_id, suite):
 
 FULL_KILL_BOSSES = {
     'boss-king-slime', 'boss-eye-long', 'boss-eow', 'boss-boc', 'boss-bee', 'boss-skull-long', 'boss-wof',
-    'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera'
+    'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera',
+    'boss-golem', 'boss-duke-long', 'boss-empress', 'boss-cultist', 'boss-moon-lord'
 }
 
 
@@ -160,6 +161,8 @@ KILL_DEFAULTS = dict(requireAttributedHit=True, requireOriginalGoal=True,
                      minPrimaryDamageRatio=0.90, maxEnvDamageRatio=0.12, envDamageFloor=200)
 
 
+NIGHT_MOONS = {'pumpkin-night', 'frost-night'}
+LONG_MOONS = NIGHT_MOONS | {'pumpkin-waves', 'frost-late'}  # replay old late-wave reports
 MOON_DEFAULTS = dict(observationTicks=7200, minWave=2, minWavePoints=25, minFieldHits=30)
 
 
@@ -246,6 +249,26 @@ def contract_defect(r, trace, client, visitor=None):
         hits = [e['data'] for e in by('combat') if e['data'].get('kind') in ('item-hit', 'projectile-hit') and e['data'].get('damage', 0) > 0]
         if not hits:
             return 'ERROR', 'evidence', 'missing attributed combat hit'
+    if case == 'event-recovery':
+        if len(by('received')) != 1 or [e['data'] for e in by('accepted')] != [True]:
+            return 'FAIL', 'continuity', 'expected exactly one accepted event order'
+        marks = ['owner-down', 'recovery-hit', 'owner-back', 'regrouped', 'death', 'respawn', 'recovery-hit', 'recovered']
+        phases = [(e['data']['kind'] if e['kind'] == 'combat' else e['kind'], e['data']) for e in trace]
+        if [k for k, d in phases if k in marks] != marks:
+            return 'ERROR', 'evidence', 'missing or reordered recovery milestones'
+        respawn = next(e['tick'] for e in by('combat') if e['data']['kind'] == 'respawn')
+        hit_tick = by('recovery-hit')[-1]['tick']
+        attacks = {e['data']['attackSequence'] for e in by('combat') if respawn <= e['tick'] <= hit_tick
+                   and e['data']['kind'] == 'attack-input' and e['data'].get('source') == 'defense'}
+        if not any(e['tick'] == hit_tick and e['data']['kind'] in ('item-hit', 'projectile-hit')
+                   and e['data']['attackSequence'] in attacks and e['data']['npc'] == by('recovery-hit')[-1]['data']['npc']
+                   for e in by('combat')):
+            return 'ERROR', 'evidence', 'no fresh defensive attack after respawn'
+        before_hit, after_hit = (e['data'] for e in by('recovery-hit'))
+        if (not before_hit['dead'] or before_hit['dealt'] <= 0 or after_hit['dealt'] <= 0
+                or after_hit['ActorGeneration'] != before_hit['ActorGeneration'] + 1
+                or by('owner-back')[0]['data']['gap'] < 400 or by('regrouped')[0]['data']['gap'] > 144):
+            return 'FAIL', 'evidence', 'missing combat or regroup after death'
     full = case in FULL_KILL_BOSSES
     if full or case in ('boss-prime', 'boss-eye', 'boss-laser') or contract.get('requireOriginalGoal'):
         continuity = goal_continuity(r, trace)
@@ -279,14 +302,35 @@ def contract_defect(r, trace, client, visitor=None):
             mismatch = check_hit_totals(case, trace, metrics)
             if mismatch:
                 return 'ERROR', 'evidence', mismatch
-    if case == 'pumpkin-waves':
+    if case in LONG_MOONS:
         moon_rule = {**MOON_DEFAULTS, **contract}
         fields = by('field')
         if not fields or fields[-1]['data'].get('age', 0) < moon_rule['observationTicks']:
             return 'ERROR', 'evidence', 'missing terminal moon observation'
         moon = fields[-1]['data']
-        if (moon['waveNumber'] < moon_rule['minWave'] or moon['fieldHits'] < moon_rule['minFieldHits']
-                or moon['totalInvasionPoints'] < moon_rule['minWavePoints']):
+        if case.endswith('-night'):
+            starts = by('wave-start')
+            if len(starts) != 1 or not moon.get('dayTime'):
+                return 'ERROR', 'evidence', 'missing moon start or dawn'
+            start = starts[0]['data']
+            if (start.get('time') != 0 or start.get('waveNumber') != 1 or start.get('waveKills') != 0
+                    or start.get('totalInvasionPoints') != 0 or not start.get('snowMoon' if case == 'frost-night' else 'pumpkinMoon')):
+                return 'ERROR', 'evidence', 'invalid initial event or wave'
+        if case == 'frost-late' and not moon.get('fieldBossHits'):
+            return 'FAIL', 'evidence', 'no late-wave boss hit'
+        if case in NIGHT_MOONS and 'minBossKills' in contract:
+            targets = {325, 327} if case == 'pumpkin-night' else {344, 345, 346}
+            def observed(kind):
+                return {(d['spawn'], d['type'], d['whoAmI']) for event in by(kind)
+                        if (d := event['data'])['type'] in targets and d['spawn'] > 0
+                        and (kind != 'moon-hit' or d['dealt'] > 0)}
+            kills = observed('moon-kill') & observed('moon-hit')
+            if moon.get('bossKills') != len(kills):
+                return 'ERROR', 'evidence', 'moon kill ledger mismatch'
+            if len(kills) < contract['minBossKills']:
+                return 'FAIL', 'evidence', 'no attributed event boss kill'
+        elif (moon.get('peakWave', moon['waveNumber']) < moon_rule['minWave'] or moon['fieldHits'] < moon_rule['minFieldHits']
+                or moon.get('peakPoints', moon['totalInvasionPoints']) < moon_rule['minWavePoints']):
             return 'FAIL', 'evidence', 'insufficient moon wave progress'
     if 'requireReceipt' in contract:
         allowed = contract['requireReceipt']

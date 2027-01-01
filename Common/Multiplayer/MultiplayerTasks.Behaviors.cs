@@ -62,11 +62,11 @@ public sealed partial class MultiplayerTasks
     private void ObserveLocalRisk()
     {
         localRiskTick = Main.GameUpdateCount;
+        companion.CheckEvent(Demo, Probe);
         companion.ProtectedNpc = HoldFire ? protectedNpc : null;
         if (ActionsEnabled && Probe.ControllerValid && Demo.Actor is { dead: false } actor &&
             NativeCombat.IsAuthoritativeActor(actor))
         {
-            companion.CheckEvent(Demo, Probe, actor);
             localRisk = companion.Observe(actor, Main.player[Probe.ControllerSlot],
                 Demo.Role.AllowCombat && (!HoldFire || protectedNpc.HasValue) && combatSession.Local == null);
         }
@@ -190,7 +190,8 @@ public sealed partial class MultiplayerTasks
         }
 
         Player owner = Main.player[Probe.ControllerSlot];
-        float gap = Vector2.Distance(owner.Center, actor.Center);
+        float gap = owner.dead && companion.EventSupport != null
+            ? Vector2.Distance(companion.SupportCenter(owner), actor.Bottom) : Vector2.Distance(owner.Center, actor.Center);
         int returnCost = (int)Math.Clamp((gap - 64) / 2, 0, 48);
         var primary = workRunning ? new BehaviorCandidate(hasModelInput ? LocalBehavior.Model : LocalBehavior.Work, 55, "authorized_task") :
             interruptedWork ? new(LocalBehavior.SafetyWait, 20, workPause.Reason ?? "harvest_safety_window") :

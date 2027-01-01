@@ -26,6 +26,7 @@
 - [game-mechanics.md](game-mechanics.md) — 早期游戏机制笔记（含过时的武器范围说明）→ 仍有效的原生机制结论已吸收进 [technical-design.md](../technical-design.md)
 
 ### 2. 早期验证流水账
+- [大师模式早期验收记录](validation-master-2027-01-01.md) — 困难模式推进前的战斗、旧事件标准和取证记录。
 - [集中修复前验证记录](validation-before-repairs-2026-12-27.md) — 14 至 18.1P 离线明细、两轮隔离实机覆盖矩阵与修复前问题快照。
 - [validation-history-2026-10-to-12.md](validation-history-2026-10-to-12.md) — 从 `docs/validation.md` 拆出的 2026-10 至 2026-12-21 早期实机、集中修复与历史回归明细 → 当前状态见 [validation.md](../validation.md)
 - [milestone-acceptance.md](milestone-acceptance.md) — 2026-10-22 单人原型与 0.1.x 阶段验收报告

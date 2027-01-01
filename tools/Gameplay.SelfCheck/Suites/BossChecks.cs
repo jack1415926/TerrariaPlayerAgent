@@ -325,6 +325,24 @@ internal sealed partial class GameplayFixture
         probe.active = false;
         var aimChoice = (NPC)resolveAim.Invoke(null, [actor, dest, actor.inventory[0], true, false, ""])!;
         Check(ReferenceEquals(aimChoice, body), "Destroyer aiming switches to unobstructed bound body segment when head is far");
+        dest.Center = actor.Center + new Vector2(120, 0);
+        Order("击败毁灭者");
+        var wormOrder = Property(tasks, "CurrentGoalId");
+        var wormCombat = Property(engagement, "Local")!;
+        var idleDeadline = Property(wormCombat, "Deadline");
+        dest.Center = body.Center = actor.Center + new Vector2(1300, 320);
+        Step();
+        Step(180);
+        Check(Activity().Contains("等待原目标") && !actor.controlUseItem && !actor.controlRight &&
+            Equals(idleDeadline, Property(wormCombat, "Deadline")), "Destroyer dive waits in place without renewing the deadline");
+        body.Center = actor.Center + new Vector2(128, 0);
+        Step();
+        Check(!Activity().Contains("等待原目标") && wormOrder != null && Equals(wormOrder, Property(tasks, "CurrentGoalId")),
+            "original Destroyer segment returns after more than two seconds");
+        body.Center = dest.Center;
+        Step();
+        Step(480);
+        Check(Property(tasks, "CurrentGoalId") == null, "Destroyer dive wait remains bounded");
         dest.active = body.active = false;
 
         var plantera = Spawn(83, NPCID.Plantera, NPCAIStyleID.Plantera, 130);

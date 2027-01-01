@@ -6,24 +6,68 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.DataStructures;
+using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class MultiplayerTasks
 {
     internal bool LivePaused => workPause.Active;
+    internal string? LiveEventSupport => companion.EventSupport;
+}
+
+public sealed class LiveMoonLootProbe : GlobalItem
+{
+    public override void OnSpawn(Item item, IEntitySource source)
+    {
+        if (source is EntitySource_Loot { Entity: NPC npc }) LiveTest.NoteMoonLoot(npc, item);
+    }
 }
 
 public sealed partial class LiveTest
 {
+    // Spawn identity survives callback ordering but never follows a reused NPC slot.
+    private readonly Dictionary<object, int> moonTargets = new();
+    private readonly HashSet<int> moonDamaged = new(), moonKilled = new();
+    private int MoonTarget(NPC npc)
+    {
+        object spawn = npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+        if (!moonTargets.TryGetValue(spawn, out int id)) moonTargets[spawn] = id = moonTargets.Count + 1;
+        return id;
+    }
+
+    private static bool ObservingMoon(LiveTest run, NPC npc) =>
+        run.FullNight && run.phase == "execution" && WorldEvents.MoonBoss(npc.type) &&
+        NPC.GetNPCInvasionGroup(npc.type) == run.FieldGroup;
+
+    internal static void NoteMoonKill(NPC npc)
+    {
+        if (current is not { } run || !ObservingMoon(run, npc)) return;
+        int spawn = run.MoonTarget(npc);
+        if (run.moonKilled.Add(spawn))
+            run.Log("moon-kill", new { spawn, npc.type, npc.whoAmI, NPC.waveNumber });
+    }
+
+    internal static void NoteMoonLoot(NPC npc, Item item)
+    {
+        if (current is not { } run || !ObservingMoon(run, npc) || item.IsAir) return;
+        run.Log("moon-drop", new { spawn = run.MoonTarget(npc), npc.type, item = item.type, item.Name, item.stack });
+    }
+
     private readonly HashSet<int> attackInputs = new();
     private int weaponType, battleGeneration, hitCount, manaBefore, manaLow, summonTick, enemyStep, firstDamage;
     private int nextGroup, lastHit, waveHits, targetWave;
-    private bool MoonField => Id is "pumpkin-field" or "frost-field" or "pumpkin-waves";
-    private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldCtrlDeaths, fieldBossHits, fieldReengageTick;
+    private bool FloodedCave => Id is "cave-water-fire" or "cave-water-volley";
+    private bool incomingArrow;
+    private bool FullNight => Id is "pumpkin-night" or "frost-night";
+    private bool LongMoon => FullNight || Id is "pumpkin-waves";
+    private bool MoonField => LongMoon || Id is "event-recovery" or "pumpkin-field" or "frost-field";
+    private int peakWave;
+    private double peakPoints;
+    private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldCtrlDeaths, fieldBossHits;
     private bool fieldWasDead, fieldCtrlWasDead, fieldAccepted;
     private bool? fieldFollowing;
-    private int FieldGroup => Id == "frost-field" ? -1 : -2;
+    private int FieldGroup => Id.StartsWith("frost-") ? -1 : -2;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
     private string? interruptedWork;
@@ -57,7 +101,7 @@ public sealed partial class LiveTest
     {
         restoreObserver?.Invoke();
         restoreObserver = null;
-        if (ClientBaseCase is not ("pumpkin-field" or "frost-field" or "guard-pumpkin")) return;
+        if (ClientBaseCase is not ("event-recovery" or "pumpkin-field" or "frost-field" or "guard-pumpkin" or "pumpkin-night" or "frost-night")) return;
         var armor = observer.armor.Take(8).ToArray();
         int crystals = observer.ConsumedLifeCrystals, fruit = observer.ConsumedLifeFruit;
         int life = observer.statLife, max = observer.statLifeMax;
@@ -105,6 +149,7 @@ public sealed partial class LiveTest
     private void PrepareBattle(Player p)
     {
         attackInputs.Clear();
+        incomingArrow = false;
         if (Case.setup == "boss") PrepareBoss(p);
         identity = interruptedWork = null;
         observedSummon = observedProjectile = observedChannel = alternateWeapon = defense = contact = workPaused = workResumed = false;
@@ -113,7 +158,8 @@ public sealed partial class LiveTest
         battleOffset = Id switch
         {
             "throw-star" => 12,
-            "ranged" => 14,
+            "ranged" or "cave-water-fire" => 14,
+            "cave-water-volley" => 19,
             "ranged-retreat" or "whip" => 4,
             "ranged-chase" => 24,
             "ranged-cover" => 15,
@@ -126,7 +172,7 @@ public sealed partial class LiveTest
         weaponType = Id switch
         {
             "melee" or "melee-step" or "single-hit" => ItemID.IronBroadsword,
-            "ranged" or "ranged-retreat" or "ranged-chase" or "ranged-cover" or "no-ammo" => ItemID.WoodenBow,
+            "cave-water-volley" or "cave-water-fire" or "ranged" or "ranged-retreat" or "ranged-chase" or "ranged-cover" or "no-ammo" => ItemID.WoodenBow,
             "minion" => ItemID.SlimeStaff,
             "sentry" => ItemID.StaffoftheFrostHydra,
             "whip" => ItemID.BlandWhip,
@@ -135,7 +181,7 @@ public sealed partial class LiveTest
             "missile" => ItemID.MagicMissile,
             "charge" => ItemID.ChargedBlasterCannon,
             "channel" => ItemID.BookStaff,
-            "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves" => ItemID.TerraBlade,
+            _ when MoonField || Id == "guard-pumpkin" => ItemID.TerraBlade,
             "throw-star" => ItemID.Shuriken,
             "survey-defense" => ItemID.IronBroadsword,
             "mp2-defense" or "guard-night" or "fish-defense" => ItemID.FieryGreatsword,
@@ -149,34 +195,61 @@ public sealed partial class LiveTest
             if (MoonField || Id == "guard-pumpkin")
             {
                 Main.dayTime = false;
-                Main.time = 1200;
-                if (Id == "frost-field") Main.startSnowMoon();
+                Main.time = FullNight ? 0 : 1200;
+                if (FieldGroup == -1) Main.startSnowMoon();
                 else Main.startPumpkinMoon();
                 if (MoonField)
                 {
-                    fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldCtrlDeaths = fieldBossHits = fieldReengageTick = 0;
+                    recoveryStep = 0;
+                    sawDeath = false;
+                    moonTargets.Clear();
+                    moonDamaged.Clear();
+                    moonKilled.Clear();
+                    peakWave = NPC.waveNumber;
+                    peakPoints = NPC.totalInvasionPoints;
+                    fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldCtrlDeaths = fieldBossHits = 0;
                     fieldWasDead = fieldCtrlWasDead = fieldAccepted = false;
                     fieldFollowing = null;
                     PrepareArena(p, supplies: HardmodeSupplies);
                     // Solid surface for natural wave spawns, two rows of platforms above.
                     for (int x = X - 100; x <= X + 100; x++)
                     {
+                        // Seal the lower platform and the natural ground underneath the arena.
+                        // Event spawns below the fighting surface cannot reach the passive observer.
+                        if (FullNight)
+                            for (int y = Y + 1; y <= Y + 48; y++)
+                            {
+                                Main.tile[x, y].ClearEverything();
+                                Main.tile[x, y].ResetToType(TileID.Stone);
+                            }
                         Main.tile[x, Y].ResetToType(TileID.Stone);
                         Main.tile[x, Y - 20].ResetToType(TileID.Platforms);
                     }
+                    if (FullNight)
+                        PlaceArenaStations(X, Y, 100, enclosedCavern: false, asphaltFloor: true);
                     p.ConsumedLifeFruit = 20;
                 }
                 else NPC.waveKills = NPC.MoonEventRequiredPointsPerWaveLookup[1] - 2;
-                Log("wave-start", new { NPC.waveNumber, NPC.waveKills });
+                Log("wave-start", new { NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, Main.time, Main.snowMoon, Main.pumpkinMoon });
                 waveHits = 0;
                 p.ConsumedLifeCrystals = 15;
                 p.statLife = p.statLifeMax = MoonField ? 500 : 400;
-                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, Id == "pumpkin-waves" ? 5 : 3);
+                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, FullNight ? 12 : LongMoon ? 5 : 3);
                 p.armor[0] = new Item(ItemID.BeetleHelmet);
-                p.armor[1] = new Item(ItemID.BeetleShell);
+                p.armor[1] = new Item(Id == "pumpkin-night" ? ItemID.BeetleScaleMail : ItemID.BeetleShell);
                 p.armor[2] = new Item(ItemID.BeetleLeggings);
-                EquipHardmodeAccessories(p, ItemID.FrozenShield, ItemID.TerrasparkBoots, ItemID.Hoverboard,
-                    ItemID.FireGauntlet, ItemID.CharmofMyths, ItemID.CelestialShell, ItemID.MasterNinjaGear);
+                if (FullNight)
+                {
+                    EquipHardmodeAccessories(p, ItemID.FrozenShield, ItemID.WormScarf, ItemID.SteampunkWings,
+                        ItemID.StarVeil, ItemID.CharmofMyths, Id == "pumpkin-night" ? ItemID.FireGauntlet : ItemID.CelestialShell,
+                        ItemID.MasterNinjaGear);
+                    // Finite reserves, consumed only by the normal survival routine.
+                    for (int i = 0; i < HardmodeSupplies.Length; i++)
+                        p.inventory[2 + i] = new Item(HardmodeSupplies[i], 4);
+                }
+                else
+                    EquipHardmodeAccessories(p, ItemID.FrozenShield, ItemID.TerrasparkBoots, ItemID.Hoverboard,
+                        ItemID.FireGauntlet, ItemID.CharmofMyths, ItemID.CelestialShell, ItemID.MasterNinjaGear);
                 p.inventory[0] = Gear(ItemID.TerraBlade, PrefixID.Legendary);
             }
             if (Id is "guard-night" or "mp2-defense")
@@ -204,6 +277,24 @@ public sealed partial class LiveTest
             if (Id == "no-ammo") p.inventory[1] = new Item(ItemID.IronBroadsword);
             else if (weaponType == ItemID.WoodenBow) p.inventory[54] = new Item(ItemID.WoodenArrow, 40);
         }
+        if (Id == "cave-water-volley")
+        {
+            p.ConsumedLifeCrystals = 15;
+            p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+            p.armor[0] = new Item(ItemID.PlatinumHelmet);
+            p.armor[1] = new Item(ItemID.PlatinumChainmail);
+            p.armor[2] = new Item(ItemID.PlatinumGreaves);
+        }
+        if (FloodedCave)
+        {
+            for (int x = X - 6; x <= X + 22; x++)
+            for (int y = Y - 6; y < Y; y++)
+            {
+                var tile = Main.tile[x, y];
+                if (x == X - 6 || x == X + 22 || y == Y - 6) tile.ResetToType(TileID.Stone);
+                else { tile.LiquidType = LiquidID.Water; tile.LiquidAmount = 255; }
+            }
+        }
         manaLow = manaBefore = p.statMana;
         if (Id is "ranged-cover" or "melee-step")
             for (int j = 1; j <= (Id == "ranged-cover" ? 3 : 1); j++) Main.tile[X + 7, Y - j].ResetToType(TileID.Stone);
@@ -221,7 +312,7 @@ public sealed partial class LiveTest
 
     private bool SpawnTarget(Player p, int offset)
     {
-        int type = Id == "guard-pumpkin" ? NPCID.Scarecrow1 : NPCID.BlueSlime;
+        int type = Id == "cave-water-volley" ? NPCID.GoblinArcher : Id is "guard-pumpkin" or "event-recovery" ? NPCID.Scarecrow1 : NPCID.BlueSlime;
         int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + offset * 16, (int)p.Bottom.Y, type);
         if (slot >= Main.maxNPCs || !Main.npc[slot].active || Main.npc[slot].type != type)
         { if (Id != "minion") Finish("BLOCKED", "No combat target spawn"); return false; }
@@ -242,7 +333,7 @@ public sealed partial class LiveTest
     {
         if (Case.setup == "boss" && received) BossEvent(e);
         if (Id is "mp2-boss-coop" or "mp2-class-switch" && received) Mp2Event(e);
-        if (MoonField && received && Demo.Actor is { } fighter && (Id == "pumpkin-waves" || battleGeneration == Demo.ActorGeneration))
+        if (MoonField && received && Demo.Actor is { } fighter && (LongMoon || Id == "event-recovery" || battleGeneration == Demo.ActorGeneration))
         {
             var action = e.GetProperty("kind").GetString();
             if (action == "hurt" && e.GetProperty("victim").GetInt32() == fighter.whoAmI)
@@ -252,11 +343,22 @@ public sealed partial class LiveTest
                 NPC.GetNPCInvasionGroup(e.GetProperty("npcType").GetInt32()) == FieldGroup &&
                 e.GetProperty("damage").GetInt32() is int dealt and > 0)
             {
+                if (Id == "event-recovery" && (recoveryStep == 2 && Controller.dead ||
+                    recoveryStep == 5 && sawDeath && !fighter.dead && Demo.ActorGeneration == battleGeneration + 1))
+                {
+                    Log("recovery-hit", new { recoveryStep, Demo.ActorGeneration, Controller.dead, dealt, npc = e.GetProperty("npc").GetInt32() });
+                    recoveryStep++;
+                }
                 fieldHits++;
                 fieldDamage += dealt;
                 int nt = e.GetProperty("npcType").GetInt32();
-                if (nt is NPCID.MourningWood or NPCID.Pumpking or NPCID.Everscream or NPCID.SantaNK1 or NPCID.IceQueen)
+                if (WorldEvents.MoonBoss(nt))
+                {
                     fieldBossHits++;
+                    NPC eventNpc = Main.npc[e.GetProperty("npc").GetInt32()];
+                    if (FullNight && eventNpc.type == nt && moonDamaged.Add(MoonTarget(eventNpc)))
+                        Log("moon-hit", new { spawn = MoonTarget(eventNpc), eventNpc.type, eventNpc.whoAmI, dealt });
+                }
             }
             return;
         }
@@ -293,6 +395,60 @@ public sealed partial class LiveTest
         projectileHit |= kind == "projectile-hit";
     }
 
+    private int recoveryStep;
+    private bool ObserveEventRecovery(Player p)
+    {
+        if (recoveryStep == 7)
+        {
+            if (Tasks.LiveEventSupport == null && !Tasks.LiveFollowing) Pass();
+            return true;
+        }
+        if (accepted == false || age > 60 && (Tasks.LiveEventSupport != "南瓜月" || !Tasks.LiveFollowing))
+        {
+            Finish("FAIL", $"Lost the only support order at step {recoveryStep}");
+            return true;
+        }
+        float gap = p.Distance(Controller.Center);
+        switch (recoveryStep)
+        {
+            case 0 when accepted == true && Tasks.LiveFollowing && age > 45:
+                revision = Demo.StopRevision;
+                Send("runner", "knockout", "fixture-death");
+                recoveryStep++;
+                break;
+            case 1 when Controller.dead:
+                Log("owner-down", new { age, gap });
+                recoveryStep++;
+                if (!SpawnTarget(p, 18)) return true;
+                break;
+            case 2 when !Controller.dead:
+                Finish("FAIL", "No attributed wave hit during controller death");
+                return true;
+            case 3 when !Controller.dead:
+                Log("owner-back", new { age, gap });
+                if (gap < 400) { Finish("BLOCKED", "Insufficient separation to prove regrouping"); return true; }
+                recoveryStep++;
+                break;
+            case 4 when gap <= 144 && !p.dead && !Controller.dead && !p.immune:
+                Log("regrouped", new { age, gap, Demo.ActorGeneration });
+                battleGeneration = Demo.ActorGeneration;
+                Send("action", "test_death", "fixture-death");
+                recoveryStep++;
+                break;
+            case 5 when p.dead:
+                sawDeath = true;
+                break;
+            case 6:
+                if (!sawDeath || Demo.ActorGeneration != battleGeneration + 1 || Demo.StopRevision != revision)
+                { Finish("FAIL", "Missing native respawn or changed stop revision"); return true; }
+                Log("recovered", new { age, gap, Demo.ActorGeneration, fieldHits, fieldDamage });
+                Main.pumpkinMoon = false;
+                recoveryStep++;
+                break;
+        }
+        return WaitFor($"support recovery step={recoveryStep}, gap={gap:F0}, hits={fieldHits}, actorDead={p.dead}, controllerDead={Controller.dead}");
+    }
+
     private bool ObserveBattle(Player p)
     {
         if (Case.setup == "boss") return ObserveBoss(p);
@@ -308,33 +464,29 @@ public sealed partial class LiveTest
             fieldWasDead = p.dead;
             if (Controller.dead && !fieldCtrlWasDead) fieldCtrlDeaths++;
             fieldCtrlWasDead = Controller.dead;
-            // In extended multi-wave Moon runs, if the 100-HP AFK test controller died and respawned,
-            // return them to the arena and re-issue the Moon support order to verify post-death re-engagement.
-            if (Id == "pumpkin-waves" && fieldAccepted && runner != null && !runner.dead && runner.statLife > 0 &&
-                !p.dead && !Tasks.LiveFollowing && age > 90 && age >= fieldReengageTick)
-            {
-                if (Vector2.Distance(runner.Bottom, ownerStart) > 48)
-                {
-                    RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
-                    Log("fixture-action", new { action = "return-controller" });
-                }
-                fieldReengageTick = age + 180;
-                Send("goal", Command, "support-reissue");
-            }
+            if (Id == "event-recovery") return ObserveEventRecovery(p);
             var rule = Case.contract;
-            int targetTicks = Id == "pumpkin-waves" ? rule!.observationTicks : 3600;
-            bool terminal = Id == "pumpkin-waves"
-                ? (!fieldAccepted && accepted == false) || age >= targetTicks
+            peakWave = Math.Max(peakWave, NPC.waveNumber);
+            peakPoints = Math.Max(peakPoints, NPC.totalInvasionPoints);
+            int targetTicks = LongMoon ? rule!.observationTicks : 3600;
+            bool terminal = LongMoon
+                ? (!fieldAccepted && accepted == false) || (FullNight ? Main.dayTime : age >= targetTicks)
                 : p.dead || Controller.dead || accepted == false || age >= targetTicks;
             if (terminal || age % 600 == 0)
-                Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldBossHits, fieldDamage,
+                Log("field", new { age,
+                    waveEnemies = Main.npc.Where(n => n.active && NPC.GetNPCInvasionGroup(n.type) == FieldGroup)
+                        .Select(n => new { n.type, dx = (int)(n.Center.X - p.Center.X), dy = (int)(n.Bottom.Y - Y * 16),
+                            visible = Collision.CanHitLine(p.position, p.width, p.height, n.position, n.width, n.height) }).ToArray(),
+                    bossKills = moonKilled.Count(moonDamaged.Contains), Main.dayTime, Main.time, peakWave, peakPoints, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldBossHits, fieldDamage,
                     fieldHurt, fieldDeaths, controllerDeaths = fieldCtrlDeaths, p.dead, controllerLife = Controller.statLife, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
             if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, deaths={fieldDeaths}");
-            if (Id == "pumpkin-waves")
+            if (LongMoon)
             {
-                if (fieldAccepted && fieldHits >= rule!.minFieldHits && NPC.totalInvasionPoints >= rule.minWavePoints &&
-                    NPC.waveNumber >= rule.minWave) Pass();
-                else Finish("FAIL", $"Extended moon insufficient progress: wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, dmg={fieldDamage}");
+                int kills = moonKilled.Count(moonDamaged.Contains);
+                bool met = FullNight ? Main.dayTime && rule!.minBossKills > 0 && kills >= rule.minBossKills :
+                    fieldHits >= rule!.minFieldHits && peakPoints >= rule.minWavePoints && peakWave >= rule.minWave;
+                if (fieldAccepted && age >= targetTicks && met) Pass();
+                else Finish("FAIL", $"Extended moon insufficient progress: bossKills={kills}, wave={peakWave}, score={peakPoints}, hits={fieldHits}, dmg={fieldDamage}");
                 return true;
             }
             if (p.dead || Controller.dead) Finish("INCONCLUSIVE", "Death cut observation short, see field score");
@@ -392,12 +544,19 @@ public sealed partial class LiveTest
         }
         // Exploration must also resume and return. Its receipt check owns the verdict.
         if (weaponType == 0 || Id == "survey-defense") return false;
+        if (Id == "cave-water-volley" && p.dead) { Finish("FAIL", "Died in submerged exchange"); return true; }
         if (enemy is { active: true } n && Math.Abs(n.velocity.X) + Math.Abs(n.velocity.Y) > .1f) enemyStep++;
         manaLow = Math.Min(manaLow, p.statMana);
         observedChannel |= p.channel;
         bool minion = false, originalMinion = false;
         foreach (var q in Main.ActiveProjectiles)
         {
+            if (Id == "cave-water-volley" && !incomingArrow && q.hostile && q.type == ProjectileID.WoodenArrowHostile &&
+                q.wet && p.wet && q.Distance(p.Center) < 160 && Vector2.Dot(q.velocity, p.Center - q.Center) > 0)
+            {
+                incomingArrow = true;
+                Log("incoming-arrow", new { q.type, q.wet, distance = q.Distance(p.Center), p.statLife });
+            }
             if (q.owner != p.whoAmI) continue;
             minion |= q.minion;
             if (NativeCombat.FindWeaponShot(q) is { } shot && shot.ItemType == weaponType &&
@@ -442,6 +601,10 @@ public sealed partial class LiveTest
             return WaitFor($"throw-star: projectileHit={projectileHit}, shuriken={Count(p, ItemID.Shuriken)} (expected 9)");
         if (weaponType == ItemID.IronBroadsword && projectileHit)
             return WaitFor("melee: unexpected projectileHit");
+        if (Id == "cave-water-volley" && (!incomingArrow || hitCount < 2))
+            return WaitFor($"incoming={incomingArrow}, hits={hitCount}, dead={p.dead}");
+        if (FloodedCave && (!p.wet || !Collision.DrownCollision(p.position, p.width, p.height, p.gravDir)))
+        { Finish("BLOCKED", "Missing submerged hit"); return true; }
         if (weaponType == ItemID.WoodenBow && (!projectileHit || Count(p, ItemID.WoodenArrow) >= 40))
             return WaitFor($"ranged: projectileHit={projectileHit}, arrows={Count(p, ItemID.WoodenArrow)} (expected <40)");
         if (Id == "melee-step" && p.Center.X - start < 48 || Id == "ranged-retreat" && start - p.Center.X < 16 ||

@@ -40,7 +40,19 @@ internal sealed class MultiplayerCompanion
     internal bool Active => controllerToken != null;
     internal bool HasOrder => Active || stationary || guardPoint.HasValue;
     internal int? ProtectedNpc { get; set; }
-    internal string? EventSupport { get; set; }
+    internal string? EventSupport { get; private set; }
+    private Player? eventActor;
+    private bool awaitingRespawn;
+    private Vector2? eventPost;
+    private ulong retryEventRoute;
+    internal Vector2 SupportCenter(Player owner) => eventPost ?? owner.Bottom;
+
+    internal void StartEvent(string kind, DemoPlayerSystem demo, string token)
+    {
+        Start(MultiplayerLocalGoal.Follow, demo, token);
+        EventSupport = kind;
+        eventActor = demo.Actor;
+    }
     private int observedWave;
     internal bool Assisting { get; private set; }
     internal void AssistFollow(DemoPlayerSystem demo, string token)
@@ -87,6 +99,10 @@ internal sealed class MultiplayerCompanion
     internal void EndFollow()
     {
         EventSupport = null;
+        eventActor = null;
+        awaitingRespawn = false;
+        eventPost = null;
+        retryEventRoute = 0;
         observedWave = 0;
         eventKiteState = default;
         eventKiting = false;
@@ -168,6 +184,11 @@ internal sealed class MultiplayerCompanion
                 locked && (bestUrgent || !urgent)) continue;
             float score = rank ? LocalCombat.TargetScore(actor, owner, npc) + (npc == held ? 40 : 0) :
                 -Vector2.DistanceSquared(npc.Center, actor.Center);
+            // Prefer a reachable event boss over distant fodder, never over an urgent interception.
+            if (rank && Following && EventSupport != null && !urgent && WorldEvents.MoonBoss(npc.type) &&
+                actor.WithinRange(npc.Center, 360f) && DefenseSlot(actor, npc) is int slot &&
+                LocalCombat.InStrikeRange(actor, npc, actor.inventory[slot], npc.Center.X < actor.Center.X ? -1 : 1))
+                score += 120;
             if (target != null && urgent == bestUrgent && score <= best) continue;
             target = npc;
             bestUrgent = urgent;
@@ -201,7 +222,7 @@ internal sealed class MultiplayerCompanion
             int cost = Active ? (int)Math.Clamp((gap - 40) / 3, 0, 25) : 0;
             // In the event combat area, a feasible shot at a wave member
             // outranks ordinary follow (max 76), never urgent escape.
-            bool wave = Following && EventSupport != null && gap <= 320f && !owner.dead &&
+            bool wave = Following && EventSupport != null && gap <= 320f &&
                 (Main.pumpkinMoon && NPC.GetNPCInvasionGroup(threat.type) == -2 ||
                  Main.snowMoon && NPC.GetNPCInvasionGroup(threat.type) == -1);
             return new(new(LocalBehavior.Defend, urgent ? 90 : wave ? 80 : 40 - cost,
@@ -252,9 +273,9 @@ internal sealed class MultiplayerCompanion
         if (!LocalCombat.TryAim(actor, threat, item, direction, true, out Vector2 aim)) return false;
         if (slot != actor.selectedItem && !demo.SelectItem(slot)) return false;
         CombatRisk.KiteCommand kite = default;
-        bool eventKited = Following && EventSupport != null && !ownerPlayer.dead &&
-            (Risk.Imminent || Risk.IncomingShot || threat.boss || WorldEvents.Priority(threat, ownerPlayer) >= 200) &&
-            Risk.TryEvaluateKite(demo, actor, threat, ownerPlayer.Bottom, 320f, LocalCombat.ObservationRange, ref eventKiteState, out kite);
+        bool eventKited = Following && EventSupport != null &&
+            (Risk.Imminent || Risk.IncomingShot || threat.boss || MoonPressure(actor, threat)) &&
+            Risk.TryEvaluateKite(demo, actor, threat, SupportCenter(ownerPlayer), 320f, LocalCombat.ObservationRange, ref eventKiteState, out kite);
         if (eventKited)
         {
             defenseRoute.Clear();
@@ -301,17 +322,20 @@ internal sealed class MultiplayerCompanion
         return true;
     }
 
+    private static bool MoonPressure(Player actor, NPC threat) =>
+        (Main.pumpkinMoon && NPC.GetNPCInvasionGroup(threat.type) == -2 ||
+         Main.snowMoon && NPC.GetNPCInvasionGroup(threat.type) == -1) &&
+        (WorldEvents.MoonBoss(threat.type) || actor.WithinRange(threat.Center, 224f));
+
     // Guard may jump in place, but Stay, idle and a later input owner must remain untouched.
-    // During active EventSupport, also sustain 2D event kiting while weapon animations run.
     internal void TryDefenseJump(DemoPlayerSystem demo, Player actor)
     {
         if (!demo.Role.AllowCombat) return;
         if (Following && EventSupport != null && defenseAttack is { Target: { active: true, life: > 0 } threat } &&
             ModContent.GetInstance<MultiplayerProbe>() is { ControllerValid: true } probe &&
-            !Main.player[probe.ControllerSlot].dead &&
-            (eventKiting || Risk.Imminent || Risk.IncomingShot || threat.boss))
+            (eventKiting || Risk.Imminent || Risk.IncomingShot || threat.boss || MoonPressure(actor, threat)))
         {
-            if (Risk.TryEvaluateKite(demo, actor, threat, Main.player[probe.ControllerSlot].Bottom, 320f,
+            if (Risk.TryEvaluateKite(demo, actor, threat, SupportCenter(Main.player[probe.ControllerSlot]), 320f,
                 LocalCombat.ObservationRange, ref eventKiteState, out var kite))
             {
                 demo.SetRouteInput(horizontal: kite.Horizontal, vertical: kite.Vertical, jump: kite.Jump, dash: kite.Dash);
@@ -344,7 +368,7 @@ internal sealed class MultiplayerCompanion
             return new(LocalBehavior.Retreat, 96, "continue_retreat", Urgent: true);
         }
         if (now < nextRetreat || retreats >= 3 && !urgent) return Reject("retreat_budget");
-        if (Risk.ChooseEscape(demo, actor, Following || Returning ? owner : null, defendPost ? guardPoint : null, returnAnchor) is not { } escape)
+        if (Risk.ChooseEscape(demo, actor, (Following || Returning) && !owner.dead ? owner : null, defendPost ? guardPoint : eventPost, returnAnchor) is not { } escape)
             return Reject("no_safer_station");
         destination = escape;
         return new(LocalBehavior.Retreat, urgent ? 96 : 66, Risk.IncomingShot ? "evade_shot" : "avoid_contact", Urgent: true);
@@ -397,18 +421,60 @@ internal sealed class MultiplayerCompanion
         DefenseDecision = reason;
     }
 
-    // Run before defense arbitration: a steady stream of attacks can starve Update.
-    internal void CheckEvent(DemoPlayerSystem demo, MultiplayerProbe probe, Player actor)
+    private void ResetFollowRoute(DemoPlayerSystem demo)
     {
-        if (EventSupport is not { } kind || controllerToken != probe.ControllerToken ||
-            generation != demo.ActorGeneration || stopRevision != demo.StopRevision) return;
+        if (terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence)
+            demo.StopMovement();
+        terrainRoute.Clear();
+        movement.Clear();
+        waypoint = null;
+        retryEventRoute = 0;
+    }
+
+    // Only the event order may span a native death. Never transfer input or work to a new actor.
+    internal void CheckEvent(DemoPlayerSystem demo, MultiplayerProbe probe)
+    {
+        if (EventSupport is not { } kind) return;
+        if (!probe.ControllerValid || controllerToken != probe.ControllerToken || stopRevision != demo.StopRevision ||
+            demo.Actor is not { } actor || !ReferenceEquals(actor, eventActor) || !NativeCombat.IsAuthoritativeActor(actor) ||
+            generation != demo.ActorGeneration && !(awaitingRespawn && !actor.dead && demo.ActorGeneration == generation + 1))
+        {
+            Clear();
+            return;
+        }
         if (!WorldEvents.Active(kind) || !demo.Role.AllowCombat)
         {
-            bool terrainOwned = terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence;
+            ResetFollowRoute(demo);
+            ClearDefense();
             EndFollow();
-            if (terrainOwned) demo.StopMovement();
             probe.NotifyController($"[TPA] 已结束{kind}协防。");
             return;
+        }
+        if (actor.dead)
+        {
+            if (!awaitingRespawn)
+            {
+                ResetFollowRoute(demo);
+                ClearDefense();
+                eventPost = null;
+                awaitingRespawn = true;
+            }
+            return;
+        }
+        if (awaitingRespawn)
+        {
+            if (generation == demo.ActorGeneration) { Clear(); return; }
+            generation = demo.ActorGeneration;
+            awaitingRespawn = false;
+        }
+        bool down = Main.player[probe.ControllerSlot].dead;
+        if (down != eventPost.HasValue)
+        {
+            ResetFollowRoute(demo);
+            eventPost = down ? actor.Bottom : null;
+            eventKiteState = default;
+            eventKiting = false;
+            focus = null;
         }
         int wave = WorldEvents.Wave(kind);
         if (wave <= observedWave) return;
@@ -449,16 +515,23 @@ internal sealed class MultiplayerCompanion
         bool returning = command == MultiplayerLocalGoal.Return;
         if (owner.dead)
         {
-            Finish(demo, probe, "你已倒下，AI 已停下等候。");
+            if (EventSupport != null) MovementDecision = "defending_event_site";
+            else Finish(demo, probe, "你已倒下，AI 已停下等候。");
             return;
         }
+        if (Main.GameUpdateCount < retryEventRoute) return;
         float distanceX = Math.Abs(offset.X);
         Vector2 followGoal = owner.Bottom;
         if (Following && EventSupport != null && LocalTerrain.Grounded(owner))
         {
             // An event defender can hold nearby instead of routing inside a
             // shelter. Keep the existing leash, visibility checks and route safety.
-            if (!terrainRoute.Dropping && offset.LengthSquared() <= 144f * 144f && LocalTerrain.Grounded(actor) &&
+            // A moon defender on a platform above the shelter is already inside the
+            // 320px support radius. Don't path through its solid roof between swings.
+            bool aboveShelter = (Main.pumpkinMoon || Main.snowMoon) && offset.Y >= 48f &&
+                offset.LengthSquared() <= 320f * 320f && LocalTerrain.IsPlatform(actor, actor.Bottom) &&
+                !Collision.CanHitLine(actor.position, actor.width, actor.height, owner.position, owner.width, owner.height);
+            if (!terrainRoute.Dropping && (aboveShelter || offset.LengthSquared() <= 144f * 144f) && LocalTerrain.Grounded(actor) &&
                 !NativeSurvival.EnvironmentalDanger(actor))
             {
                 if (terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence)
@@ -642,10 +715,10 @@ internal sealed class MultiplayerCompanion
     private bool CanEngage(Player actor, NPC npc, Player? owner = null)
     {
         if (Eligible(actor, npc, owner)) return true;
-        if (!Following || EventSupport is not { } kind || !WorldEvents.Active(kind) || owner == null || owner.dead)
+        if (!Following || EventSupport is not { } kind || !WorldEvents.Active(kind) || owner == null)
             return false;
         return npc.active && actor.WithinRange(npc.Center, LocalCombat.ObservationRange) &&
-            LocalCombat.IsHostile(npc) && WorldEvents.Priority(npc, owner) > 0 &&
+            LocalCombat.IsHostile(npc) && (owner.dead || WorldEvents.Priority(npc, owner) > 0) &&
             Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height);
     }
 
@@ -679,6 +752,15 @@ internal sealed class MultiplayerCompanion
 
     private void Finish(DemoPlayerSystem demo, MultiplayerProbe probe, string message)
     {
+        // A failed approach ends this route, not the ongoing event. Retry after a short
+        // cooldown while leaving defense and survival available to arbitration.
+        if (EventSupport != null && Following)
+        {
+            ResetFollowRoute(demo);
+            retryEventRoute = Main.GameUpdateCount + 60;
+            MovementDecision = "event_route_blocked";
+            return;
+        }
         Clear();
         demo.Stop();
         probe.NotifyController("[TPA] " + message);
