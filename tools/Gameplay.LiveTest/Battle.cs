@@ -22,6 +22,7 @@ public sealed partial class LiveTest
     private bool MoonField => Id is "pumpkin-field" or "frost-field" or "pumpkin-waves";
     private int fieldHits, fieldDamage, fieldHurt, fieldDeaths, fieldCtrlDeaths, fieldBossHits, fieldReengageTick;
     private bool fieldWasDead, fieldCtrlWasDead, fieldAccepted;
+    private bool? fieldFollowing;
     private int FieldGroup => Id == "frost-field" ? -1 : -2;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
     private object? identity;
@@ -48,6 +49,58 @@ public sealed partial class LiveTest
         enemyVy = enemy?.velocity.Y,
         enemyId = enemy?.whoAmI
     };
+
+    // Only the local TCP client in LiveTest's disposable save directory.
+    // Equip once on entering the case, never heal in combat or after respawn.
+    private Action? restoreObserver;
+    private void PrepareEventObserver(Player observer)
+    {
+        restoreObserver?.Invoke();
+        restoreObserver = null;
+        if (ClientBaseCase is not ("pumpkin-field" or "frost-field" or "guard-pumpkin")) return;
+        var armor = observer.armor.Take(8).ToArray();
+        int crystals = observer.ConsumedLifeCrystals, fruit = observer.ConsumedLifeFruit;
+        int life = observer.statLife, max = observer.statLifeMax;
+        restoreObserver = () =>
+        {
+            armor.CopyTo(observer.armor, 0);
+            observer.ConsumedLifeCrystals = crystals;
+            observer.ConsumedLifeFruit = fruit;
+            observer.statLifeMax = max;
+            observer.statLife = life;
+        };
+        observer.ConsumedLifeCrystals = 15;
+        observer.ConsumedLifeFruit = 20;
+        observer.statLife = observer.statLifeMax = 500;
+        observer.armor[0] = new Item(ItemID.BeetleHelmet);
+        observer.armor[1] = new Item(ItemID.BeetleShell);
+        observer.armor[2] = new Item(ItemID.BeetleLeggings);
+        observer.armor[3] = Gear(ItemID.FrozenShield, PrefixID.Warding);
+        observer.armor[4] = Gear(ItemID.CrossNecklace, PrefixID.Warding);
+        observer.armor[5] = Gear(ItemID.CharmofMyths, PrefixID.Warding);
+        observer.armor[6] = Gear(ItemID.ShinyStone, PrefixID.Warding);
+        observer.armor[7] = Gear(ItemID.CelestialShell, PrefixID.Warding);
+        ClientEvent("observer-kit", new { observer.statLife, armor = observer.armor.Take(8).Select(i => i.type).ToArray() });
+    }
+
+    private void PrepareEventPost()
+    {
+        // A normal stone shelter below the fighting surface keeps the passive
+        // controller out of direct contact. No immunity or health changes.
+        runner = Controller;
+        originalOwner = runner.position;
+        ownerStart = new Vector2((X + 2) * 16 + 8, (Y + 4) * 16);
+        for (int x = X; x <= X + 4; x++)
+        for (int y = Y; y <= Y + 4; y++)
+        {
+            Tile tile = Main.tile[x, y];
+            tile.ClearEverything();
+            if (x == X || x == X + 4 || y == Y || y == Y + 4)
+                tile.ResetToType(TileID.Stone);
+        }
+        NetMessage.SendTileSquare(runner.whoAmI, X - 5, Y - 8, 18, 16);
+        RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
+    }
 
     private void PrepareBattle(Player p)
     {
@@ -103,12 +156,15 @@ public sealed partial class LiveTest
                 {
                     fieldHits = fieldDamage = fieldHurt = fieldDeaths = fieldCtrlDeaths = fieldBossHits = fieldReengageTick = 0;
                     fieldWasDead = fieldCtrlWasDead = fieldAccepted = false;
-                    PrepareArena(p);
+                    fieldFollowing = null;
+                    PrepareArena(p, supplies: HardmodeSupplies);
+                    // Solid surface for natural wave spawns, two rows of platforms above.
+                    for (int x = X - 100; x <= X + 100; x++)
+                    {
+                        Main.tile[x, Y].ResetToType(TileID.Stone);
+                        Main.tile[x, Y - 20].ResetToType(TileID.Platforms);
+                    }
                     p.ConsumedLifeFruit = 20;
-                    p.armor[4] = new Item(ItemID.LightningBoots);
-                    p.armor[5] = new Item(ItemID.Hoverboard);
-                    p.armor[6] = new Item(ItemID.WarriorEmblem);
-                    p.armor[7] = new Item(ItemID.CharmofMyths);
                 }
                 else NPC.waveKills = NPC.MoonEventRequiredPointsPerWaveLookup[1] - 2;
                 Log("wave-start", new { NPC.waveNumber, NPC.waveKills });
@@ -119,7 +175,9 @@ public sealed partial class LiveTest
                 p.armor[0] = new Item(ItemID.BeetleHelmet);
                 p.armor[1] = new Item(ItemID.BeetleShell);
                 p.armor[2] = new Item(ItemID.BeetleLeggings);
-                p.armor[3] = new Item(ItemID.ObsidianShield);
+                EquipHardmodeAccessories(p, ItemID.FrozenShield, ItemID.TerrasparkBoots, ItemID.Hoverboard,
+                    ItemID.FireGauntlet, ItemID.CharmofMyths, ItemID.CelestialShell, ItemID.MasterNinjaGear);
+                p.inventory[0] = Gear(ItemID.TerraBlade, PrefixID.Legendary);
             }
             if (Id is "guard-night" or "mp2-defense")
             {
@@ -132,6 +190,16 @@ public sealed partial class LiveTest
                 p.ConsumedLifeCrystals = 15;
                 p.statLife = p.statLifeMax = 400;
             }
+            if (Id == "guard-night")
+            {
+                p.armor[0] = new Item(ItemID.MoltenHelmet);
+                p.armor[1] = new Item(ItemID.MoltenBreastplate);
+                p.armor[2] = new Item(ItemID.MoltenGreaves);
+                EquipPreHmAccessories(p, ItemID.HermesBoots, ItemID.CloudinaBottle, ItemID.BandofRegeneration,
+                    ItemID.SharkToothNecklace, ItemID.WormScarf, ItemID.FeralClaws);
+                ApplySupplies(p, ArenaSupplies);
+            }
+            if (MoonField || Id is "guard-pumpkin" or "guard-night") PrepareEventPost();
             if (w.mana > 0) { p.ConsumedManaCrystals = 9; p.statMana = p.statManaMax = 200; }
             if (Id == "no-ammo") p.inventory[1] = new Item(ItemID.IronBroadsword);
             else if (weaponType == ItemID.WoodenBow) p.inventory[54] = new Item(ItemID.WoodenArrow, 40);
@@ -164,6 +232,9 @@ public sealed partial class LiveTest
         Log("spawn", new { slot, enemy.type, initialLife, x = enemy.Center.X, y = enemy.Center.Y });
         return true;
     }
+
+    private string SupportLoss(Player p) =>
+        $"aiDead={p.dead}, controllerDead={Controller.dead}, following={Tasks.LiveFollowing}, accepted={accepted}, hits={hitCount}, damage={damage}";
 
     private bool BattleReady(Player p) => Case.setup == "boss" ? SpawnBoss(p) : Id == "minion" || battleOffset == 0 || SpawnTarget(p, battleOffset);
 
@@ -228,6 +299,11 @@ public sealed partial class LiveTest
         if (MoonField)
         {
             if (accepted == true) fieldAccepted = true;
+            if (fieldAccepted && fieldFollowing != Tasks.LiveFollowing)
+            {
+                fieldFollowing = Tasks.LiveFollowing;
+                Log("support-change", new { following = fieldFollowing, p.dead, controllerDead = Controller.dead });
+            }
             if (p.dead && !fieldWasDead) fieldDeaths++;
             fieldWasDead = p.dead;
             if (Controller.dead && !fieldCtrlWasDead) fieldCtrlDeaths++;
@@ -238,21 +314,26 @@ public sealed partial class LiveTest
                 !p.dead && !Tasks.LiveFollowing && age > 90 && age >= fieldReengageTick)
             {
                 if (Vector2.Distance(runner.Bottom, ownerStart) > 48)
+                {
                     RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
+                    Log("fixture-action", new { action = "return-controller" });
+                }
                 fieldReengageTick = age + 180;
-                Send("goal", "南瓜月来了，协助我战斗");
+                Send("goal", Command, "support-reissue");
             }
-            int targetTicks = Id == "pumpkin-waves" ? 7200 : 3600;
+            var rule = Case.contract;
+            int targetTicks = Id == "pumpkin-waves" ? rule!.observationTicks : 3600;
             bool terminal = Id == "pumpkin-waves"
                 ? (!fieldAccepted && accepted == false) || age >= targetTicks
                 : p.dead || Controller.dead || accepted == false || age >= targetTicks;
             if (terminal || age % 600 == 0)
                 Log("field", new { age, NPC.waveNumber, NPC.waveKills, NPC.totalInvasionPoints, fieldHits, fieldBossHits, fieldDamage,
-                    fieldHurt, fieldDeaths, controllerDeaths = fieldCtrlDeaths, p.dead, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
+                    fieldHurt, fieldDeaths, controllerDeaths = fieldCtrlDeaths, p.dead, controllerLife = Controller.statLife, playerDead = Controller.dead, p.statLife, potions = Count(p, ItemID.GreaterHealingPotion) });
             if (!terminal) return WaitFor($"wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, deaths={fieldDeaths}");
             if (Id == "pumpkin-waves")
             {
-                if (fieldAccepted && fieldHits >= 30 && NPC.totalInvasionPoints >= 25 && (NPC.waveNumber >= 2 || fieldDamage >= 8000)) Pass();
+                if (fieldAccepted && fieldHits >= rule!.minFieldHits && NPC.totalInvasionPoints >= rule.minWavePoints &&
+                    NPC.waveNumber >= rule.minWave) Pass();
                 else Finish("FAIL", $"Extended moon insufficient progress: wave={NPC.waveNumber}, score={NPC.totalInvasionPoints}, hits={fieldHits}, dmg={fieldDamage}");
                 return true;
             }
@@ -266,8 +347,11 @@ public sealed partial class LiveTest
         {
             if (age % 60 == 0) Log("wave", new { NPC.waveNumber, NPC.waveKills, Main.invasionProgressWave, hitCount, waveHits });
             if (p.dead || Controller.dead || accepted == false || age > 90 && !Tasks.LiveFollowing)
-            { Finish("FAIL", "Pumpkin support lost"); return true; }
-            if (age > 60 && enemy is not { active: true } && !SpawnTarget(p, -4)) return true;
+            { Finish("FAIL", "Pumpkin support lost: " + SupportLoss(p)); return true; }
+            // A wave may advance on a natural kill while our first scarecrow
+            // is still alive. Keep it in play and bind a fresh second-wave target.
+            bool nextWave = waveHits == 1 && targetWave == 1 && NPC.waveNumber >= 2;
+            if (age > 60 && (nextWave || enemy is not { active: true }) && !SpawnTarget(p, -4)) return true;
             if (waveHits == 3 && NPC.waveNumber >= 2 && replies.Contains("第 2 波") && Tasks.LiveFollowing) Pass();
             else if (age >= Case.limit) Finish("INCONCLUSIVE", "No confirmed second-wave hit");
             return true;
@@ -275,7 +359,7 @@ public sealed partial class LiveTest
         if (Id == "guard-night")
         {
             if (p.dead || Controller.dead || accepted == false || age is > 90 and < 5400 && !Tasks.LiveFollowing)
-            { Finish("FAIL", "Support lost before end of event"); return true; }
+            { Finish("FAIL", "Support lost before end of event: " + SupportLoss(p)); return true; }
             if (age >= nextGroup && age < 5400 && enemy is not { active: true })
             {
                 if (!SpawnTarget(p, nextGroup / 240 % 2 == 0 ? -2 : 2)) return true;

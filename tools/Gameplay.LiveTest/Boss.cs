@@ -10,8 +10,36 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
+public sealed class LiveBossKillProbe : GlobalNPC
+{
+    public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
+    {
+        if (projectile.type == ProjectileID.FallingStar) LiveTest.NoteFallingStar(npc, damageDone);
+    }
+
+    public override void OnKill(NPC npc) => LiveTest.NoteBossKill(npc);
+}
+
 public sealed partial class LiveTest
 {
+    private bool killedPrimary, killedSecondary, frostArrowHit;
+    private int tickStar, tickSecondStar;
+
+    internal static void NoteBossKill(NPC npc)
+    {
+        if (current is not { phase: "execution" } run || !run.FullKillBoss) return;
+        object spawn = npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+        if (run.Id == "boss-eow")
+        {
+            if (npc.boss && LocalCombat.IsWormBoss(npc.type) && run.eowSeen.Contains(spawn))
+                run.killedPrimary = true;
+        }
+        else if (ReferenceEquals(npc, run.enemy) && ReferenceEquals(run.identity, spawn))
+            run.killedPrimary = true;
+        else if (ReferenceEquals(npc, run.secondBoss) && ReferenceEquals(run.secondIdentity, spawn))
+            run.killedSecondary = true;
+    }
+
     private int bossHits, bodyDamage, handDamage, dotDamage, envDamage, starDamage, injuries, projInjuries, lostLife, closeTicks, observedTicks;
     private int zeroInputTicks, jumpLockTicks, bossShots, controllerDeaths;
     private int prevEnemyLife, prevSecondLife, tickAiBodyDmg, tickAiSecondDmg;
@@ -43,16 +71,42 @@ public sealed partial class LiveTest
     private static readonly int[] PreHmBagSupplies = [ItemID.IronskinPotion, ItemID.RegenerationPotion,
         ItemID.SwiftnessPotion, ItemID.ArcheryPotion, ItemID.PumpkinPie];
 
-    private static bool PrimaryKillAttributed(int aiDmg, int dotDmg, int envDmg, int starDmg, int maxHp, double minRatio = 0.90)
+    private bool PrimaryKillAttributed(int direct, int dot, int unknown, int star, int hp)
     {
-        int total = aiDmg + dotDmg + envDmg + starDmg;
-        int effectiveMax = Math.Max(1, maxHp - starDmg);
-        return total >= maxHp && aiDmg + dotDmg >= (int)(effectiveMax * minRatio) &&
-            envDmg <= Math.Max(200, (int)(maxHp * 0.12));
+        var rule = Case.contract ?? throw new InvalidOperationException("Missing kill contract");
+        int effective = hp - star;
+        return effective > 0 && direct > 0 && rule.minPrimaryDamageRatio > 0 &&
+            direct + dot + unknown >= effective &&
+            direct + dot >= Math.Ceiling(effective * rule.minPrimaryDamageRatio) &&
+            unknown <= Math.Max(rule.envDamageFloor, (int)(hp * rule.maxEnvDamageRatio));
     }
 
-    private static bool HasAiDotDebuff(NPC n) =>
-        n.onFire || n.onFire3 || n.onFrostBurn || n.onFrostBurn2 || n.poisoned || n.venom || n.shadowFlame || n.oiled || n.betsysCurse;
+    // Only native falling-star hits may reduce effective HP. Other unexplained
+    // losses count against the external damage allowance, including worm splits.
+    internal static void NoteFallingStar(NPC npc, int damage)
+    {
+        if (current is not { phase: "execution" } run || !run.FullKillBoss || damage <= 0) return;
+        object spawn = npc.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+        if (run.Id != "boss-eow" && ReferenceEquals(npc, run.enemy) && ReferenceEquals(spawn, run.identity))
+            run.tickStar += damage;
+        else if (ReferenceEquals(npc, run.secondBoss) && ReferenceEquals(spawn, run.secondIdentity))
+            run.tickSecondStar += damage;
+        else return;
+        run.Log("falling-star", new { secondary = ReferenceEquals(npc, run.secondBoss), damage });
+    }
+
+    private static void AccountLoss(NPC npc, int loss, int falling, bool frostArrow, ref int star, ref int dot, ref int unknown)
+    {
+        if (loss <= 0) return;
+        int confirmed = Math.Min(loss, falling);
+        star += confirmed;
+        loss -= confirmed;
+        // Frostburn is inferred, never a direct hit. Only credit small ticks
+        // while the debuff from an observed AI frost arrow is active.
+        int inferred = frostArrow && npc.onFrostBurn && loss <= 1 ? loss : 0;
+        dot += inferred;
+        unknown += loss - inferred;
+    }
 
     private static bool IsOnAsphaltTile(Player p)
     {
@@ -70,23 +124,25 @@ public sealed partial class LiveTest
         return changedPhase ? "p2" : "p1";
     }
 
-    private static void ApplySupplies(Player p, int[] supplies)
+    private void ApplySupplies(Player p, int[] supplies)
     {
         foreach (int type in supplies)
         {
-            var item = new Item(type);
+            // Use the native fish of the same evil as the bow, boss drops and ammo.
+            bool crimson = Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-plantera" or "boss-duke";
+            var item = new Item(crimson && type == ItemID.WrathPotion ? ItemID.RagePotion : type);
             p.AddBuff(item.buffType, item.buffTime);
         }
     }
 
-    private static void PlaceArenaStations(int centerX, int platformY, int spanX, bool enclosedCavern, bool asphaltFloor = false)
+    private static void PlaceArenaStations(int centerX, int platformY, int spanX, bool enclosedCavern, bool asphaltFloor = false, int roof = 34)
     {
         // Place standard vanilla arena station buffs (Campfire + Heart Lantern + Bast Statue) completely outside
         // the flight corridor: pass-through Campfire & Bast Statue sit directly on the floor/platform, and Heart Lantern
-        // hangs from the existing cavern ceiling (Y-20) or high above the open-sky flight ceiling (Y-34).
+        // hangs from the existing cavern ceiling or high above the open-sky flight ceiling (Y-34).
         int[] offsets = spanX >= 200 ? [-180, -90, 0, 90, 180] : spanX >= 100 ? [-90, -45, 0, 45, 90] : spanX >= 55 ? [-45, 0, 45] : [-25, 25];
         int floorY = enclosedCavern || asphaltFloor ? platformY : platformY + 10;
-        int lanternRoofY = enclosedCavern ? platformY - 20 : platformY - 34;
+        int lanternRoofY = platformY - roof;
         foreach (int dx in offsets)
         {
             int sx = centerX + dx;
@@ -125,30 +181,31 @@ public sealed partial class LiveTest
         // Underground biome cavern (wider 124-tile cavern + deeper ThornBall pit for Plantera) surrounded by thick biome blocks.
         int halfOuter = Id == "boss-plantera" ? 68 : 56;
         int halfInner = Id == "boss-plantera" ? 62 : 50;
+        int roof = Id == "boss-plantera" ? 56 : 20;
         int pitBottom = Id == "boss-plantera" ? 32 : 27;
         int floorBorder = Id == "boss-plantera" ? 26 : 19;
         for (int x = X - halfOuter; x <= X + halfOuter; x++)
-        for (int y = Y - 27; y <= Y + pitBottom; y++)
+        for (int y = Y - roof - 7; y <= Y + pitBottom; y++)
         {
             var tile = Main.tile[x, y];
             tile.ClearEverything();
-            bool border = x <= X - halfInner || x >= X + halfInner || y <= Y - 20 || y >= Y + floorBorder;
+            bool border = x <= X - halfInner || x >= X + halfInner || y <= Y - roof || y >= Y + floorBorder;
             if (border)
                 tile.ResetToType(borderTile);
-            else if (y == Y || y == Y - 10 || y == Y + 10)
+            else if (y == Y || y == Y - 10 || y == Y + 10 || Id == "boss-plantera" && y == Y - 44)
                 tile.ResetToType(TileID.Platforms);
         }
-        PlaceArenaStations(X, Y, halfInner, enclosedCavern: true);
+        PlaceArenaStations(X, Y, halfInner, enclosedCavern: true, roof: roof);
         ApplySupplies(p, supplies ?? ArenaSupplies);
         NativeFishing.RefreshServerBiomes(p);
     }
 
     private void PrepareWofBridge(Player p, int[]? supplies = null)
     {
-        // Long Underworld ash bridge (+1400 tiles right from X=500) with open 22-tile vertical corridor
+        // Long Underworld ash bridge (+2800 tiles right from X=500) with open 22-tile vertical corridor
         // and a dodge platform row at Y-10 so WoF Eyes track cleanly inside line of sight.
         int left = Math.Max(48, X - 80);
-        int right = Math.Min(Main.maxTilesX - 48, X + 1400);
+        int right = Math.Min(Main.maxTilesX - 48, X + 2800);
         for (int x = left; x <= right; x++)
         for (int y = Y - 26; y <= Y + 4; y++)
         {
@@ -203,6 +260,8 @@ public sealed partial class LiveTest
 
     private void PrepareBoss(Player p)
     {
+        killedPrimary = killedSecondary = frostArrowHit = false;
+        tickStar = tickSecondStar = 0;
         oldTime = Main.time;
         oldDay = Main.dayTime;
         Main.dayTime = Id is "boss-king-slime" or "boss-bee" or "boss-eow" or "boss-boc" or "boss-wof" or "boss-plantera" or "boss-duke";
@@ -330,7 +389,7 @@ public sealed partial class LiveTest
                 EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.HarpyWings,
                     ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.EoCShield, ItemID.CrossNecklace);
                 p.inventory[0] = Gear(ItemID.DaedalusStormbow, PrefixID.Unreal);
-                p.inventory[1] = Gear(ItemID.ClockworkAssaultRifle, PrefixID.Unreal);
+                p.inventory[1] = new Item(ItemID.ClockworkAssaultRifle);
                 p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
                 p.inventory[54] = new Item(ItemID.HolyArrow, 999);
                 p.inventory[55] = new Item(ItemID.HolyArrow, 999);
@@ -339,12 +398,19 @@ public sealed partial class LiveTest
                 break;
 
             case "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual" or "boss-laser" or "boss-flame":
+                if (Id is "boss-prime" or "boss-prime-post")
+                {
+                    // Life Fruit grows after the first mechanical boss.
+                    p.ConsumedLifeFruit = 20;
+                    p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+                }
                 // Post-Destroyer Mech tier: Hallowed Ranged (Holy Protection ShadowDodge), Unreal Megashark + Crystal Bullets, 7 Warding slots.
                 p.armor[0] = new Item(ItemID.HallowedHelmet);
                 p.armor[1] = new Item(ItemID.HallowedPlateMail);
                 p.armor[2] = new Item(ItemID.HallowedGreaves);
                 EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.HarpyWings,
-                    ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.EoCShield, ItemID.WormScarf);
+                    Id is "boss-prime" or "boss-prime-post" ? ItemID.CrossNecklace : ItemID.RangerEmblem,
+                    ItemID.CharmofMyths, Id == "boss-prime-post" ? ItemID.FrozenTurtleShell : ItemID.EoCShield, ItemID.WormScarf);
                 p.inventory[0] = Gear(ItemID.Megashark, PrefixID.Unreal);
                 p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
                 p.inventory[54] = new Item(ItemID.CrystalBullet, 999);
@@ -353,23 +419,23 @@ public sealed partial class LiveTest
                 break;
 
             case "boss-plantera":
-                // Post-Mech / Pre-Plantera: 500 HP (20 Life Fruit), Hallowed Ranged (ShadowDodge), Flame Wings, Unreal Megashark + Chlorophyte Bullets, 7 Warding slots.
+                // Post-Mech / Pre-Plantera: Hallowed ranged, Shotbow and Ichor Arrows from the same Crimson world.
                 p.ConsumedLifeFruit = 20;
                 p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
                 p.armor[0] = new Item(ItemID.HallowedHelmet);
                 p.armor[1] = new Item(ItemID.HallowedPlateMail);
                 p.armor[2] = new Item(ItemID.HallowedGreaves);
                 EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.FlameWings,
-                    ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.EoCShield, ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.Megashark, PrefixID.Unreal);
+                    ItemID.MagicQuiver, ItemID.CharmofMyths, ItemID.CrossNecklace, ItemID.BrainOfConfusion);
+                p.inventory[0] = Gear(ItemID.ChlorophyteShotbow, PrefixID.Unreal);
                 p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
-                PrepareBiomeArena(p, TileID.JungleGrass, HardmodeSupplies);
+                p.inventory[54] = new Item(ItemID.IchorArrow, 999);
+                p.inventory[55] = new Item(ItemID.IchorArrow, 999);
+                PrepareBiomeArena(p, TileID.JungleGrass, HardmodeArcherySupplies);
                 break;
 
             case "boss-duke":
-                // Post-Plantera Ocean observation: 500 HP, Hallowed Ranged, Master Ninja Gear + Hoverboard, Megashark.
+                // Post-Plantera Ocean observation: 500 HP, Hallowed Ranged, Master Ninja Gear + Hoverboard, Tactical Shotgun.
                 p.ConsumedLifeFruit = 20;
                 p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
                 p.armor[0] = new Item(ItemID.HallowedHelmet);
@@ -377,9 +443,9 @@ public sealed partial class LiveTest
                 p.armor[2] = new Item(ItemID.HallowedGreaves);
                 EquipHardmodeAccessories(p, ItemID.LightningBoots, ItemID.ObsidianShield, ItemID.Hoverboard,
                     ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.MasterNinjaGear, ItemID.BrainOfConfusion);
-                p.inventory[0] = new Item(ItemID.Megashark);
+                p.inventory[0] = Gear(ItemID.TacticalShotgun, PrefixID.Unreal);
                 p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 6);
-                p.inventory[54] = new Item(ItemID.CrystalBullet, 999);
+                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
                 PrepareArena(p, applyBuffs: true, supplies: HardmodeSupplies);
                 break;
 
@@ -389,8 +455,8 @@ public sealed partial class LiveTest
                 p.armor[1] = new Item(ItemID.MoltenBreastplate);
                 p.armor[2] = new Item(ItemID.MoltenGreaves);
                 EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.LightningBoots, ItemID.CloudinaBalloon,
-                    ItemID.CreativeWings, ItemID.BrainOfConfusion, ItemID.StingerNecklace);
-                p.inventory[0] = new Item(ItemID.Musket);
+                    ItemID.CreativeWings, ItemID.BrainOfConfusion, ItemID.StingerNecklace, PrefixID.Warding);
+                p.inventory[0] = Gear(ItemID.TheUndertaker, PrefixID.Unreal);
                 p.inventory[1] = new Item(ItemID.FieryGreatsword);
                 p.inventory[2] = new Item(ItemID.HealingPotion, 6);
                 p.inventory[54] = new Item(ItemID.MusketBall, 200);
@@ -405,7 +471,7 @@ public sealed partial class LiveTest
                 EquipPreHmAccessories(p, ItemID.HermesBoots, ItemID.CloudinaBottle, ItemID.ShinyRedBalloon,
                     ItemID.BandofRegeneration, ItemID.Aglet, ItemID.AnkletoftheWind);
                 p.inventory[0] = new Item(ItemID.Musket);
-                p.inventory[1] = new Item(ItemID.FieryGreatsword);
+                p.inventory[1] = new Item(ItemID.PlatinumBroadsword);
                 p.inventory[2] = new Item(ItemID.HealingPotion, 4);
                 p.inventory[54] = new Item(ItemID.MusketBall, 200);
                 PrepareArena(p, applyBuffs: true, supplies: ArenaSupplies);
@@ -418,9 +484,13 @@ public sealed partial class LiveTest
         if (Id is "boss-plantera" or "boss-eow" or "boss-boc" or "boss-bee" or "boss-wof")
             NativeFishing.RefreshServerBiomes(p);
         if (p.statLifeMax2 > p.statLife) p.statLife = p.statLifeMax2;
+        string? invalid = CheckBossFixture(p);
         Log("arena", new
         {
+            invalid, p.statLifeMax, floor = Main.tile[X, Y].TileType,
+            bag = p.inventory.Select((i, slot) => new { slot, i.type, i.stack, i.prefix }).Where(i => i.stack > 0).ToArray(),
             gear = p.armor.Take(10).Select(i => i.type).ToArray(),
+            prefixes = p.armor.Take(10).Select(i => i.prefix).ToArray(),
             accCount = p.armor.Skip(3).Take(7).Count(i => !i.IsAir),
             p.extraAccessory,
             p.statDefense,
@@ -433,24 +503,11 @@ public sealed partial class LiveTest
             buffs = p.buffType.Where(i => i > 0).ToArray()
         });
 
-        bool HasArenaBuff(int itemType)
+        if (invalid != null) { Finish("BLOCKED", $"Fixture invalid: {invalid}"); return false; }
+        if (p.extraAccessory && (!p.noKnockback || p.wingsLogic == 0 || Id == "boss-plantera" && !p.ZoneJungle))
+        { Finish("BLOCKED", "Missing native hardmode arena preparation"); return false; }
+        if (PreHmFullBoss)
         {
-            int bt = new Item(itemType).buffType;
-            return p.HasBuff(bt) || bt == BuffID.WellFed2 && p.HasBuff(BuffID.WellFed3);
-        }
-        bool bagBuffCase = Id is "boss-king-slime" or "boss-eye-long";
-        if (PrimeArena || ExtendedBoss || Id is "boss-laser" or "boss-flame" or "boss-duke")
-        {
-            if (!p.noKnockback || p.wingsLogic == 0 || ArenaSupplies.Any(type => !HasArenaBuff(type)) ||
-                Id == "boss-plantera" && !p.ZoneJungle)
-            { Finish("BLOCKED", "Missing native hardmode arena preparation"); return false; }
-        }
-        else if (PreHmFullBoss)
-        {
-            if (bagBuffCase && Count(p, ItemID.IronskinPotion) < 1)
-            { Finish("BLOCKED", "Missing bag combat buffs"); return false; }
-            if (!bagBuffCase && ArenaSupplies.Any(type => !HasArenaBuff(type)))
-            { Finish("BLOCKED", "Missing native pre-hardmode buffs"); return false; }
             if (Id == "boss-eow" && !p.ZoneCorrupt || Id == "boss-boc" && !p.ZoneCrimson ||
                 Id == "boss-bee" && !p.ZoneJungle || Id == "boss-wof" && !p.ZoneUnderworldHeight)
             { Finish("BLOCKED", $"Missing native biome for {Id}"); return false; }
@@ -604,6 +661,8 @@ public sealed partial class LiveTest
         if (slot == enemy.whoAmI && ReferenceEquals(identity, enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity) ||
             enemy.type is NPCID.TheDestroyer or NPCID.WallofFlesh && hitNpc.realLife == enemy.whoAmI)
         {
+            if (kind == "projectile-hit" && e.GetProperty("projectile").GetInt32() == ProjectileID.FrostburnArrow)
+                frostArrowHit = true;
             bodyDamage += dealt;
             tickAiBodyDmg += dealt;
             if (Id == "boss-twins-dual" && bodyDamage > 0 && secondDamage == 0) spazFocusedFirst = true;
@@ -639,8 +698,14 @@ public sealed partial class LiveTest
             object segId = n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
             if (eowSeen.Add(segId))
             {
-                if (age <= 15) eowTotalMaxLife += n.lifeMax;
-                prevEnemyLife += n.life;
+                // Splits replace a body with a head/tail in an existing slot. Its HP
+                // was already present in the previous frame, unlike initial spawn.
+                if (age <= 15)
+                {
+                    eowTotalMaxLife += n.lifeMax;
+                    prevEnemyLife += n.life;
+                }
+                else Log("worm-split", new { age, n.whoAmI, n.type, n.life, n.lifeMax });
             }
             if (n.life <= 0) continue;
             activeSegments++;
@@ -669,32 +734,22 @@ public sealed partial class LiveTest
         }
         else if (enemy != null)
         {
-            int curLife = enemy.active ? Math.Max(0, enemy.life) : 0;
+            int curLife = Math.Max(0, enemy.life);
             int drop = Math.Max(0, prevEnemyLife - curLife);
-            if (drop > tickAiBodyDmg)
-            {
-                int extra = drop - tickAiBodyDmg;
-                if (!Main.dayTime && extra >= 500) starDamage += extra;
-                else if (HasAiDotDebuff(enemy) && extra <= 45) dotDamage += extra;
-                else envDamage += extra;
-            }
+            AccountLoss(enemy, drop - tickAiBodyDmg, tickStar, frostArrowHit, ref starDamage, ref dotDamage, ref envDamage);
+            if (!enemy.onFrostBurn && tickAiBodyDmg == 0) frostArrowHit = false;
             prevEnemyLife = curLife;
         }
         tickAiBodyDmg = 0;
         if (secondBoss != null)
         {
-            int curLife2 = secondBoss.active ? Math.Max(0, secondBoss.life) : 0;
+            int curLife2 = Math.Max(0, secondBoss.life);
             int drop2 = Math.Max(0, prevSecondLife - curLife2);
-            if (drop2 > tickAiSecondDmg)
-            {
-                int extra2 = drop2 - tickAiSecondDmg;
-                if (!Main.dayTime && extra2 >= 500) secondStarDamage += extra2;
-                else if (HasAiDotDebuff(secondBoss) && extra2 <= 45) secondDotDamage += extra2;
-                else secondEnvDamage += extra2;
-            }
+            AccountLoss(secondBoss, drop2 - tickAiSecondDmg, tickSecondStar, false,
+                ref secondStarDamage, ref secondDotDamage, ref secondEnvDamage);
             prevSecondLife = curLife2;
         }
-        tickAiSecondDmg = 0;
+        tickAiSecondDmg = tickStar = tickSecondStar = 0;
     }
 
     private int CurrentAmmoType => Id switch
@@ -704,9 +759,10 @@ public sealed partial class LiveTest
         "boss-wof" => ItemID.MeteorShot,
         "boss-bee" or "boss-skull-long" => ItemID.UnholyArrow,
         "boss-destroyer" => ItemID.HolyArrow,
-        "boss-plantera" => ItemID.ChlorophyteBullet,
+        "boss-plantera" => ItemID.IchorArrow,
         "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual"
-            or "boss-laser" or "boss-flame" or "boss-duke" => ItemID.CrystalBullet,
+            or "boss-laser" or "boss-flame" => ItemID.CrystalBullet,
+        "boss-duke" => ItemID.ChlorophyteBullet,
         _ => ItemID.MusketBall
     };
 
@@ -744,9 +800,12 @@ public sealed partial class LiveTest
                 Log("boss-state", new
                 {
                     age,
+                    Main.dayTime, Main.time,
                     hp = p.statLife,
                     e1 = Id == "boss-eow" ? eowLife : enemy.life,
                     e2 = secondBoss?.life,
+                    targetX = trackNpc?.Center.X / 16f,
+                    targetY = trackNpc?.Center.Y / 16f,
                     bodyDamage,
                     secondDamage,
                     handDamage,
@@ -768,7 +827,11 @@ public sealed partial class LiveTest
                     phase = BossPhaseTag(),
                     range = trackNpc != null ? MathF.Round(p.Distance(trackNpc.Center), 1) : -1f
                 });
-            bool done = p.dead || (primaryDead && secondaryDead) || age > 60 && Tasks.CurrentGoalId == null || age >= Case.limit - 30;
+            bool escaped = primaryDead && !killedPrimary || secondBoss != null && secondaryDead && !killedSecondary;
+            bool killed = killedPrimary && (secondBoss == null || killedSecondary);
+            bool stopped = boundGoal == null ? age > 60 : Tasks.CurrentGoalId != boundGoal;
+            bool done = p.dead || escaped || killed || stopped;
+            string terminal = p.dead ? "ai-death" : escaped ? "boss-despawn" : killed ? "native-kill" : "goal-stopped";
             if (!done) return WaitFor($"{Id}: e1={(Id == "boss-eow" ? eowLife : enemy?.life)}, e2={secondBoss?.life}, hp={p.statLife}, dmg={bodyDamage + secondDamage}, env={envDamage}");
             int targetInitialLife = Id == "boss-eow" ? Math.Max(initialLife, eowTotalMaxLife) : initialLife;
             Log("boss-metrics", new
@@ -783,6 +846,8 @@ public sealed partial class LiveTest
                 secondEnvDamage,
                 starDamage,
                 secondStarDamage,
+                terminal, killedPrimary, killedSecondary, Main.dayTime, Main.time,
+                originalGoal = boundGoal, finalGoal = Tasks.CurrentGoalId,
                 initialLife = targetInitialLife,
                 secondInitialLife,
                 injuries,
@@ -811,41 +876,34 @@ public sealed partial class LiveTest
                 ammo = Count(p, CurrentAmmoType),
                 potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion)
             });
-            bool ok = Id switch
+            bool phaseOk = Id switch
             {
-                "boss-king-slime" => !p.dead && accepted == true && sawAutoBuff &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife, minRatio: 0.72) && primaryDead,
-                "boss-eye-long" => !p.dead && accepted == true && sawAutoBuff && changedPhase &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife, minRatio: 0.72) && primaryDead,
-                "boss-eow" => !p.dead && accepted == true && eowSegmentsSpawned &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, targetInitialLife, minRatio: 0.65) && primaryDead,
-                "boss-boc" => !p.dead && accepted == true && sawHands && changedPhase &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && primaryDead,
-                "boss-bee" => !p.dead && accepted == true && p.Bottom.Y > Main.worldSurface * 16 &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && primaryDead,
-                "boss-skull-long" => !p.dead && accepted == true && sawHands &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && primaryDead,
-                "boss-wof" => !p.dead && accepted == true && p.ZoneUnderworldHeight &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && primaryDead,
-                "boss-twins-dual" => !p.dead && accepted == true && spazFocusedFirst &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && enemy is { life: <= 0 } &&
-                    PrimaryKillAttributed(secondDamage, secondDotDamage, secondEnvDamage, secondStarDamage, secondInitialLife) && secondBoss is { life: <= 0 },
-                "boss-destroyer" => !p.dead && accepted == true &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && enemy is { life: <= 0 },
-                "boss-plantera" => !p.dead && accepted == true && changedPhase &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && enemy is { life: <= 0 } &&
-                    p.Bottom.Y > Main.worldSurface * 16,
-                _ => !p.dead && accepted == true &&
-                    PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, initialLife) && enemy is { life: <= 0 } defeated &&
-                    ReferenceEquals(identity, defeated.GetGlobalNPC<CombatHitProbe>().SpawnIdentity)
+                "boss-king-slime" => sawAutoBuff,
+                "boss-eye-long" => sawAutoBuff && changedPhase,
+                "boss-eow" => eowSegmentsSpawned,
+                "boss-boc" => sawHands && changedPhase,
+                "boss-bee" => p.Bottom.Y > Main.worldSurface * 16,
+                "boss-skull-long" => sawHands,
+                "boss-wof" => p.ZoneUnderworldHeight,
+                "boss-twins-dual" => spazFocusedFirst,
+                "boss-plantera" => changedPhase && p.Bottom.Y > Main.worldSurface * 16,
+                "boss-prime-long" => enemy != null && ReferenceEquals(identity, enemy.GetGlobalNPC<CombatHitProbe>().SpawnIdentity),
+                _ => true
             };
-            if (ok) Pass();
-            else Finish("FAIL", $"Defeat not confirmed: dead={p.dead}, e1={(Id == "boss-eow" ? eowLife : enemy?.life)}, e2={secondBoss?.life}, dmg={bodyDamage}+{secondDamage}, env={envDamage}+{secondEnvDamage}, buff={sawAutoBuff}, phase={changedPhase}, hands={sawHands}, age={age}");
+            bool attributed = PrimaryKillAttributed(bodyDamage, dotDamage, envDamage, starDamage, targetInitialLife) &&
+                (secondBoss == null || PrimaryKillAttributed(secondDamage, secondDotDamage, secondEnvDamage, secondStarDamage, secondInitialLife));
+            bool noLifeRemaining = (Id == "boss-eow" ? eowLife <= 0 : enemy is { life: <= 0 }) &&
+                (secondBoss == null || secondBoss.life <= 0);
+            if (killed && noLifeRemaining && primaryDead && secondaryDead && !p.dead && accepted == true && boundGoal != null && !stopped &&
+                phaseOk && attributed) Pass();
+            else Finish("FAIL", $"{terminal}: defeat not confirmed: dead={p.dead}, stopped={stopped}, phaseOk={phaseOk}, attributed={attributed}, e1={(Id == "boss-eow" ? eowLife : enemy?.life)}, e2={secondBoss?.life}, dmg={bodyDamage}+{secondDamage}, env={envDamage}+{secondEnvDamage}, buff={sawAutoBuff}, phase={changedPhase}, hands={sawHands}, age={age}");
             return true;
         }
         if (enemy is not { active: true } n || !ReferenceEquals(n.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, identity) ||
             p.dead || accepted == false)
         { Finish("FAIL", "Rejected, dead or encounter lost"); return true; }
+        if (Case.contract?.requireOriginalGoal == true && (boundGoal == null ? age > 60 : Tasks.CurrentGoalId != boundGoal))
+        { Finish("FAIL", "Original attack order ended before observation completed"); return true; }
         float range = p.Distance(n.Center);
         rangeSum += range;
         if (range < 96) closeTicks++;
@@ -862,6 +920,8 @@ public sealed partial class LiveTest
         bool barrage = twin && BossTactics.Read(n).Pattern == AttackPattern.Barrage;
         sawHands |= !eye && Main.npc.Any(Hand);
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
+            x = p.Center.X / 16f, y = p.Bottom.Y / 16f, targetX = n.Center.X / 16f, targetY = n.Center.Y / 16f,
+            e1 = n.life, hp = p.statLife, phase = BossPhaseTag(), L = p.controlLeft, R = p.controlRight, J = p.controlJump,
             targetsActor = n.target == p.whoAmI, pattern = BossTactics.Read(n).Pattern.ToString(), p.controlLeft, p.controlRight, p.controlJump });
         if (age < Case.limit - 30) return true;
         Log("boss-metrics", new

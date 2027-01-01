@@ -12,7 +12,10 @@ namespace TerrariaPlayerAgent.Common;
 
 public sealed partial class LiveTest : ModSystem
 {
-    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null, string? baseId = null, int repeatIndex = 0, int repeatTotal = 0);
+    private record TestContract(bool requireOriginalGoal = false, double minPrimaryDamageRatio = 0,
+        double maxEnvDamageRatio = 0, int envDamageFloor = 0, int observationTicks = 0,
+        int minWave = 0, int minWavePoints = 0, int minFieldHits = 0);
+    private record Test(string id, string suite, string command, string entry, string setup, int limit, string? requires = null, string? handler = null, string? baseId = null, int repeatIndex = 0, int repeatTotal = 0, TestContract? contract = null);
     private readonly System.Collections.Generic.HashSet<string> passed = [];
     private static LiveTest? current;
     private string root = "";
@@ -224,10 +227,22 @@ public sealed partial class LiveTest : ModSystem
         string[]? cmd = TryReadLinesShared(request);
         if (cmd == null) return; // transient sharing violation, retry on a later tick
         serial++;
-        clientCase = cmd[5];
+        if (clientCase != cmd[5])
+        {
+            clientCase = cmd[5];
+            PrepareEventObserver(Main.LocalPlayer);
+        }
         if (ClientBaseCase == "handoff-msg" && cmd[0] == "message" && cmd[1] != "确认")
             ClientEvent("inventory-before", DeliveryInventory(Main.LocalPlayer));
         ClientEvent("dispatch", new { serial, entry = cmd[0], command = cmd[1] });
+        dispatchSerial = serial;
+        try { DispatchClientCommand(cmd); }
+        finally { dispatchSerial = null; }
+    }
+
+    private int? dispatchSerial;
+    private void DispatchClientCommand(string[] cmd)
+    {
         if (cmd[0] == "action" && cmd[1] == "stop")
             Main.LocalPlayer.GetModPlayer<ConstructionWandSelection>().OnEnterWorld();
         if (cmd.Length > 2 && cmd[2] is "bridge" or "house" or "stale" or "changed") SelectArea(cmd[2], int.Parse(cmd[3]), int.Parse(cmd[4]));
@@ -261,9 +276,9 @@ public sealed partial class LiveTest : ModSystem
         }
     }
 
-    private void Send(string entry, string command)
+    private void Send(string entry, string command, string? purpose = null)
     {
-        Log("send", new { serial = serial + 1, entry, command });
+        Log("send", new { serial = serial + 1, entry, command, purpose });
         File.WriteAllLines(PathOf("next"), [entry, command, command == Command ? Case.setup : Id == "stale" && command == "确认" ? "changed" : "", TargetX.ToString(), TargetY.ToString(), RunKey]);
         File.Move(PathOf("next"), PathOf($"request{suffix}-{++serial}"));
     }
@@ -365,6 +380,7 @@ public sealed partial class LiveTest : ModSystem
         p.jump,
         grounded = LocalTerrain.Grounded(p),
         life = p.statLife,
+        p.dead,
         max = p.statLifeMax,
         mana = p.statMana,
         p.ConsumedLifeCrystals,
@@ -502,7 +518,7 @@ public sealed partial class LiveTest : ModSystem
             revision = Demo.StopRevision;
             inventoryBefore = Inventory(p);
             Log("before", Sample(p));
-            Send(Case.entry, Command);
+            Send(Case.entry, Command, "initial");
             phase = "delivery";
             age = 0;
             return;
@@ -526,7 +542,7 @@ public sealed partial class LiveTest : ModSystem
         TrackPhysics(p);
         if (DispatchVerdict(p, dx)) return;
         if (age >= 45 && replies.Contains("请指定普通背包里唯一")) { phase = "item-resolution"; Finish("FAIL", "Unique item rejected"); return; }
-        if (age >= Case.limit) Finish("TIMEOUT", pending != "" ? "Pending: " + pending : "Expected change absent");
+        if (Case.limit > 0 && age >= Case.limit) Finish("TIMEOUT", pending != "" ? "Pending: " + pending : "Expected change absent");
     }
 
     private bool DispatchVerdict(Player p, float dx) => Handler switch

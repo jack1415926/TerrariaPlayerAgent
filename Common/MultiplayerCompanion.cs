@@ -199,7 +199,12 @@ internal sealed class MultiplayerCompanion
         if (LocalCombat.InStrikeRange(actor, threat, actor.inventory[slot], direction))
         {
             int cost = Active ? (int)Math.Clamp((gap - 40) / 3, 0, 25) : 0;
-            return new(new(LocalBehavior.Defend, urgent ? 90 : 40 - cost,
+            // In the event combat area, a feasible shot at a wave member
+            // outranks ordinary follow (max 76), never urgent escape.
+            bool wave = Following && EventSupport != null && gap <= 320f && !owner.dead &&
+                (Main.pumpkinMoon && NPC.GetNPCInvasionGroup(threat.type) == -2 ||
+                 Main.snowMoon && NPC.GetNPCInvasionGroup(threat.type) == -1);
+            return new(new(LocalBehavior.Defend, urgent ? 90 : wave ? 80 : 40 - cost,
                 urgent ? "imminent_strike" : "strike_in_place", Urgent: urgent), threat, slot);
         }
         if (BossTactics.Read(threat).Pressure) return Rejected("avoid_rush");
@@ -224,7 +229,9 @@ internal sealed class MultiplayerCompanion
             !NativeCombat.IsAuthoritativeActor(actor) || actor.dead || threat.netID == ProtectedNpc ||
             actor.itemAnimation > 0 || actor.itemTime > 0 || actor.reuseDelay > 0 || !CanEngage(actor, threat, Main.player[probe.ControllerSlot])) return false;
         Player ownerPlayer = Main.player[probe.ControllerSlot];
-        bool preserveRetreat = option.Approach == null && Following && EventSupport != null && (retreatRoute.OwnsInput(demo) || eventKiting);
+        bool preserveRetreat = option.Approach == null &&
+            (Following && EventSupport != null && (retreatRoute.OwnsInput(demo) || eventKiting) ||
+             guardPoint.HasValue && !stationary && threat.boss && retreatRoute.OwnsInput(demo));
         if (!preserveRetreat) EndRetreat(demo);
         if (option.Approach is Vector2 feet)
         {
@@ -256,7 +263,7 @@ internal sealed class MultiplayerCompanion
             eventKiting = true;
         }
         else eventKiting = false;
-        bool strafe = !eventKited && guardPoint is Vector2 post && !stationary && CombatWeapon.Form(item) == AttackForm.Shot &&
+        bool strafe = !eventKited && !preserveRetreat && guardPoint is Vector2 post && !stationary && CombatWeapon.Form(item) == AttackForm.Shot &&
             BossTactics.Read(threat).Rush && Vector2.Dot(threat.velocity, actor.Center - threat.Center) > 0 &&
             Risk.Strafe(demo, actor, threat, defenseRoute, post.X, 112);
         if (!strafe) defenseRoute.Clear();
@@ -446,6 +453,30 @@ internal sealed class MultiplayerCompanion
             return;
         }
         float distanceX = Math.Abs(offset.X);
+        Vector2 followGoal = owner.Bottom;
+        if (Following && EventSupport != null && LocalTerrain.Grounded(owner))
+        {
+            // An event defender can hold nearby instead of routing inside a
+            // shelter. Keep the existing leash, visibility checks and route safety.
+            if (!terrainRoute.Dropping && offset.LengthSquared() <= 144f * 144f && LocalTerrain.Grounded(actor) &&
+                !NativeSurvival.EnvironmentalDanger(actor))
+            {
+                if (terrainRoute.OwnsInput(demo) || waypoint.HasValue && waypointSequence == demo.InputSequence)
+                    demo.StopMovement();
+                waypoint = null;
+                terrainRoute.Clear();
+                movement.Clear();
+                MovementDecision = "in_range";
+                return;
+            }
+            if (offset.Y >= 48f && !Collision.CanHitLine(actor.position, actor.width, actor.height,
+                    owner.position, owner.width, owner.height))
+            {
+                Vector2 roof = LocalTerrain.GroundNear(owner.Bottom - new Vector2(0, 96));
+                if (roof.Y < owner.Bottom.Y && TerrainRoute.Standable(actor, roof))
+                    followGoal = roof;
+            }
+        }
         if (waitForPathUntil != 0)
         {
             ulong now = Main.GameUpdateCount;
@@ -474,7 +505,7 @@ internal sealed class MultiplayerCompanion
         {
             bool failedWalk = waypoint.HasValue && demo.NavigationFailed;
             waypoint = null;
-            RouteProgress route = terrainRoute.Advance(demo, actor, owner.Bottom, 16, 16, failedWalk, allowFallDamage);
+            RouteProgress route = terrainRoute.Advance(demo, actor, followGoal, 16, 16, failedWalk, allowFallDamage);
             if (route == RouteProgress.Moving)
             {
                 MovementDecision = terrainRoute.Dropping ? "dropping_platform" : "routing_terrain";

@@ -12,6 +12,34 @@ class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.args = SimpleNamespace(suite='all', case=None, retry=False, report=False)
 
+    def test_full_kill_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'events.jsonl'
+            ids = {'boss-eye-long__r1'}
+            log.write_bytes(b'{"kind":"boss-state","id":"boss-eye"}\n{"kind":"boss-state",')
+            offset, fresh = run.boss_heartbeat(log, 0, ids)
+            self.assertFalse(fresh)
+            with log.open('ab') as f:
+                f.write(b'"id":"boss-eye-long__r1"}\n')
+            offset, fresh = run.boss_heartbeat(log, offset, ids)
+            self.assertTrue(fresh)
+            self.assertFalse(run.boss_heartbeat(log, offset, ids)[1])
+        with self.assertRaises(ValueError):
+            row = next(c for c in run.catalog_rows() if c['id'] == 'boss-eye-long')
+            run.validate_catalog_row(dict(row, limit=18100), set())
+
+    def test_resolved_combat_contracts(self):
+        catalog = {row['id']: row for row in run.catalog_rows()}
+        for name in run.evidence.FULL_KILL_BOSSES:
+            self.assertEqual(catalog[name]['contract'], run.evidence.KILL_DEFAULTS)
+        self.assertTrue(catalog['boss-laser']['contract']['requireOriginalGoal'])
+        self.assertNotIn('requireOriginalGoal', catalog['boss-prime-post']['contract'])
+        moon = catalog['pumpkin-waves']
+        self.assertEqual(moon['contract']['minWave'], 2)
+        for key, bad in (('minWave', 0), ('observationTicks', moon['limit'])):
+            with self.assertRaises(ValueError):
+                run.validate_catalog_row(dict(moon, contract={**moon['contract'], key: bad}), set())
+
     def test_selection(self):
         cases = run.select(self.args)
         self.assertEqual(len(cases), len({c['id'] for c in cases}))

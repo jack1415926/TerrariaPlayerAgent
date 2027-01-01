@@ -54,7 +54,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private float KiteHorizontalTravel => asphaltArena ? AsphaltBossKiteTravel : SustainedBossKiteTravel;
     private float EngageRange => wallOfFlesh ? WallOfFleshEngageRange :
         sustainedBoss ? (asphaltArena ? AsphaltBossEngageRange : SustainedBossEngageRange) : DefaultEngageRange;
-    internal static ulong BossDuration(NPC npc, string instruction)
+    internal static ulong BossIdleTicks(NPC npc, string instruction)
     {
         if (Main.masterMode)
         {
@@ -72,8 +72,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         return npc.type == NPCID.TheDestroyer ? 10800UL :
             instruction.Contains("双子") || npc.type == NPCID.Plantera ? 7200UL : 4800UL;
     }
-    internal ulong Deadline { get; private init; } = Main.GameUpdateCount +
-        (Sustained(target, instruction, requestedHits) ? BossDuration(target, instruction) : 1200UL);
+    internal ulong Deadline { get; private set; } = Main.GameUpdateCount +
+        (Sustained(target, instruction, requestedHits) ? BossIdleTicks(target, instruction) : 1200UL);
     internal bool IsSustainedBoss => sustainedBoss;
     internal int BoundType => target.type;
     internal int SelectedWeapon => selectedWeapon;
@@ -93,6 +93,10 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             asphaltArena = previous.asphaltArena
         };
     }
+
+    internal static bool LinkedPrimeArm(NPC part, int headSlot) =>
+        part.type is NPCID.PrimeLaser or NPCID.PrimeCannon or NPCID.PrimeSaw or NPCID.PrimeVice &&
+        part.ai[1] == headSlot;
 
     internal static bool HasBoundSegmentInRange(Player actor, NPC head, float range)
     {
@@ -216,11 +220,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             if (bestEye != null) return bestEye;
             return current;
         }
-        // Plantera: clear crowding Tentacles in Phase 2 before they stretch out and body-block the actor.
+        // Intercept only immediate Plantera tentacle threats. Chasing every
+        // peripheral tentacle starves damage to the body during pursuit.
         if (current.type == NPCID.Plantera)
         {
             NPC? bestTentacle = null;
-            float bestDist = 420f;
+            float bestDist = 192f;
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC t = Main.npc[i];
@@ -434,14 +439,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (pendingHits.TryGetValue(attackSequence, out int weaponType) && weaponType == itemType)
         {
             if (hitLimit.HasValue) pendingHits.Remove(attackSequence);
-            HitCount++;
-            lastDamage = damage;
+            RecordDamage(damage);
             return;
         }
         if (!hitLimit.HasValue && attackSequence == autofireSequence && itemType == selectedWeapon)
         {
-            HitCount++;
-            lastDamage = damage;
+            RecordDamage(damage);
         }
     }
 
@@ -455,8 +458,16 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     internal void ObserveSummonHit(int damage)
     {
         if (damage <= 0) return;
+        RecordDamage(damage);
+    }
+
+    private void RecordDamage(int damage)
+    {
         HitCount++;
         lastDamage = damage;
+        // Local inactivity only. Never revive an expired order or renew any outer grant.
+        if (sustainedBoss && Main.GameUpdateCount < Deadline)
+            Deadline = Main.GameUpdateCount + BossIdleTicks(target, instruction);
     }
 
     internal string? Advance(DemoPlayerSystem demo, NPC? current, CombatRisk risk)
@@ -467,7 +478,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (HitCount > 0 ? HitSummary() : "") + why;
 
         if (!demo.Role.AllowCombat) return Fail("当前角色定位为「后勤助手」，已终止战斗任务。");
-        if (now >= Deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : "战斗超时，未完成目标。");
+        if (now >= Deadline) return Fail(retreatFrom.HasValue ? "撤退超时，未确认拉开距离。" : sustainedBoss ? "长时间未有效命中首领或相关目标，已停止战斗。" : "战斗超时，未完成目标。");
         if (hitLimit is int limit && HitCount >= limit)
         {
             if (!retreat) return HitSummary();
@@ -494,11 +505,42 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         if (!wallOfFlesh && Math.Abs(actor.Bottom.X - origin.X) > MaxHorizontalTravel)
             return Fail("目标离开本次战斗范围。");
+        // For an unqualified attack on Prime, a linked arm is already a legal
+        // part of this encounter. Never fire at the out-of-range head through it.
+        object? primeSpawn = null;
+        if (!sustainedBoss && hitLimit == null && !retreatBeforeShot && current.type == NPCID.SkeletronPrime &&
+            current.ModNPC == null && instruction.Contains("机械骷髅王") && !instruction.Contains("头部") &&
+            !actor.WithinRange(current.Center, EngageRange) && BossTactics.Read(current).Pattern != AttackPattern.Leaving)
+        {
+            NPC? nearest = null;
+            float best = EngageRange * EngageRange;
+            foreach (NPC arm in Main.ActiveNPCs)
+            {
+                if (!LinkedPrimeArm(arm, current.whoAmI) || !IsHostile(arm)) continue;
+                float distance = Vector2.DistanceSquared(actor.Center, arm.Center);
+                if (distance > best) continue;
+                nearest = arm;
+                best = distance;
+            }
+            if (nearest != null)
+            {
+                primeSpawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
+                current = nearest;
+            }
+        }
+        bool ArmStillBound() => primeSpawn == null || target.active && target.life > 0 &&
+            target.type == NPCID.SkeletronPrime && ReferenceEquals(Main.npc[target.whoAmI], target) &&
+            ReferenceEquals(target.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, primeSpawn) &&
+            LinkedPrimeArm(current, target.whoAmI) && actor.WithinRange(current.Center, EngageRange);
         if (!HasBoundSegmentInRange(actor, current, EngageRange))
         {
             // A boss can briefly fly beyond sight while turning. Release the old
             // input, never pursue outside the original range or refresh the deadline.
-            if (!sustainedBoss || outsideSince is ulong left && now - left >= 120)
+            // A hovering Retinazer can lag behind a vertical dodge while still firing at us.
+            bool laserReturning = hitLimit == null && !retreatBeforeShot && current.ModNPC == null &&
+                current.type == NPCID.Retinazer && current.target == actor.whoAmI &&
+                BossTactics.Read(current).Pattern == AttackPattern.Barrage;
+            if (!(sustainedBoss || laserReturning) || outsideSince is ulong left && now - left >= 120)
                 return Fail("目标离开本次战斗范围。");
             if (outsideSince == null)
             {
@@ -587,7 +629,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                         var liveSpawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
                         bool StillReady()
                         {
-                            if (current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
+                            if (!ArmStillBound() || current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
                                 !ReferenceEquals(Main.npc[current.whoAmI], current) ||
                                 !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, liveSpawn) ||
                                 !ReferenceEquals(held, actor.HeldItem)) return false;
@@ -701,7 +743,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             var spawn = current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity;
             bool ReadyAtUse()
             {
-                if (current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
+                if (!ArmStillBound() || current.type != NPCID.TargetDummy && !IsBossEncounterActive(current) ||
                     !ReferenceEquals(Main.npc[current.whoAmI], current) ||
                     !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, spawn) ||
                     !ReferenceEquals(item, actor.HeldItem) ||

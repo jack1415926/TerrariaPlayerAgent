@@ -3,9 +3,15 @@ param([string[]]$Suite='all',[string[]]$Case,[string[]]$ExtraMods,[switch]$Retry
     [string]$World='放松苔原',[string]$Player='t',[string]$Difficulty='master',[string]$Baseline,[string]$FromRun,[string]$Recover,[string]$CleanRun,[switch]$Reverse,[switch]$List,
     [switch]$NewOnly,[switch]$Stop,[switch]$Soak,[switch]$NoCache,[switch]$Brief,[switch]$Diagnose,[switch]$Validate,[switch]$CompileCheck,[switch]$Fast,[switch]$Changed,
     [switch]$Prune,[int]$Keep=10,[int]$MaxRequests=4,[int]$MaxCases=1,[int]$Repeat=1,[int]$BootRetries=1,[string]$View='auto',
-    [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=1200)
+    [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=1200,
+    [switch]$Replay,[switch]$Compress,[switch]$Serial,[string]$Resume,[string[]]$Aggregate)
 if($Soak){$Suite='soak'}
 $options=@('--suite',($Suite -join ','),'--world',$World,'--player',$Player,'--difficulty',$Difficulty,'--tml',$TmlPath,'--timeout',$Timeout,'--max-requests',$MaxRequests,'--max-cases',$MaxCases,'--keep',$Keep,'--repeat',$Repeat,'--boot-retries',$BootRetries,'--wait-lock',$WaitLock,'--view',$View)
+if($Replay){$options+='--replay'}
+if($Compress){$options+='--compress'}
+if($Serial){$options+='--serial'}
+if($Resume){$options+=@('--resume',$Resume)}
+if($Aggregate){$options+=@('--aggregate',($Aggregate -join ','))}
 if($Case){$options+=@('--case',($Case -join ','))}
 if($ExtraMods){$options+=@('--extra-mods',($ExtraMods -join ','))}
 if($Baseline){$options+=@('--baseline',$Baseline)}

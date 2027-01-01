@@ -458,6 +458,13 @@ internal sealed class CombatRisk
         bool wallOfFlesh = target.ModNPC == null && target.type is NPCID.WallofFlesh or NPCID.WallofFleshEye;
         bool kingSlime = target.ModNPC == null && target.type == NPCID.KingSlime;
         bool plantera = target.ModNPC == null && target.type == NPCID.Plantera;
+        bool planteraP2 = plantera && target.life * 2 <= target.lifeMax;
+        // Gain clearance above phase-two tentacles with available flight.
+        // Never deepen a blind descent into the thorn-ball pit.
+        bool tallOrbit = planteraP2 && hasWings;
+        bool closePrime = target.ModNPC == null && target.type == NPCID.SkeletronPrime && engageRange <= 544f;
+        bool closeLaser = target.ModNPC == null && target.type == NPCID.Retinazer &&
+            engageRange <= 544f && tactics.Pattern == AttackPattern.Barrage;
         bool destroyer = target.ModNPC == null && target.type == NPCID.TheDestroyer;
         bool bossRushing = tactics.Rush || BossRush || DangerousHeadClose;
         Vector2 bossOffset = target.Center - actor.Center;
@@ -543,6 +550,7 @@ internal sealed class CombatRisk
         float edgeMargin = maxHorizontal > 600f ? 176f : 96f;
         float safeEdge = destroyer ? Math.Min(680f, Math.Max(48f, maxHorizontal - edgeMargin))
             : Math.Max(48f, maxHorizontal - edgeMargin);
+        if (closePrime) safeEdge = Math.Min(safeEdge, 240f);
         bool onBottomBand = feet.Y >= origin.Y + 96f;
         float effectiveEdge = bossRushing && onBottomBand && bossDist < 280f ? Math.Max(48f, safeEdge - 96f) : safeEdge;
         bool wallSoon = !wallOfFlesh && LocalTerrain.Blocked(actor, dir, 96);
@@ -588,7 +596,7 @@ internal sealed class CombatRisk
             WorldGen.InWorld(asphaltCheck.X, asphaltCheck.Y, 2) &&
             Main.tile[asphaltCheck.X, asphaltCheck.Y].HasUnactuatedTile &&
             Main.tile[asphaltCheck.X, asphaltCheck.Y].TileType == TileID.Asphalt;
-        float maxClimbY = plantera ? (target.life * 2 <= target.lifeMax ? origin.Y - 264f : origin.Y - 240f) :
+        float maxClimbY = plantera ? origin.Y - (tallOrbit ? 768f : 240f) : closePrime || closeLaser ? origin.Y - 192f :
             asphaltRunway ? origin.Y - 304f : origin.Y - 400f;
         bool highBand = feet.Y <= (plantera ? origin.Y - 128f : asphaltRunway ? origin.Y - 224f : origin.Y - 288f);
         bool canAscend = ceilingClear && feet.Y > maxClimbY && canClimb;
@@ -613,7 +621,7 @@ internal sealed class CombatRisk
         else if (state.VerticalMode == 1)
         {
             bool reachedUpperBand = plantera
-                ? feet.Y <= origin.Y - 192f || feet.Y <= maxClimbY
+                ? feet.Y <= origin.Y - (tallOrbit ? 720f : 192f) || feet.Y <= maxClimbY
                 : feet.Y <= state.VerticalStartY - (bossRushing ? 280f : 260f) || feet.Y <= maxClimbY;
             bool outOfAirThrust = !grounded && actor.jump == 0 && !infiniteFlight && fuel <= 0 && extraJumps == 0;
             if (reachedUpperBand || wingFuelLow || outOfAirThrust || !ceilingClear || headOverhead || now >= state.VerticalUntil)
@@ -635,7 +643,6 @@ internal sealed class CombatRisk
         // Natural long-runway platform kiting: sprint full-length passes across the arena, using wings,
         // platform drop-throughs, and instant turnaround dashes to outrun Master speeds and break projectile leads.
         float comfortTurnDist = destroyer ? 520f :
-            kingSlime ? 360f :
             plantera ? 760f :
             target.ModNPC == null && target.type == NPCID.Spazmatism && target.ai[0] >= 1f ? engageRange * 0.94f :
             bossRushing ? engageRange * 0.86f : engageRange * 0.84f;
@@ -661,16 +668,11 @@ internal sealed class CombatRisk
         }
         else if (plantera)
         {
-            // True 4-sided clockwise cavern perimeter racetrack:
-            //  - Top straightaway (dir > 0): ride upper platform Y-10 (origin.Y - 160) to right wall
-            //  - Right drop: drop through Y-10 and Y down onto lower platform Y+10 (origin.Y + 160), then turn left
-            //  - Bottom straightaway (dir < 0): ride lower platform Y+10 (above deep ThornBall pit) to left wall
-            //  - Left climb: soar straight up from Y+10 to Y-10, then turn right
-            // Never reverse back into a cavern wall when Plantera lunges!
-            bool planteraP2 = target.life * 2 <= target.lifeMax;
+            // Leave a run-up for the climb. A wall or low ceiling forces
+            // an earlier turn in a smaller natural cavern.
             int desiredDir = state.Horizontal != 0 ? state.Horizontal : 1;
-            float orbitSpan = planteraP2 ? 840f : 720f;
-            float topLaneY = origin.Y - 160f;
+            float orbitSpan = tallOrbit ? 384f : 720f;
+            float topLaneY = origin.Y - (tallOrbit ? 704f : 160f);
             float botLaneY = origin.Y + 160f;
             bool atRightWall = feet.X >= origin.X + orbitSpan || LocalTerrain.Blocked(actor, 1, 80) || displacement >= safeEdge - 64f;
             bool atLeftWall = feet.X <= origin.X - orbitSpan || LocalTerrain.Blocked(actor, -1, 80) || -displacement >= safeEdge - 64f;
@@ -686,7 +688,7 @@ internal sealed class CombatRisk
                     state.DropPassY = botLaneY - 24f;
                     state.VerticalUntil = now + 52;
                 }
-                if ((feet.Y >= origin.Y - 8f || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
+                if ((feet.Y >= origin.Y - (tallOrbit ? 264f : 8f) || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
                 {
                     dir = -1;
                     turned = true;
@@ -700,7 +702,7 @@ internal sealed class CombatRisk
                     state.VerticalStartY = feet.Y;
                     state.VerticalUntil = now + 56;
                 }
-                if ((feet.Y <= origin.Y + 8f || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
+                if ((feet.Y <= origin.Y + (tallOrbit ? -320f : 8f) || !ceilingClear || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
                 {
                     dir = 1;
                     turned = true;
@@ -713,13 +715,29 @@ internal sealed class CombatRisk
             }
             else
             {
-                if (desiredDir > 0 && !nearTop && canAscend && (grounded || infiniteFlight || fuel >= 18))
+                // Break the straight seed line once per crossing. Keep the middle
+                // platform as the fallback, and leave corner turns to the orbit.
+                float along = displacement * desiredDir;
+                bool crossMiddle = !planteraP2 && along is > -280f and < 32f && !IncomingShot;
+                if (crossMiddle && desiredDir > 0 && feet.Y < origin.Y - 48f && canDescendAir)
+                {
+                    state.VerticalMode = -1;
+                    state.DropPassY = origin.Y - 48f;
+                    state.VerticalUntil = now + 24;
+                }
+                else if (crossMiddle && desiredDir < 0 && feet.Y > origin.Y + 48f && canAscend && !headOverhead)
+                {
+                    state.VerticalMode = 1;
+                    state.VerticalStartY = feet.Y;
+                    state.VerticalUntil = now + 16;
+                }
+                else if (!crossMiddle && desiredDir > 0 && !nearTop && canAscend && (grounded || infiniteFlight || fuel >= 18))
                 {
                     state.VerticalMode = 1;
                     state.VerticalStartY = feet.Y;
                     state.VerticalUntil = now + 44;
                 }
-                else if (desiredDir < 0 && !nearLow && feet.Y < botLaneY - 24f)
+                else if (!crossMiddle && desiredDir < 0 && !nearLow && feet.Y < botLaneY - 24f)
                 {
                     state.VerticalMode = -1;
                     state.VerticalStartY = feet.Y;
@@ -759,6 +777,14 @@ internal sealed class CombatRisk
                 dir = -dir;
                 turned = true;
             }
+        }
+        else if (kingSlime && bossSide == dir && Math.Abs(bossOffset.X) < 300f &&
+            Math.Abs(bossOffset.Y) < target.height + actor.height && reversePassable &&
+            -displacement * dir < safeEdge - 160f)
+        {
+            // Leave braking room before meeting a large hopping hitbox on the same platform.
+            dir = -dir;
+            turned = true;
         }
         else if (tooFarAway && reversePassable && now >= state.LastTurnTick + (destroyer ? 54u : bossRushing ? 48u : 46u) &&
             (!bossRushing || verticalClearForTurn))
@@ -1144,9 +1170,15 @@ internal sealed class CombatRisk
             outHorizontal = 0;
             dash = 0;
         }
-        if (!wallOfFlesh && bossSide != dir && bossDist >= engageRange - 100f && DirectionPassable(bossSide))
+        // In a short Prime or Retinazer engagement the boss can cross the remaining 100 px
+        // while the actor brakes. Account for relative motion without extending the leash.
+        float projectedRange = closePrime || closeLaser
+            ? Math.Max(bossDist, (bossOffset + (target.velocity - actor.velocity) * Horizon).Length())
+            : bossDist;
+        if (!wallOfFlesh && bossSide != dir && projectedRange >= engageRange - 100f && DirectionPassable(bossSide))
         {
             outHorizontal = bossSide;
+            if (closePrime || closeLaser) dash = 0;
             state.Horizontal = bossSide;
             state.LastTurnTick = now;
             if (state.VerticalMode == 0 && (Imminent || CloseArmThreat || bossRushing && Math.Abs(bossOffset.Y) < 96f))
@@ -1158,6 +1190,22 @@ internal sealed class CombatRisk
             }
         }
 
+        if (closePrime && tactics.Pattern == AttackPattern.Hover)
+        {
+            // The hovering head follows climbs with a delay. Diving through
+            // platforms as it rises can lose it even inside the horizontal leash.
+            dash = 0;
+            if (!IncomingShot && !Imminent && !CloseArmThreat)
+            {
+                vertical = 0;
+                wantJump = bossOffset.Y < -300f && actor.velocity.Y >= 0 && canClimb &&
+                    ceilingClear && (!grounded || actor.releaseJump);
+                if (Math.Abs(bossOffset.X) > 120f && DirectionPassable(bossSide))
+                    outHorizontal = bossSide;
+                else if (Math.Abs(bossOffset.X) <= 120f)
+                    outHorizontal = 0;
+            }
+        }
         if (!wallOfFlesh && displacement * outHorizontal >= safeEdge)
         {
             int inward = -Math.Sign(displacement);

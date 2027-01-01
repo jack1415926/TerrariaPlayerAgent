@@ -1,10 +1,11 @@
 import argparse
 import evidence
 import mods
-from analysis_report import enrich, render_brief
+from analysis_report import enrich, render_brief, reason_code
 from lifecycle import Job
 import hashlib
 import json
+import trace_io
 import os
 import platform
 import re
@@ -28,10 +29,12 @@ VALID_HANDLERS = {
 }
 VALID_CONTRACT_KEYS = {
     'requireAttributedHit', 'requireReceipt', 'allowActiveGoal', 'requireCleanStop',
+    *evidence.MOON_DEFAULTS, 'requireOriginalGoal', 'maxEnvDamageRatio', 'envDamageFloor',
     'minTravelPx', 'minPrimaryDamageRatio', 'consumeItem', 'gainItem', 'preserveBag',
     'requireVisitorMirror', 'requireVisitorPrivateSilence', 'requireVisitorDenied'
 }
 _BOOL_CONTRACT_KEYS = {
+    'requireOriginalGoal',
     'requireAttributedHit', 'allowActiveGoal', 'requireCleanStop', 'preserveBag',
     'requireVisitorMirror', 'requireVisitorPrivateSilence'
 }
@@ -43,7 +46,7 @@ def read(path):
 
 
 def is_slow(case):
-    return case.get('limit', 0) >= 1500 or case.get('suite') == 'soak'
+    return case.get('limit') == 0 or case.get('limit', 0) >= 1500 or case.get('suite') == 'soak'
 
 
 def validate_catalog_row(row, ids):
@@ -57,7 +60,8 @@ def validate_catalog_row(row, ids):
             raise ValueError(f'Missing or empty {field} in {key}')
     if row.get('entry') not in VALID_ENTRIES:
         raise ValueError(f'Invalid entry in {key}: {row.get("entry")}')
-    if type(row.get('limit')) is not int or row['limit'] <= 0:
+    full = key in evidence.FULL_KILL_BOSSES
+    if type(row.get('limit')) is not int or (row['limit'] != 0 if full else row['limit'] <= 0):
         raise ValueError(f'Invalid limit in {key}: {row.get("limit")}')
     if 'expectedInteraction' in row:
         exp = row['expectedInteraction']
@@ -70,6 +74,13 @@ def validate_catalog_row(row, ids):
         c = row['contract']
         if not isinstance(c, dict) or not set(c) <= VALID_CONTRACT_KEYS:
             raise ValueError(f'Invalid contract keys in {key}')
+        for k in c.keys() & evidence.MOON_DEFAULTS.keys():
+            if key != 'pumpkin-waves' or type(c[k]) is not int or c[k] <= 0:
+                raise ValueError(f'Invalid {k} in {key}')
+        if key == 'pumpkin-waves' and c.get('observationTicks', 0) >= row['limit']:
+            raise ValueError(f'Moon observation exceeds limit in {key}')
+        if full and not (c.get('requireOriginalGoal') and c.get('requireAttributedHit')):
+            raise ValueError(f'Full kill requires original goal and attributed hit in {key}')
         for bk in _BOOL_CONTRACT_KEYS:
             if bk in c and type(c[bk]) is not bool:
                 raise ValueError(f'Contract {bk} must be bool in {key}')
@@ -85,6 +96,11 @@ def validate_catalog_row(row, ids):
             mr = c['minPrimaryDamageRatio']
             if type(mr) not in (int, float) or not (0 < mr <= 1):
                 raise ValueError(f'Contract minPrimaryDamageRatio must be in (0, 1] in {key}')
+        if 'maxEnvDamageRatio' in c and (type(c['maxEnvDamageRatio']) not in (int, float)
+                                        or not 0 <= c['maxEnvDamageRatio'] <= 1):
+            raise ValueError(f'Invalid environmental damage ratio in {key}')
+        if 'envDamageFloor' in c and (type(c['envDamageFloor']) is not int or c['envDamageFloor'] < 0):
+            raise ValueError(f'Invalid environmental damage allowance in {key}')
         if 'requireReceipt' in c:
             rr = c['requireReceipt']
             if isinstance(rr, str):
@@ -191,6 +207,11 @@ def catalog_rows():
     rows=[row for path in sorted(TOOLS.glob('*.json')) for row in read(path)]
     ids=set()
     for row in rows:
+        # Persist the resolved acceptance policy beside the package for C# and offline replay.
+        if row['id'] in evidence.FULL_KILL_BOSSES:
+            row['contract'] = {**evidence.KILL_DEFAULTS, **row.get('contract', {})}
+        elif row['id'] == 'pumpkin-waves':
+            row['contract'] = {**evidence.MOON_DEFAULTS, **row.get('contract', {})}
         validate_catalog_row(row, ids)
         ids.add(row['id'])
     return rows
@@ -359,6 +380,9 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
                 case_ids.add(cid)
     for path in paths:
         if not (path.startswith('Common/') or path.startswith('Commands/') or path.startswith('tools/Gameplay.LiveTest/')):
+            continue
+        if path.endswith(('/BossFixture.cs', '/Boss.cs')):
+            case_ids.update(c['id'] for c in catalog if c['setup'] == 'boss')
             continue
         if _PROTOCOL_RE.search(path):
             protocol_hit = True
@@ -611,6 +635,22 @@ def own_listener(process, port):
     return False
 
 
+def boss_heartbeat(path, offset, full_ids):
+    """Read only new complete records. Short observation cases also emit boss-state."""
+    with path.open('rb') as stream:
+        stream.seek(offset)
+        fresh = False
+        for line in stream:
+            if not line.endswith(b'\n'):
+                break
+            offset += len(line)
+            if b'"boss-state"' in line:
+                event = json.loads(line)
+                if event.get('kind') == 'boss-state' and event.get('id') in full_ids:
+                    fresh = True
+    return offset, fresh
+
+
 def run(args, cases):
     online = model_enabled(args, cases)
     protocol = any(c['suite']=='protocol' for c in cases)
@@ -630,6 +670,7 @@ def run(args, cases):
     folder = BASE / (start.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:8])
     folder.mkdir(parents=True)
     lease.set_metadata(outDir=folder.name)
+    args.last_run = folder.name
     print(folder, flush=True)
     (folder/'active').touch()
     src = folder / MOD
@@ -796,6 +837,8 @@ def run(args, cases):
         max_players = '4' if mp2 else '2'
         launch('server', server, '-server', '-world', server / f'Worlds/{args.world}.wld', '-noupnp',
                '-ip', '127.0.0.1', '-maxplayers', max_players)
+        full_ids = {c['id'] for c in cases if c.get('baseId', c['id']) in evidence.FULL_KILL_BOSSES}
+        offset = 0
         deadline = time.monotonic() + args.timeout
         heartbeat=time.monotonic()
         size=-1
@@ -821,8 +864,9 @@ def run(args, cases):
                 heartbeat=time.monotonic()
                 continue
             if any(p.poll() is not None for p in processes):
-                if not exec_started and not reload and boot_retries_used < boot_retries_max:
-                    if len(processes) >= 2 and processes[0].poll() is None and processes[1].poll() is not None:
+                if (not exec_started and not reload and boot_retries_used < boot_retries_max
+                        and not (folder/'events.jsonl').exists()):
+                    if len(processes) == 2 and processes[0].poll() is None and processes[1].poll() is not None:
                         boot_retries_used += 1
                         boot_retry_reasons.append(f'client exited early ({processes[1].poll()}) during {phase}')
                         archive_log('client', boot_retries_used)
@@ -835,6 +879,8 @@ def run(args, cases):
                         boot_retry_reasons.append(f'server exited early ({processes[0].poll()}) during {phase}')
                         archive_log('server', boot_retries_used)
                         stop_games()
+                        visitor_started = False
+                        (folder / 'ready-visitor').unlink(missing_ok=True)
                         (folder / 'ready').unlink(missing_ok=True)
                         with socket.socket() as sock:
                             sock.bind(('127.0.0.1', 0))
@@ -844,11 +890,12 @@ def run(args, cases):
                                '-ip', '127.0.0.1', '-maxplayers', max_players)
                         heartbeat = time.monotonic()
                         continue
-                raise RuntimeError('Game exited early '+str([p.poll() for p in processes]))
-            if time.monotonic() > deadline:
-                state, reason = 'TIMEOUT', 'Watchdog'
-                break
+                exits = {label: p.poll() for label, p in zip(('server', 'client', 'client2'), processes) if p.poll() is not None}
+                report['earlyExits'] = exits
+                raise RuntimeError('Game exited early '+str(exits))
             if len(processes)==1 and (folder/('ready-reload' if reload else 'ready')).exists() and own_listener(processes[0],port):
+                if not reload:
+                    timings['serverReady'] = round(time.monotonic() - boot_t0, 2)
                 phase = 'join'
                 launch('client', client, '-join', '127.0.0.1', '-player', client / f'Players/{args.player}.plr')
                 heartbeat = time.monotonic()
@@ -861,16 +908,35 @@ def run(args, cases):
             if (folder/'events.jsonl').exists():
                 new_size=(folder/'events.jsonl').stat().st_size
                 if new_size!=size:
+                    if full_ids:
+                        offset, fresh = boss_heartbeat(folder/'events.jsonl', offset, full_ids)
+                        if fresh:
+                            client_log = folder/'client-events.jsonl'
+                            if client_log.exists() and time.time() - client_log.stat().st_mtime > 90:
+                                state, reason = 'TIMEOUT', 'No client mirror progress for 90s'
+                                break
+                            deadline = time.monotonic() + args.timeout
                     size=new_size
                     heartbeat=time.monotonic()
                     if not exec_started and new_size > 0:
                         exec_started = True
                         now_m = time.monotonic()
                         timings['boot'] = round(now_m - boot_t0, 2)
+                        if 'serverReady' in timings:
+                            timings['join'] = round(timings['boot'] - timings['serverReady'], 2)
                         run_t0 = now_m
                     phase='execution'
+            if time.monotonic() > deadline:
+                state, reason = 'TIMEOUT', 'Watchdog'
+                break
             stall_s = time.monotonic() - heartbeat
-            if not exec_started and not reload and stall_s > 60 and boot_retries_used < boot_retries_max:
+            # A slow mod load may still be reporting progress. Keep the hard 90s boot watchdog.
+            if (not exec_started and not reload and 60 < stall_s <= 90 and boot_retries_used < boot_retries_max
+                    and not (folder/'events.jsonl').exists()):
+                boot_log = folder / ('client.log' if phase == 'join' else 'server.log')
+                if stall_s < 80 and boot_log.exists() and time.time() - boot_log.stat().st_mtime < 10:
+                    time.sleep(.25)
+                    continue
                 if phase == 'join' and len(processes) >= 2 and processes[0].poll() is None:
                     boot_retries_used += 1
                     boot_retry_reasons.append('client boot/join timeout (>60s)')
@@ -920,6 +986,11 @@ def run(args, cases):
             for side in diagnostics:
                 diagnostics[side]+=diagnostic_frames(tml,folder,side)
             lease.close()
+    if getattr(args, 'compress', False) and (folder/'done').exists() and not (folder/'error.txt').exists():
+        try:
+            report['traceBytesSaved'] = trace_io.compress(folder)
+        except OSError as exc:
+            report['compressionWarning'] = str(exc)
     report.update(diagnostics=diagnostics,phase=phase,runState=('completed' if (folder/'done').exists() and not (folder/'error.txt').exists() else state),runReason=reason,
                   bootRetries=boot_retries_used,bootRetryReasons=boot_retry_reasons,timings=timings,
                   seconds=round((datetime.now()-start).total_seconds(),2))
@@ -996,7 +1067,7 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
         if t_parts:
             lines.append('Timings: ' + ' · '.join(t_parts))
     lines.extend([f"Build {report['commit']} · {report.get('os','unknown')} · {report['world']} / {report['player']} · difficulty={report.get('difficulty','master')}",
-                  f'Evidence: [brief]({brief_stem}.md) · [events](events.jsonl) · [report]({stem}.json)', ''])
+                  f'Evidence: [brief]({brief_stem}.md) · [events]({trace_io.trace_path(events).name}) · [report]({stem}.json)', ''])
     lines.append(f"Model transport {report.get('transport','off')} · requests {report.get('requests',0)} · budget denied {report.get('denied',0)}")
     if report.get('extraMods'):
         mods_txt = ', '.join(f"{m['name']} {m['version']}{'(dep)' if m.get('autoDep') else ''}" for m in report['extraMods'])
@@ -1017,6 +1088,118 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
     evidence.atomic(folder/(brief_stem+'.md'), brief_text)
     print(brief_text if brief else '\n'.join(lines), end='' if brief else '\n')
     return exit_code(results)
+
+
+def replay(folder, name):
+    if not name or not re.fullmatch(r'[a-z0-9-]+(?:__r[0-9]+)?', name):
+        raise ValueError('Replay requires one exact case ID')
+    events = [e for e in evidence.records(folder/'events.jsonl') if e and e['id'] == name]
+    def located(data):
+        return isinstance(data, dict) and all(type(data.get(k)) in (int, float) for k in ('x', 'y'))
+    boss = any(e['kind'] == 'boss-state' and located(e['data']) for e in events)
+    frames, hurt = [], []
+    for e in events:
+        d, kind = e['data'], e['kind']
+        if not located(d) or kind not in ('boss-hurt', 'boss-state' if boss else 'position'):
+            continue
+        unit = 16 if kind == 'position' else 1
+        point = dict(t=e['tick'] - events[0]['tick'], x=d['x']/unit, y=d['y']/unit)
+        if kind == 'boss-hurt':
+            source = '弹幕 ' + str(d['projectile']) if d.get('projectile',0)>0 else 'NPC ' + str(d.get('npc','?'))
+            hurt.append(dict(point, damage=d['damage'], source=source))
+            continue
+        frames.append(dict(point, tx=d.get('targetX'), ty=d.get('targetY'), hp=d.get('hp', d.get('statLife')),
+                           e1=d.get('e1'), e2=d.get('e2'), phase=d.get('phase'),
+                           input=' '.join(k for k in ('L','R','J') if d.get(k))))
+    if not frames:
+        raise ValueError('No trajectory samples for ' + name)
+    verdict = next((e['data'].get('status') for e in reversed(events)
+                    if e['kind']=='result' and isinstance(e['data'], dict)), None)
+    label = f"{folder.name} / {name} · 服务端记录 {verdict or '未结束'}"
+    payload = json.dumps(dict(label=label, frames=frames, hurt=hurt), allow_nan=False).replace('<', r'\u003c')
+    page = (TOOLS/'replay.html').read_text('utf8').replace('__DATA__', payload)
+    path = folder / ('replay-' + name + '.html')
+    evidence.atomic(path, page)
+    print(path, len(frames), 'samples,', len(hurt), 'hits')
+
+
+def aggregate(names):
+    from collections import Counter
+    totals = Counter()
+    print('Run | Source | Difficulty | Case | Status | Reason | Ticks | Body DPS | Controller deaths | Wave | Score')
+    for name in dict.fromkeys(names):
+        report = read(run_folder(name) / 'report.json')
+        if report.get('runId') != name:
+            raise ValueError('Mismatched report')
+        for row in report['results']:
+            metrics = row.get('metrics') or {}
+            code = row.get('reasonCode') or reason_code(row)
+            if code == 'GOAL_LOST' and reason_code(row) == 'TARGET_OUT_OF_RANGE':
+                code = 'TARGET_OUT_OF_RANGE'
+            totals[row['status']] += 1
+            print(name, (report.get('sourceHash') or '?')[:12], report.get('difficulty','?'), row['id'],
+                  row['status'], code, metrics.get('elapsedTicks', row.get('ticks')), metrics.get('bodyDps'),
+                  metrics.get('ctrlDeaths'), metrics.get('wave'), metrics.get('score'), sep=' | ')
+    print('Attempts:', dict(totals))
+
+
+def serial_key(args, cases):
+    files = {p.name: p for p in TOOLS.glob('*.py') if not p.name.startswith('test')}
+    for folder, name, ext in [('Worlds', args.world, 'wld'), ('Players', args.player, 'plr')]:
+        if not name or Path(name).name != name or ':' in name:
+            raise ValueError('Invalid save name')
+        for suffix in (ext, 't' + ext):
+            files[name+'.'+suffix] = ROOT/'.local/tModLoader'/folder/(name+'.'+suffix)
+    return dict(source=compute_source_hash(), toolingAndSaves=compute_source_hash(files),
+                tml=tml_fingerprint(args.tml), difficulty=args.difficulty, cases=cases)
+
+
+def serial(args, cases):
+    if args.repeat != 1 or args.extra_mods or args.allow_online or any(
+            c.get('requires') or c['suite'] in ('model','protocol','mp2','soak') for c in cases):
+        raise ValueError('Serial requires independent offline cases, no extra mods or repeats')
+    root = BASE / '.queues'
+    root.mkdir(parents=True, exist_ok=True)
+    key = serial_key(args, cases)
+    if args.resume:
+        if not re.fullmatch('[a-f0-9]{16}', args.resume):
+            raise ValueError('Invalid queue ID')
+        path = root / (args.resume + '.json')
+        plan = read(path)
+        if plan['key'] != key:
+            raise ValueError('Queue inputs changed. Select affected cases for a new queue.')
+    else:
+        path = root / (uuid.uuid4().hex[:16] + '.json')
+        plan = dict(key=key, runs={})
+        evidence.atomic(path, json.dumps(plan))
+    print('Queue:', path.stem, flush=True)
+    codes = []
+    for case in cases:
+        name = case['id']
+        previous = plan['runs'].get(name)
+        if previous:
+            old = run_folder(previous)
+            report = read(old/'report.json')
+            if (report['runId'] != previous or report.get('sourceHash') != key['source']
+                    or read(old/'cases.json') != [case] or report['difficulty'] != args.difficulty):
+                raise ValueError('Inconsistent queue evidence')
+            row, = report['results']
+            if row['id'] != name:
+                raise ValueError('Wrong case in queue')
+            if row['status'] in ('PASS', 'FAIL'):
+                codes.append(exit_code([row]))
+                continue
+        if read(path) != plan or (codes and serial_key(args, cases) != key):
+            raise ValueError('Queue or inputs changed during execution')
+        code = run(args, [case])
+        plan['runs'][name] = args.last_run
+        evidence.atomic(path, json.dumps(plan))
+        codes.append(code)
+        result = read(run_folder(args.last_run)/'report.json')
+        if result.get('runState') != 'completed' or (code and args.fail_fast):
+            break
+    aggregate(plan['runs'].values())
+    return max(codes, default=0)
 
 
 if __name__ == '__main__':
@@ -1043,7 +1226,22 @@ if __name__ == '__main__':
     parser.add_argument('--recover')
     parser.add_argument('--max-requests',type=int,default=4)
     parser.add_argument('--max-cases',type=int,default=1)
+    parser.add_argument('--compress', action='store_true')
+    parser.add_argument('--serial', action='store_true')
+    parser.add_argument('--resume')
+    parser.add_argument('--aggregate')
+    parser.add_argument('--replay', action='store_true')
     args = parser.parse_args()
+    if args.replay:
+        if not args.from_run or not args.case:
+            parser.error('Replay requires -FromRun and -Case')
+        replay(run_folder(args.from_run), args.case)
+        raise SystemExit(0)
+    if args.aggregate:
+        aggregate(args.aggregate.split(','))
+        raise SystemExit(0)
+    if (args.serial or args.resume) and not (args.case or args.changed or args.suite != 'all'):
+        parser.error('Specify -Case, -Suite or -Changed for serial execution or resume')
     if args.prune:
         prune_runs(args.keep)
         raise SystemExit(0)
@@ -1104,4 +1302,9 @@ if __name__ == '__main__':
     tests = expand_repeats(tests, args.repeat)
     tests.sort(key=lambda t:(t.get('baseId') or t['id'])=='disk-reload')
     if tests:
+        if args.serial or args.resume:
+            if args.case and not args.reverse:
+                order = list(dict.fromkeys(args.case.split(',')))
+                tests.sort(key=lambda c: order.index(c['id']) if c['id'] in order else -1)
+            raise SystemExit(serial(args, tests))
         raise SystemExit(run(args, tests))

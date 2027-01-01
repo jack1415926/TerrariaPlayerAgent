@@ -96,20 +96,26 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 - `messages` 统计服务端收到的指令和补答，包括主动追问、换令和拒绝。测试自动发送的「确认」同时计入 `confirmations`。故意重发的失效确认也要计入。
 - `clarifications` 通过等待补答的阶段变化和追问文本估算，`proposals` 统计提议回复。玩家主动要求复述与系统重复追问要结合事件区分。新用例还应断言实际物品、任务身份或世界状态变化。
 - 最终报告对原本通过的场景逐项核对四个计数，任何偏差都会标记 `FAIL / interaction`。旧记录缺少该字段时保留原验收口径。不要为通过测试而自动增加确认或放宽计数。
+- `interaction.assistance` 从 `before` 开始计数，排除启动和开场停止。首令、同令补发、其他后续操作、布场干预分别看 `initialInstructions`、`reissues`、`otherFollowups`、`fixtureActions`。接受与拒绝按服务端回包计，不能把补发次数当作恢复次数。`support-change` 在协防失去后重新生效才计恢复；区间内有框架补发记 `assistedRecoveries`，否则记 `autoRecoveries`。
+- `fixture-only` 表示未观察到额外指令或记录的战中干预，`assisted` 表示存在补答、补发或干预。只有通过且原任务连续、单条发令与客户端派发序号匹配才标 `autonomousExecution=true`，仅证明接单后的执行。直接目标入口用 `outsideDispatch` 统计无法匹配框架派发的收包，不凭包的 `automatic` 标志推断真人操作。人工干预无法确认时 `manualInterventions` 为 null，旧日志缺失的恢复数据也保留 null。
 
 **选集与开销**
 
 - 默认 `all` 只跑离线玩法，保留首版场景。日常修复优先用 `-Case`，其次用受影响的 `-Suite` 或 `-Changed`（按当前 `git` 改动自动映射套件，可配合 `-List` 预览、配合 `-Fast` 跳过 `limit >= 1500` 的长耗时用例）。`-Case` 优先于套件。`-Validate` 在不启服的情况下预检清单格式、依赖、tML 与存档前提，并交叉静检 `handler`、声明式 `contract` 类型及 `mp2` 访客探针数量；附加 `-CompileCheck` 可在隔离目录（`.local/live-tests/.compile-check/`）用增量 `dotnet build -p:LiveTestCheck=true -p:DefineConstants=TPA_LIVE` 约 5 秒完成全部 LiveTest C# 源码编译预检（不打包不启服，不污染主 `bin`/`obj`）。`-Baseline` 接受运行编号或 report.json 路径，并在精简摘要与报告中输出跨源码/状态变化的数值 **Delta 对照表**。`-NewOnly` 仅按基线中缺少的场景 ID 选择。
 - 同源码与同 tML 安装默认复用 `.local/live-tests/.cache/` 中按 `sourceHash` 校验过的测试 `.tmod`（最多保留最近 5 份，传 `-NoCache` 可强制全量冷编译），报告与 `brief.md` 头部显式输出 `tmod=<sha12> src=<hash12>` 构建指纹以便一眼核对缓存命中。默认难度已切换为**大师模式**（`-Difficulty master`，支持 `classic`/`expert`/`master`）。每次发布报告同步写入精简摘要 `brief.md`（约 1–3 KB）及阶段耗时拆分（`compile / boot / run / report`），传 `-Brief` 可让终端直接输出精简版；`-Diagnose` 支持按 `-FromRun`、`-Case`、`-Baseline` 与 `-View auto|boss|route|all` 只读提炼非 PASS 用例的卡点、状态差值、去重回复、Boss 战术视图（分段 DPS、弹幕名称+ID 与接触双维度受伤分类、前 6 + 末尾 6 死亡链快照、P1/P2 阶段切片、`Mobility` 空间/地面/沥青/燃料/喝药时点一行摘要、AI DoT/落星/环境伤分账与跳锁检测）、探索卡点热区及关键事件时间线。
+- **逐个单跑和断点续跑**。例如 `./scripts/live-test.ps1 -Case boss-destroyer -Serial -Brief -Compress`，只填本次确需验收的 ID。每例独立启动双端，按指定顺序串行，普通失败继续记录，进程中断、停止或指定 `-FailFast` 后退出。终端打印队列编号，保存在 `.local/live-tests/.queues/`。用相同选集和顺序将 `-Serial` 换成 `-Resume <队列编号>`，复用 PASS 和 FAIL，保留失败退出码，继续未跑或无结论场次。源码、Python 工具、清单、难度、tML 指纹或配对档不同会拒绝续跑。改动后用 `-Changed -List` 预览，再显式选受影响项。队列只支持独立离线用例，排除依赖链、额外模组、重复、模型、协议、MP2 和稳定性专项。
+- **跨场次和离线回放**。`./scripts/live-test.ps1 -Aggregate 20261231-195246-cdfcaa33,20270101-005618-5407f8ab` 按场次列出源码指纹、难度、终态和指标，统计尝试次数，不合并成同版本通过率。`./scripts/live-test.ps1 -Replay -FromRun 20261231-195246-cdfcaa33 -Case boss-plantera` 在运行目录生成自包含 HTML，可拖动、变速、跳转受击点。旧短战缺目标坐标时只画 AI 位置，采样无法还原帧间碰撞或末帧击杀。原报告不变。
+- **预置和归因**。Boss 召唤前按独立清单核对实际装备、饰品槽和词缀、生命、武器、背包数量、弹药、药水及增益，检查起点地面、碰撞及相关群系。场地增益允许篝火、心灯、巴斯特雕像和自然向日葵。未审核配置会在发令前 BLOCKED，检查 `arena` 记录。更换配置需同步审核 [BossFixture.cs](../tools/Gameplay.LiveTest/BossFixture.cs)。清单不验证物品获取过程或完整地形。报告的 `reasonCode` 区分布场、死亡、脱战、超距停单、伤害归因、证据不足、进程退出及看门狗等，仍保留原始状态和原因，死亡次数本身不改变判定。
+- **证据压缩**。可选 `-Compress` 在新场次正常收尾后压缩三端存在的 JSONL，解压校验 SHA-256 相同才移除对应明文。报告记录节约字节数或压缩警告。诊断、恢复和回放兼容两种格式，异常中断保留原始现场。
 - 复测与并发护栏：`-RerunFailed latest|<runId>` 自动去重 `baseId` 只重跑上次失败项（Boss 调优阶段一律单用例 `-Case boss-xxx` 逐个复测，不打包重跑已通过 Boss）；`-FailFast` 在服务端遇首个非 PASS 即收束跳过后续用例；`-WaitLock <秒>` 遇同机并发锁时等待释放，锁冲突时通过旁路 `runner.lock.info` 打印占用进程 PID、用例、启动时间与目录；双端事件日志（`events.jsonl`/`client-events.jsonl`）统一使用 `FileShare.ReadWrite | FileShare.Delete` 共享流与退避重试，消除 Windows 共享锁 `IOException` 噪声。
 - `-Repeat N` 支持在**同一次启服会话内**对选定用例连续重置场地复测 N 轮（不重复编译与重启，禁用于 `disk-reload`/`soak`/`protocol`，`mp2-late-join` 仅引导一次），并在报告与精简摘要中自动汇总通过率及核心指标的 `min / median / max`。
-- 引导抖动容错：`-BootRetries`（默认 `1`，传 `0` 禁用）区分引导期（`startup`/`join` 超过 60 秒无进展或未进入执行前早退）与运行期失败，引导卡死时保留首轮日志（`*-boot-attempt1.log`）并自动重拉进程一次，结果显式记录 `bootRetries` 与尾日志，不掩盖稳定性问题。
+- 引导抖动容错：`-BootRetries`（默认 `1`，传 `0` 禁用）区分引导期（`startup`/`join` 超过 60 秒无进展或未进入执行前早退）与运行期失败，最近 10 秒仍有引导日志时最多等至 80 秒，保留 90 秒停滞保护。出现服务端事件文件后禁止自动重启。报告将启动耗时拆成专服就绪和客户端加入，异常退出保留端别和退出码。引导卡死时保留首轮日志（`*-boot-attempt1.log`）并自动重拉进程一次，结果显式记录 `bootRetries` 与尾日志，不掩盖稳定性问题。
 - `-Reverse` 仅用于定位具体的顺序依赖。例如某例单跑通过、紧跟另一例时失败，可只选这两例验证残留状态。不要为常规验收追加逆序全量。退服重启始终在末尾。
 - `-Soak` 在封闭测试道持续约 10 分钟重复移动、停止和查状态，检查是否还能行动、输入是否释放、待处理状态与射弹是否增长。它不证明任意世界可长期无人值守。
 - `-Suite protocol` 单独运行内置宿主。测试专用 HTTP 处理器直接返回固定响应，依次检查迟到响应、确认后实际取料和请求预算拒绝。此处出现的预算异常是负面对照。`-Suite mp2` 单独拉起第二个本机隔离客户端（`client2`），依次验证晚加入镜像同步、访客干预期间的协防、非控制者写入拒绝、私聊回复隔离与双真人专家 Boss 缩放（不包含在默认 `all` 中）。
 
 - 在线测试需明确授权。`-Suite model -AllowOnline -MaxCases 1 -MaxRequests 1` 仅测明确取料。改成 `-MaxCases 2 -MaxRequests 3` 加测缺数量时追问一次、补答「八块」后再提议。两例均检查确认前库存不变及确认后箱减八、背包增八。测试进程的 `model.jsonl` 记录 HTTP 状态、到读完响应的耗时（毫秒）、请求体字节数和接口上报的输入、输出、缓存命中 Token，缺失为 null。用 `events.jsonl` 的 `received` 至 `host-result` 核对服务端等待时间。仅通过进程环境向测试专服传入 `TPA_API_KEY` 和可选的 `TPA_API_BASE_URL`、`TPA_MODEL`，不读取项目 .env。默认不会启用，重试也需显式开启。预算按整个测试进程的 HTTP 尝试计，禁止自动重定向。运行目录不应公开，包含本机路径、角色名、日志和副本。
-- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，要求实际击杀且 AI 归因伤害达到主体门槛（默认 ≥ 90% 且与环境伤害之和覆盖满血）。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。
+- 清单支持显式 `handler`（单一路由，避免领域分部类互相抢事件）与声明式 `contract`（在 `evidence.py` 独立复核归因命中、主输出占比 `minPrimaryDamageRatio`、收据、背包守恒、净消耗/增益、位移及双端访客镜像/私聊隔离）。场间由 `ResetWorldAndActors` 统一清理时间、事件（含南瓜月/霜月/血月/日食/入侵）、全图敌怪与弹幕及角色属性/装备/Buff/冷却，并经 `VerifyCleanFixture` 在发令前拦截脏状态（标 `BLOCKED / dirty_fixture`）；满血 Boss 用例同步逐帧分账环境伤害 `envDamage` 与控制者死亡计数 `controllerDeaths`，按下文完整击杀规则复核。非同步类事务用例按低频心跳采样以压缩日志体积与文件锁竞争。`-ExtraMods <Mod1,Mod2>` 从本机创意工坊或 `.local/tModLoader/Mods` 只读隔离加载第三方 `.tmod` 并按 `modReferences` 自动补齐强依赖（双端核验哈希且不污染纯原版基线比较）。
 
 **运行与恢复**
 
@@ -125,8 +131,8 @@ python -B -m unittest discover -s tools/Gameplay.LiveTest
 ./scripts/live-test.ps1 -CleanRun $id
 ```
 
-- `-Stop` 向当前运行投递停止标记，也可以按 Ctrl+C。默认游戏总时限 1200 秒，可用 `-Timeout` 修改。编译另限 120 秒，启动或游戏进度超过 90 秒无更新则超时。退出码 0 表示全通过或只读操作成功，1 表示存在未通过项目，2 表示工具错误，非法参数非零退出。
-- 报告和重试默认用最后完成的报告。只重试非 PASS、非 SKIP 项，使用新副本；自定义档名和安装路径需重传。协议测试按整组复验。尚未运行的场景另用原选集重跑。
+- `-Stop` 向当前运行投递停止标记，也可以按 Ctrl+C。运行器看门狗默认 1200 秒，可用 `-Timeout` 修改。完整击杀场次按有效战斗心跳刷新，不设累计击杀时限。编译另限 120 秒，启动或游戏进度超过 90 秒无更新则超时。退出码 0 表示全通过或只读操作成功，1 表示存在未通过项目，2 表示工具错误，非法参数非零退出。
+- 报告和重试默认用最后完成的报告。只重试非 PASS、非 SKIP 项，使用新副本；自定义档名和安装路径需重传。协议测试按整组复验。未执行项用 `-Case` 单独选择；串行队列用 `-Resume` 接续。
 - `-Prune` 默认保留最近 10 次已完成的 v2 运行，可用 `-Keep` 调整。工具只删除更早且清单身份匹配的运行副本中的 `bin` 和 `obj`。源码快照、测试包、存档、事件和报告均保留。检索当前源码时使用默认遵守 `.gitignore` 的 `rg`，避免把 `.local/` 的历史副本算入项目。
 - `-Recover` 使用本版 manifest、双端事件和单例 JSON 生成 recovered.json 与 recovered.md，不覆盖原报告。`-CleanRun` 仅清理已结束且归属可核对的本版源码副本 bin/obj，保留报告、包及配对存档。首版历史目录不支持上述两个写操作。
 
@@ -158,14 +164,21 @@ PASS 需通过证据复核。FAIL 代表未满足该场景预期，可包括口�
 - **后勤禁攻与切换锁定**：后勤模式下三入口及 `/tpamp attack` 均拒攻且不自动切模式，保留撤步避险、受伤治疗与非战斗工作；Boss 战/入侵/持续攻击期间打开角色设置确认锁定模式切换且不改当前 Boss 血量；战后战斗→后勤切换清理战斗射弹并保留非战斗宠物与非战斗任务；三入口自然语言询问当前模式/是否打怪/Boss 人数均准确只读回复。
 
 ### 3. 战斗、生存、召唤与钓鱼（16ABC / 16DE / 17AB / 17C）
-- **Boss 阶段战术**。程序集 `--suite boss,combat,survival,role,mobility,intent`。隔离专服 `./scripts/live-test.ps1 -Case boss-eye,boss-skull` 在夜间平地使用相同火枪、弹药、大剑、治疗药水及 400 生命。仅测试布场设置克眼初始生命为 45% 或骷髅王悬停计时为 720，之后由原生 AI 运行。核对 `events.jsonl` 中 `boss-state` 与 `boss-metrics` 的阶段、归因命中、头手伤害、受伤、近身刻数、换向和消耗。通过条件验证关键阶段和实际输出，效果对照另看数据。双端另验专家连冲、真实头骨弹、平台与飞行抓钩、两真人协防、长战换令和后勤禁攻。
-- **机械首领与海岸战**。按需运行 `./scripts/live-test.ps1 -Case boss-laser,boss-flame,boss-prime,boss-duke`。两只魔眼分别以三分之一生命起步，激光眼明确攻击，魔焰眼原地守卫。公爵在海岸以 45% 生命起步，使用精金装备、靴、盾及强效治疗药。检查输出、存活、阶段与治疗。死亡须按失败记录，后续测试重生不算本场恢复。
+- **单世界正常开荒、首次挑战**。每场以一种普通世界路线独立验收，腐化和猩红分别设例。布场前检查主副武器、防具、饰品与槽位、词缀、弹药、治疗与增益药水、食物、场地材料和光环。全部物资须能在该世界首次击败目标之前获得，不跨世界带入，不预支本王或后续首领掉落、商人、矿石与制作站。允许合理探索、钓鱼、重铸和重复挑战已过的前置首领。非必掉装备应注明来源。隔离布场模拟获取条件，不证明 AI 自行取得物资或已经推进原档。
+  - 肉前大师 6 饰品槽，不使用恶魔之心。克眼前最多用金或铂金级防具，腐化路线可先破一个暗影珠取得火枪、解锁军火商。克眼后才用克盾；腐化用魔光弓和 Wrath，猩红用肌腱弓和 Rage。蜂王按克脑后已能采狱石并解救哥布林工匠准备，骷髅王按蜂王后可用毒刺项链准备。雏翼来自天空箱或钓箱，黑曜石护盾、死灵套和凤凰爆破枪留到地牢开放后。蜂王与骷髅王的邪箭可在打过邪恶首领后夜购。
+  - 肉后才使用恶魔之心第 7 槽。毁灭者按首个机械首领准备，风暴弓来自神圣宝箱怪，发条式突击步枪无词缀。双子和机骷按已打过毁灭者、可重复取得神圣锭、力量之魂及蒸汽朋克人设备准备。腐化用蠕虫围巾，拾心药水可来自罐子或钓箱。世纪之花按猩红三王后准备，使用混乱之脑、灵液箭和 Rage。公爵按猩红世纪之花后、可探索强化地牢准备。
+  - 场地使用进度内的木平台、篝火、心灯和沙漠取得的巴斯特雕像，沥青仅用于机械一王后的长跑道。地下邪恶地形、地下丛林、地狱与海岸分别在对应区域布场。核对 `arena` 的装备、词缀、槽数、增益和生物群系，以及 `before` 背包与实际攻击、弹药日志。换装或改场地只复验实质受影响的用例；Boss 每场独立启动，双客户端依赖的访客加入步骤随场执行。
+- **Boss 阶段战术**。按需分别单跑 `boss-eye`、`boss-skull`。短克眼使用火枪与铂金宽剑，短骷髅王使用猩红之心掉落的夺命枪与熔岩大剑，均为 400 生命。仅短观察设置克眼初始生命 45% 或骷髅王悬停计时 720，后续原生 AI 运行。双客户端克眼使用铂金套、赫尔墨斯靴和云朵瓶，协战用迷你鲨，换武用燧发枪、两发火枪子弹和紫晶法杖。
+- **机械首领与海岸战**。分别单跑 `boss-laser`、`boss-flame`、`boss-prime`、`boss-prime-post`、`boss-duke`。两只魔眼分别以三分之一生命起步，激光眼明确攻击，魔焰眼原地守卫。机骷短战按首个机械首领后已收集生命果、500 生命，配十字项链，守位另用冰冻海龟壳。主动攻击要求同一任务保持到观察结束、旋转结束后恢复头部输出，独立自卫不能代替原任务。公爵在海岸以 45% 生命起步，使用神圣套、悬浮板、战术霰弹枪和叶绿弹。检查阶段、实际命中、头手伤害、受伤、移动和治疗，死亡记失败。短观察不替代满血击杀。
 - **大师模式一阶段全 Boss 完整击杀专项（2P 血量单刷）**。默认 `-Difficulty master` 下在隔离专服运行（含专服真实敌对弹幕结算、原生闪避、场地站台光环与不打断机动喝药/喝 Buff），调优阶段每次仅单跑一个目标用例（`./scripts/live-test.ps1 -Brief -Case boss-<id>`）：
-  - **肉前 7 Boss**：`boss-king-slime`（金套+金弓+冻伤箭，背包药水自动喝 Buff）、`boss-eye-long`（铂金套+铂金弓+冻伤箭，背包自动喝 Buff）、`boss-eow`（铂金套+魔光弓+小丑箭，腐化地下）、`boss-boc`（铂金套+肌腱弓+小丑箭，猩红地下）、`boss-bee`（猩红套+虚幻熔火之怒+邪箭+护佑，地下丛林）、`boss-skull-long`（熔岩套+虚幻熔火之怒+邪箭+护佑）、`boss-wof`（死灵套+虚幻凤凰爆破枪+流星弹+护佑，地狱 1400 格灰桥）；
-  - **困难模式 4 Boss**：`boss-destroyer`（精金射手套+虚幻代达罗斯风暴弓+圣箭+副武发条式突击步枪+护佑+十字项链）、`boss-twins-dual` 与 `boss-prime-long`（机械一王后神圣射手套+虚幻巨兽鲨+水晶子弹+两栖靴+蠕虫围巾+护佑+正统 440 格蒸汽朋克人沥青空桥）、`boss-plantera`（三王后 500 HP 神圣射手套+烈焰之翼+虚幻巨兽鲨+护佑，124 格地下丛林洞穴与深刺球坑）。
-  - 归因按 `bodyDamage + dotDamage` 对比扣除随机落星（`starDamage`）后的有效血量，并独立约束非 AI 外部环境伤（`envDamage`）。短阶段对照另可用 `boss-eye,boss-skull,boss-laser,boss-flame,boss-prime,boss-prime-post,boss-duke`。
-- **事件刷分与双端**。布场参考[南瓜月攻略](https://terraria.wiki.gg/zh/wiki/Pumpkin_Moon_Strategies)和[霜月攻略](https://terraria.wiki.gg/zh/wiki/Guide%3AFrost_Moon_strategies)。按需运行 `./scripts/live-test.ps1 -Brief -Case pumpkin-field,frost-field,pumpkin-waves`，石巨人后甲虫防御套、泰拉刃、盾、靴、悬浮板、战士徽章与神话护身符，三层平台和上述增益；事件从零分自然刷怪，`pumpkin-waves` 观察 120 秒自然计分推进至第 2 波及死亡重生后的持续输出贡献，死亡单列不直接判缺陷。双端 `mp2` 用 `./scripts/live-test.ps1 -Brief -Case mp2-late-join,mp2-defense,mp2-boss-coop,mp2-class-switch` 分别验证访客镜像与越权拒绝后的持续协防、Boss 战期间 3 次访客干预拒绝与中途换令/停止、跨职业换武（耗尽枪弹自动切法杖耗魔）及双端库存隔离。
-- **持续协防与换波**。按需运行 `./scripts/live-test.ps1 -Case guard-night,guard-pumpkin`。血月布场约 90 秒分批投放近敌，检查末段命中与解除事件跟随。南瓜月从第一波门槛前两分开始，需实际击杀计分、出现第二波提示，并命中两波各自新生成的稻草人。另验未预置进度的整夜守点、阵地边缘击退和控制者受袭。入侵交接用 `./scripts/live-test.ps1 -Case goblins,event-supply`。
+  - 完整击杀清单使用 `limit=0`，仅在开战布场设置一次昼夜起点，战中正常走时。天亮后按原生行为继续，原生击杀回调、目标实例、阶段条件和伤害归因共同决定是否通过。双子须两只都击杀，世吞须末段死亡且无存活体节。预置装备、补给和场地只验证战斗能力。短阶段和事件仍按各自时长观察。
+  - `-Timeout` 是运行器安全保护，完整战斗的 `boss-state` 心跳刷新看门狗。保留进程退出、连接丢失和 90 秒无服务端日志或客户端镜像更新保护。按 `boss-metrics` 的 `terminal` 区分原生击杀、队友死亡、首领离场和任务停止，停止原因查末条回复和目标状态。基础设施 `TIMEOUT` / `ERROR` 单列。耗时和本体 DPS（含归因持续伤害，双子合计，不含副目标）只作诊断。
+  - **肉前 7 Boss**：`boss-king-slime`（金套+金弓+冻伤箭，背包药水自动喝 Buff）、`boss-eye-long`（铂金套+铂金弓+冻伤箭，背包自动喝 Buff）、`boss-eow`（铂金套+魔光弓+小丑箭，腐化地下）、`boss-boc`（铂金套+肌腱弓+小丑箭，猩红地下）、`boss-bee`（猩红套+虚幻熔火之怒+邪箭+护佑，地下丛林）、`boss-skull-long`（熔岩套+虚幻熔火之怒+邪箭+护佑）、`boss-wof`（死灵套+虚幻凤凰爆破枪+流星弹+护佑，地狱向右 2800 格灰桥）；
+  - **困难模式 4 Boss**：`boss-destroyer`（精金射手套+虚幻代达罗斯风暴弓+圣箭+副武发条式突击步枪+护佑+十字项链）、`boss-twins-dual` 与 `boss-prime-long`（机械一王后神圣射手套+虚幻巨兽鲨+水晶子弹+两栖靴+蠕虫围巾+护佑+正统 440 格蒸汽朋克人沥青空桥）、`boss-plantera`（三王后 500 HP 神圣射手套+烈焰之翼+虚幻叶绿连弩+魔法箭袋+护佑，124 格地下丛林洞穴、起点上方 44 格平台与深刺球坑）。
+  - `run.catalog_rows` 把 `evidence.KILL_DEFAULTS` 与用例配置合并写入隔离目录的 `cases.json`。C# 与 Python 共用运行时 `contract`。直接伤害按角色、弹幕所有者和本体逐击复核；另列推断冻伤，须有该队友的冻伤箭命中及有效冻伤状态，单刻仅计 1 点。只有原生落星命中证据可以扣除落星伤害。其余未解释扣血均计入外部及未知伤害预算，不能归给队友。默认要求直接伤害为正，直接加推断伤害达到有效血量的 90%（向上取整），外部及未知伤害最多为初始生命的 12%（向下取整，至少容许 200 点），总账覆盖满血，双子各自达标。
+  - 完整击杀和主动攻击短观察要求 `requireOriginalGoal`。按 `goal-change` 记录所有身份变化，不受常规阶段采样上限影响；中途停单、换令、补发或自卫接管不能算原单持续。守位观察用自身契约。旧记录的 `sampled` 仅说明采样未发现中断，缺少原生击杀字段的旧包复核标为 `INCONCLUSIVE`。短阶段对照另可用 `boss-eye,boss-skull,boss-laser,boss-flame,boss-prime,boss-prime-post,boss-duke`。
+- **事件刷分与双端**。布场参考[南瓜月攻略](https://terraria.wiki.gg/zh/wiki/Pumpkin_Moon_Strategies)和[霜月攻略](https://terraria.wiki.gg/zh/wiki/Guide%3AFrost_Moon_strategies)。按需运行 `./scripts/live-test.ps1 -Brief -Case pumpkin-field,frost-field,pumpkin-waves`，石巨人后甲虫防御套、传奇泰拉刃、冰冻护盾、泰拉闪耀靴、悬浮板、烈火手套、神话护身符、天界壳和忍者大师装备，实心地面和两层高台，挂机控制者位于地面下石室，不主动攻击。两项短观察与换波用例的隔离客户端在开场一次性配 500 生命和甲虫套等同期防具，不在战中补血、补装或强制复活。长观察沿用原测试角色，控制者死亡单列；事件从零分自然刷怪，`pumpkin-waves` 默认观察 7,200 tick，要求至少 30 次命中、25 分并实际进入第 2 波，不能用伤害代替波次。参数来自 `evidence.MOON_DEFAULTS`，按同一运行时契约复核。允许补发的战斗贡献与单令持续协防分列，死亡单列不直接判缺陷。双端 `mp2` 用 `./scripts/live-test.ps1 -Brief -Case mp2-late-join,mp2-defense` 及分别单跑 `mp2-boss-coop`、`mp2-class-switch` 验证访客镜像与越权拒绝后的持续协防、Boss 战期间 3 次访客干预拒绝与中途换令/停止、跨职业换武（耗尽枪弹自动切法杖耗魔）及双端库存隔离。
+- **持续协防与换波**。按需运行 `./scripts/live-test.ps1 -Case guard-night,guard-pumpkin`。血月队友使用熔岩套与熔岩大剑，布场约 90 秒分批投放近敌，检查末段命中与解除事件跟随。南瓜月从第一波门槛前两分开始，需实际击杀计分、出现第二波提示，并命中两波各自新生成的稻草人。另验未预置进度的整夜守点、阵地边缘击退和控制者受袭。入侵交接用 `./scripts/live-test.ps1 -Case goblins,event-supply`。
 - **常规与特殊攻击**。按需运行 `./scripts/live-test.ps1 -Case melee-step,ranged-cover,throw-star,minion,sentry,whip,flail,yoyo,missile,charge,channel,auto-heal,fish-defense`。分别核对命令序列、弹药和魔力实际消耗、命中归因、钓鱼中断及恢复。首击不能证明完整引导或长期持续输出。
 - **基础战斗与选武（16ABC）**：私聊「用铜短剑攻击蓝史莱姆三次」核对台阶追击、次数与目标死亡不换同类；面板发「用木弓攻击蓝史莱姆」核对近身退射、拉远跟进与短墙换位；「攻击蓝史莱姆」打光弹药后自动换武，强制指定武器不偷换；追击中发「停止」结束追击保留自卫，「停手」强制全局禁攻。
 - **战斗生存与任务协同（16DE）**：真实敌对弹幕下观察自动起跳/走位/冲刺闪避与低血原生治疗；采集、施工、制作或钓鱼途中引近敌怪，确认暂停→自卫/避险→安全 90 tick 后恢复原单且不重复扣料，后勤助手遇敌仅避险/治疗后复工。

@@ -134,7 +134,7 @@ public sealed partial class LiveTest
         searchesAtStart = Demo.LiveSearches;
         followLeg = followLegStart = 0;
         previousFeet = p.Bottom;
-        if (Id is "handoff-msg" or "event-supply" or "guard-night" or "mp2-defense" or "guard-pumpkin" or "pumpkin-field" or "frost-field" or "pumpkin-waves")
+        if (Id is "handoff-msg" or "event-supply" or "mp2-defense")
         {
             // Put the real client within pickup range before work starts. Delivery is still native.
             runner = Main.player[Probe.ControllerSlot];

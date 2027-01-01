@@ -60,24 +60,24 @@ public sealed partial class LiveTest
             mp2NightChanged = true;
             p.ConsumedLifeCrystals = 15;
             p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
-            p.armor[0] = new Item(ItemID.AdamantiteMask);
-            p.armor[1] = new Item(ItemID.AdamantiteBreastplate);
-            p.armor[2] = new Item(ItemID.AdamantiteLeggings);
-            p.armor[3] = new Item(ItemID.LightningBoots);
-            p.armor[4] = new Item(ItemID.ObsidianShield);
+            p.armor[0] = new Item(ItemID.PlatinumHelmet);
+            p.armor[1] = new Item(ItemID.PlatinumChainmail);
+            p.armor[2] = new Item(ItemID.PlatinumGreaves);
+            p.armor[3] = new Item(ItemID.HermesBoots);
+            p.armor[4] = new Item(ItemID.CloudinaBottle);
             if (Id == "mp2-boss-coop")
             {
-                p.inventory[0] = new Item(ItemID.Megashark);
-                p.inventory[1] = new Item(ItemID.GreaterHealingPotion, 2);
-                p.inventory[54] = new Item(ItemID.CrystalBullet, 200);
+                p.inventory[0] = new Item(ItemID.Minishark);
+                p.inventory[1] = new Item(ItemID.HealingPotion, 2);
+                p.inventory[54] = new Item(ItemID.MusketBall, 200);
             }
             else
             {
                 p.ConsumedManaCrystals = 9;
                 p.statMana = p.statManaMax = p.statManaMax2 = 200;
-                p.inventory[0] = new Item(ItemID.Handgun);
+                p.inventory[0] = new Item(ItemID.FlintlockPistol);
                 p.inventory[1] = new Item(ItemID.AmethystStaff);
-                p.inventory[2] = new Item(ItemID.FieryGreatsword);
+                p.inventory[2] = new Item(ItemID.PlatinumBroadsword);
                 p.inventory[54] = new Item(ItemID.MusketBall, 2);
             }
             mp2CtrlPack = Controller.inventory.Select(i => i.Clone()).ToArray();
@@ -103,7 +103,7 @@ public sealed partial class LiveTest
         if (e.GetProperty("npc").GetInt32() != enemy.whoAmI || e.GetProperty("damage").GetInt32() <= 0) return;
         mp2Hits++;
         int item = e.GetProperty("item").GetInt32();
-        if (item == ItemID.Handgun) mp2GunHits++;
+        if (item == ItemID.FlintlockPistol) mp2GunHits++;
         if (item == ItemID.AmethystStaff) mp2MagicHits++;
     }
 
@@ -246,7 +246,7 @@ public sealed partial class LiveTest
             if (mp2Step == 2 && age >= 95) { SendVisitor("action", "remove"); mp2Step = 3; }
             if (mp2Step == 3 && mp2Hits >= 4 && age >= 135)
             {
-                if (accepted != true || Tasks.CurrentGoalId == null || Count(p, ItemID.CrystalBullet) >= 200)
+                if (accepted != true || Tasks.CurrentGoalId == null || Count(p, ItemID.MusketBall) >= 200)
                 { Finish("FAIL", $"Visitor interrupted boss fight or no AI ammo spent (hits={mp2Hits}, goal={Tasks.CurrentGoalId})"); return true; }
                 mp2SwitchRev = Demo.StopRevision;
                 Send("goal", "原地等候");
@@ -265,7 +265,7 @@ public sealed partial class LiveTest
             {
                 bool clean = Demo.StopRevision > mp2SwitchRev && Tasks.CurrentGoalId == null &&
                     !p.controlUseItem && !p.controlLeft && !p.controlRight && InventoriesIntact(other);
-                Log("mp2-boss-coop", new { mp2Hits, ammo = Count(p, ItemID.CrystalBullet), clean, intact = InventoriesIntact(other) });
+                Log("mp2-boss-coop", new { mp2Hits, ammo = Count(p, ItemID.MusketBall), clean, intact = InventoriesIntact(other) });
                 if (clean) Pass();
                 else Finish("FAIL", $"Mid-combat switch/stop or inventory isolation failed (rev={Demo.StopRevision}/{mp2SwitchRev}, intact={InventoriesIntact(other)})");
                 return true;

@@ -43,7 +43,13 @@ internal sealed partial class GameplayFixture
         Check(Speak("血月来了，协助我战斗。").Contains("未发生") && !Game.bloodMoon, "combat order does not start event");
         Game.bloodMoon = true;
         Check(Speak("血月来了，协助我战斗。").Contains("跟随"), "event support reuses follow");
+        Vector2 beforeShelter = owner.position;
+        owner.position += new Vector2(0, 64);
+        ConstructionTile((int)(owner.Center.X / 16), 84, TileID.Stone);
         Tick(2);
+        Check(Activity().Contains("跟随") && !actor.controlDown,
+            "event defender stays near a sheltered controller without attempting to enter the sealed room");
+        owner.position = beforeShelter;
         Game.bloodMoon = false;
         Tick(2);
         Check(!Activity().Contains("跟随"), "follow ends with event");

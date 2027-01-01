@@ -1,10 +1,11 @@
 """Offline evidence gate. Never infer success from the process exit code."""
 import json
+import trace_io
 import math
 import os
 from collections import Counter
 
-from analysis_report import interaction_metrics
+from analysis_report import goal_continuity, interaction_metrics
 
 
 def atomic(path, text):
@@ -14,10 +15,8 @@ def atomic(path, text):
 
 
 def records(file):
-    if not file.exists():
-        return []
     rows = []
-    for line in file.read_text('utf8', errors='replace').splitlines():
+    for line in trace_io.lines(file):
         try:
             event = json.loads(line)
             if isinstance(event, dict) and all(k in event for k in ('id','data','kind','tick','time')):
@@ -150,10 +149,89 @@ def _auto_attributed_hit(case_id, suite):
     return case_id.startswith('boss-')
 
 
-_FULL_KILL_BOSSES = {
+FULL_KILL_BOSSES = {
     'boss-king-slime', 'boss-eye-long', 'boss-eow', 'boss-boc', 'boss-bee', 'boss-skull-long', 'boss-wof',
     'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera'
 }
+
+
+# The runner materializes these values in each selected kill case before launch.
+KILL_DEFAULTS = dict(requireAttributedHit=True, requireOriginalGoal=True,
+                     minPrimaryDamageRatio=0.90, maxEnvDamageRatio=0.12, envDamageFloor=200)
+
+
+MOON_DEFAULTS = dict(observationTicks=7200, minWave=2, minWavePoints=25, minFieldHits=30)
+
+
+def damage_defect(case, metrics, rule):
+    full = case in FULL_KILL_BOSSES
+    if full and metrics.get('terminal') != 'native-kill':
+        return 'ERROR', 'evidence', 'missing native kill evidence'
+    for secondary in ([False, True] if case == 'boss-twins-dual' or metrics.get('secondInitialLife') else [False]):
+        label = 'secondary' if secondary else 'primary'
+        keys = (('secondInitialLife', 'secondDamage', 'secondDotDamage', 'secondEnvDamage', 'secondStarDamage')
+                if secondary else ('initialLife', 'bodyDamage', 'dotDamage', 'envDamage', 'starDamage'))
+        values = [metrics.get(k, None if full else 0) for k in keys]
+        if any(type(v) is not int or v < 0 for v in values):
+            return 'ERROR', 'evidence', f'invalid or incomplete {label} damage ledger'
+        hp, direct, dot, unknown, star = values
+        if hp <= 0 or star >= hp:
+            return 'ERROR', 'evidence', f'invalid {label} starting life or star damage'
+        if full and metrics.get('killedSecondary' if secondary else 'killedPrimary') is not True:
+            return 'ERROR', 'evidence', f'missing {label} native kill'
+        effective = hp - star
+        required = math.ceil(effective * rule['minPrimaryDamageRatio'])
+        limit = max(rule['envDamageFloor'], int(hp * rule['maxEnvDamageRatio']))
+        if direct <= 0 or direct + dot < required or direct + dot + unknown < effective or unknown > limit:
+            return ('FAIL', 'evidence', f'{label} damage direct={direct} inferredDot={dot} unknown={unknown}/{limit} '
+                    f'star={star} hp={hp} minimumAI={required}')
+    return None
+
+
+def check_hit_totals(case, trace, metrics):
+    # Vanilla 1.4.4.9 shared health and split bodies. Never fold hands,
+    # tentacles, probes or other secondary targets into the primary total.
+    parts = {'boss-eow': {13, 14, 15}, 'boss-destroyer': {134, 135, 136}, 'boss-wof': {113, 114}}
+    starts = [e['data'] for e in trace if e['kind'] == 'boss-start']
+    actors = [e['data']['actor'] for e in trace if e['kind'] == 'controller']
+    if len(starts) != 1 or not actors:
+        return 'missing boss spawn or actor'
+    start = starts[0]
+    if case != 'boss-eow' and start['initialLife'] != metrics['initialLife']:
+        return 'primary starting life mismatch'
+    twins = case == 'boss-twins-dual'
+    if twins and start['secondInitialLife'] != metrics['secondInitialLife']:
+        return 'secondary starting life mismatch'
+    direct = second = 0
+    frost_arrow = False
+    for event in trace:
+        if event['kind'] != 'combat' or event.get('phase') not in ('delivery', 'execution'):
+            continue
+        hit = event['data']
+        if hit['kind'] not in ('item-hit', 'projectile-hit') or hit.get('attacker') != actors[-1]:
+            continue
+        if hit['kind'] == 'projectile-hit' and hit.get('projectileOwner') != actors[-1]:
+            continue
+        if case in parts:
+            primary = hit['npcType'] in parts[case]
+        else:
+            primary = hit['npc'] == start['slot'] and hit['npcType'] == start['type']
+        if primary:
+            direct += hit['damage']
+            frost_arrow |= hit.get('projectile') == 172  # ProjectileID.FrostburnArrow
+        elif twins and hit['npc'] == start['secondSlot']:
+            second += hit['damage']
+    if 'originalGoal' in metrics:
+        if (metrics['dotDamage'] and not frost_arrow) or metrics.get('secondDotDamage'):
+            return 'unsupported inferred DoT source'
+        for secondary, key in ((False, 'starDamage'), (True, 'secondStarDamage')):
+            confirmed = sum(e['data']['damage'] for e in trace if e['kind'] == 'falling-star'
+                            and e['data']['secondary'] is secondary)
+            if metrics.get(key, 0) > confirmed:
+                return 'unconfirmed falling-star damage'
+    if direct != metrics['bodyDamage'] or twins and second != metrics['secondDamage']:
+        return f'direct damage mismatch with actor hit events ({direct}, {second})'
+    return None
 
 
 def contract_defect(r, trace, client, visitor=None):
@@ -168,23 +246,48 @@ def contract_defect(r, trace, client, visitor=None):
         hits = [e['data'] for e in by('combat') if e['data'].get('kind') in ('item-hit', 'projectile-hit') and e['data'].get('damage', 0) > 0]
         if not hits:
             return 'ERROR', 'evidence', 'missing attributed combat hit'
-    min_ratio = contract.get('minPrimaryDamageRatio')
-    if min_ratio is None and case in _FULL_KILL_BOSSES:
-        min_ratio = 0.90
-    if min_ratio is not None:
-        boss_m = next((e['data'] for e in reversed(by('boss-metrics')) if isinstance(e.get('data'), dict)), None)
-        if boss_m and isinstance(boss_m.get('initialLife'), int) and boss_m['initialLife'] > 0:
-            max_hp = boss_m['initialLife']
-            ai_dmg = boss_m.get('bodyDamage', 0)
-            env_dmg = boss_m.get('envDamage', 0)
-            if ai_dmg < int(max_hp * min_ratio) or ai_dmg + env_dmg < max_hp:
-                return 'FAIL', 'evidence', f'insufficient primary AI boss damage ({ai_dmg}+{env_dmg}env / {max_hp}, minRatio={min_ratio})'
-            max_hp2 = boss_m.get('secondInitialLife') or 0
-            if isinstance(max_hp2, int) and max_hp2 > 0:
-                ai_dmg2 = boss_m.get('secondDamage', 0)
-                env_dmg2 = boss_m.get('secondEnvDamage', 0)
-                if ai_dmg2 < int(max_hp2 * min_ratio) or ai_dmg2 + env_dmg2 < max_hp2:
-                    return 'FAIL', 'evidence', f'insufficient secondary AI boss damage ({ai_dmg2}+{env_dmg2}env / {max_hp2}, minRatio={min_ratio})'
+    full = case in FULL_KILL_BOSSES
+    if full or case in ('boss-prime', 'boss-eye', 'boss-laser') or contract.get('requireOriginalGoal'):
+        continuity = goal_continuity(r, trace)
+        if continuity == 'interrupted' or len(by('received')) != 1:
+            return 'FAIL', 'continuity', 'original order interrupted or replaced'
+        if continuity in ('unbound', 'unverified') or r.get('accepted') is not True:
+            return 'ERROR', 'evidence', 'missing accepted original order'
+        if contract.get('requireOriginalGoal'):
+            a = interaction_metrics(r, trace, client)['assistance']
+            if a['mode'] != 'fixture-only' or a['outsideDispatch'] != 0 or a['accepted'] != 1 or a['rejected']:
+                return 'ERROR', 'evidence', 'missing or assisted original command dispatch'
+        if contract.get('requireOriginalGoal') and continuity != 'continuous':
+            return 'ERROR', 'evidence', 'missing uncapped goal-change evidence'
+    if full or 'minPrimaryDamageRatio' in contract:
+        ledgers = by('boss-metrics')
+        if len(ledgers) != 1 or not isinstance(ledgers[0]['data'], dict):
+            return 'ERROR', 'evidence', 'missing or repeated boss damage ledger'
+        metrics = ledgers[0]['data']
+        if full and not contract.get('requireOriginalGoal') and 'terminal' not in metrics:
+            return 'INCONCLUSIVE', 'evidence', 'legacy report lacks native kill evidence'
+        if full and contract.get('requireOriginalGoal'):
+            if (after.get('life', 0) <= 0 or metrics.get('remaining', 1) > 0 or
+                    case == 'boss-twins-dual' and metrics.get('remaining2', 1) > 0):
+                return 'ERROR', 'evidence', 'missing or inconsistent terminal life'
+            if metrics.get('originalGoal') != r['boundGoal'] or metrics.get('finalGoal') != r['boundGoal']:
+                return 'ERROR', 'evidence', 'boss ledger goal mismatch'
+        issue = damage_defect(case, metrics, {**KILL_DEFAULTS, **contract})
+        if issue:
+            return issue
+        if full:
+            mismatch = check_hit_totals(case, trace, metrics)
+            if mismatch:
+                return 'ERROR', 'evidence', mismatch
+    if case == 'pumpkin-waves':
+        moon_rule = {**MOON_DEFAULTS, **contract}
+        fields = by('field')
+        if not fields or fields[-1]['data'].get('age', 0) < moon_rule['observationTicks']:
+            return 'ERROR', 'evidence', 'missing terminal moon observation'
+        moon = fields[-1]['data']
+        if (moon['waveNumber'] < moon_rule['minWave'] or moon['fieldHits'] < moon_rule['minFieldHits']
+                or moon['totalInvasionPoints'] < moon_rule['minWavePoints']):
+            return 'FAIL', 'evidence', 'insufficient moon wave progress'
     if 'requireReceipt' in contract:
         allowed = contract['requireReceipt']
         allowed = [allowed] if isinstance(allowed, str) else list(allowed)

@@ -16,7 +16,7 @@ public sealed partial class LiveTest
     private string clientCase = "";
     private TagCompound? memory;
     private ulong inputTick;
-    private string? boundGoal;
+    private string? boundGoal, observedGoal;
     private string lastStage = "";
     private int samples;
     private string suffix => Environment.GetEnvironmentVariable("TPA_LIVE_RELOAD") == "1" ? "-reload" : "";
@@ -91,7 +91,7 @@ public sealed partial class LiveTest
     }
 
     internal static void Sent(long sequence, string text, bool automatic) =>
-        client?.ClientEvent("sent", new { sequence, text, automatic });
+        client?.ClientEvent("sent", new { sequence, text, automatic, dispatchSerial = client.dispatchSerial });
 
     internal static void ClientReply(string text) =>
         client?.ClientEvent("client-reply", new { text, canControl = Probe.CanControlActor });
@@ -212,8 +212,15 @@ public sealed partial class LiveTest
         FacilityMemory.Current.Restore(memory);
         bool keepInvasion = Id == "event-supply";
         CleanupWorldAfterCase(keepInvasion);
-        foreach (var i in Main.ActiveItems)
-            if (InArena(i.Center)) i.active = false;
+        // Remove the slot and sync it. Inactive flags alone leave stale overflow
+        // items visible to the client during the following scenario.
+        for (int slot = 0; slot < Main.maxItems; slot++)
+        {
+            Item drop = Main.item[slot];
+            if (!drop.active || !InArena(drop.Center)) continue;
+            Main.item[slot] = new Item();
+            NetMessage.SendData(MessageID.SyncItem, number: slot);
+        }
         // A shallow TurnToAir leaves wingSlot and other accessory fields on the item.
         foreach (var item in p.inventory.Concat(p.armor).Concat(p.miscEquips)) item.TurnToAir(true);
         p.mount.Dismount(p);
@@ -238,7 +245,7 @@ public sealed partial class LiveTest
         p.releaseUseItem = true;
         p.itemTime = p.itemAnimation = p.reuseDelay = 0;
         p.ClearBuff(BuffID.PotionSickness);
-        boundGoal = null;
+        boundGoal = observedGoal = null;
         lastStage = "";
         samples = 0;
         received = false;
@@ -273,6 +280,12 @@ public sealed partial class LiveTest
     {
         string? goal = Tasks.CurrentGoalId;
         boundGoal ??= goal;
+        // Goal changes must survive the 100-sample diagnostic cap.
+        if (Case.contract?.requireOriginalGoal == true && observedGoal != goal)
+        {
+            Log("goal-change", new { previous = observedGoal, goal });
+            observedGoal = goal;
+        }
         bool controls = p.controlLeft || p.controlRight || p.controlJump || p.controlUseItem;
         string stage = $"{goal}/{Tasks.LiveIntent}/{controls}/{Tasks.Activity}";
         if (lastStage != stage && samples++ < 100)

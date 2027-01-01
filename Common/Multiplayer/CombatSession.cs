@@ -81,8 +81,7 @@ internal sealed class CombatSession
             NPCID.SkeletronHead when Local?.Instruction.Contains("头部") != true =>
                 npc.type == NPCID.SkeletronHand && (int)npc.ai[1] == target.Slot,
             NPCID.SkeletronPrime when Local?.Instruction.Contains("头部") != true =>
-                npc.type is NPCID.PrimeLaser or NPCID.PrimeCannon or NPCID.PrimeSaw or NPCID.PrimeVice &&
-                (int)npc.ai[1] == target.Slot,
+                LocalCombat.LinkedPrimeArm(npc, target.Slot),
             NPCID.TheDestroyer => npc.type == NPCID.Probe,
             NPCID.Plantera => npc.type == NPCID.PlanterasTentacle,
             NPCID.WallofFlesh => npc.type is NPCID.TheHungry or NPCID.TheHungryII or NPCID.WallofFleshEye,

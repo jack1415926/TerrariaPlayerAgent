@@ -131,6 +131,25 @@ internal sealed partial class GameplayFixture
             Check(Pattern(twin) == "Generic", "unrecognized replacement AI is not a mechanical eye attack");
             twin.active = false;
         }
+        eye.active = false;
+        var shortLaser = Spawn(76, NPCID.Retinazer, NPCAIStyleID.Retinazer, 130);
+        shortLaser.boss = true;
+        shortLaser.ai[0] = 3;
+        Order("攻击附近的怪");
+        var laserGoal = Property(tasks, "CurrentGoalId");
+        shortLaser.Center = actor.Center + new Vector2(560, 0);
+        Step(5);
+        Check(laserGoal != null && Equals(laserGoal, Property(tasks, "CurrentGoalId")) && !actor.controlUseItem,
+            "second-form laser briefly outside range keeps its original order without attacking");
+        shortLaser.Center = actor.Center + new Vector2(130, 0);
+        Step();
+        Check(Equals(laserGoal, Property(tasks, "CurrentGoalId")), "returning laser retains the original order");
+        shortLaser.Center = actor.Center + new Vector2(560, 0);
+        Step();
+        Step(120);
+        Check(Property(tasks, "CurrentGoalId") == null, "laser outside range for two seconds ends the short attack");
+        shortLaser.active = false;
+        eye.active = true;
         var duke = Spawn(77, NPCID.DukeFishron, 69, 112);
         duke.ai[0] = 4;
         Check(Pattern(duke) == "Transform", "Duke transform");
@@ -162,6 +181,19 @@ internal sealed partial class GameplayFixture
         Step();
         Check(Property(tasks, "CurrentGoalId") == null && ((string)Call(tasks, "DescribeActivity")!).Contains("离开本次战斗范围"),
             "ordinary short boss attack still enforces the 544px combat boundary");
+        prime.Center = actor.Center + new Vector2(128, 0);
+        Order("攻击机械骷髅王");
+        var shortGoal = Property(tasks, "CurrentGoalId");
+        var linkedArm = Spawn(77, NPCID.PrimeLaser, 35, 145);
+        linkedArm.ai[1] = prime.whoAmI;
+        prime.Center = actor.Center + new Vector2(560, 0);
+        Step();
+        Check(shortGoal != null && Equals(shortGoal, Property(tasks, "CurrentGoalId")),
+            "Prime attack stays bound while its own arm remains within 544px");
+        linkedArm.ai[1] = prime.whoAmI + 1;
+        Step();
+        Check(Property(tasks, "CurrentGoalId") == null, "another head's arm cannot sustain a Prime attack");
+        linkedArm.active = false;
         prime.Center = actor.Center + new Vector2(128, 0);
         Order("击败机械骷髅王");
         var sustained = Property(tasks, "CurrentGoalId");
@@ -246,7 +278,23 @@ internal sealed partial class GameplayFixture
             "explicit dual Twins command binds and aims at Spazmatism first");
         var twinGoal = Property(tasks, "CurrentGoalId");
         var engagement = tasks.GetType().GetField("combatSession", all)!.GetValue(tasks)!;
-        var twinDeadline = Property(Property(engagement, "Local")!, "Deadline");
+        var twinCombat = Property(engagement, "Local")!;
+        var twinDeadline = (ulong)Property(twinCombat, "Deadline")!;
+        uint savedTick = Terraria.Main.GameUpdateCount;
+        try
+        {
+            gameTick.SetValue(null, (uint)twinDeadline - 1);
+            Call(twinCombat, "ObserveSummonHit", 0);
+            Check(Equals(twinDeadline, Property(twinCombat, "Deadline")), "zero damage cannot extend combat");
+            Call(twinCombat, "ObserveSummonHit", 10);
+            ulong renewed = (ulong)Property(twinCombat, "Deadline")!;
+            Check(renewed > twinDeadline, "confirmed boss hit sustains combat beyond the initial window");
+            gameTick.SetValue(null, (uint)renewed);
+            Call(twinCombat, "ObserveSummonHit", 10);
+            Check(Equals(renewed, Property(twinCombat, "Deadline")), "late damage cannot revive expired combat");
+            twinDeadline = renewed;
+        }
+        finally { gameTick.SetValue(null, savedTick); }
         spaz.life = 0;
         spaz.active = false;
         Step();
@@ -293,6 +341,9 @@ internal sealed partial class GameplayFixture
         var tentacle = Spawn(86, NPCID.PlanterasTentacle, 0, 96);
         var tentacleChoice = (NPC)resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""])!;
         Check(ReferenceEquals(tentacleChoice, tentacle), "Plantera Phase 2 clears crowding close Tentacle first");
+        tentacle.Center = actor.Center + new Vector2(300, 0);
+        Check(ReferenceEquals(resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""]), plantera),
+            "a peripheral tentacle does not divert shots away from Plantera");
         tentacle.active = false;
         Terraria.Main.worldSurface = oldSurface;
         plantera.active = false;
@@ -490,6 +541,16 @@ internal sealed partial class GameplayFixture
             // 7b. Grounded releaseJump == false with VerticalMode == 1 must pulse Jump=false for 1 tick, then jump cleanly.
             var kiteType = danger.GetType().GetNestedType("KiteState", all)!;
             var evalKite = danger.GetType().GetMethod("TryEvaluateKite", all)!;
+            var king = Spawn(98, NPCID.KingSlime, NPCAIStyleID.KingSlime, 240);
+            king.boss = true;
+            king.Center = actor.Center + new Vector2(240, 0);
+            object kingState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(kingState, 1);
+            object?[] kingArgs = [demo, actor, king, actor.Bottom, 1600f, 960f, kingState, null];
+            Check((bool)evalKite.Invoke(danger, kingArgs)! &&
+                (int)kingArgs[7]!.GetType().GetProperty("Horizontal", all)!.GetValue(kingArgs[7])! == -1,
+                "King Slime leaves braking room instead of running into the boss");
+            king.active = false;
             var kiteBoss = Spawn(99, NPCID.Spazmatism, NPCAIStyleID.Spaazmatism, 520);
             kiteBoss.boss = true;
             kiteBoss.ai[0] = 0; kiteBoss.ai[1] = 0;
@@ -512,6 +573,25 @@ internal sealed partial class GameplayFixture
             bool jump2 = (bool)kiteArgs2[7]!.GetType().GetProperty("Jump", all)!.GetValue(kiteArgs2[7])!;
             Check(ok1 && !jump1 && ok2 && jump2,
                 $"grounded releaseJump=false pulses Jump=false for 1 tick then launches immediately (tick1={jump1}, tick2={jump2})");
+
+            bool CrossLowerLane(int life)
+            {
+                plantera.life = life;
+                plantera.Center = actor.Center + new Vector2(460, -100);
+                object orbit = Activator.CreateInstance(kiteType)!;
+                kiteType.GetField("Horizontal", all)!.SetValue(orbit, -1);
+                object?[] args = [demo, actor, plantera, actor.Bottom - new Vector2(0, 160), 1600f, 960f, orbit, null];
+                if (!(bool)evalKite.Invoke(danger, args)!) throw new InvalidOperationException("No Plantera orbit");
+                return (bool)args[7]!.GetType().GetProperty("Jump", all)!.GetValue(args[7])!;
+            }
+            try
+            {
+                plantera.active = true;
+                Terraria.Main.worldSurface = 0;
+                Check(CrossLowerLane(plantera.lifeMax) && !CrossLowerLane(plantera.lifeMax / 2),
+                    "Plantera breaks the straight lower seed lane only in phase one");
+            }
+            finally { plantera.active = false; Terraria.Main.worldSurface = oldSurface; }
 
             // 7c. Native TileID.Asphalt runway hugs Asphalt on calm barrage while hopping over close head-on Twin.
             int floorTx = (int)(actor.Center.X / 16f);

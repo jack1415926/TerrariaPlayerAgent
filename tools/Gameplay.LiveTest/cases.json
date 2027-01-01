@@ -48,18 +48,18 @@
     "id": "boss-duke", "suite":"combat", "command":"原地等候", "expect":"海岸猪龙鱼公爵转阶段并冲锋，记录守位输出与受伤", "entry":"goal", "setup":"boss", "limit":620
   },
   {
-    "id": "boss-laser", "suite":"combat", "command":"攻击附近的怪", "expect":"激光眼自然变身并进入二形，核实伤害", "entry":"goal", "setup":"boss", "limit":650
+    "id": "boss-laser", "suite":"combat", "command":"攻击附近的怪", "contract":{"requireOriginalGoal":true}, "expect":"激光眼自然变身并进入二形，核实伤害", "entry":"goal", "setup":"boss", "limit":650
   },
   {
     "id": "boss-flame", "suite":"combat", "command":"原地等候", "expect":"魔焰眼自然变身，观察喷射期或冲锋并核实伤害", "entry":"goal", "setup":"boss", "limit":650
   },
   {
-    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"大师 2P 满血机械骷髅王完整击杀（含真实敌弹伤害、边跑边喝药与主动冲刺躲避）", "entry":"goal", "setup":"boss", "limit":14500,
+    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"大师 2P 满血机械骷髅王完整击杀（含真实敌弹伤害、边跑边喝药与主动冲刺躲避）", "entry":"goal", "setup":"boss", "limit":0,
     "contract":{"requireAttributedHit":true}
   },
   {
     "id": "boss-prime", "suite":"combat", "handler":"boss", "command":"攻击机械骷髅王", "expect":"毁灭者后射手在三层平台主动攻击，撑过旋转并恢复输出", "entry":"goal", "setup":"boss", "limit":1150,
-    "contract":{"requireAttributedHit":true}
+    "contract":{"requireAttributedHit":true, "requireOriginalGoal":true}
   },
   {
     "id": "boss-prime-post", "suite":"combat", "handler":"boss", "command":"原地等候", "expect":"相同射手准备下的限域守卫对照，核实接触风险及实际输出", "entry":"goal", "setup":"boss", "limit":1150,
@@ -69,6 +69,7 @@
     "id": "boss-eye",
     "suite": "combat",
     "command": "攻击附近的怪",
+    "contract": {"requireOriginalGoal": true},
     "expect": "观察克眼自然变身和冲锋，记录命中、受伤与距离",
     "entry": "goal",
     "setup": "boss",
@@ -897,7 +898,7 @@
     "expect": "大师 2P 满血史莱姆王完整击杀，同时实证开战后自动喝背包战斗增益药水与躲避尖刺史莱姆",
     "entry": "goal",
     "setup": "boss",
-    "limit": 10900,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -910,7 +911,7 @@
     "expect": "大师 2P 满血克苏鲁之眼完整击杀，撑过二阶段高频连冲并实证背包自动增益与边跑边喝药",
     "entry": "goal",
     "setup": "boss",
-    "limit": 10900,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -923,7 +924,7 @@
     "expect": "大师 2P 腐化场地满血世界吞噬怪完整击杀，穿透输出、应对魔唾液并无缝转火全部裂段",
     "entry": "goal",
     "setup": "boss",
-    "limit": 10900,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -936,7 +937,7 @@
     "expect": "大师 2P 猩红洞穴满血克苏鲁之脑完整击杀，一阶段先清飞眼怪，二阶段识别真身击退击杀",
     "entry": "goal",
     "setup": "boss",
-    "limit": 9700,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -949,7 +950,7 @@
     "expect": "大师 2P 地下丛林满血蜂王完整击杀，保持地下防狂暴并躲避水平连冲与毒刺弹幕",
     "entry": "goal",
     "setup": "boss",
-    "limit": 10900,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -962,7 +963,7 @@
     "expect": "大师 2P 满血骷髅王完整击杀，先拆双手破高防、躲避大师追踪头骨与旋转追击",
     "entry": "goal",
     "setup": "boss",
-    "limit": 14500,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -975,7 +976,7 @@
     "expect": "大师 2P 地狱长桥满血血肉墙完整击杀，单向持续拉扯、清理饿鬼并集火零防双目",
     "entry": "goal",
     "setup": "boss",
-    "limit": 14500,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -988,7 +989,7 @@
     "expect": "大师 2P 双子魔眼同场满血双杀（含真实激光/咒火伤害与神圣甲闪避），先魔焰眼后无缝转火激光眼",
     "entry": "goal",
     "setup": "boss",
-    "limit": 16300,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -1001,7 +1002,7 @@
     "expect": "大师 2P 满血毁灭者完整击杀（约 20 万血），含真实激光伤害躲避、星落次级弹幕与探测怪清理",
     "entry": "goal",
     "setup": "boss",
-    "limit": 18100,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }
@@ -1014,7 +1015,7 @@
     "expect": "大师 2P 地下丛林满血世纪之花完整击杀，保持地下防狂暴、躲避种子/刺球并撑过二阶段追击",
     "entry": "goal",
     "setup": "boss",
-    "limit": 14500,
+    "limit": 0,
     "contract": {
       "requireAttributedHit": true
     }

@@ -118,7 +118,7 @@ class EvidenceGate(unittest.TestCase):
     def test_duplicate_selected_before_any_launch(self):
         rows=run.catalog_rows()
         self.assertEqual(len(rows),len(set(c['id'] for c in rows)))
-        self.assertTrue(all(c['limit']>0 for c in rows))
+        self.assertEqual({c['id'] for c in rows if c['limit'] == 0}, evidence.FULL_KILL_BOSSES)
 
     def test_declarative_contract_gates(self):
         # preserveBag fails if bag changed
@@ -134,11 +134,11 @@ class EvidenceGate(unittest.TestCase):
         evidence.validate(case3, self.trace, self.client)
         self.assertEqual(case3['status'], 'ERROR')
         # Auto attributed hit gate catches boss-* without combat hit event
-        boss_case = dict(self.case, id='boss-eye')
+        boss_case = dict(self.case, id='boss-skull')
         evidence.validate(boss_case, self.trace, self.client)
         self.assertEqual(boss_case['status'], 'ERROR')
         self.trace.insert(-1, dict(kind='combat', tick=20, data=dict(kind='projectile-hit', damage=25)))
-        boss_ok = dict(self.case, id='boss-eye')
+        boss_ok = dict(self.case, id='boss-skull')
         evidence.validate(boss_ok, self.trace, self.client)
         self.assertEqual(boss_ok['status'], 'PASS')
 
@@ -166,21 +166,105 @@ class EvidenceGate(unittest.TestCase):
                           visitor=[dict(kind='client-reply', time='03', data=dict(text='leaked'))])
         self.assertEqual(c_priv_leak['status'], 'FAIL')
 
+    def kill_case(self, **changes):
+        self.client[-1]['data']['dispatchSerial'] = 2
+        self.trace.insert(1, dict(kind='send', tick=2, data=dict(entry='goal', command='test', serial=2)))
+        self.trace.insert(3, dict(kind='accepted', tick=3, data=True))
+        self.after.update(CurrentGoalId='original', life=100)
+        self.case.update(id='boss-destroyer__r2', baseId='boss-destroyer',
+                         contract=dict(evidence.KILL_DEFAULTS), accepted=True, boundGoal='original')
+        metrics = dict(terminal='native-kill', remaining=0, killedPrimary=True, originalGoal='original', finalGoal='original',
+                       initialLife=80000, bodyDamage=78000, dotDamage=0, envDamage=2000, starDamage=0)
+        metrics.update(changes)
+        self.trace[:0] = [dict(kind='controller', tick=0, data=dict(actor=254)),
+                          dict(kind='boss-start', tick=1, data=dict(slot=6, type=134, initialLife=metrics['initialLife']))]
+        self.trace[-1:-1] = [
+            dict(kind='goal-change', tick=4, data=dict(goal='original')),
+            dict(kind='combat', tick=20, phase='execution',
+                 data=dict(kind='projectile-hit', damage=metrics['bodyDamage'], attacker=254,
+                           projectileOwner=254, npcType=135, npc=7)),
+            dict(kind='boss-metrics', tick=75, data=metrics)]
+        return metrics
+
     def test_boss_env_damage_and_repeat_base_id_gate(self):
-        self.trace.insert(-1, dict(kind='combat', tick=20, data=dict(kind='projectile-hit', damage=250)))
-        # Legit 97.5% AI kill + 2,013 Falling Star envDamage passes under repeat ID
-        self.trace.insert(-1, dict(kind='boss-metrics', tick=75, data=dict(
-            initialLife=80000, bodyDamage=78000, envDamage=2013)))
-        ok_case = dict(self.case, id='boss-destroyer__r2', baseId='boss-destroyer', repeatIndex=2, repeatTotal=3)
-        evidence.validate(ok_case, self.trace, self.client)
-        self.assertEqual(ok_case['status'], 'PASS')
-        # Excessive env damage (AI < 90%) fails
-        self.trace[-2]['data'] = dict(initialLife=80000, bodyDamage=60000, envDamage=20000)
-        low_ai = dict(self.case, id='boss-destroyer__r2', baseId='boss-destroyer')
-        evidence.validate(low_ai, self.trace, self.client)
-        self.assertEqual(low_ai['status'], 'FAIL')
-        # Zero env damage but short AI damage fails
-        self.trace[-2]['data'] = dict(initialLife=80000, bodyDamage=79000, envDamage=0)
-        short_ai = dict(self.case, id='boss-destroyer')
-        evidence.validate(short_ai, self.trace, self.client)
-        self.assertEqual(short_ai['status'], 'FAIL')
+        m = self.kill_case()
+        self.assertEqual(self.verdict(self.case['id']), 'PASS')
+        m.update(bodyDamage=60000, envDamage=20000)
+        self.assertEqual(self.verdict(self.case['id']), 'FAIL')
+        m.update(bodyDamage=79000, envDamage=0)
+        self.assertEqual(self.verdict(self.case['id']), 'FAIL')
+        m.update(bodyDamage=78000, envDamage=9601)
+        self.assertEqual(self.verdict(self.case['id']), 'FAIL')
+        m.update(envDamage=9600)
+        self.assertEqual(self.verdict(self.case['id']), 'PASS')
+
+    def test_boss_kill_requires_ledger_and_attributed_owner(self):
+        m = self.kill_case()
+        self.trace[-3]['data']['projectileOwner'] = 0
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+        self.trace[-3]['data']['projectileOwner'] = 254
+        m['killedPrimary'] = False
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+        del self.trace[-2]
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+
+    def test_dot_star_and_twins(self):
+        m = self.kill_case(initialLife=6265, bodyDamage=5314, dotDamage=947, envDamage=4)
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+        self.trace[-3]['data']['projectile'] = 172
+        self.assertEqual(self.verdict(self.case['id']), 'PASS')
+        m.update(dotDamage=0, starDamage=947)
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+        self.trace.insert(-2, dict(kind='falling-star', tick=40, data=dict(secondary=False, damage=947)))
+        self.assertEqual(self.verdict(self.case['id']), 'PASS')
+        m.update(starDamage=0)
+        self.assertEqual(self.verdict(self.case['id']), 'FAIL')
+        m.update(dotDamage=947, secondInitialLife=5000, secondDamage=4900, secondEnvDamage=100,
+                 secondStarDamage=0, secondDotDamage=0, killedSecondary=True)
+        rule = evidence.KILL_DEFAULTS
+        self.assertIsNone(evidence.damage_defect('boss-twins-dual', m, rule))
+        m.update(secondDamage=4300, secondEnvDamage=700)
+        self.assertEqual(evidence.damage_defect('boss-twins-dual', m, rule)[0], 'FAIL')
+        del m['secondInitialLife']
+        self.assertEqual(evidence.damage_defect('boss-twins-dual', m, rule)[0], 'ERROR')
+
+    def test_original_goal_cannot_disappear_then_resume(self):
+        self.kill_case()
+        self.trace[-2:-2] = [dict(kind='goal-change', tick=50, data=dict(goal=None)),
+                             dict(kind='goal-change', tick=51, data=dict(goal='original'))]
+        self.assertEqual(self.verdict(self.case['id']), 'FAIL')
+
+    def test_only_one_matched_uninterrupted_dispatch_gets_execution_credit(self):
+        self.kill_case()
+        self.assertEqual(self.verdict(self.case['id']), 'PASS')
+        self.assertTrue(evidence.interaction_metrics(self.case, self.trace, self.client)['assistance']['autonomousExecution'])
+        self.client[-1]['data']['dispatchSerial'] = None
+        self.assertEqual(self.verdict(self.case['id']), 'ERROR')
+        a = evidence.interaction_metrics(self.case, self.trace, self.client)['assistance']
+        self.assertEqual(a['outsideDispatch'], 1)
+        self.assertFalse(a['autonomousExecution'])
+
+    def test_wave_damage_cannot_replace_actual_second_wave(self):
+        self.trace.insert(-1, dict(kind='combat', tick=12, data=dict(kind='projectile-hit', damage=10000)))
+        moon = dict(age=7200, waveNumber=1, totalInvasionPoints=25, fieldHits=30, fieldDamage=10000)
+        self.trace.insert(-1, dict(kind='field', tick=7200, data=moon))
+        self.assertEqual(self.verdict('pumpkin-waves'), 'FAIL')
+        moon['waveNumber'] = 2
+        self.assertEqual(self.verdict('pumpkin-waves'), 'PASS')
+        moon['age'] = 7199
+        self.assertEqual(self.verdict('pumpkin-waves'), 'ERROR')
+
+    def test_assisted_recovery_is_not_autonomous(self):
+        send = dict(kind='send', data=dict(entry='goal', command='support'))
+        change = lambda value: dict(kind='support-change', data=dict(following=value))
+        events = [dict(kind='send', data=dict(entry='action', command='stop')), self.trace[0],
+                  send, self.trace[1], dict(kind='accepted', data=True), change(True), change(False),
+                  dict(kind='fixture-action', data={}),
+                  dict(kind='send', data=dict(send['data'], purpose='support-reissue')),
+                  dict(kind='accepted', data=False), send, dict(kind='accepted', data=True),
+                  change(True), change(False), change(True)]
+        a = evidence.interaction_metrics(self.case, events, self.client)['assistance']
+        self.assertEqual((a['initialInstructions'], a['reissues'], a['accepted'], a['rejected']), (1, 2, 2, 1))
+        self.assertEqual((a['mode'], a['fixtureActions'], a['autoRecoveries'], a['assistedRecoveries']),
+                         ('assisted', 1, 1, 1))
+        self.assertFalse(a['autonomousExecution'])

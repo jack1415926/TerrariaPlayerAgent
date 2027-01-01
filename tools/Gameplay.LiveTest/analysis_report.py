@@ -1,5 +1,6 @@
 """Read-only interpretation of LiveTest evidence. Verdicts belong to the runner."""
 import json
+import trace_io
 import math
 import re
 from collections import Counter, defaultdict
@@ -31,16 +32,14 @@ def _client_events(folder):
     indexed = defaultdict(list)
     invalid = 0
     path = folder / 'client-events.jsonl'
-    if path.is_file():
-        with path.open(encoding='utf-8-sig', errors='replace') as stream:
-            for line in stream:
-                try:
-                    event = json.loads(line)
-                    if not isinstance(event['data'], dict) or not _time(event):
-                        raise ValueError('Invalid client event')
-                    indexed[event['id']].append(event)
-                except (KeyError, ValueError, TypeError):
-                    invalid += 1
+    for line in trace_io.lines(path):
+        try:
+            event = json.loads(line)
+            if not isinstance(event['data'], dict) or not _time(event):
+                raise ValueError('Invalid client event')
+            indexed[event['id']].append(event)
+        except (KeyError, ValueError, TypeError):
+            invalid += 1
     return indexed, invalid
 
 
@@ -83,6 +82,67 @@ def _interval(start, end):
     return None
 
 
+def goal_continuity(case, events):
+    goal = case.get('boundGoal')
+    changes = [e['data'].get('goal') for e in events if e['kind'] == 'goal-change']
+    if not goal:
+        return 'unbound'
+    observed = changes or [e['data'].get('goal') for e in events if e['kind'] == 'stage']
+    if not changes:
+        observed = observed[next((i for i, g in enumerate(observed) if g is not None), len(observed)):]
+    if any(value != goal for value in observed) or (case.get('after') or {}).get('CurrentGoalId') != goal:
+        return 'interrupted'
+    return 'continuous' if changes else 'sampled' if observed else 'unverified'
+
+
+def assistance_metrics(case, events, client):
+    # Only the execution window is supplied here. "automatic" on a packet
+    # identifies the chat transport, not who initiated a second instruction.
+    commands = [e['data'] for e in events if e['kind'] == 'send']
+    first = commands[0] if commands else {}
+    reissues = sum(c.get('purpose') == 'support-reissue' or
+                   (c.get('entry'), c.get('command')) == (first.get('entry'), first.get('command'))
+                   for c in commands[1:])
+    interventions = sum(e['kind'] == 'fixture-action' for e in events)
+    packets = [e for e in events if e['kind'] == 'received']
+    decisions = [e['data'] for e in events if e['kind'] == 'accepted']
+    support = None
+    automatic = assisted = 0
+    resent = False
+    for e in events:
+        if e['kind'] == 'send' and e['data'].get('purpose') == 'support-reissue':
+            resent = True
+        if e['kind'] == 'support-change':
+            active = e['data']['following']
+            if active and support is False:
+                assisted += int(resent)
+                automatic += int(not resent)
+            support = active
+            resent = False
+    extra = max(0, len(commands) - 1)
+    unpaired = max(0, len(packets) - len(commands))
+    sent = {e['data'].get('sequence'): e['data'] for e in client if e['kind'] == 'sent'}
+    matched = [sent.get(e['data'].get('sequence'), {}) for e in packets]
+    external = None
+    if commands and all(c.get('entry') == 'goal' for c in commands) and matched and all(
+            'dispatchSerial' in packet for packet in matched):
+        serials = {c.get('serial') for c in commands} - {None}
+        external = sum(packet['dispatchSerial'] not in serials for packet in matched)
+    mode = 'assisted' if extra or interventions or external else 'unknown' if not commands or unpaired else 'fixture-only'
+    continuity = goal_continuity(case, events)
+    if not (case.get('contract') or {}).get('requireOriginalGoal') and case.get('setup') != 'boss':
+        continuity = 'not-required'
+    autonomous = (mode == 'fixture-only' and continuity == 'continuous' and case.get('status') == 'PASS'
+                  and len(packets) == 1 and decisions == [True] and external == 0)
+    return dict(mode=mode, autonomousExecution=autonomous, initialInstructions=int(bool(commands)), reissues=reissues,
+                otherFollowups=extra-reissues, fixtureActions=interventions,
+                accepted=sum(x is True for x in decisions), rejected=sum(x is False for x in decisions),
+                unpairedPackets=unpaired, outsideDispatch=external, manualInterventions=0 if external == 0 else None,
+                autoRecoveries=automatic if support is not None else None,
+                assistedRecoveries=assisted if support is not None else None,
+                originalGoal=continuity)
+
+
 def interaction_metrics(case, events, client):
     # Exclude startup, stop acknowledgements and fixture operations.
     initial = next((i for i, e in enumerate(events) if e['kind'] == 'before'), len(events))
@@ -116,6 +176,7 @@ def interaction_metrics(case, events, client):
     serials = {e['data'].get('serial') for e in events if e['kind'] == 'send'} - {None}
     dispatches = [e['data'].get('entry') for e in client if e['kind'] == 'dispatch' and e['data'].get('serial') in serials]
     return dict(
+        assistance=assistance_metrics(case, events, client),
         messages=len(received), confirmations=sum(e['data'].get('text') == '确认' for e in received),
         clarifications=max(asks, len(prompts)), repeatedQuestions=len(prompts) - len(set(prompts)),
         proposals=sum('提议：' in str(e['data']) for e in replies),
@@ -141,6 +202,43 @@ def _mirror(events, client):
             offsets.append(math.hypot(server['x'] - frame['x'], server['y'] - frame['y']))
     return dict(samples=len(mirrors), exists=sum(bool(f.get('exists')) for f in mirrors), sameTickPairs=len(offsets),
                 maxOffsetPx=round(max(offsets), 2) if offsets else None)
+
+
+def reason_code(case, events=()):
+    status, phase = case['status'], case.get('phase')
+    reason = (case.get('reason') or '').lower()
+    if status in ('PASS', 'SKIP'):
+        return status
+    if reason.startswith('game exited early'):
+        return 'SERVER_CRASH' if "'server'" in reason else 'CLIENT_CRASH'
+    if status == 'BLOCKED':
+        return 'FIXTURE_INVALID' if phase in ('settle', 'prepare') or 'fixture invalid' in reason else 'PREREQUISITE'
+    if status == 'TIMEOUT':
+        return 'FRAMEWORK_TIMEOUT' if reason.startswith(('boot stall', 'no client mirror', 'no startup', 'watchdog')) else 'OBSERVATION_TIMEOUT'
+    if status == 'INCONCLUSIVE':
+        return 'EVIDENCE_MISSING'
+    if status == 'ERROR':
+        return 'EVIDENCE_MISSING' if phase == 'evidence' else 'FRAMEWORK_ERROR'
+    terminal = next((e['data'].get('terminal') for e in reversed(events)
+                     if e['kind'] == 'boss-metrics' and isinstance(e['data'], dict)), None)
+    if 'aidead=true' in reason or terminal == 'ai-death' or reason.startswith('ai-death') or (case.get('after') or {}).get('dead'):
+        return 'AI_DEATH'
+    if terminal == 'boss-despawn' or reason.startswith('boss-despawn'):
+        return 'BOSS_DESPAWN'
+    if 'controllerdead=true' in reason or 'controller died' in reason or 'controller death' in reason:
+        return 'CONTROLLER_DEATH'
+    replies = case.get('replies') or ''
+    if '目标离开本次战斗范围' in replies and (phase == 'continuity' or 'original attack order ended' in reason or terminal == 'goal-stopped'):
+        return 'TARGET_OUT_OF_RANGE'
+    if 'out of range' in reason or '超出攻击范围' in reason:
+        return 'TARGET_OUT_OF_RANGE'
+    if 'route blocked' in reason or '路线受阻' in reason:
+        return 'ROUTE_BLOCKED'
+    if phase == 'continuity' or terminal == 'goal-stopped' or 'original attack order ended' in reason or 'stopped=true' in reason:
+        return 'GOAL_LOST'
+    if 'attributed=false' in reason or 'damage direct=' in reason or 'unattributed' in reason:
+        return 'ATTRIBUTION_MISMATCH'
+    return 'ASSERTION_FAILED'
 
 
 def _group(case):
@@ -176,6 +274,10 @@ def _domain_metrics(case, events):
                  lostLife=boss.get('lostLife'), closeTicks=boss.get('closeTicks'),
                  meanRange=round(boss['meanRange'], 1) if isinstance(boss.get('meanRange'), (int, float)) else None,
                  turns=boss.get('turns'), potions=boss.get('potions'))
+        if 'killedPrimary' in boss:
+            m.update(terminal=boss.get('terminal'), inferredDot=boss.get('dotDamage', 0) + boss.get('secondDotDamage', 0),
+                     starDamage=boss.get('starDamage', 0) + boss.get('secondStarDamage', 0),
+                     externalOrUnknown=boss.get('envDamage', 0) + boss.get('secondEnvDamage', 0))
         if boss.get('secondDamage'):
             m['secondDmg'] = boss.get('secondDamage')
         if boss.get('envDamage'):
@@ -188,6 +290,9 @@ def _domain_metrics(case, events):
             m['zeroInputPct'] = boss.get('zeroInputPct')
         if boss.get('elapsedTicks') is not None:
             m['elapsedTicks'] = boss.get('elapsedTicks')
+            if boss['elapsedTicks'] and 'bodyDamage' in boss:
+                primary = sum(boss.get(k, 0) for k in ('bodyDamage', 'dotDamage', 'secondDamage', 'secondDotDamage'))
+                m['bodyDps'] = round(primary * 60 / boss['elapsedTicks'], 1)
         if boss.get('bossShots'):
             m['shots'] = boss.get('bossShots')
         if boss.get('controllerDeaths'):
@@ -331,7 +436,7 @@ def _boss_tactical_view(case, events):
             bits.append(f"primaryRatio={ratio}%")
         if sec > 0:
             bits.append(f"dur={sec:.1f}s")
-            bits.append(f"dps={total_boss_dmg / sec:.1f}")
+            bits.append(f"bodyDps={(total_boss_dmg + dot) / sec:.1f}")
             hits_n = boss_m.get('bossHits') or len(combat_hits)
             if hits_n:
                 bits.append(f"hits/s={hits_n / sec:.2f}")
@@ -711,6 +816,23 @@ def _log_tail_notes(folder, limit=15, include_client_tail=False):
     return notes
 
 
+def _assistance_lines(cases):
+    lines = []
+    for case in cases:
+        a = case.get('interaction', {}).get('assistance')
+        if not a or not (case.get('setup') == 'boss' or a['reissues'] or a['fixtureActions'] or
+                         a['autoRecoveries'] is not None):
+            continue
+        lines.append(f"- {case['id']} · {a['mode']} · initial={a['initialInstructions']} "
+                     f"reissues={a['reissues']} other={a['otherFollowups']} fixtureActions={a['fixtureActions']} "
+                     f"accepted={a['accepted']} rejected={a['rejected']} goal={a['originalGoal']}"
+                     + (f" outsideDispatch={a['outsideDispatch']}" if a['outsideDispatch'] is not None else '')
+                     + (" autonomousExecution=true" if a['autonomousExecution'] else '')
+                     + (f" recovery(auto/assisted)={a['autoRecoveries']}/{a['assistedRecoveries']}"
+                        if a['autoRecoveries'] is not None else ''))
+    return lines
+
+
 def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, view='auto'):
     """Render an ultra-compact token-efficient summary & failure diagnosis."""
     by_case = defaultdict(list)
@@ -721,6 +843,13 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
     wanted = set(case_ids) if case_ids else None
     scoped = [r for r in results if not wanted or r['id'] in wanted or r.get('baseId') in wanted]
     enriched_scoped = [dict(r, metrics=r.get('metrics') or _domain_metrics(r, by_case[r['id']])) for r in scoped]
+    clients = defaultdict(list)
+    for event in client_rows or []:
+        if event and 'id' in event:
+            clients[event['id']].append(event)
+    for row in enriched_scoped:
+        if 'assistance' not in row.get('interaction', {}):
+            row['interaction'] = interaction_metrics(row, by_case[row['id']], clients[row['id']])
     run_id = report.get('runId') or report.get('start', 'unknown')
     build_info = 'cached' if report.get('buildCached') else (f"{report['buildSeconds']}s" if report.get('buildSeconds') is not None else 'n/a')
     commit = (report.get('commit') or '')[:7]
@@ -734,8 +863,8 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
         f"World: {report.get('world')}/{report.get('player')} · difficulty={report.get('difficulty', 'master')} · transport={report.get('transport', 'off')} · truncated={bool(report.get('truncated'))}{fp_bit}"
     ]
     timings = report.get('timings')
-    if isinstance(timings, dict) and any(timings.get(k) is not None for k in ('compile', 'boot', 'run', 'report')):
-        t_parts = [f"{k}={timings[k]}s" for k in ('compile', 'boot', 'run', 'report') if timings.get(k) is not None]
+    if isinstance(timings, dict) and any(timings.get(k) is not None for k in ('compile', 'boot', 'serverReady', 'join', 'run', 'report')):
+        t_parts = [f"{k}={timings[k]}s" for k in ('compile', 'boot', 'serverReady', 'join', 'run', 'report') if timings.get(k) is not None]
         if report.get('bootRetries'):
             t_parts.append(f"bootRetries={report['bootRetries']}")
         lines.append('Timings: ' + ' · '.join(t_parts))
@@ -748,6 +877,10 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
         missing = sorted(wanted - matched_keys)
         if missing:
             lines.append(f"Not in run: {', '.join(missing)}")
+    for case in scoped:
+        if case['status'] not in ('PASS', 'SKIP'):
+            lines.append(f"{case['id']} · {reason_code(case, by_case[case['id']])}")
+    lines.extend(_assistance_lines(enriched_scoped))
     non_pass = [r for r in enriched_scoped if r.get('status') != 'PASS']
     repeat_rows = report.get('repeatSummary') or _repeat_summary(enriched_scoped)
     if not non_pass and not wanted:
@@ -926,6 +1059,7 @@ def enrich(report, traces, folder, baseline=None):
         row['selected'] += 1
         if baseline and name not in known:
             row['added'] += 1
+        case['reasonCode'] = reason_code(case, by_case[name])
         if group := _group(case):
             groups[group].append(name)
         events = by_case[name]
@@ -965,5 +1099,7 @@ def enrich(report, traces, folder, baseline=None):
             lines.append(f"- {group['side']} {group['exception']} ×{group['count']} · {group['frame']} · {cases} · 未定位 {group['unassigned']}")
     lines += ['', '## 交互和展示边界', '',
               'JSON 的 interaction 按实际收包统计轮数与确认。重复问题由相同提示估计。serverDecisionMs 包含服务端分发，hostPendingMs 包含宿主排队。缺少对应事件的时延保持空值。镜像差值只取相同服务端 Tick。',
-              '真人保留项包括' + '、'.join(MANUAL) + '。', '', '## 场景明细', '']
+              '真人保留项包括' + '、'.join(MANUAL) + '。', '']
+    lines.extend(_assistance_lines(results))
+    lines += ['', '## 场景明细', '']
     return lines

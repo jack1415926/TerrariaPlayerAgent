@@ -211,7 +211,15 @@ public sealed partial class MultiplayerTasks
         if (choice is LocalBehavior.Defend or LocalBehavior.Pursue && companion.ExecuteDefense(Demo, Probe, actor, defense))
             return;
         if (choice == LocalBehavior.Retreat && companion.ExecuteRetreat(Demo, actor, retreatGoal))
+        {
+            // A passing boss may only be in the 160 px defense window during
+            // the dodge. Preserve the post's escape input and revalidate the shot.
+            if (primary.Behavior == LocalBehavior.Guard && companion.OwnsRetreatInput(Demo) &&
+                defense is { Candidate.Allowed: true, Target.boss: true, Approach: null } &&
+                CombatWeapon.Form(actor.inventory[defense.Slot]) == AttackForm.Shot)
+                companion.ExecuteDefense(Demo, Probe, actor, defense);
             return;
+        }
         if (TryAssist(choice, actor, tick)) return;
         if (choice != primary.Behavior && choice != LocalBehavior.Suggest) localDecision.Fallback(primary, tick);
         companion.YieldSafety(Demo, defense.Candidate.Reason);
