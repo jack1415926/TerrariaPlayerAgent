@@ -152,7 +152,9 @@ def _auto_attributed_hit(case_id, suite):
 FULL_KILL_BOSSES = {
     'boss-king-slime', 'boss-eye-long', 'boss-eow', 'boss-boc', 'boss-bee', 'boss-skull-long', 'boss-wof',
     'boss-prime-long', 'boss-twins-dual', 'boss-destroyer', 'boss-plantera',
-    'boss-golem', 'boss-duke-long', 'boss-empress', 'boss-cultist', 'boss-moon-lord'
+    'boss-golem', 'boss-duke-long', 'boss-empress', 'boss-cultist',
+    'boss-pillar-vortex', 'boss-pillar-stardust', 'boss-pillar-nebula', 'boss-pillar-solar',
+    'boss-moon-lord'
 }
 
 

@@ -62,12 +62,29 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     // cycles. Keep the original target, leash, stop revision and outer goal lifetime.
     internal static bool IsWormBoss(int type) =>
         type is NPCID.EaterofWorldsHead or NPCID.EaterofWorldsBody or NPCID.EaterofWorldsTail;
-    internal static bool IsBossLike(NPC npc) => npc.boss || IsWormBoss(npc.type);
+    internal static bool IsLunarPillar(int type) =>
+        type is NPCID.LunarTowerSolar or NPCID.LunarTowerVortex or NPCID.LunarTowerNebula or NPCID.LunarTowerStardust;
+    internal static bool IsPillarMinion(int pillarType, int npcType) => pillarType switch
+    {
+        NPCID.LunarTowerSolar => npcType is NPCID.SolarCrawltipedeTail or NPCID.SolarDrakomire or
+            NPCID.SolarDrakomireRider or NPCID.SolarSroller or NPCID.SolarCorite or NPCID.SolarSolenian or
+            NPCID.SolarSpearman or NPCID.SolarFlare or NPCID.SolarGoop,
+        NPCID.LunarTowerVortex => npcType is NPCID.VortexRifleman or NPCID.VortexHornetQueen or
+            NPCID.VortexHornet or NPCID.VortexLarva or NPCID.VortexSoldier,
+        NPCID.LunarTowerNebula => npcType is NPCID.NebulaBrain or NPCID.NebulaHeadcrab or
+            NPCID.NebulaBeast or NPCID.NebulaSoldier,
+        NPCID.LunarTowerStardust => npcType is NPCID.StardustWormHead or NPCID.StardustWormBody or
+            NPCID.StardustWormTail or NPCID.StardustCellBig or NPCID.StardustCellSmall or
+            NPCID.StardustJellyfishBig or NPCID.StardustJellyfishSmall or NPCID.StardustSpiderBig or
+            NPCID.StardustSpiderSmall or NPCID.StardustSoldier,
+        _ => false
+    };
+    internal static bool IsBossLike(NPC npc) => npc.boss || IsWormBoss(npc.type) || IsLunarPillar(npc.type);
     internal static bool Sustained(NPC npc, string instruction, int? hits) =>
         IsBossLike(npc) && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
     private readonly bool sustainedBoss = Sustained(target, instruction, requestedHits);
     private readonly bool wallOfFlesh = target.ModNPC == null && target.type is NPCID.WallofFlesh or NPCID.WallofFleshEye;
-    private readonly bool wideArenaBoss = target.ModNPC == null && target.type is NPCID.HallowBoss or NPCID.DukeFishron or NPCID.CultistBoss or NPCID.MoonLordCore;
+    private readonly bool wideArenaBoss = target.ModNPC == null && (target.type is NPCID.HallowBoss or NPCID.DukeFishron or NPCID.CultistBoss or NPCID.MoonLordCore || IsLunarPillar(target.type));
     private int MaxHorizontalTravel => !sustainedBoss ? DefaultMaxHorizontalTravel :
         asphaltArena || wideSkybridge ? AsphaltBossHorizontalTravel : SustainedBossHorizontalTravel;
     private float KiteHorizontalTravel => asphaltArena || wideSkybridge ? AsphaltBossKiteTravel : SustainedBossKiteTravel;
@@ -79,7 +96,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         {
             return npc.type == NPCID.TheDestroyer ? 18000UL :
                 instruction.Contains("双子") || npc.type is NPCID.Spazmatism or NPCID.Retinazer ? 16200UL :
-                npc.type is NPCID.SkeletronHead or NPCID.SkeletronPrime or NPCID.Plantera or NPCID.WallofFlesh or NPCID.DukeFishron or NPCID.HallowBoss or NPCID.MoonLordCore ? 14400UL :
+                npc.type is NPCID.SkeletronHead or NPCID.SkeletronPrime or NPCID.Plantera or NPCID.WallofFlesh or NPCID.DukeFishron or NPCID.HallowBoss or NPCID.MoonLordCore || IsLunarPillar(npc.type) ? 14400UL :
                 10800UL;
         }
         if (Main.expertMode)
@@ -315,7 +332,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 bool ahead = Vector2.Dot(mob.Center - actor.Center, actor.velocity) > 0f;
                 bool incoming = CombatRisk.Urgent(actor, mob);
                 bool isBubble = mob.type == NPCID.DetonatingBubble;
-                float limit = isBubble ? (approaching || ahead ? 600f : 340f) : (approaching ? 380f : 220f);
+                float limit = isBubble ? (approaching || ahead ? 600f : 340f) : (approaching ? 480f : 260f);
                 if (!incoming && d >= limit) continue;
                 int tier = incoming || d < 180f ? 3 : isBubble ? (ahead || approaching ? 2 : 1) : 1;
                 if (tier < bestTier || tier == bestTier && d >= bestDist) continue;
@@ -346,11 +363,43 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             if (threatMob != null) return threatMob;
             return current;
         }
+        // Celestial Pillars: clear pillar minions while shielded (dontTakeDamage), and intercept close threats once exposed.
+        // Prioritize finishing wounded minions (avoids wasted DPS and Hornet->Queen evolution) and skip non-shield spawns unless urgent.
+        if (IsLunarPillar(current.type))
+        {
+            bool shielded = current.dontTakeDamage;
+            NPC? bestMinion = null;
+            float bestScore = float.PositiveInfinity;
+            float limit = shielded ? 1400f : 260f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC m = Main.npc[i];
+                if (!m.active || m.life <= 0 || m.dontTakeDamage || m.reflectsProjectiles ||
+                    !IsPillarMinion(current.type, m.type)) continue;
+                float d = Vector2.Distance(actor.Center, m.Center);
+                bool urgent = CombatRisk.Urgent(actor, m) || d < 180f;
+                if (m.type is NPCID.VortexLarva or NPCID.StardustCellSmall or NPCID.SolarGoop && !urgent) continue;
+                if (!urgent && d >= limit) continue;
+                if (!TryAim(actor, m, item, m.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                float hpRatio = m.life / (float)Math.Max(1, m.lifeMax);
+                float score = d + hpRatio * 360f - (urgent ? 500f : 0f)
+                    - (m.type == NPCID.VortexHornetQueen && d < 720f ? 260f :
+                       m.type == NPCID.VortexRifleman && d < 1050f ? 240f :
+                       m.type is NPCID.VortexHornet or NPCID.NebulaBrain or NPCID.NebulaHeadcrab or NPCID.NebulaSoldier or NPCID.SolarCorite or NPCID.SolarSolenian ? 140f : 0f);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestMinion = m;
+                }
+            }
+            if (bestMinion != null) return bestMinion;
+            return current;
+        }
         // Moon Lord: clear urgent Leech Clots and target open Head/Hand eyes while the core is closed.
         if (current.type == NPCID.MoonLordCore)
         {
             NPC? clot = null;
-            float bestClot = 260f;
+            float bestClot = 360f;
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC m = Main.npc[i];
@@ -364,16 +413,28 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             {
                 NPC? bestEye = null;
                 float bestScore = float.PositiveInfinity;
+                bool headStillHigh = false;
+                for (int i = 0; i < Main.maxNPCs; i++)
+                {
+                    NPC h = Main.npc[i];
+                    if (h.active && h.life > 0 && h.type == NPCID.MoonLordHead && h.life * 100 > h.lifeMax * 25)
+                    { headStillHigh = true; break; }
+                }
                 for (int i = 0; i < Main.maxNPCs; i++)
                 {
                     NPC part = Main.npc[i];
                     if (!part.active || part.life <= 0 || part.dontTakeDamage ||
                         part.type is not (NPCID.MoonLordHead or NPCID.MoonLordHand)) continue;
                     float d = Vector2.Distance(actor.Center, part.Center);
-                    if (d > SustainedBossEngageRange) continue;
+                    if (d > AsphaltBossEngageRange) continue;
                     if (!TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
-                    // Favor the open forehead eye slightly and finish already-weakened eyes cleanly.
-                    float score = d - (part.type == NPCID.MoonLordHead ? 140f : 0f) + (part.life / (float)Math.Max(1, part.lifeMax)) * 180f;
+                    // Always prioritize the open Forehead Eye (highest HP, shortest open windows).
+                    // While the Forehead Eye is still healthy, soften both Hands evenly instead of popping
+                    // them early and releasing True Eyes of Cthulhu 60+ seconds before the core can open.
+                    float hpRatio = part.life / (float)Math.Max(1, part.lifeMax);
+                    float score = part.type == NPCID.MoonLordHead
+                        ? d - 2000f
+                        : d + (headStillHigh && hpRatio <= 0.15f ? 900f : (headStillHigh ? -hpRatio * 240f : hpRatio * 180f));
                     if (score < bestScore) { bestScore = score; bestEye = part; }
                 }
                 if (bestEye != null) return bestEye;
@@ -470,7 +531,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private readonly int? hitLimit = requestedHits ?? (target.type == NPCID.TargetDummy || repeat && instruction != "继续攻击" ||
         instruction.Contains("一箭") || IsRetreatOrder(instruction) ? 1 : (int?)null);
     private readonly bool retreat = IsRetreatOrder(instruction);
-    private readonly bool retreatBeforeShot = actor.inventory.Take(50).Any(item => item.type == weapon && CombatWeapon.Form(item) == AttackForm.Shot) &&
+    private readonly bool retreatBeforeShot = actor.inventory.Take(50).Any(item => item.type == weapon && CombatWeapon.Form(item) is AttackForm.Shot or AttackForm.ChannelShot) &&
         (instruction.Contains("远一点") || instruction.Contains("先退") || instruction.Contains("退远") ||
          instruction.Contains("拉开距离") || instruction.Contains("后退") && instruction.Contains("再"));
     private readonly float initialShotDistance = Math.Abs(target.Center.X - actor.Center.X);
@@ -499,21 +560,25 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     internal int HitCount { get; private set; }
 
     private bool CanContinuousAutofire(Item item, AttackForm form) =>
-        !hitLimit.HasValue && !retreatBeforeShot && !item.channel && !form.Summon() &&
-        form is AttackForm.Shot or AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip &&
-        (actor.CanAutoReuseItem(item) || sustainedBoss && form == AttackForm.Shot);
+        !hitLimit.HasValue && !retreatBeforeShot &&
+        (form == AttackForm.ChannelShot ||
+         !item.channel && !form.Summon() &&
+         form is AttackForm.Shot or AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip &&
+         (actor.CanAutoReuseItem(item) || sustainedBoss && form == AttackForm.Shot));
 
     private bool UsesAgileKite(NPC current, Item item, AttackForm form) =>
         !retreatBeforeShot && current.type != NPCID.TargetDummy &&
-        (sustainedBoss || form is AttackForm.Shot or AttackForm.Whip || form.Summon()) &&
+        (sustainedBoss || form is AttackForm.Shot or AttackForm.ChannelShot or AttackForm.Whip || form.Summon()) &&
         (IsBossLike(current) || BossTactics.Read(current).Known);
 
     internal static bool IsBossEncounterActive(NPC npc)
     {
         if (IsHostile(npc)) return true;
-        if (!npc.active || npc.life <= 0 || npc.friendly) return false;
+        if (!npc.active || npc.life <= 0 || npc.friendly || npc.immortal) return false;
         if (npc.type == NPCID.KingSlime && npc.ai[1] == 5f) return true;
-        return npc.boss && npc.dontTakeDamage;
+        // Active vanilla/mod bosses and Celestial Pillars remain bound across temporary unchaseable/shielded
+        // phases and zero-contact-damage exposed cores (Moon Lord Core, Lunar Towers).
+        return npc.boss || IsLunarPillar(npc.type);
     }
 
     // An explicit weapon order still waits for the requested spell. For an
@@ -719,7 +784,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             bool moving = false;
             if (actor.HeldItem.type == selectedWeapon)
             {
-                if (demo.AttackInputActive && actor.HeldItem.channel)
+                if (demo.AttackInputActive && actor.HeldItem.channel && CombatWeapon.Form(actor.HeldItem) != AttackForm.ChannelShot)
                 {
                     if (risk.Critical(actor)) demo.StopCombatOnly();
                     else if (risk.Imminent && now >= repositionAfter && risk.Choose(demo, actor, null) is { Press: > 0 } escape &&
@@ -766,7 +831,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                                 !ReferenceEquals(current.GetGlobalNPC<CombatHitProbe>().SpawnIdentity, liveSpawn) ||
                                 !ReferenceEquals(held, actor.HeldItem)) return false;
                             NPC seg = ResolveAimTarget(actor, current, held, !retreatBeforeShot, !demo.OwnsWeaponUse(held), instruction);
-                            if (seg.dontTakeDamage) return false;
+                            if (seg.dontTakeDamage || seg.reflectsProjectiles) return false;
                             int f = seg.Center.X < actor.Center.X ? -1 : 1;
                             if (!TryAim(actor, seg, held, f, !retreatBeforeShot, out Vector2 updated, !demo.OwnsWeaponUse(held)))
                                 return false;
@@ -835,7 +900,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         selectedWeapon = actor.HeldItem.type;
         Item item = actor.HeldItem;
         AttackForm form = CombatWeapon.Form(item);
-        bool ranged = form == AttackForm.Shot;
+        bool ranged = form is AttackForm.Shot or AttackForm.ChannelShot;
         bool repositioning = Space();
         if (current.reflectsProjectiles && item.shoot > ProjectileID.None)
             return Fail("目标正在反弹射弹，已停止使用这件武器。");
@@ -862,7 +927,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         {
             NPC aimTarget = ResolveAimTarget(actor, current, item, !retreatBeforeShot, !demo.OwnsWeaponUse(item), instruction);
             facing = aimTarget.Center.X < actor.Center.X ? -1 : 1;
-            if (aimTarget.dontTakeDamage) { aim = aimTarget.Center; return false; }
+            if (aimTarget.dontTakeDamage || aimTarget.reflectsProjectiles) { aim = aimTarget.Center; return false; }
             return TryAim(actor, aimTarget, item, facing, !retreatBeforeShot, out aim, !demo.OwnsWeaponUse(item));
         }
         if ((minimumShotDistance == 0 || positioned && Math.Abs(dx) >= minimumShotDistance) && ReadyToFire(out Vector2 aim, out int aimDir))
@@ -979,7 +1044,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         var layer = WaitingForTarget ? null : risk.PlatformExit(actor, target, origin.X, MaxHorizontalTravel);
         if (layer == null && (!risk.Imminent ||
             !risk.BossRush && !risk.IncomingShot && risk.Contacts == 1 && !risk.Critical(actor) &&
-                CombatWeapon.Form(actor.HeldItem) != AttackForm.Shot)) return false;
+                CombatWeapon.Form(actor.HeldItem) is not (AttackForm.Shot or AttackForm.ChannelShot))) return false;
         float escapeLimit = MaxHorizontalTravel > 128 ? MaxHorizontalTravel - 64 : MaxHorizontalTravel;
         if ((layer ?? risk.Choose(demo, actor, null)) is not { } escape ||
             Math.Abs(escape.Feet.X - origin.X) > escapeLimit ||
@@ -1001,7 +1066,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private bool KeepDistance(DemoPlayerSystem demo, NPC target, CombatRisk risk)
     {
         Item item = actor.HeldItem;
-        if (CombatWeapon.Form(item) != AttackForm.Shot) return false;
+        if (CombatWeapon.Form(item) is not (AttackForm.Shot or AttackForm.ChannelShot)) return false;
         float dx = target.Center.X - actor.Center.X;
         int side = dx < 0 ? -1 : 1;
         float gap = Math.Abs(dx);
@@ -1080,7 +1145,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             (player.yoyoString ? 30 : 0)) * 4 / (1 + 3 / player.GetTotalAttackSpeed(Terraria.ModLoader.DamageClass.Melee)) * 0.85f,
         AttackForm.Whip => Math.Clamp(item.shootSpeed * item.useAnimation * player.whipRangeMultiplier *
             (CombatWeapon.Defaults(item.shoot)?.WhipSettings.RangeMultiplier ?? 1f) * 0.65f, 48, 240),
-        AttackForm.Shot when CombatWeapon.TryResources(player, item, out _, out int type, out float speed) =>
+        AttackForm.Shot or AttackForm.ChannelShot when CombatWeapon.TryResources(player, item, out _, out int type, out float speed) =>
             CombatWeapon.Estimate(type, speed, false, !player.wet).Distance,
         _ => 0
     };
@@ -1088,7 +1153,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     internal static float StandOff(Player player, Item item)
     {
         AttackForm form = CombatWeapon.Form(item);
-        return Math.Clamp(Reach(player, item, form) * (form == AttackForm.Shot ? 0.65f : 0.55f), 20, 176);
+        return Math.Clamp(Reach(player, item, form) * (form is AttackForm.Shot or AttackForm.ChannelShot ? 0.65f : 0.55f), 20, 176);
     }
 
     internal static bool TryAim(Player player, NPC npc, Item item, int direction, bool extended, out Vector2 aim,
@@ -1109,7 +1174,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         float speed = item.shootSpeed;
         if (checkResources && !CombatWeapon.TryResources(player, item, out _, out projectile, out speed)) return false;
         Vector2 offset = npc.Center - start;
-        float range = form == AttackForm.Shot ? 0 : Reach(player, item, form);
+        float range = form is AttackForm.Shot or AttackForm.ChannelShot ? 0 : Reach(player, item, form);
         if (form.Summon())
         {
             if (offset.LengthSquared() > range * range) return false;
@@ -1130,7 +1195,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (form == AttackForm.Swing)
             return Math.Abs(offset.X) <= range && Math.Abs(npc.Bottom.Y - (center.Y + player.height / 2f)) <=
                 Math.Clamp(item.height * player.GetAdjustedItemScale(item), 28, 70);
-        if (form != AttackForm.Shot)
+        if (form is not (AttackForm.Shot or AttackForm.ChannelShot))
             return offset.LengthSquared() <= range * range;
         if (stormbow)
         {

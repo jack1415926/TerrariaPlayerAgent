@@ -772,5 +772,87 @@ internal sealed partial class GameplayFixture
         }
         foreach (var p in Terraria.Main.projectile) p.active = false;
         Order("停止");
+
+        // Channeled ammo ranged launchers (Vortex Beater & Phantasm via AI_075):
+        // verify native held projectile, live bullet/rocket/arrow firing, attribution, ranking, and clean stop/depletion release.
+        var weaponFormMethod = asm.GetType("TerrariaPlayerAgent.Common.CombatWeapon")!.GetMethod("Form", all)!;
+        var weaponSlotMethod = asm.GetType("TerrariaPlayerAgent.Common.SurvivalEquipment")!.GetMethod("WeaponSlot", all)!;
+
+        SetupOrdinaryShot(ItemID.VortexBeater, 140);
+        farDummy.type = farDummy.netID = NPCID.BlueSlime;
+        farDummy.damage = farDummy.defDamage = 7;
+        farDummy.life = farDummy.lifeMax = 50000;
+        ContentSamples.ItemsByType.TryAdd(ItemID.VortexBeater, new Item(ItemID.VortexBeater));
+        ContentSamples.ItemsByType.TryAdd(ItemID.ChlorophyteBullet, new Item(ItemID.ChlorophyteBullet));
+        actor.inventory[54] = new Item(ItemID.ChlorophyteBullet, 40);
+        Check(weaponFormMethod.Invoke(null, [actor.inventory[5]])!.ToString() == "ChannelShot",
+            "Vortex Beater recognized as ChannelShot on dedicated server");
+        actor.inventory[6] = new Item(ItemID.Megashark);
+        Check((int)weaponSlotMethod.Invoke(null, [actor, farDummy, false])! == 5,
+            "free weapon ranking prefers Vortex Beater over Megashark");
+        actor.inventory[6] = new Item();
+        Order($"用 #{ItemID.VortexBeater} 攻击蓝史莱姆");
+        bool sawVortexHeld = false, sawVortexBullet = false, sawVortexRocket = false;
+        int vortexAmmoBefore = actor.inventory[54].stack;
+        for (int tick = 0; tick < 120; tick++)
+        {
+            Step();
+            Call(actor, "ItemCheck_Inner");
+            if (farDummy.immune[actor.whoAmI] > 0) farDummy.immune[actor.whoAmI]--;
+            foreach (var p in Terraria.Main.projectile)
+            {
+                if (!p.active || p.owner != actor.whoAmI) continue;
+                if (p.type == ProjectileID.VortexBeater && findShot.Invoke(null, [p]) != null) sawVortexHeld = true;
+                if (p.type == ProjectileID.ChlorophyteBullet && findShot.Invoke(null, [p]) != null && p.velocity.X > 0) sawVortexBullet = true;
+                if (p.type == ProjectileID.VortexBeaterRocket && findShot.Invoke(null, [p]) != null) sawVortexRocket = true;
+                p.Update(p.whoAmI);
+            }
+        }
+        Check(sawVortexHeld && sawVortexBullet && sawVortexRocket && actor.inventory[54].stack < vortexAmmoBefore && farDummy.life < 50000 && actor.channel,
+            $"Vortex Beater channels AI_075 on dedicated server and fires attributed bullets + homing rockets (held={sawVortexHeld}, bullet={sawVortexBullet}, rocket={sawVortexRocket}, ammo={vortexAmmoBefore}->{actor.inventory[54].stack}, life={farDummy.life}, ch={actor.channel})");
+        Order("停止");
+        Check(!actor.channel && !actor.controlUseItem &&
+            !Terraria.Main.projectile.Any(p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.VortexBeater),
+            "stopping Vortex Beater releases channel and retires held AI_075 launcher immediately");
+        foreach (var p in Terraria.Main.projectile) p.active = false;
+
+        SetupOrdinaryShot(ItemID.Phantasm, 140);
+        farDummy.type = farDummy.netID = NPCID.BlueSlime;
+        farDummy.damage = farDummy.defDamage = 7;
+        farDummy.life = farDummy.lifeMax = 50000;
+        ContentSamples.ItemsByType.TryAdd(ItemID.Phantasm, new Item(ItemID.Phantasm));
+        ContentSamples.ItemsByType.TryAdd(ItemID.IchorArrow, new Item(ItemID.IchorArrow));
+        actor.inventory[54] = new Item(ItemID.IchorArrow, 40);
+        Check(weaponFormMethod.Invoke(null, [actor.inventory[5]])!.ToString() == "ChannelShot",
+            "Phantasm recognized as ChannelShot on dedicated server");
+        actor.inventory[6] = new Item(ItemID.ChlorophyteShotbow);
+        Check((int)weaponSlotMethod.Invoke(null, [actor, farDummy, false])! == 5,
+            "free weapon ranking prefers Phantasm over Chlorophyte Shotbow");
+        actor.inventory[6] = new Item();
+        Order($"用 #{ItemID.Phantasm} 攻击蓝史莱姆");
+        bool sawPhantasmHeld = false, sawPhantasmVolley = false, sawPhantasmGhost = false;
+        int phantasmAmmoBefore = actor.inventory[54].stack;
+        for (int tick = 0; tick < 240; tick++)
+        {
+            Step();
+            Call(actor, "ItemCheck_Inner");
+            if (farDummy.immune[actor.whoAmI] > 0) farDummy.immune[actor.whoAmI]--;
+            foreach (var p in Terraria.Main.projectile)
+            {
+                if (!p.active || p.owner != actor.whoAmI) continue;
+                if (p.type == ProjectileID.Phantasm && findShot.Invoke(null, [p]) != null) sawPhantasmHeld = true;
+                if (p.type == ProjectileID.IchorArrow && findShot.Invoke(null, [p]) != null && p.velocity.X > 0) sawPhantasmVolley = true;
+                if (p.type == ProjectileID.PhantasmArrow && findShot.Invoke(null, [p]) != null) sawPhantasmGhost = true;
+                p.Update(p.whoAmI);
+            }
+        }
+        Check(sawPhantasmHeld && sawPhantasmVolley && sawPhantasmGhost && actor.inventory[54].stack < phantasmAmmoBefore && farDummy.life < 50000 && actor.phantasmTime > 0,
+            $"Phantasm channels AI_075 on dedicated server and fires attributed arrow volleys + ghost arrows (held={sawPhantasmHeld}, volley={sawPhantasmVolley}, ghost={sawPhantasmGhost}, ammo={phantasmAmmoBefore}->{actor.inventory[54].stack}, life={farDummy.life}, phantasmTime={actor.phantasmTime})");
+        actor.inventory[54].TurnToAir();
+        Step();
+        Check(!actor.channel && !actor.controlUseItem,
+            "ammo depletion cleanly releases Phantasm channel");
+        Order("停止");
+        foreach (var p in Terraria.Main.projectile) p.active = false;
     }
 }

@@ -186,7 +186,7 @@ public sealed partial class NativeCombat : ModSystem
 
     internal static bool IsAimed(Item item) => CombatWeapon.Form(item) is
         AttackForm.Thrust or AttackForm.Spear or AttackForm.Whip or AttackForm.Yoyo or AttackForm.Shot or
-        AttackForm.Minion or AttackForm.Sentry or AttackForm.Guided or AttackForm.Flail or AttackForm.Charge;
+        AttackForm.ChannelShot or AttackForm.Minion or AttackForm.Sentry or AttackForm.Guided or AttackForm.Flail or AttackForm.Charge;
 
     internal static bool CanAttack(Player player, Item item) => CanAttack(player, item, out _);
 
@@ -318,7 +318,9 @@ public sealed partial class NativeCombat : ModSystem
         if (shot != null && IsCurrentShot(projectile, shot) &&
             (CombatWeapon.CombatProjectile(projectile.type) || !projectile.hostile &&
              (shot.Form.Summon() && (projectile.minion || projectile.sentry) ||
-              shot.Form == AttackForm.Charge && projectile.type == ProjectileID.ChargedBlasterCannon)))
+              shot.Form == AttackForm.Charge && projectile.type == ProjectileID.ChargedBlasterCannon ||
+              shot.Form == AttackForm.ChannelShot && projectile.type is ProjectileID.VortexBeater or
+                  ProjectileID.VortexBeaterRocket or ProjectileID.Phantasm or ProjectileID.PhantasmArrow)))
         {
             shot = shot with { Identity = projectile.identity };
             projectileOwners.AddOrUpdate(projectile, shot);

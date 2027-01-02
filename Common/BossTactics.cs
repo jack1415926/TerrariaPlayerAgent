@@ -175,6 +175,19 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
             case NPCID.MoonLordFreeEye:
             case NPCID.MoonLordLeechBlob:
                 return new(AttackPattern.Charge, true);
+            case NPCID.LunarTowerSolar:
+            case NPCID.LunarTowerVortex:
+            case NPCID.LunarTowerNebula:
+            case NPCID.LunarTowerStardust:
+                return new(AttackPattern.Barrage);
+            case NPCID.SolarCrawltipedeHead:
+            case NPCID.SolarCrawltipedeBody:
+            case NPCID.SolarCrawltipedeTail:
+            case NPCID.SolarCorite:
+            case NPCID.SolarSroller:
+            case NPCID.NebulaBeast:
+            case NPCID.StardustWormHead:
+                return new(AttackPattern.Charge, true);
             case NPCID.MourningWood:
             case NPCID.Everscream:
             case NPCID.SantaNK1:
@@ -248,8 +261,8 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
         if (!Known || form.Summon()) return 1;
         float fit = Pressure && form is AttackForm.Swing or AttackForm.Thrust or AttackForm.Spear ? 0.25f : 1;
         if (Pressure && cycle > 30) fit *= 0.8f;
-        if (Pressure && item.channel) fit *= 0.65f;
-        if (Pattern == AttackPattern.Barrage && form == AttackForm.Shot && cycle <= 24) fit *= 1.2f;
+        if (Pressure && item.channel && form != AttackForm.ChannelShot) fit *= 0.65f;
+        if (Pattern == AttackPattern.Barrage && form is AttackForm.Shot or AttackForm.ChannelShot && cycle <= 24) fit *= 1.2f;
         return fit;
     }
 }

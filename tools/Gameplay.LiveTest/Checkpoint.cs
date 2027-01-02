@@ -38,6 +38,11 @@ public sealed partial class LiveTest
         NPC.downedTowerVortex,
         NPC.downedTowerNebula,
         NPC.downedTowerStardust,
+        NPC.TowerActiveSolar,
+        NPC.TowerActiveVortex,
+        NPC.TowerActiveNebula,
+        NPC.TowerActiveStardust,
+        NPC.LunarApocalypseIsUp,
         NPC.downedMoonlord,
         actorId = ModContent.GetInstance<MultiplayerProfile>().ActorId,
         p.statLifeMax,
@@ -86,7 +91,8 @@ public sealed partial class LiveTest
     private void SaveCheckpointVictory(Player p)
     {
         if (Handler == "boss") EndBoss();
-        CleanupWorldAfterCase(preserveInvasion: false);
+        if (PillarBoss && !NPC.LunarApocalypseIsUp) NPC.MoonLordCountdown = 0;
+        CleanupWorldAfterCase(preserveInvasion: (Id == "boss-cultist" || PillarBoss) && NPC.LunarApocalypseIsUp);
         restoreCheckpointTerrain?.Invoke();
         restoreCheckpointTerrain = null;
         if (checkpointActor != null)

@@ -73,6 +73,7 @@ public sealed partial class NativeCombat
                 AttackForm.Guided => aim.HasValue && p.Distance(aim.Value) < 36,
                 // AI_075 automatically enters the laser stage at 180, then sustains it while held.
                 AttackForm.Charge => p.ai[0] >= 210,
+                AttackForm.ChannelShot => !CombatWeapon.TryResources(actor, held, out _, out _, out _, paid: true),
                 _ => false
             };
         }

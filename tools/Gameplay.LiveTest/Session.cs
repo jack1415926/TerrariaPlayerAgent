@@ -193,12 +193,16 @@ public sealed partial class LiveTest
             NPC.waveNumber = 0;
             NPC.waveKills = 0;
             NPC.totalInvasionPoints = 0;
+            NPC.MoonLordCountdown = 0;
         }
+        bool keepLunarTowers = preserveInvasion && NPC.LunarApocalypseIsUp;
         int aiSlot = Demo.Actor?.whoAmI ?? -1;
         foreach (var q in Main.ActiveProjectiles)
             if (q.hostile || (aiSlot >= 0 && q.owner == aiSlot)) q.active = false;
         foreach (var n in Main.ActiveNPCs)
-            if (!n.friendly && !n.townNPC && (!preserveInvasion || InArena(n.Center))) n.active = false;
+            if (!n.friendly && !n.townNPC &&
+                !(keepLunarTowers && n.type is NPCID.LunarTowerSolar or NPCID.LunarTowerVortex or NPCID.LunarTowerNebula or NPCID.LunarTowerStardust) &&
+                (!preserveInvasion || InArena(n.Center))) n.active = false;
         Main.wofNPCIndex = -1;
     }
 
@@ -210,7 +214,7 @@ public sealed partial class LiveTest
         Tasks.ClearWorldState();
         memory ??= FacilityMemory.Current.Save();
         FacilityMemory.Current.Restore(memory);
-        bool keepInvasion = Id == "event-supply";
+        bool keepInvasion = Id == "event-supply" || PillarBoss;
         CleanupWorldAfterCase(keepInvasion);
         // Remove the slot and sync it. Inactive flags alone leave stale overflow
         // items visible to the client during the following scenario.
@@ -258,7 +262,7 @@ public sealed partial class LiveTest
             throw new InvalidOperationException($"dirty_fixture: Controller unavailable (active={Controller.active}, dead={Controller.dead}, life={Controller.statLife})");
         if (Main.pumpkinMoon || Main.snowMoon || Main.bloodMoon || Main.eclipse)
             throw new InvalidOperationException($"dirty_fixture: Active world event (pumpkin={Main.pumpkinMoon}, snow={Main.snowMoon}, blood={Main.bloodMoon}, eclipse={Main.eclipse})");
-        bool keepInvasion = Id == "event-supply";
+        bool keepInvasion = Id == "event-supply" || PillarBoss;
         if (!keepInvasion && Main.invasionType != 0)
             throw new InvalidOperationException($"dirty_fixture: Residual invasionType={Main.invasionType}");
         if (!keepInvasion)

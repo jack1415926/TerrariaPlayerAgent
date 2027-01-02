@@ -461,12 +461,13 @@ public sealed class DemoPlayerSystem : ModSystem
         QueueAttack(direction, ticks, aim, ready);
     }
 
-    // Extends a continuous auto-reuse weapon hold without bumping AttackSequence or clearing movement.
+    // Extends a continuous auto-reuse or channeled ranged weapon hold without bumping AttackSequence or clearing movement.
     internal bool ContinueAttack(int direction, int ticks, Vector2? aim, Func<bool> ready)
     {
         if (!Role.AllowCombat || Actor is not { dead: false } actor ||
-            !ReferenceEquals(actor.HeldItem, attackItem) || actor.HeldItem.IsAir ||
-            actor.HeldItem.channel || CombatWeapon.Form(actor.HeldItem).Summon()) return false;
+            !ReferenceEquals(actor.HeldItem, attackItem) || actor.HeldItem.IsAir) return false;
+        var form = CombatWeapon.Form(actor.HeldItem);
+        if (actor.HeldItem.channel && form != AttackForm.ChannelShot || form.Summon()) return false;
         attackDirection = direction;
         attackTicks = Math.Max(attackTicks, ticks);
         AttackAim = aim;

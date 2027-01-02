@@ -337,13 +337,16 @@ public sealed partial class LiveTest : ModSystem
         File.Move(PathOf("next-visitor"), PathOf($"request-visitor-{++visitorSerial}"));
     }
 
+    private int pillarX, pillarY;
     private bool TriggerCase => Case.suite == "special" && Case.setup != "flat";
-    private int X => Id is "special-duke" or "boss-duke" or "boss-duke-long" ? 250 :
+    private int X => PillarBoss && pillarX > 0 ? pillarX :
+        Id is "special-duke" or "boss-duke" or "boss-duke-long" ? 250 :
         Id == "event-recovery" ? Main.spawnTileX - 50 : Id == "boss-wof" ? 500 :
         FullArena ? Main.maxTilesX / 2 + 400 : Main.spawnTileX;
     // Native respawn returns to spawnTileY. Keep it on the fighting surface,
     // outside the solid foundation, without teleporting or healing after death.
-    private int Y => Id == "boss-destroyer" ? Main.spawnTileY - 70 :
+    private int Y => PillarBoss && pillarY > 0 ? pillarY :
+        Id == "boss-destroyer" ? Main.spawnTileY - 70 :
         FullNight || Id == "event-recovery" ? Main.spawnTileY : Id is "survey-mine" or "survey-long" or "survey-cave-branch" or "survey-broken-return" or "survey-recall-landing"
             or "boss-plantera" or "boss-golem" or "cave-water-fire" or "cave-water-volley" or "boss-eow" or "boss-boc" or "boss-bee" ? (int)Main.rockLayer + 40 :
         Id is "special-wall" or "boss-wof" ? Main.maxTilesY - 140 : Main.spawnTileY - 40;
@@ -352,9 +355,15 @@ public sealed partial class LiveTest : ModSystem
     {
         try
         {
-            if (LateBoss && !LateBossReady())
+            pillarX = pillarY = 0;
+            if ((LateBoss || PillarBoss) && !LateBossReady())
             {
                 Finish("BLOCKED", "World progress incompatible with first challenge, see progress");
+                return;
+            }
+            if (PillarBoss && !ResolvePillarAnchor())
+            {
+                Finish("BLOCKED", $"Active native pillar not found for {Id}");
                 return;
             }
             if (CheckpointEnabled) PreserveCheckpoint(p);

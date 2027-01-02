@@ -10,12 +10,12 @@ internal sealed class CombatRisk
 {
     private const int Horizon = 16, ShotHorizon = 30, MaxShots = 24, MaxBeams = 64, MaxTrails = 128;
     private readonly record struct Hazard(Vector2 Offset, Vector2 Velocity, Vector2 Extent,
-        int Damage, int Ticks, bool Shot, float GravityStart, int Updates)
+        int Damage, int Ticks, bool Shot, float GravityStart, int Updates, float Gravity = 0.07f)
     {
         internal Vector2 At(int tick)
         {
             float falling = Math.Max(0, tick * (float)Updates - GravityStart);
-            return Offset + Velocity * tick + new Vector2(0, 0.035f * falling * (falling + 1));
+            return Offset + Velocity * tick + new Vector2(0, 0.5f * Gravity * falling * (falling + 1));
         }
     }
 
@@ -40,7 +40,8 @@ internal sealed class CombatRisk
     private readonly BeamHazard[] beams = new BeamHazard[MaxBeams];
     private readonly Hazard[] trails = new Hazard[MaxTrails];
     private readonly float[] trailImportance = new float[MaxTrails];
-    private int count, bodiesStart, beamCount, trailCount;
+    private readonly (float MinX, float MaxX, float MinY, float MaxY, int Damage)[] tornadoes = new (float, float, float, float, int)[4];
+    private int count, bodiesStart, beamCount, trailCount, tornadoCount;
     internal int Contacts { get; private set; }
     internal int ExpectedLoss { get; private set; }
     internal bool Overlapping { get; private set; }
@@ -49,6 +50,10 @@ internal sealed class CombatRisk
     internal bool CloseArmThreat { get; private set; }
     internal bool DangerousHeadClose { get; private set; }
     internal bool TornadoThreat { get; private set; }
+    internal bool DeathrayActive { get; private set; }
+    internal Vector2 DeathrayOrigin { get; private set; }
+    internal float DeathrayAngle { get; private set; }
+    internal float DeathrayOmega { get; private set; }
     internal Vector2 ClosestThreatOffset { get; private set; }
     internal float ClosestThreatDistance { get; private set; } = float.PositiveInfinity;
     private int armParent = -1;
@@ -59,8 +64,10 @@ internal sealed class CombatRisk
     internal void Clear()
     {
         armParent = -1;
-        bodiesStart = count = beamCount = trailCount = Contacts = ExpectedLoss = 0;
-        BossRush = IncomingShot = Overlapping = CloseArmThreat = DangerousHeadClose = TornadoThreat = false;
+        bodiesStart = count = beamCount = trailCount = tornadoCount = Contacts = ExpectedLoss = 0;
+        BossRush = IncomingShot = Overlapping = CloseArmThreat = DangerousHeadClose = TornadoThreat = DeathrayActive = false;
+        DeathrayOrigin = Vector2.Zero;
+        DeathrayAngle = DeathrayOmega = 0f;
         ClosestThreatOffset = Vector2.Zero;
         ClosestThreatDistance = float.PositiveInfinity;
     }
@@ -71,10 +78,27 @@ internal sealed class CombatRisk
         // Retain the earliest plausible arrivals, not the first occupied projectile slots.
         Span<(float Time, int Slot)> shots = stackalloc (float, int)[MaxShots];
         int used = 0;
+        float bestDeathrayAhead = float.PositiveInfinity;
         for (int i = 0; i < Main.maxProjectiles; i++)
         {
             Projectile p = Main.projectile[i];
-            if (p == null || !p.active || !p.hostile || p.damage <= 0 || p.timeLeft <= 0) continue;
+            if (p == null || !p.active || !p.hostile || p.timeLeft <= 0) continue;
+
+            // VortexVortexLightning (578) has damage==0 while telegraphing for 90 ticks before firing
+            // VortexLightning (580) at 40 px/tick along ai[1] with full oldPos[] trail collision.
+            if (p.type == ProjectileID.VortexVortexLightning)
+            {
+                if (p.ai[0] >= 55f && p.ai[0] <= 90f && actor.WithinRange(p.Center, 1600f))
+                {
+                    int startTick = Math.Max(0, (int)MathF.Ceiling(90f - p.ai[0]));
+                    int endTick = Math.Min(ShotHorizon, startTick + 14);
+                    if (startTick <= ShotHorizon)
+                        AddBeam(actor, new BeamHazard(p.Center - actor.Center, Vector2.Zero, p.ai[1],
+                            0f, 0f, 1200f, 68f, 160, startTick, endTick));
+                }
+                continue;
+            }
+            if (p.damage <= 0) continue;
 
             // Special line-collision beams (Terraria 1.4.4.9 Projectile.Colliding) whose Center sits on the boss.
             if (p.type == ProjectileID.FairyQueenSunDance && p.localAI[0] < 172f && actor.WithinRange(p.Center, 960f))
@@ -92,19 +116,34 @@ internal sealed class CombatRisk
                 {
                     float scale = Math.Max(0.6f, p.scale);
                     AddBeam(actor, new BeamHazard(p.Center - actor.Center, parentVel, baseAngle,
-                        0.34906587f / 130f, rotDelay, 810f * scale, 36f * scale + 18f, p.damage * 2, startTick, endTick));
+                        0.34906587f / 130f, rotDelay, 860f * scale, 46f * scale + 20f, p.damage * 2, startTick, endTick));
                 }
                 continue;
             }
-            if (p.type == ProjectileID.PhantasmalDeathray && p.scale > 0.1f && actor.WithinRange(p.Center, 1800f))
+            if (p.type == ProjectileID.PhantasmalDeathray && p.scale > 0.02f && actor.WithinRange(p.Center, 2200f))
             {
-                float len = Math.Max(p.localAI[1], 1400f);
+                float len = Math.Max(p.localAI[1], 1600f);
                 Vector2 parentVel = Vector2.Zero;
                 int ownerNpc = (int)p.ai[1];
                 if (ownerNpc >= 0 && ownerNpc < Main.maxNPCs && Main.npc[ownerNpc] is { active: true } srcNpc)
                     parentVel = srcNpc.velocity;
-                AddBeam(actor, new BeamHazard(p.Center - actor.Center, parentVel, p.velocity.ToRotation(),
-                    p.ai[0], 0f, len, 22f * p.scale + 18f, p.damage * 2, 0, Math.Min(ShotHorizon, p.timeLeft)));
+                float beamAngle = p.velocity.ToRotation();
+                AddBeam(actor, new BeamHazard(p.Center - actor.Center, parentVel, beamAngle,
+                    p.ai[0], 0f, len, 22f * p.scale + 26f, p.damage * 2, 0, Math.Min(ShotHorizon, p.timeLeft)));
+                if (p.ai[0] != 0f && actor.WithinRange(p.Center, 1900f))
+                {
+                    float playerAngle = (actor.Center - p.Center).ToRotation();
+                    float deltaAngle = MathHelper.WrapAngle(playerAngle - beamAngle);
+                    if (Math.Sign(deltaAngle) == Math.Sign(p.ai[0]) && Math.Abs(deltaAngle) < 1.85f &&
+                        Math.Abs(deltaAngle) < bestDeathrayAhead)
+                    {
+                        bestDeathrayAhead = Math.Abs(deltaAngle);
+                        DeathrayActive = true;
+                        DeathrayOrigin = p.Center;
+                        DeathrayAngle = beamAngle;
+                        DeathrayOmega = p.ai[0];
+                    }
+                }
                 continue;
             }
             if (p.type == ProjectileID.FairyQueenLance)
@@ -122,23 +161,25 @@ internal sealed class CombatRisk
                     }
                     continue;
                 }
-                // Active lance flies at 40 px/tick with elongated line collision.
+                // Active lance flies at 40 px/tick with elongated line collision spanning both ahead and behind Center.
                 if (actor.WithinRange(p.Center, 2000f))
                 {
-                    AddBeam(actor, new BeamHazard(p.Center - actor.Center, p.velocity, p.rotation,
-                        0f, 0f, 640f, 38f, p.damage * 2, 0, Math.Min(12, p.timeLeft)));
+                    Vector2 lanceDir = new(MathF.Cos(p.rotation), MathF.Sin(p.rotation));
+                    AddBeam(actor, new BeamHazard(p.Center - lanceDir * 220f - actor.Center, p.velocity, p.rotation,
+                        0f, 0f, 860f, 40f, p.damage * 2, 0, Math.Min(12, p.timeLeft)));
                     continue;
                 }
             }
-            if (p.type is ProjectileID.HallowBossLastingRainbow or ProjectileID.CultistBossLightningOrbArc &&
+            if (p.type is ProjectileID.HallowBossLastingRainbow or ProjectileID.CultistBossLightningOrbArc or ProjectileID.VortexLightning &&
                 p.oldPos != null && p.oldPos.Length > 0)
             {
-                int step = p.type == ProjectileID.HallowBossLastingRainbow ? 4 : 2;
+                int step = 2;
                 int maxIdx = p.type == ProjectileID.HallowBossLastingRainbow ? Math.Min(80, p.oldPos.Length) : p.oldPos.Length;
-                float trailRange = p.type == ProjectileID.HallowBossLastingRainbow ? 280f : 360f;
+                float trailRange = p.type == ProjectileID.VortexLightning ? 480f :
+                    p.type == ProjectileID.HallowBossLastingRainbow ? 420f : 360f;
                 Vector2 halfSize = p.Size * 0.5f;
                 Vector2 trailExtent = (p.Size + actor.Size) / 2f + new Vector2(10f, 10f);
-                int trailTicks = Math.Min(Horizon, Math.Max(4, p.timeLeft));
+                int trailTicks = Math.Min(Horizon, Math.Max(4, (int)Math.Ceiling((double)p.timeLeft / Math.Max(1, p.MaxUpdates))));
                 Vector2 lastAdded = new(float.NegativeInfinity, float.NegativeInfinity);
                 for (int k = 0; k < maxIdx; k += step)
                 {
@@ -153,21 +194,60 @@ internal sealed class CombatRisk
                 }
             }
 
-            if (!actor.WithinRange(p.Center, 760)) continue;
-            if (p.type is ProjectileID.Sharknado or ProjectileID.Cthulunado && actor.WithinRange(p.Center, 560f))
-                TornadoThreat = true;
+            if (p.type is ProjectileID.Sharknado or ProjectileID.Cthulunado)
+            {
+                // Sharknado (384) / Cthulunado (386) stack 10–16 vertical segments with scaled width up to 225px.
+                // Merge segments in the same X column into one bounding box in trails[] so they neither crowd out
+                // bubbles/bolts in MaxShots=24 nor allow mid-height hover passes to clip the upper tornado column.
+                if (Math.Abs(p.Center.X - actor.Center.X) <= 1200f && Math.Abs(p.Center.Y - actor.Center.Y) <= 1000f)
+                {
+                    if (actor.WithinRange(p.Center, 560f)) TornadoThreat = true;
+                    float halfW = Math.Max(p.width, p.type == ProjectileID.Cthulunado ? 150 : 100) * 0.5f + 24f;
+                    float halfH = Math.Max(p.height, 42) * 0.5f + 20f;
+                    float minX = p.Center.X - halfW, maxX = p.Center.X + halfW;
+                    float minY = p.Center.Y - halfH, maxY = p.Center.Y + halfH;
+                    bool merged = false;
+                    for (int t = 0; t < tornadoCount; t++)
+                    {
+                        ref var col = ref tornadoes[t];
+                        if (Math.Abs((col.MinX + col.MaxX) * 0.5f - p.Center.X) <= 160f)
+                        {
+                            col.MinX = Math.Min(col.MinX, minX);
+                            col.MaxX = Math.Max(col.MaxX, maxX);
+                            col.MinY = Math.Min(col.MinY, minY);
+                            col.MaxY = Math.Max(col.MaxY, maxY);
+                            col.Damage = Math.Max(col.Damage, p.damage * 2);
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if (!merged && tornadoCount < tornadoes.Length)
+                        tornadoes[tornadoCount++] = (minX, maxX, minY, maxY, p.damage * 2);
+                }
+                continue;
+            }
+
+            if (!actor.WithinRange(p.Center, p.MaxUpdates >= 2 ? 1150f : 760f)) continue;
             Vector2 delta = p.Center - actor.Center;
             Vector2 relative = p.velocity * p.MaxUpdates - actor.velocity;
             int horizon = ShotTicks(p);
             float time = Math.Clamp(-Vector2.Dot(delta, relative) / Math.Max(1, relative.LengthSquared()), 0, horizon);
             Vector2 inflate = p.type == ProjectileID.EyeFire ? new Vector2(30f, 30f) :
                 p.type is ProjectileID.Sharknado or ProjectileID.Cthulunado ? new Vector2(32f, 24f) :
-                p.type == ProjectileID.HallowBossLastingRainbow ? new Vector2(18f, 18f) :
-                p.type == ProjectileID.HallowBossRainbowStreak ? new Vector2(10f, 10f) : Vector2.Zero;
+                p.type == ProjectileID.PhantasmalSphere ? new Vector2(28f, 28f) :
+                p.type == ProjectileID.HallowBossLastingRainbow ? new Vector2(20f, 20f) :
+                p.type is ProjectileID.HallowBossRainbowStreak or ProjectileID.VortexAcid ? new Vector2(18f, 18f) :
+                p.type is ProjectileID.VortexLaser or ProjectileID.NebulaLaser or ProjectileID.NebulaSphere or ProjectileID.NebulaBolt or ProjectileID.StardustSoldierLaser or ProjectileID.PhantasmalBolt ? new Vector2(10f, 10f) : Vector2.Zero;
             Vector2 extent = (p.Size + actor.Size) / 2 + inflate;
-            float radius = extent.Length() + 20;
+            float radius = extent.Length() + 20f;
             Vector2 gap = delta + relative * time;
-            if (gap.LengthSquared() > radius * radius) continue;
+            if (p.type == ProjectileID.VortexAcid)
+            {
+                float fall = Math.Max(0f, time - Math.Max(0f, 14f - p.ai[0]));
+                gap.Y += 0.05f * fall * (fall + 1f);
+                if (delta.LengthSquared() > 520f * 520f && gap.LengthSquared() > (radius + 80f) * (radius + 80f)) continue;
+            }
+            else if (gap.LengthSquared() > radius * radius) continue;
             // Nearby misses still inform evasion, but cannot fill all 24 slots
             // ahead of a later shot on a direct collision course.
             if (Math.Abs(gap.X) > extent.X || Math.Abs(gap.Y) > extent.Y) time += ShotHorizon + 1;
@@ -185,17 +265,22 @@ internal sealed class CombatRisk
         {
             Projectile p = Main.projectile[shots[i].Slot];
             bool arrow = p.type == ProjectileID.WoodenArrowHostile && !p.wet;
+            bool acidArc = p.type == ProjectileID.VortexAcid;
             int updates = p.MaxUpdates;
             int ticks = ShotTicks(p);
             Vector2 inflate = p.type == ProjectileID.EyeFire ? new Vector2(30f, 30f) :
                 p.type is ProjectileID.Sharknado or ProjectileID.Cthulunado ? new Vector2(32f, 24f) :
-                p.type == ProjectileID.HallowBossLastingRainbow ? new Vector2(18f, 18f) :
-                p.type == ProjectileID.HallowBossRainbowStreak ? new Vector2(10f, 10f) : Vector2.Zero;
+                p.type == ProjectileID.PhantasmalSphere ? new Vector2(28f, 28f) :
+                p.type == ProjectileID.HallowBossLastingRainbow ? new Vector2(20f, 20f) :
+                p.type is ProjectileID.HallowBossRainbowStreak or ProjectileID.VortexAcid ? new Vector2(18f, 18f) :
+                p.type is ProjectileID.VortexLaser or ProjectileID.NebulaLaser or ProjectileID.NebulaSphere or ProjectileID.NebulaBolt or ProjectileID.StardustSoldierLaser or ProjectileID.PhantasmalBolt ? new Vector2(10f, 10f) : Vector2.Zero;
             // Terraria Projectile.Damage applies Main.DamageVar(p.damage) * 2 to hostile projectiles.
             int effectiveDamage = p.damage * 2;
-            // AI_001 hostile wooden arrow: +0.07 from ai[0] == 20, per native sub-update.
+            // AI_001: hostile wooden arrow adds +0.07/sub-update from ai[0]==20; VortexAcid adds +0.1/tick from ai[0]==15.
+            float gravStart = arrow ? Math.Max(0, 19 - p.ai[0]) : acidArc ? Math.Max(0, 14 - p.ai[0]) : float.PositiveInfinity;
+            float grav = acidArc ? 0.1f : 0.07f;
             var hazard = new Hazard(p.Center - actor.Center, p.velocity * updates, (p.Size + actor.Size) / 2 + inflate,
-                effectiveDamage, ticks, true, arrow ? Math.Max(0, 19 - p.ai[0]) : float.PositiveInfinity, updates);
+                effectiveDamage, ticks, true, gravStart, updates, grav);
             if (p.tileCollide)
             {
                 for (int t = 1; t <= ticks; t++)
@@ -207,6 +292,15 @@ internal sealed class CombatRisk
                 }
             }
             Add(actor, hazard);
+        }
+        for (int t = 0; t < tornadoCount; t++)
+        {
+            var col = tornadoes[t];
+            Vector2 colCenter = new((col.MinX + col.MaxX) * 0.5f, (col.MinY + col.MaxY) * 0.5f);
+            Vector2 colExt = new((col.MaxX - col.MinX) * 0.5f + actor.width * 0.5f,
+                (col.MaxY - col.MinY) * 0.5f + actor.height * 0.5f);
+            AddTrail(actor, new Hazard(colCenter - actor.Center, Vector2.Zero, colExt,
+                col.Damage, 24, true, float.PositiveInfinity, 1));
         }
         bodiesStart = count;
     }
@@ -222,7 +316,14 @@ internal sealed class CombatRisk
             ProjectileID.SeedPlantera or ProjectileID.PoisonSeedPlantera or
             ProjectileID.QueenBeeStinger or ProjectileID.HornetStinger or ProjectileID.Stinger or
             ProjectileID.PhantasmalBolt or ProjectileID.PhantasmalEye or ProjectileID.PhantasmalDeathray or
-            ProjectileID.FairyQueenLance or ProjectileID.HallowBossRainbowStreak => ShotHorizon,
+            ProjectileID.PhantasmalSphere or
+            ProjectileID.FairyQueenLance or ProjectileID.HallowBossRainbowStreak or
+            ProjectileID.CultistBossFireBall or ProjectileID.CultistBossFireBallClone or
+            ProjectileID.CultistBossIceMist or ProjectileID.CultistBossLightningOrb or
+            ProjectileID.VortexLaser => 36,
+            ProjectileID.VortexLightning or ProjectileID.VortexVortexLightning or ProjectileID.VortexAcid or
+            ProjectileID.NebulaLaser or ProjectileID.NebulaSphere or ProjectileID.NebulaBolt or ProjectileID.NebulaEye or
+            ProjectileID.StardustSoldierLaser or ProjectileID.StardustJellyfishSmall or ProjectileID.Twinkle => ShotHorizon,
             ProjectileID.WoodenArrowHostile when !p.wet => Horizon,
             ProjectileID.Sharknado or ProjectileID.Cthulunado or ProjectileID.SharknadoBolt or
             ProjectileID.HallowBossLastingRainbow => 24,
@@ -231,7 +332,7 @@ internal sealed class CombatRisk
             ProjectileID.GreekFire1 or ProjectileID.GreekFire2 or ProjectileID.GreekFire3 or
             ProjectileID.PineNeedleHostile or ProjectileID.OrnamentHostile or ProjectileID.SantaBombs or
             ProjectileID.SpikedSlimeSpike or ProjectileID.Fireball or
-            ProjectileID.PhantasmalSphere or ProjectileID.FairyQueenSunDance or
+            ProjectileID.FairyQueenSunDance or
             ProjectileID.CultistBossLightningOrbArc => 18,
             ProjectileID.Skull => 10,
             _ => 8
@@ -254,7 +355,13 @@ internal sealed class CombatRisk
             NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead or
             NPCID.MoonLordHead or NPCID.MoonLordHand or NPCID.MoonLordFreeEye or NPCID.MoonLordLeechBlob or
             NPCID.MourningWood or NPCID.Pumpking or NPCID.Everscream or NPCID.SantaNK1 or NPCID.IceQueen;
-        float detectRange = (bossOrPart && (npc.velocity.LengthSquared() >= 9f || npc.boss) || npc.damage >= 50) ? 384f : 256f;
+        bool pillarMob = npc.ModNPC == null && npc.type is
+            NPCID.VortexHornet or NPCID.VortexHornetQueen or NPCID.VortexRifleman or NPCID.VortexSoldier or
+            NPCID.NebulaBrain or NPCID.NebulaHeadcrab or NPCID.NebulaBeast or NPCID.NebulaSoldier or
+            NPCID.StardustCellBig or NPCID.StardustJellyfishBig or NPCID.StardustWormHead or NPCID.StardustSoldier or
+            NPCID.SolarCorite or NPCID.SolarSroller or NPCID.SolarDrakomire or NPCID.SolarDrakomireRider or
+            NPCID.SolarSolenian or NPCID.SolarCrawltipedeHead or NPCID.SolarCrawltipedeBody or NPCID.SolarCrawltipedeTail or NPCID.SolarFlare;
+        float detectRange = pillarMob ? 360f : (bossOrPart && (npc.velocity.LengthSquared() >= 9f || npc.boss) || npc.damage >= 50) ? 384f : 256f;
         if (!actor.WithinRange(npc.Center, detectRange) || !npc.noTileCollide &&
             !Collision.CanHitLine(actor.position, actor.width, actor.height, npc.position, npc.width, npc.height))
             return false;
@@ -264,8 +371,11 @@ internal sealed class CombatRisk
         bool impact = Add(actor, bubbleMine
             ? new Hazard(offset, npc.velocity, (npc.Size + actor.Size) / 2f + new Vector2(14f, 14f),
                 npc.damage, 24, true, float.PositiveInfinity, 1)
-            : Body(actor, npc));
-        if (impact || dist < ClosestThreatDistance && (bossOrPart || dist < 280f))
+            : pillarMob
+                ? new Hazard(offset, npc.velocity, (npc.Size + actor.Size) / 2f + new Vector2(8f, 8f),
+                    npc.damage, 15, false, float.PositiveInfinity, 1)
+                : Body(actor, npc));
+        if (impact || dist < ClosestThreatDistance && (bossOrPart || pillarMob || dist < 280f))
         {
             if (dist < ClosestThreatDistance)
             {
@@ -621,8 +731,18 @@ internal sealed class CombatRisk
         bool golem = target.ModNPC == null && target.type is NPCID.Golem or NPCID.GolemHead or NPCID.GolemHeadFree;
         bool duke = target.ModNPC == null && target.type == NPCID.DukeFishron;
         bool dukeP2 = duke && target.life * 2 <= target.lifeMax;
+        bool dukeP3 = duke && target.ai[0] >= 9f;
         bool dukeCharge = duke && target.ai[0] is 1f or 6f or 11f or 12f;
+        bool dukeClosingCharge = dukeCharge && Vector2.Dot(target.velocity, actor.Center - target.Center) > 0f &&
+            Vector2.Distance(target.Center, actor.Center) < 760f && Math.Abs(target.Center.Y - actor.Center.Y) < 176f;
         bool empress = target.ModNPC == null && target.type == NPCID.HallowBoss;
+        bool cultist = target.ModNPC == null && target.type == NPCID.CultistBoss;
+        bool moonLord = target.ModNPC == null && target.type is NPCID.MoonLordCore or NPCID.MoonLordHead or NPCID.MoonLordHand;
+        bool solarPillar = target.ModNPC == null && target.type == NPCID.LunarTowerSolar;
+        bool airPillar = target.ModNPC == null && target.type is NPCID.LunarTowerVortex or NPCID.LunarTowerNebula or NPCID.LunarTowerStardust;
+        // Distorted (BuffID.VortexDebuff) overrides vertical flight control; attempting vertical climbs/dives only
+        // cancels Betsy's Wings horizontal hover speed (13.5 -> 6.9 px/t) and causes VortexAcid chain-hits.
+        bool vortexDistorted = actor.vortexDebuff || actor.HasBuff(BuffID.VortexDebuff);
         // AI_120_HallowBoss cases 8 & 9: tracks player Y for ai[1]=0..39, then locks pure horizontal dash (±50, 0) for ai[1]=40..89.
         bool empressDashWindup = empress && target.ai[0] is 8f or 9f;
         bool empressDash = empressDashWindup && target.ai[1] >= 37f && target.ai[1] < 86f;
@@ -673,8 +793,12 @@ internal sealed class CombatRisk
         bool ceilingClear = !Collision.SolidCollision(actor.position - new Vector2(0, 64), actor.width, 64);
         bool nearCeiling = !ceilingClear || Collision.SolidCollision(actor.position - new Vector2(0, 96), actor.width, 96);
         bool golemHoverBand = golem && feet.Y <= origin.Y - 384f && ceilingClear;
-        bool dukeHoverOk = duke && !(dukeCharge && bossDist < 440f && Math.Abs(bossOffset.Y) < 112f);
-        bool canHover = !grounded && hasHoverBoost && (!golem || golemHoverBand) && (!duke || dukeHoverOk) && !empressDash && (infiniteFlight || fuel > 20);
+        bool dukeHoverOk = duke && !dukeP3 && !dukeClosingCharge;
+        // Crawltipede only aggros when no solid tile exists within 15 tiles below player center (AI_006_Worms).
+        // Hovering strictly 7–11.5 tiles above the solid floor stays safely inside the 15-tile grounded zone
+        // while clearing tall Drakomire Riders, Srollers, and Selenians at 67 mph.
+        bool solarLowHover = solarPillar && feet.Y >= origin.Y - 184f && feet.Y <= origin.Y - 112f;
+        bool canHover = !grounded && hasHoverBoost && (!solarPillar || solarLowHover) && (!golem || golemHoverBand) && (!duke || dukeHoverOk) && !empressDash && (infiniteFlight || fuel > 20);
         bool wallLeft = LocalTerrain.Blocked(actor, -1, 24);
         bool wallRight = LocalTerrain.Blocked(actor, 1, 24);
         if (wallLeft && wallRight && !ceilingClear) return false;
@@ -774,7 +898,7 @@ internal sealed class CombatRisk
         bool canDropPlatform = onPlatform
             ? TrySafeBelow(feet, true, out dropPassY)
             : !grounded && feet.Y <= origin.Y - 32f && TrySafeBelow(feet, false, out dropPassY);
-        bool canDescendAir = canDropPlatform || !grounded && feet.Y < (plantera ? origin.Y + 112f : destroyer ? origin.Y + 8f : origin.Y + 128f);
+        bool canDescendAir = !vortexDistorted && (canDropPlatform || !grounded && feet.Y < (airPillar && infiniteFlight ? origin.Y + 32f : plantera ? origin.Y + 112f : destroyer ? origin.Y + 8f : origin.Y + 128f));
         Point asphaltCheck = new Point((int)(feet.X / 16f), (int)(origin.Y / 16f));
         bool asphaltRunway = !plantera && !destroyer && !wallOfFlesh &&
             WorldGen.InWorld(asphaltCheck.X, asphaltCheck.Y, 2) &&
@@ -783,9 +907,9 @@ internal sealed class CombatRisk
         // At the normal 25-tile ceiling, falling into a rising head can cost a full
         // health reserve. Use up to 15 more open tiles only during that crossing.
         bool risingHead = destroyerHeadDanger && headOffset.Y >= 0 && target.velocity.Y < 0;
-        float maxClimbY = risingHead ? origin.Y - 640f : plantera ? origin.Y - (tallOrbit ? 768f : 240f) : closePrime || closeLaser ? origin.Y - 192f :
-            asphaltRunway ? origin.Y - 304f : duke ? (dukeP2 || TornadoThreat || IncomingShot ? origin.Y - 640f : origin.Y - 512f) : empress ? origin.Y - 460f : golem ? origin.Y - 544f : origin.Y - 400f;
-        bool highBand = feet.Y <= (plantera ? origin.Y - 128f : asphaltRunway ? origin.Y - 224f : golem ? origin.Y - 528f : duke ? (dukeP2 || TornadoThreat ? origin.Y - 608f : origin.Y - 480f) : empress ? origin.Y - 384f : origin.Y - 288f) ||
+        float maxClimbY = risingHead ? origin.Y - 640f : solarPillar ? origin.Y - 192f : airPillar ? origin.Y - 768f : moonLord ? (DeathrayActive ? Math.Min(origin.Y - 864f, DeathrayOrigin.Y - 280f) : origin.Y - 704f) : plantera ? origin.Y - (tallOrbit ? 768f : 240f) : closePrime || closeLaser ? origin.Y - 192f :
+            asphaltRunway ? origin.Y - 304f : duke ? (dukeP2 || TornadoThreat || IncomingShot ? origin.Y - 576f : origin.Y - 480f) : empress ? origin.Y - 460f : golem ? origin.Y - 544f : origin.Y - 400f;
+        bool highBand = feet.Y <= (solarPillar ? origin.Y - 176f : airPillar ? origin.Y - 704f : moonLord ? (DeathrayActive ? maxClimbY + 48f : origin.Y - 640f) : plantera ? origin.Y - 128f : asphaltRunway ? origin.Y - 224f : golem ? origin.Y - 528f : duke ? (dukeP2 || TornadoThreat ? origin.Y - 544f : origin.Y - 448f) : empress ? origin.Y - 384f : origin.Y - 288f) ||
             !plantera && !golem && nearCeiling || golem && !ceilingClear;
         bool canAscend = ceilingClear && feet.Y > maxClimbY && canClimb;
 
@@ -794,14 +918,19 @@ internal sealed class CombatRisk
         // Spend the reserve to avoid dropping through a rising head. Normal
         // landing/recharge resumes as soon as the crossing clears.
         bool wingFuelLow = !grounded && hasWings && !infiniteFlight && fuel <= (risingHead ? 0 : hasHoverBoost ? 18 : 24);
+        if (vortexDistorted && state.VerticalMode is -1 or -2)
+            state.VerticalMode = 0;
         if (state.VerticalMode == -2)
         {
             // Stay in fast-fall until we actually touch down on the target runway to recharge 100% wing fuel!
             float landY = duke ? origin.Y + 128f :
                 golem ? origin.Y - 176f :
+                airPillar && infiniteFlight ? origin.Y - 64f :
+                moonLord && infiniteFlight ? origin.Y - 48f :
                 empressDash ? origin.Y + 96f :
                 destroyer || empress ? origin.Y - 176f : origin.Y - 16f;
             if (grounded && feet.Y >= landY ||
+                (airPillar || moonLord) && infiniteFlight && feet.Y >= landY ||
                 feet.Y >= (destroyer ? origin.Y - 64f : origin.Y + 156f) || now >= state.VerticalUntil)
                 state.VerticalMode = 0;
         }
@@ -818,19 +947,24 @@ internal sealed class CombatRisk
                 ? feet.Y <= origin.Y - (tallOrbit ? 720f : 192f) || feet.Y <= maxClimbY
                 : golem
                     ? feet.Y <= origin.Y - 512f || feet.Y <= maxClimbY
-                    : duke
-                        ? feet.Y <= (dukeP2 || TornadoThreat ? origin.Y - 592f : origin.Y - 464f) || feet.Y <= maxClimbY
-                        : empress && !empressDash && feet.Y <= origin.Y - 220f
-                            ? true
-                            : feet.Y <= state.VerticalStartY - (bossRushing ? 280f : 260f) || feet.Y <= maxClimbY;
+                    : solarPillar
+                        ? feet.Y <= origin.Y - 144f || feet.Y <= maxClimbY
+                        : airPillar
+                            ? feet.Y <= origin.Y - (state.Horizontal > 0 ? 640f : 64f) || feet.Y <= maxClimbY
+                        : duke
+                            ? feet.Y <= (dukeP2 || TornadoThreat ? origin.Y - 480f : origin.Y - 400f) || feet.Y <= maxClimbY
+                            : empress && !empressDash
+                                ? feet.Y <= state.VerticalStartY - 220f || feet.Y <= maxClimbY
+                                : feet.Y <= state.VerticalStartY - (bossRushing ? 280f : 260f) || feet.Y <= maxClimbY;
             bool outOfAirThrust = !grounded && actor.jump == 0 && !infiniteFlight && fuel <= 0 && extraJumps == 0;
             if (reachedUpperBand || wingFuelLow || outOfAirThrust || !ceilingClear || headOverhead || now >= state.VerticalUntil)
             {
                 // When finishing a high-sky wing climb, transition smoothly into a fast-fall back to the runway
-                // instead of bobbing in place 2 tiles below maxClimbY. On Hoverboard skyways (Golem/Duke/Empress),
-                // settle into VerticalMode=0 so 60-mph Hoverboard cruise activates cleanly unless wing fuel is low.
-                if (!plantera && !golem && !duke && !grounded && (highBand || wingFuelLow || asphaltRunway) ||
-                    (golem || duke) && !grounded && wingFuelLow)
+                // instead of bobbing in place 2 tiles below maxClimbY. On Hoverboard/Betsy skyways,
+                // settle into VerticalMode=0 so fast hover cruise activates cleanly unless wing fuel is low.
+                bool hoverSkyway = golem || duke || empress || cultist || moonLord || airPillar;
+                if (!plantera && !hoverSkyway && !grounded && (highBand || wingFuelLow || asphaltRunway) ||
+                    hoverSkyway && !grounded && wingFuelLow)
                 {
                     state.VerticalMode = -2;
                     state.VerticalStartY = feet.Y;
@@ -844,6 +978,7 @@ internal sealed class CombatRisk
         // platform drop-throughs, and instant turnaround dashes to outrun Master speeds and break projectile leads.
         float comfortTurnDist = destroyer ? 520f :
             plantera ? 760f :
+            moonLord ? 1760f :
             target.ModNPC == null && target.type == NPCID.Spazmatism && target.ai[0] >= 1f ? engageRange * 0.94f :
             bossRushing ? engageRange * 0.86f : engageRange * 0.84f;
         bool tooFarAway = !wallOfFlesh && !asphaltRunway && bossSide != dir && bossDist >= comfortTurnDist;
@@ -915,7 +1050,43 @@ internal sealed class CombatRisk
                     turned = true;
                 }
             }
-            else if (empressDash && dir == bossSide && bossDist < 720f && Math.Abs(bossOffset.Y) < 160f && DirectionPassable(-bossSide))
+            else if (moonLord && DeathrayActive)
+        {
+            // Orbit tightly ahead of Moon Lord / True Eye Phantasmal Deathray along its rotation tangent
+            // (arcing up & over the forehead eye where tangential beam speed omega*R is slowest).
+            Vector2 rel = actor.Center - DeathrayOrigin;
+            float dist = Math.Max(1f, rel.Length());
+            float omegaSign = Math.Sign(DeathrayOmega);
+            Vector2 tangent = new Vector2(-rel.Y, rel.X) * (omegaSign / dist);
+            Vector2 inward = dist > 300f ? -rel * (Math.Clamp((dist - 260f) / 360f, 0f, 0.85f) / dist) : Vector2.Zero;
+            Vector2 evade = tangent + inward;
+            if (Math.Abs(evade.X) >= 0.15f)
+            {
+                int rayDir = evade.X > 0f ? 1 : -1;
+                if (rayDir != dir && DirectionPassable(rayDir))
+                {
+                    dir = rayDir;
+                    turned = true;
+                }
+            }
+            if (evade.Y < -0.22f && canAscend && (grounded || infiniteFlight || fuel >= 18))
+            {
+                state.VerticalMode = 1;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 18;
+            }
+            else if (evade.Y > 0.28f && canDescendAir && feet.Y < origin.Y + 96f)
+            {
+                state.VerticalMode = -2;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 18;
+            }
+            else
+            {
+                state.VerticalMode = 0;
+            }
+        }
+        else if (empressDash && dir == bossSide && bossDist < 720f && Math.Abs(bossOffset.Y) < 160f && DirectionPassable(-bossSide))
         {
             // Never sprint head-on into Empress's 50 px/tick horizontal dash (cuts dodge time in half!):
             // immediately turn away from her dash while dropping/climbing off her locked Y line!
@@ -978,55 +1149,180 @@ internal sealed class CombatRisk
         }
         else if (duke)
         {
-            // Clockwise Ocean Oval (same proven vertical-corner separation as Master Plantera!):
-            // Top lane (Y-30, dir=+1) Hoverboard right -> plunge 40 tiles at right corner onto Y+10 (refills wingTime=212) ->
-            // Bottom lane (Y+10, dir=-1) fast left + fuel touch -> full wing climb 40 tiles at left corner -> repeat!
-            // Every turnaround completes 400+ px vertically separated from Duke's previous dash lane.
+            // Clockwise Ocean Oval sized for Betsy's Wings (150 fuel) and Hoverboard (170+ fuel),
+            // with active Sharknado/Cthulunado vertical wall avoidance and Phase 3 continuous vertical evasion.
             int desiredDir = state.Horizontal != 0 ? state.Horizontal : 1;
-            float topLaneY = dukeP2 ? origin.Y - 592f : origin.Y - 464f;
+            float topLaneY = dukeP2 || TornadoThreat ? origin.Y - 480f : origin.Y - 400f;
             float botLaneY = origin.Y + 144f;
-            bool atRightTurn = feet.X >= origin.X + 860f || displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, 1, 96);
-            bool atLeftTurn = feet.X <= origin.X - 860f || -displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, -1, 96);
+            bool atRightTurn = feet.X >= origin.X + 760f || displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, 1, 96);
+            bool atLeftTurn = feet.X <= origin.X - 760f || -displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, -1, 96);
+
+            bool TornadoAhead(int d, int verticalMode, out float wallTopY, out float wallBotY)
+            {
+                wallTopY = float.PositiveInfinity;
+                wallBotY = float.NegativeInfinity;
+                for (int t = 0; t < tornadoCount; t++)
+                {
+                    var col = tornadoes[t];
+                    float cx = (col.MinX + col.MaxX) * 0.5f;
+                    float forward = (cx - actor.Center.X) * d;
+                    float halfW = (col.MaxX - col.MinX) * 0.5f + actor.width * 0.5f;
+                    if (forward < -halfW * 0.6f || forward > halfW + 280f) continue;
+                    float downMargin = verticalMode == -2 ? 140f : 24f;
+                    if (actor.Bottom.Y + downMargin < col.MinY || actor.position.Y - 24f > col.MaxY) continue;
+                    wallTopY = Math.Min(wallTopY, col.MinY);
+                    wallBotY = Math.Max(wallBotY, col.MaxY);
+                }
+                return wallTopY < float.PositiveInfinity;
+            }
+
+            float tTop = float.PositiveInfinity, tBot = float.NegativeInfinity;
+            bool tornadoInFront = TornadoAhead(desiredDir, state.VerticalMode, out tTop, out tBot);
+            bool bossBlockingCorner = bossSide == desiredDir && bossDist < 280f && Math.Abs(bossOffset.Y) < 112f;
 
             if (desiredDir > 0 && atRightTurn)
             {
-                if (feet.Y < botLaneY - 24f && state.VerticalMode != -2 && canDescendAir)
+                if ((tornadoInFront || bossBlockingCorner) && DirectionPassable(-1))
                 {
-                    state.VerticalMode = -2;
-                    state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 96;
-                }
-                if ((feet.Y >= origin.Y + 48f || displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
-                {
+                    // Never push deeper into a corner Cthulunado or charging Duke: reverse immediately and shift altitude!
                     dir = -1;
                     turned = true;
+                    if (feet.Y < origin.Y - 32f && canDescendAir)
+                    {
+                        state.VerticalMode = -2;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 56;
+                    }
+                    else if (canAscend && (grounded || infiniteFlight || fuel >= 28))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 48;
+                    }
+                }
+                else
+                {
+                    if (feet.Y < botLaneY - 24f && state.VerticalMode != -2 && canDescendAir)
+                    {
+                        state.VerticalMode = -2;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 96;
+                    }
+                    if ((feet.Y >= origin.Y + 32f || displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
+                    {
+                        dir = -1;
+                        turned = true;
+                    }
                 }
             }
             else if (desiredDir < 0 && atLeftTurn)
             {
-                if (feet.Y > topLaneY + 32f && state.VerticalMode != 1 && canAscend && (grounded || infiniteFlight || fuel >= 24))
-                {
-                    state.VerticalMode = 1;
-                    state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 96;
-                }
-                if ((feet.Y <= origin.Y - 320f || -displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
+                if ((tornadoInFront || bossBlockingCorner) && DirectionPassable(1))
                 {
                     dir = 1;
                     turned = true;
+                    if (feet.Y > origin.Y - 128f && canAscend && (grounded || infiniteFlight || fuel >= 28))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 56;
+                    }
+                    else if (canDescendAir)
+                    {
+                        state.VerticalMode = -2;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 48;
+                    }
+                }
+                else
+                {
+                    if (feet.Y > topLaneY + 32f && state.VerticalMode != 1 && canAscend && (grounded || infiniteFlight || fuel >= 24))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 96;
+                    }
+                    if ((feet.Y <= origin.Y - 256f || -displacement >= safeEdge - 64f || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
+                    {
+                        dir = 1;
+                        turned = true;
+                    }
                 }
             }
-            else if (empressDash && dir == bossSide && bossDist < 720f && Math.Abs(bossOffset.Y) < 160f && DirectionPassable(-bossSide))
-        {
-            // Never sprint head-on into Empress's 50 px/tick horizontal dash (cuts dodge time in half!):
-            // immediately turn away from her dash while dropping/climbing off her locked Y line!
-            dir = -bossSide;
-            turned = true;
-        }
-        else if (hitEdge && reversePassable)
+            else if (tornadoInFront)
+            {
+                // If a Sharknado/Cthulunado wall blocks our forward path: climb cleanly over if headroom & fuel allow,
+                // drop under if bottom clearance exists, else reverse early before clipping the column!
+                if (tTop - 56f > maxClimbY && canAscend && (grounded || infiniteFlight || fuel >= 36))
+                {
+                    state.VerticalMode = 1;
+                    state.VerticalStartY = feet.Y;
+                    state.VerticalUntil = now + 48;
+                }
+                else if (tBot + 56f < origin.Y + 152f && canDescendAir)
+                {
+                    state.VerticalMode = -2;
+                    state.VerticalStartY = feet.Y;
+                    state.VerticalUntil = now + 48;
+                }
+                else if (reversePassable && now >= state.LastTurnTick + 36u)
+                {
+                    dir = -dir;
+                    turned = true;
+                    if (feet.Y < origin.Y - 48f && canDescendAir)
+                    {
+                        state.VerticalMode = -2;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 56;
+                    }
+                    else if (canAscend && (grounded || infiniteFlight || fuel >= 28))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 48;
+                    }
+                }
+            }
+            else if (hitEdge && reversePassable)
             {
                 dir = -dir;
                 turned = true;
+            }
+        }
+        else if (moonLord && DeathrayActive)
+        {
+            // Orbit tightly ahead of Moon Lord / True Eye Phantasmal Deathray along its rotation tangent
+            // (arcing up & over the forehead eye where tangential beam speed omega*R is slowest).
+            Vector2 rel = actor.Center - DeathrayOrigin;
+            float dist = Math.Max(1f, rel.Length());
+            float omegaSign = Math.Sign(DeathrayOmega);
+            Vector2 tangent = new Vector2(-rel.Y, rel.X) * (omegaSign / dist);
+            Vector2 inward = dist > 300f ? -rel * (Math.Clamp((dist - 260f) / 360f, 0f, 0.85f) / dist) : Vector2.Zero;
+            Vector2 evade = tangent + inward;
+            if (Math.Abs(evade.X) >= 0.15f)
+            {
+                int rayDir = evade.X > 0f ? 1 : -1;
+                if (rayDir != dir && DirectionPassable(rayDir))
+                {
+                    dir = rayDir;
+                    turned = true;
+                }
+            }
+            if (evade.Y < -0.22f && canAscend && (grounded || infiniteFlight || fuel >= 18))
+            {
+                state.VerticalMode = 1;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 18;
+            }
+            else if (evade.Y > 0.28f && canDescendAir && feet.Y < origin.Y + 96f)
+            {
+                state.VerticalMode = -2;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 18;
+            }
+            else
+            {
+                state.VerticalMode = 0;
             }
         }
         else if (empressDash && dir == bossSide && bossDist < 720f && Math.Abs(bossOffset.Y) < 160f && DirectionPassable(-bossSide))
@@ -1200,7 +1496,9 @@ internal sealed class CombatRisk
         if (empressDash && Math.Abs(bossOffset.Y) < 192f)
         {
             bool empressAbove = bossOffset.Y < -20f;
-            bool wrongWay = empressAbove && state.VerticalMode == 1 && target.ai[1] < 48f;
+            bool empressBelow = bossOffset.Y > 20f;
+            bool wrongWay = (empressAbove && state.VerticalMode == 1 || empressBelow && state.VerticalMode is -1 or -2) &&
+                target.ai[1] < 56f;
             if (state.VerticalMode == 0 || wrongWay)
             {
                 if (empressAbove)
@@ -1239,7 +1537,7 @@ internal sealed class CombatRisk
             }
         }
         else if (empress && !empressDashWindup && !IncomingShot && !Imminent && !grounded && state.VerticalMode == 0 &&
-            hasHoverBoost && !infiniteFlight && fuel < 72 && bossDist > 260f && canDescendAir)
+            hasHoverBoost && !infiniteFlight && fuel < (int)(Math.Max(100f, actor.wingTimeMax) * 0.42f) && bossDist > 260f && canDescendAir)
         {
             // Proactively tap a platform to refill Hoverboard fuel while safe.
             state.VerticalMode = -2;
@@ -1251,39 +1549,87 @@ internal sealed class CombatRisk
         // - Going right (top lane): climb to Y-30 then Hoverboard right; dive early if fuel runs low.
         // - Going left (bottom lane): Hoverboard left along Y+6, touch down on Y+10 before x=190 to arrive at left corner with 212 fuel!
         // - If Duke charges level straight at us mid-pass, break flat hover vertically.
-        if (duke && state.VerticalMode == 0)
+        if (duke && (state.VerticalMode == 0 || dukeClosingCharge))
         {
-            bool closeLevelCharge = dukeCharge && bossDist < 420f && Math.Abs(bossOffset.Y) < 96f;
-            if (closeLevelCharge)
+            float wingMax = Math.Max(100f, actor.wingTimeMax);
+            // Duke charges at 26-33 px/tick: break into full climb or fast-fall as soon as a charge
+            // closes toward our vertical band, while never diving blindly onto a Cthulunado below!
+            bool tornadoBelow = false;
+            for (int t = 0; t < tornadoCount; t++)
             {
-                if (feet.Y < origin.Y - 120f && canDescendAir)
+                var col = tornadoes[t];
+                float cx = (col.MinX + col.MaxX) * 0.5f;
+                float halfW = (col.MaxX - col.MinX) * 0.5f + actor.width * 0.5f;
+                float fwd = (cx - actor.Center.X) * dir;
+                if (fwd >= -halfW && fwd <= halfW + 240f && actor.Bottom.Y + 220f >= col.MinY && actor.position.Y <= col.MaxY)
+                {
+                    tornadoBelow = true;
+                    break;
+                }
+            }
+            if (dukeP3 && state.VerticalMode == 0)
+            {
+                // Phase 3 teleport-dash cycle: stay in continuous vertical climb/dive motion so every locked dash whiffs!
+                if (feet.Y > origin.Y - 384f && canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= 28))
+                {
+                    state.VerticalMode = 1;
+                    state.VerticalStartY = feet.Y;
+                    state.VerticalUntil = now + 56;
+                }
+                else if (canDescendAir)
                 {
                     state.VerticalMode = -2;
                     state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 48;
+                    state.VerticalUntil = now + 56;
                 }
-                else if (canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= 24))
+            }
+            else if (dukeClosingCharge)
+            {
+                // Move perpendicular to Duke's closing charge: climb away if he is below, we are low,
+                // or a Cthulunado blocks the lower space; fast-fall away otherwise.
+                bool dukeBelow = bossOffset.Y > 32f;
+                bool dukeAbove = bossOffset.Y < -32f;
+                bool wantUp = tornadoBelow || dukeBelow && feet.Y > origin.Y - 512f
+                    || !dukeAbove && feet.Y >= origin.Y - 192f;
+                bool wrongDir = wantUp && state.VerticalMode == -2 && bossDist < 560f && Math.Abs(bossOffset.Y) < 140f
+                    || !wantUp && state.VerticalMode == 1 && bossDist < 560f && Math.Abs(bossOffset.Y) < 140f;
+                if (state.VerticalMode == 0 || wrongDir)
+                {
+                    if (wantUp && canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= 24))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 44;
+                    }
+                    else if (!tornadoBelow && canDescendAir)
+                    {
+                        state.VerticalMode = -2;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 48;
+                    }
+                    else if (canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= 18))
+                    {
+                        state.VerticalMode = 1;
+                        state.VerticalStartY = feet.Y;
+                        state.VerticalUntil = now + 40;
+                    }
+                }
+            }
+            else if (state.VerticalMode == 0 && dir > 0)
+            {
+                float dukeTopTarget = dukeP2 || TornadoThreat ? origin.Y - 464f : origin.Y - 384f;
+                if (feet.Y > dukeTopTarget && canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= (int)(wingMax * 0.28f)))
                 {
                     state.VerticalMode = 1;
                     state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 40;
+                    state.VerticalUntil = now + 80;
                 }
             }
-            else if (dir > 0)
+            else if (state.VerticalMode == 0)
             {
-                float dukeTopTarget = dukeP2 || TornadoThreat ? origin.Y - 544f : origin.Y - 400f;
-                if (feet.Y > dukeTopTarget && canAscend && !headOverhead && (grounded || infiniteFlight || fuel >= 48))
-                {
-                    state.VerticalMode = 1;
-                    state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 88;
-                }
-            }
-            else
-            {
-                // Bottom pass going left: touch down onto Y+10 once past center (x <= X) or fuel < 112
-                // so we ALWAYS enter the left-corner climb at 100% wingTime (212) and never run dry on the top pass!
-                if (!grounded && !infiniteFlight && (fuel < 112 || feet.X <= origin.X) && canDescendAir)
+                // Bottom pass going left: touch down onto Y+10 once past center (x <= X) or fuel drops below 58%
+                // so we always enter the left-corner climb at 100% wingTime regardless of wing capacity!
+                if (!grounded && !infiniteFlight && (fuel < (int)(wingMax * 0.58f) || feet.X <= origin.X) && canDescendAir)
                 {
                     state.VerticalMode = -2;
                     state.VerticalStartY = feet.Y;
@@ -1291,10 +1637,10 @@ internal sealed class CombatRisk
                 }
                 else if (grounded && feet.X > origin.X + 80f && hasHoverBoost && canAscend && !headOverhead)
                 {
-                    // Launch ~8 tiles off Y+10 into 60-mph Hoverboard cruise so bubbles can be dodged both up and down.
+                    // Launch ~4 tiles off Y+10 into hover cruise across the east half of the bottom pass.
                     state.VerticalMode = 1;
                     state.VerticalStartY = feet.Y;
-                    state.VerticalUntil = now + 16;
+                    state.VerticalUntil = now + 10;
                 }
             }
         }
@@ -1320,6 +1666,42 @@ internal sealed class CombatRisk
             }
         }
 
+        // Celestial air pillars (Vortex / Stardust / Nebula): 36-tile clockwise vertical oval
+        // (top lane Y-40 going right, bottom lane Y-4 going left, still 22 tiles above Y+18 ground)
+        // so return passes never fly back through the trailing swarm dragged along the previous lane.
+        bool nearAirCorner = airPillar && (turned || Math.Abs(displacement) >= effectiveEdge - 520f);
+        if (airPillar && state.VerticalMode == 0 && !IncomingShot && !Imminent && !(vortexDistorted && canHover))
+        {
+            if (dir > 0 && (nearAirCorner || feet.Y > origin.Y - 224f) && feet.Y > origin.Y - 608f && ceilingClear && canAscend && (grounded || infiniteFlight || fuel >= 36))
+            {
+                state.VerticalMode = 1;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 52;
+            }
+            else if (dir < 0 && nearAirCorner && feet.Y < origin.Y - 128f && canDescendAir)
+            {
+                state.VerticalMode = -2;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 46;
+            }
+            else if (feet.Y > origin.Y + 16f && ceilingClear && canAscend && (grounded || infiniteFlight || fuel >= 36))
+            {
+                state.VerticalMode = 1;
+                state.VerticalStartY = feet.Y;
+                state.VerticalUntil = now + 18;
+            }
+        }
+
+        // Moon Lord: after dodging a Deathray high overhead, descend smoothly back toward the skybridge band (Y-4)
+        // when safe so Moon Lord tracks back down and every future Deathray has 35+ tiles of open sky above him.
+        if (moonLord && !DeathrayActive && state.VerticalMode == 0 && !IncomingShot && !Imminent &&
+            feet.Y < origin.Y - 144f && canDescendAir)
+        {
+            state.VerticalMode = -2;
+            state.VerticalStartY = feet.Y;
+            state.VerticalUntil = now + 44;
+        }
+
         // Approaching the runway edge while a boss is rushing/spinning: ascend high & early so we soar OVER it on turnaround
         // instead of getting pinned flat on the middle/bottom platform.
         if (!wallOfFlesh && !plantera && bossRushing && state.VerticalMode == 0 && !highBand && canAscend && !headOverhead &&
@@ -1342,7 +1724,7 @@ internal sealed class CombatRisk
         // Real-time 2D threat & projectile evasion (CAN interrupt an active climb/drop if an incoming laser,
         // seed, or rushing head intersects our current trajectory!).
         float upDy = hasWings ? Math.Clamp(actor.velocity.Y * 4f - 120f, -168f, -56f) : -112f;
-        float downDy = grounded ? 104f : Math.Clamp(actor.velocity.Y * 10f + 56f, 24f, 160f);
+        float downDy = grounded ? 104f : Math.Clamp(actor.velocity.Y * 10f + (airPillar ? 96f : 56f), airPillar ? 64f : 24f, 180f);
         if (IncomingShot || Imminent || state.VerticalMode == 0 && (hasThreat || bossRushing && bossDist < 320f || LocalTerrain.Blocked(actor, dir, 32)))
         {
             // Model real mid-air gravity: airborne players can only hold dy=0 with native hover wings (e.g. Hoverboard).
@@ -1366,7 +1748,7 @@ internal sealed class CombatRisk
                 state.VerticalStartY = feet.Y;
                 state.VerticalUntil = now + 24;
             }
-            else if ((IncomingShot || Imminent) && !empressDash)
+            else if ((IncomingShot || Imminent) && !empressDash && !(moonLord && DeathrayActive))
             {
                 // Only interrupt a clean diagonal climb/fall or 60-mph Hoverboard cruise when facing a real collision
                 // (never jitter out of Hoverboard speed for grazing Empress bolts or Duke Sharknado bolts).
@@ -1375,6 +1757,9 @@ internal sealed class CombatRisk
                 float interruptThreshold = duke ? (IncomingShot ? 110f : 260f) :
                     golem && IncomingShot ? 90f :
                     empress && (trailCount > 0 || beamCount > 0) && IncomingShot ? 80f :
+                    airPillar ? (IncomingShot ? 95f : 110f) :
+                    moonLord ? (IncomingShot ? 65f : 120f) :
+                    (solarPillar || cultist) ? (IncomingShot ? 90f : 120f) :
                     asphaltRunway || destroyer && IncomingShot && !destroyerHeadDanger ? 90f : 160f;
                 if (destroyerHeadDanger && headOffset.Y > 0) downCost = float.PositiveInfinity;
                 // Against Empress Sun Dance (ai[0] == 6), dropping away from Empress widens the angular gap between beams.
@@ -1383,9 +1768,9 @@ internal sealed class CombatRisk
                 if (currentCost >= interruptThreshold)
                 {
                     bool reversedForHazard = false;
-                    // On open-sky fast bosses (Empress, Duke) and closed caverns (Plantera, Golem), dodge vertically
-                    // instead of reversing horizontally into trailing projectiles or braking in front of Duke.
-                    if (!wallOfFlesh && !plantera && !golem && !duke && !empress && !destroyerHeadDanger &&
+                    // On open-sky fast bosses (Empress, Duke, Cultist, Moon Lord, air Pillars) and closed caverns (Plantera, Golem),
+                    // dodge vertically instead of reversing horizontally and braking into trailing shots or chasing aerial mobs.
+                    if (!wallOfFlesh && !plantera && !golem && !duke && !empress && !cultist && !moonLord && !airPillar && !solarPillar && !destroyerHeadDanger &&
                         reversePassable && actor.dashDelay >= 0 && now >= state.LastTurnTick + 12u)
                     {
                         float revFlat = Cost(new Vector2(-dir * flatHoriz, flatDy));
@@ -1419,7 +1804,7 @@ internal sealed class CombatRisk
                     }
                     if (!reversedForHazard)
                     {
-                        if ((grounded || canHover) && flatCost <= upCost && flatCost <= downCost && flatCost + 60f < currentCost && state.VerticalMode != 0)
+                        if ((grounded || canHover && !dukeP3 && !(duke && TornadoThreat)) && flatCost <= upCost && flatCost <= downCost && flatCost + 60f < currentCost && state.VerticalMode != 0)
                         {
                             state.VerticalMode = 0;
                         }
@@ -1428,13 +1813,13 @@ internal sealed class CombatRisk
                             state.VerticalMode = canDropPlatform ? -1 : -2;
                             state.VerticalStartY = feet.Y;
                             state.DropPassY = dropPassY;
-                            state.VerticalUntil = now + (canDropPlatform ? 24u : 48u);
+                            state.VerticalUntil = now + (canDropPlatform ? 24u : airPillar ? 12u : 48u);
                         }
                         else if (upCost + 60f < currentCost && safeClimb)
                         {
                             state.VerticalMode = 1;
                             state.VerticalStartY = feet.Y;
-                            state.VerticalUntil = now + (asphaltRunway ? 22u : hasWings ? 40u : 20u);
+                            state.VerticalUntil = now + (asphaltRunway ? 22u : airPillar ? 12u : hasWings ? 40u : 20u);
                         }
                     }
                 }
@@ -1515,15 +1900,15 @@ internal sealed class CombatRisk
         // Skip blind sky-weaving on Asphalt runways (stay fast on Asphalt and hop reactively over direct shots/charges).
         bool sameHeightLine = Math.Abs(bossOffset.Y) < 96f && !plantera;
         bool chargeWeave = !plantera && !kingSlime && tactics.Pattern == AttackPattern.Charge;
-        bool hoverLaunch = hasHoverBoost && grounded && (empress || golem) && !empressDash && state.VerticalMode == 0 && canAscend && !headOverhead;
-        bool hoverCruise = canHover && (empress && !empressDash || golem || duke) && !highBand;
-        bool barrageWeave = !destroyerHeadDanger && !plantera && !duke && !golem && !asphaltRunway && !hoverCruise && (tactics.Pattern == AttackPattern.Barrage || chargeWeave || wallOfFlesh || sameHeightLine && bossDist < 560f) &&
+        bool hoverLaunch = hasHoverBoost && (grounded || solarPillar && feet.Y > origin.Y - 112f) && (empress || golem || cultist || moonLord || airPillar || solarPillar) && !empressDash && state.VerticalMode == 0 && canAscend && !headOverhead;
+        bool hoverCruise = canHover && (empress && !empressDash || golem || duke || cultist || moonLord || airPillar || solarLowHover) && (!highBand || (airPillar || solarLowHover) && ceilingClear);
+        bool barrageWeave = !destroyerHeadDanger && !plantera && !duke && !golem && !solarPillar && !airPillar && !asphaltRunway && !hoverCruise && (tactics.Pattern == AttackPattern.Barrage || chargeWeave || wallOfFlesh || sameHeightLine && bossDist < 560f) &&
             state.VerticalMode == 0 && bossDist < 720f && now >= state.LastWeaveTick + (Main.masterMode ? 8u : 28u);
         if (hoverLaunch)
         {
             state.VerticalMode = 1;
             state.VerticalStartY = feet.Y;
-            state.VerticalUntil = now + 14;
+            state.VerticalUntil = now + (solarPillar ? 24u : 14u);
             state.LastWeaveTick = now;
         }
         else if (barrageWeave)
@@ -1585,7 +1970,7 @@ internal sealed class CombatRisk
                     ClosestThreatDistance < 400f && Math.Abs(ClosestThreatOffset.Y) < 128f && ClosestThreatOffset.X * dir > -64f && ClosestThreatOffset.X * dir < 380f);
                 bool dashIntoCloseThreat =
                     ClosestThreatDistance < (golem ? 400f : 320f) && ClosestThreatOffset.X * dir > 0f && Math.Abs(ClosestThreatOffset.Y) < (golem ? 160f : 112f) ||
-                    dir == bossSide && bossDist < (duke || golem ? 480f : 320f) && Math.Abs(bossOffset.Y) < (duke ? 160f : golem ? 200f : 128f);
+                    target.damage > 0 && dir == bossSide && bossDist < (duke || golem ? 480f : 320f) && Math.Abs(bossOffset.Y) < (duke ? 160f : golem ? 200f : 128f);
                 bool dashingIntoRush = eocBonkTrap || dashIntoCloseThreat ||
                     (bossRushing && dir == bossSide && bossDist < 280f && Math.Abs(bossOffset.Y) < 120f) ||
                     (spazP2Flame && dir == bossSide && bossDist < 420f);
@@ -1593,7 +1978,7 @@ internal sealed class CombatRisk
                 bool suppressEmpressDash = empress && (empressDash || !grounded && actor.velocity.X * dir >= 2.5f);
                 bool recentTurn = turned || now <= state.LastTurnTick + 5;
                 bool wantTurnDash = !dashingIntoRush && !suppressEmpressDash && recentTurn && actor.velocity.X * dir < 3.5f &&
-                    (bossRushing || IncomingShot || Imminent || bossDist < 720f);
+                    (bossRushing || IncomingShot || Imminent || bossDist < 720f || airPillar || solarPillar || moonLord);
                 bool wantEvadeDash = !dashingIntoRush && !suppressEmpressDash && !fastOnAsphalt && (destroyerHeadDanger || Imminent || IncomingShot || CloseArmThreat || DangerousHeadClose ||
                     bossRushing && bossDist < 260f);
                 if (safeOutwardRoom && (wantTurnDash || wantEvadeDash))
@@ -1617,7 +2002,9 @@ internal sealed class CombatRisk
                             bool planteraCleanDash = !plantera || dashCost <= 15f && (recentTurn || target.life * 2 <= target.lifeMax);
                             bool safeTurnDash = wantTurnDash && dashCost <= Math.Min(runCost, 40f);
                             bool safeEvadeDash = wantEvadeDash && (dashCost <= 80f && dashCost + 60f < runCost && dashCost < runCost * 0.5f ||
-                                (destroyerHeadDanger || bossRushing && bossDist < 220f) && dashCost <= Math.Min(runCost, 40f));
+                                actor.dashType != 2 && IncomingShot && runCost >= 400f && dashCost <= 260f && dashCost < runCost * 0.35f ||
+                                (destroyerHeadDanger || bossRushing && bossDist < 220f) && dashCost <= Math.Min(runCost, 40f) ||
+                                actor.dashType != 2 && Overlapping && dashCost + 200f < runCost * 0.65f);
                             if (planteraCleanDash && (safeTurnDash || safeEvadeDash))
                             {
                                 dash = dir;
@@ -1646,6 +2033,8 @@ internal sealed class CombatRisk
             wantJump = false;
             vertical = duke ? (feet.Y < origin.Y + 128f ? 1 : 0) :
                 golem ? (feet.Y < origin.Y - 176f ? 1 : 0) :
+                airPillar && infiniteFlight ? (feet.Y < origin.Y - 64f ? 1 : 0) :
+                moonLord && infiniteFlight ? (feet.Y < origin.Y - 48f ? 1 : 0) :
                 empressDash ? (feet.Y < origin.Y + 96f ? 1 : 0) :
                 empress ? (feet.Y < origin.Y - 176f ? 1 : 0) :
                 !destroyer && !plantera && feet.Y < origin.Y - 24f ? 1 : 0;
@@ -1762,9 +2151,15 @@ internal sealed class CombatRisk
         {
             Hazard h = nearby[i];
             bool first = true;
+            Vector2 prev = h.Offset;
             for (int t = 1; t <= h.Ticks; t++)
             {
-                Vector2 d = h.At(t) - displacement * (t / (float)Horizon);
+                Vector2 cur = h.At(t) - displacement * (t / (float)Horizon);
+                Vector2 seg = cur - prev;
+                Vector2 d = seg.LengthSquared() > 1f
+                    ? prev + seg * Math.Clamp(-Vector2.Dot(prev, seg) / seg.LengthSquared(), 0f, 1f)
+                    : cur;
+                prev = cur;
                 float clearance = Math.Max(Math.Abs(d.X) - h.Extent.X, Math.Abs(d.Y) - h.Extent.Y);
                 // Entering the hitbox earlier is worse than buying time, even if crossing it is fast.
                 // Scale by h.Ticks (up to ShotHorizon=30), NEVER Horizon=16, so late hits (t=18..30) never go negative!

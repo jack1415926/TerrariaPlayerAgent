@@ -562,13 +562,16 @@ public sealed partial class MultiplayerTasks
             }
             return false;
         }
-        if (!ActionsEnabled || !Probe.ControllerValid || Main.player[Probe.ControllerSlot].dead ||
+        if (!ActionsEnabled || !Probe.ControllerValid ||
             Demo.Actor is not { dead: false } actor ||
             !NativeCombat.IsAuthoritativeActor(actor) || Main.GameUpdateCount < nextSurvivalCheck)
             return false;
+        bool controllerDead = Main.player[Probe.ControllerSlot].dead;
         bool threatened = localRisk.Hostile || localRisk.Environment;
         bool inActiveCombat = combatSession.Local != null || companion.EventSupport != null ||
             threatened && (companion.Risk.BossRush || companion.Risk.IncomingShot);
+        if (controllerDead && !inActiveCombat)
+            return false;
         bool busyAnimation = actor.itemAnimation > 0 || actor.itemTime > 0;
         if (busyAnimation && !inActiveCombat)
             return false;

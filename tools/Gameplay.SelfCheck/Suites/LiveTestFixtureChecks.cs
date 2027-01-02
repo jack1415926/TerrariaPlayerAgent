@@ -63,6 +63,8 @@ internal sealed partial class GameplayFixture
             NPC.downedPlantBoss = NPC.downedGolemBoss = NPC.downedFishron = NPC.downedEmpressOfLight =
                 NPC.downedAncientCultist = NPC.downedMoonlord = false;
             NPC.downedTowerSolar = NPC.downedTowerVortex = NPC.downedTowerNebula = NPC.downedTowerStardust = false;
+            NPC.TowerActiveSolar = NPC.TowerActiveVortex = NPC.TowerActiveNebula = NPC.TowerActiveStardust = false;
+            NPC.LunarApocalypseIsUp = false;
 
             if (id is "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual" or "boss-laser" or "boss-flame")
                 NPC.downedMechBoss1 = NPC.downedMechBossAny = true;
@@ -75,6 +77,13 @@ internal sealed partial class GameplayFixture
             {
                 NPC.downedMechBoss1 = NPC.downedMechBoss2 = NPC.downedMechBoss3 = NPC.downedMechBossAny = true;
                 NPC.downedPlantBoss = NPC.downedGolemBoss = true;
+            }
+            else if (id is "boss-pillar-vortex" or "boss-pillar-stardust" or "boss-pillar-nebula" or "boss-pillar-solar")
+            {
+                NPC.downedMechBoss1 = NPC.downedMechBoss2 = NPC.downedMechBoss3 = NPC.downedMechBossAny = true;
+                NPC.downedPlantBoss = NPC.downedGolemBoss = NPC.downedAncientCultist = true;
+                NPC.LunarApocalypseIsUp = true;
+                NPC.TowerActiveVortex = NPC.TowerActiveStardust = NPC.TowerActiveNebula = NPC.TowerActiveSolar = true;
             }
             else if (id == "boss-moon-lord")
             {
@@ -109,6 +118,7 @@ internal sealed partial class GameplayFixture
         foreach (string cid in bossCases)
         {
             bool[] evils = cid is "boss-plantera" or "boss-golem" or "boss-duke-long" or "boss-empress" or "boss-cultist" or "boss-moon-lord"
+                or "boss-pillar-vortex" or "boss-pillar-stardust" or "boss-pillar-nebula" or "boss-pillar-solar"
                 ? [false, true]
                 : [false];
             foreach (bool crimson in evils)
@@ -189,6 +199,69 @@ internal sealed partial class GameplayFixture
             }
         }
 
+        // Verify Post-Empress snowball upgrade equips Soaring Insignia (infinite flight) on Cultist & Moon Lord.
+        foreach (string insigId in new[] { "boss-cultist", "boss-moon-lord" })
+        {
+            SetProgress(insigId, crimson: false);
+            NPC.downedEmpressOfLight = true;
+            object testObj = Activator.CreateInstance(testRecordType, [insigId, "combat", "击败测试", "goal", "boss", 0, null, "boss", null, 0, 0, null])!;
+            Array testsArr = Array.CreateInstance(testRecordType, 1);
+            testsArr.SetValue(testObj, 0);
+            Field(lt, "tests", testsArr);
+            Field(lt, "index", 0);
+            int tx = (int)xProp.GetValue(lt)!;
+            int ty = (int)yProp.GetValue(lt)!;
+            ResetActorForFixture(actor, tx, ty);
+            prepareBossMethod.Invoke(lt, [actor]);
+            actor.Bottom = new Vector2(tx * 16 + 8, ty * 16);
+            string? inv = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
+            Check(inv == null && actor.armor[3].type == ItemID.EmpressFlightBooster,
+                $"{insigId}(post-empress): expected valid Soaring Insignia kit, got inv={inv}, slot3={actor.armor[3].type}");
+        }
+
+        // Verify Post-Duke Tsunami on Vortex Pillar and Post-Vortex Phantasm / Vortex Beater on remaining Pillars.
+        {
+            SetProgress("boss-pillar-vortex", crimson: false);
+            NPC.downedFishron = true;
+            NPC.downedEmpressOfLight = true;
+            object testObj = Activator.CreateInstance(testRecordType, ["boss-pillar-vortex", "combat", "击败测试", "goal", "boss", 0, null, "boss", null, 0, 0, null])!;
+            Array testsArr = Array.CreateInstance(testRecordType, 1);
+            testsArr.SetValue(testObj, 0);
+            Field(lt, "tests", testsArr);
+            Field(lt, "index", 0);
+            int tx = (int)xProp.GetValue(lt)!;
+            int ty = (int)yProp.GetValue(lt)!;
+            ResetActorForFixture(actor, tx, ty);
+            prepareBossMethod.Invoke(lt, [actor]);
+            actor.Bottom = new Vector2(tx * 16 + 8, ty * 16);
+            string? inv = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
+            Check(inv == null && actor.inventory[0].type == ItemID.Tsunami && actor.armor[0].type == ItemID.ShroomiteHeadgear &&
+                actor.armor[3].type == ItemID.EmpressFlightBooster,
+                $"boss-pillar-vortex(post-duke): expected valid Tsunami + Soaring Insignia kit, got inv={inv}, w={actor.inventory[0].type}");
+        }
+        foreach (string pilId in new[] { "boss-pillar-stardust", "boss-pillar-nebula", "boss-pillar-solar" })
+        {
+            SetProgress(pilId, crimson: false);
+            NPC.downedFishron = true;
+            NPC.downedEmpressOfLight = true;
+            NPC.downedTowerVortex = true;
+            NPC.TowerActiveVortex = false;
+            object testObj = Activator.CreateInstance(testRecordType, [pilId, "combat", "击败测试", "goal", "boss", 0, null, "boss", null, 0, 0, null])!;
+            Array testsArr = Array.CreateInstance(testRecordType, 1);
+            testsArr.SetValue(testObj, 0);
+            Field(lt, "tests", testsArr);
+            Field(lt, "index", 0);
+            int tx = (int)xProp.GetValue(lt)!;
+            int ty = (int)yProp.GetValue(lt)!;
+            ResetActorForFixture(actor, tx, ty);
+            prepareBossMethod.Invoke(lt, [actor]);
+            actor.Bottom = new Vector2(tx * 16 + 8, ty * 16);
+            string? inv = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
+            int expectedWeapon = pilId == "boss-pillar-stardust" ? ItemID.Phantasm : ItemID.VortexBeater;
+            Check(inv == null && actor.inventory[0].type == expectedWeapon && actor.armor[3].type == ItemID.EmpressFlightBooster,
+                $"{pilId}(post-vortex): expected valid weapon #{expectedWeapon} + Soaring Insignia kit, got inv={inv}, w={actor.inventory[0].type}, slot3={actor.armor[3].type}");
+        }
+
         // Strict negative progression checks: ensure cross-progression / already-downed worlds are rejected.
         SetProgress("boss-destroyer", crimson: true);
         Check(!EvalWorldCompat("boss-destroyer"), "boss-destroyer must reject Crimson worlds");
@@ -219,9 +292,17 @@ internal sealed partial class GameplayFixture
         NPC.downedAncientCultist = true;
         Check(!EvalWorldCompat("boss-cultist"), "boss-cultist must reject already-downed Cultist");
 
+        SetProgress("boss-pillar-vortex", crimson: false);
+        NPC.LunarApocalypseIsUp = false;
+        Check(!EvalWorldCompat("boss-pillar-vortex"), "boss-pillar-vortex must reject worlds without active Lunar Apocalypse");
+        SetProgress("boss-pillar-vortex", crimson: false);
+        NPC.downedTowerVortex = true;
+        Check(!EvalWorldCompat("boss-pillar-vortex"), "boss-pillar-vortex must reject already-downed Vortex Pillar");
+
         SetProgress("boss-moon-lord", crimson: false);
         NPC.downedTowerVortex = false;
         Check(!EvalWorldCompat("boss-moon-lord"), "boss-moon-lord must reject incomplete 4 Pillars");
+
         SetProgress("boss-moon-lord", crimson: false);
         NPC.downedMoonlord = true;
         Check(!EvalWorldCompat("boss-moon-lord"), "boss-moon-lord must reject already-downed Moon Lord");

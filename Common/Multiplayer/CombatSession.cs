@@ -90,6 +90,7 @@ internal sealed class CombatSession
             NPCID.DukeFishron => npc.type is NPCID.DetonatingBubble or NPCID.Sharkron or NPCID.Sharkron2,
             NPCID.CultistBoss => npc.type is NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead,
             NPCID.MoonLordCore => npc.type is NPCID.MoonLordHead or NPCID.MoonLordHand or NPCID.MoonLordFreeEye or NPCID.MoonLordLeechBlob,
+            _ when LocalCombat.IsLunarPillar(target.Type) => LocalCombat.IsPillarMinion(target.Type, npc.type),
             _ when LocalCombat.IsWormBoss(target.Type) =>
                 LocalCombat.IsWormBoss(npc.type) || npc.type == NPCID.VileSpitEaterOfWorlds,
             _ => false

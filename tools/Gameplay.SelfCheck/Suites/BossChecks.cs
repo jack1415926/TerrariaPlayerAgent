@@ -692,6 +692,11 @@ internal sealed partial class GameplayFixture
 
             var dukeMain = Spawn(103, NPCID.DukeFishron, NPCAIStyleID.DukeFishron, 340);
             dukeMain.boss = true;
+            dukeMain.chaseable = false;
+            dukeMain.dontTakeDamage = false;
+            Check((bool)activeEnc.Invoke(null, [dukeMain])!,
+                "Duke Fishron Phase 3 unchaseable teleport keeps bound boss encounter active");
+            dukeMain.chaseable = true;
             var bubble = Spawn(104, NPCID.DetonatingBubble, 0, 360);
             bubble.velocity = new Vector2(-10f, 0f);
             bubble.damage = 100;
@@ -703,6 +708,29 @@ internal sealed partial class GameplayFixture
             sharkron.velocity = new Vector2(-12f, 0f);
             Check(ReferenceEquals(resolveAim.Invoke(null, [actor, dukeMain, actor.inventory[0], true, false, "击败猪龙鱼公爵"]), sharkron),
                 "Duke Fishron intercepts approaching Sharkron within 440px before contact");
+            // Multi-segment Cthulunado merges into a full-height vertical column without starving regular shots.
+            for (int seg = 0; seg < 6; seg++)
+            {
+                var nado = Terraria.Main.projectile[20 + seg];
+                nado.SetDefaults(ProjectileID.Cthulunado);
+                nado.active = true;
+                nado.hostile = true;
+                nado.damage = 70;
+                nado.timeLeft = 200;
+                nado.width = 200;
+                nado.height = 56;
+                nado.velocity = Vector2.Zero;
+                nado.Center = actor.Center + new Vector2(180f, -seg * 52f);
+            }
+            actor.velocity = new Vector2(10f, 0f);
+            Call(danger, "Observe", actor);
+            float nadoInto = (float)costMethod.Invoke(danger, [new Vector2(160f, 0f)])!;
+            float nadoAway = (float)costMethod.Invoke(danger, [new Vector2(-160f, 0f)])!;
+            Check((bool)Property(danger, "TornadoThreat")! && nadoInto > nadoAway + 200f,
+                $"Cthulunado column merged and penalized on forward flight (into={nadoInto:F0}, away={nadoAway:F0})");
+            for (int seg = 0; seg < 6; seg++) Terraria.Main.projectile[20 + seg].active = false;
+            actor.velocity = Vector2.Zero;
+            Call(danger, "Clear");
             sharkron.active = dukeMain.active = false;
 
             // 8e. Native Hoverboard (wingsLogic=22) emits Down + Jump during calm Empress hover,
@@ -811,11 +839,16 @@ internal sealed partial class GameplayFixture
             // 8d. Moon Lord core/parts targeting & Phantasmal Deathray (455) beam detection.
             var mlCore = Spawn(106, NPCID.MoonLordCore, NPCAIStyleID.MoonLordCore, 260);
             mlCore.boss = true;
+            mlCore.damage = mlCore.defDamage = 0;
             mlCore.dontTakeDamage = true;
             var mlHead = Spawn(107, NPCID.MoonLordHead, NPCAIStyleID.MoonLordHead, 260);
             Check(Pattern(mlCore) == "Transform" &&
                 ReferenceEquals(resolveAim.Invoke(null, [actor, mlCore, actor.inventory[0], true, false, "击败月球领主"]), mlHead),
                 "Moon Lord targets open forehead eye while core is closed");
+            mlCore.dontTakeDamage = false;
+            Check((bool)activeEnc.Invoke(null, [mlCore])!,
+                "Moon Lord open core with zero contact damage keeps bound boss encounter active");
+            mlCore.dontTakeDamage = true;
             var ray = Terraria.Main.projectile[18];
             ray.SetDefaults(ProjectileID.PhantasmalDeathray);
             ray.active = true;
@@ -832,6 +865,134 @@ internal sealed partial class GameplayFixture
             Check((bool)Property(danger, "IncomingShot")!, "Moon Lord Phantasmal Deathray (455) beam detected from 600px away");
             ray.active = false;
             mlCore.active = mlHead.active = empress.active = false;
+
+            // 8e. Celestial Pillar shield minion clearing, Selenian reflection skip, and Solar low-altitude Crawltipede guard.
+            var solar = Spawn(113, NPCID.LunarTowerSolar, NPCAIStyleID.CelestialPillar, 360);
+            solar.boss = false;
+            solar.damage = solar.defDamage = 0;
+            solar.dontTakeDamage = true;
+            Check((bool)activeEnc.Invoke(null, [solar])!,
+                "shielded Celestial Pillar with boss=false and damage=0 keeps combat encounter active");
+            var selenian = Spawn(114, NPCID.SolarSolenian, 0, 120);
+            selenian.reflectsProjectiles = true;
+            var corite = Spawn(115, NPCID.SolarCorite, 0, 260);
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, solar, actor.inventory[0], true, false, "击败日耀柱"]), corite),
+                "shielded Solar Pillar skips spinning reflecting Selenian and focuses vulnerable Corite minion");
+            solar.dontTakeDamage = false;
+            corite.Center = actor.Center + new Vector2(400f, 0f);
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, solar, actor.inventory[0], true, false, "击败日耀柱"]), solar),
+                "exposed Solar Pillar focuses the Pillar directly when minions are outside close range");
+            // Solar Pillar low-altitude guard: Hoverboard must NOT hover or climb at/above 12 tiles above ground
+            // (Crawltipede AI_006_Worms aggros when no solid tile exists within 15 tiles below player center).
+            actor.wingsLogic = ArmorIDs.Wing.Hoverboard;
+            actor.wingTime = 140;
+            actor.position.Y -= 192f;
+            object solarKiteState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(solarKiteState, 1);
+            object?[] solarArgs = [demo, actor, solar, actor.Bottom + new Vector2(0, 192f), 1600f, 2200f, solarKiteState, null];
+            bool okSolarKite = (bool)evalKite.Invoke(danger, solarArgs)!;
+            bool solarJump = (bool)solarArgs[7]!.GetType().GetProperty("Jump", all)!.GetValue(solarArgs[7])!;
+            int solarVert = (int)solarArgs[7]!.GetType().GetProperty("Vertical", all)!.GetValue(solarArgs[7])!;
+            actor.position.Y += 192f;
+            Check(okSolarKite && !solarJump && solarVert == 0,
+                $"Solar Pillar enforces low-altitude Crawltipede guard (jump={solarJump}, vert={solarVert})");
+            selenian.active = corite.active = solar.active = false;
+            Call(danger, "Clear");
+
+            // 8f. Fast multi-update swept-segment Cost() anti-tunneling (VortexLaser 48 px/tick passes between integer ticks).
+            var vLaser = Terraria.Main.projectile[19];
+            vLaser.SetDefaults(ProjectileID.VortexLaser);
+            vLaser.active = true;
+            vLaser.hostile = true;
+            vLaser.damage = 60;
+            vLaser.timeLeft = 600;
+            vLaser.extraUpdates = 2; // MaxUpdates = 3 -> 48 px/tick
+            vLaser.velocity = new Vector2(-16f, 0f);
+            vLaser.Center = actor.Center + new Vector2(216f, 0f); // At t=4 -> +24px, at t=5 -> -24px (straddles actor!)
+            actor.velocity = Vector2.Zero;
+            Call(danger, "Observe", actor);
+            float laserStay = (float)costMethod.Invoke(danger, [Vector2.Zero])!;
+            float laserDodge = (float)costMethod.Invoke(danger, [new Vector2(0f, -160f)])!;
+            Check((bool)Property(danger, "IncomingShot")! && laserStay > 1000f && laserDodge < 200f && laserStay > laserDodge + 2000f,
+                $"swept-segment Cost() detects fast 48px/t VortexLaser between integer ticks (stay={laserStay:F0}, dodge={laserDodge:F0})");
+            vLaser.active = false;
+
+            // 8g. Vortex Lightning portal telegraph (damage==0), VortexLightning oldPos[] trail, and VortexAcid gravity arc.
+            var vPortal = Terraria.Main.projectile[20];
+            vPortal.SetDefaults(ProjectileID.VortexVortexLightning);
+            vPortal.active = true;
+            vPortal.hostile = true;
+            vPortal.damage = 0;
+            vPortal.timeLeft = 100;
+            vPortal.ai[0] = 72f;
+            vPortal.ai[1] = MathF.PI; // Aiming left straight at actor
+            vPortal.Center = actor.Center + new Vector2(400f, 0f);
+            Call(danger, "Observe", actor);
+            Check((bool)Property(danger, "IncomingShot")!,
+                "zero-damage VortexVortexLightning (578) portal telegraph triggers beam avoidance before firing");
+            vPortal.active = false;
+
+            var vAcid = Terraria.Main.projectile[21];
+            vAcid.SetDefaults(ProjectileID.VortexAcid);
+            vAcid.active = true;
+            vAcid.hostile = true;
+            vAcid.damage = 50;
+            vAcid.timeLeft = 300;
+            vAcid.ai[0] = 15f; // Gravity (+0.1f/tick) already active
+            vAcid.velocity = new Vector2(-10f, -1.2f);
+            vAcid.Center = actor.Center + new Vector2(240f, -10f); // Over 24 ticks: dx=-240, dy=-28.8 + 0.05*24*25 = +1.2 -> hits actor!
+            Call(danger, "Observe", actor);
+            Check((bool)Property(danger, "IncomingShot")!,
+                "VortexAcid (581) upward-launched parabolic arc (+0.1f/tick gravity) is detected before drop-in");
+            vAcid.active = false;
+
+            // 8h. Moon Lord synchronized 3-eye focus & Phantasmal Deathray tangent over-the-head orbit.
+            mlCore.active = true;
+            mlCore.dontTakeDamage = true;
+            mlHead.active = true;
+            mlHead.dontTakeDamage = false;
+            mlHead.lifeMax = 100000;
+            mlHead.life = 80000;
+            mlHead.Center = actor.Center + new Vector2(500f, -120f);
+            var mlHandL = Spawn(116, NPCID.MoonLordHand, NPCAIStyleID.MoonLordHand, 220);
+            mlHandL.dontTakeDamage = false;
+            mlHandL.lifeMax = 60000;
+            mlHandL.life = 6000; // <= 15% HP
+            var mlHandR = Spawn(117, NPCID.MoonLordHand, NPCAIStyleID.MoonLordHand, 360);
+            mlHandR.dontTakeDamage = false;
+            mlHandR.lifeMax = 60000;
+            mlHandR.life = 45000;
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, mlCore, actor.inventory[0], true, false, "击败月球领主"]), mlHead),
+                "Moon Lord open Forehead Eye takes priority over closer weakened Hands");
+            mlHead.dontTakeDamage = true;
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, mlCore, actor.inventory[0], true, false, "击败月球领主"]), mlHandR),
+                "while Forehead Eye is healthy and closed, Moon Lord softens the higher-HP Hand instead of popping a <=15% Hand early");
+            ray.SetDefaults(ProjectileID.PhantasmalDeathray);
+            ray.active = true;
+            ray.hostile = true;
+            ray.damage = 100;
+            ray.timeLeft = 140;
+            ray.scale = 1f;
+            ray.localAI[1] = 1600f;
+            ray.ai[0] = 0.015f; // Sweeping clockwise (upward from below-left toward top)
+            ray.ai[1] = mlHead.whoAmI;
+            ray.velocity = new Vector2(-0.8f, 0.6f); // Pointing down-left; actor is left of mlHead
+            ray.Center = actor.Center + new Vector2(500f, -60f);
+            Call(danger, "Observe", actor);
+            Check((bool)Property(danger, "DeathrayActive")!,
+                "sweeping PhantasmalDeathray approaching actor activates Deathray orbit tracking");
+            actor.wingsLogic = ArmorIDs.Wing.BetsyWings;
+            actor.wingTime = 150;
+            object mlKiteState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(mlKiteState, -1);
+            object?[] mlArgs = [demo, actor, mlCore, actor.Bottom, 3200f, 2200f, mlKiteState, null];
+            bool okMlKite = (bool)evalKite.Invoke(danger, mlArgs)!;
+            int mlDir = (int)mlArgs[7]!.GetType().GetProperty("Horizontal", all)!.GetValue(mlArgs[7])!;
+            bool mlJump = (bool)mlArgs[7]!.GetType().GetProperty("Jump", all)!.GetValue(mlArgs[7])!;
+            Check(okMlKite && mlDir == 1 && mlJump,
+                $"PhantasmalDeathray tangent orbit arcs up & over Forehead Eye (dir={mlDir}, jump={mlJump})");
+            ray.active = false;
+            mlCore.active = mlHead.active = mlHandL.active = mlHandR.active = false;
             Call(danger, "Clear");
 
             actor.wingsLogic = prevWings;

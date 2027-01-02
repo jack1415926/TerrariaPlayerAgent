@@ -6,7 +6,7 @@ using Terraria.ModLoader;
 
 namespace TerrariaPlayerAgent.Common;
 
-internal enum AttackForm { None, Swing, Thrust, Spear, Whip, Yoyo, Shot, Minion, Sentry, Flail, Guided, Charge }
+internal enum AttackForm { None, Swing, Thrust, Spear, Whip, Yoyo, Shot, ChannelShot, Minion, Sentry, Flail, Guided, Charge }
 
 internal static class CombatWeapon
 {
@@ -22,8 +22,13 @@ internal static class CombatWeapon
         bool melee = item.DamageType.CountsAsClass(DamageClass.Melee);
         if (item.channel)
         {
-            if (Main.netMode != NetmodeID.Server || item.consumable || item.useAmmo != AmmoID.None ||
+            if (Main.netMode != NetmodeID.Server || item.consumable ||
                 Defaults(item.shoot) is not { friendly: true, hostile: false } held) return AttackForm.None;
+            // Vanilla Terraria 1.4.4.9 AI_075 held ranged launchers that consume ammo continuously while channeled.
+            if (item.type == ItemID.VortexBeater && held.type == ProjectileID.VortexBeater && item.useAmmo == AmmoID.Bullet ||
+                item.type == ItemID.Phantasm && held.type == ProjectileID.Phantasm && item.useAmmo == AmmoID.Arrow)
+                return AttackForm.ChannelShot;
+            if (item.useAmmo != AmmoID.None) return AttackForm.None;
             if (item.type == ItemID.ChargedBlasterCannon && held.type == ProjectileID.ChargedBlasterCannon)
                 return AttackForm.Charge;
             if (!CombatProjectile(item.shoot)) return AttackForm.None;
@@ -81,7 +86,8 @@ internal static class CombatWeapon
     }
 
     internal static bool Summon(this AttackForm form) => form is AttackForm.Minion or AttackForm.Sentry;
-    internal static bool Controlled(this AttackForm form) => form is AttackForm.Flail or AttackForm.Guided or AttackForm.Charge;
+    internal static bool Controlled(this AttackForm form) =>
+        form is AttackForm.Flail or AttackForm.Guided or AttackForm.Charge or AttackForm.ChannelShot;
 
     internal static float SlotCost(Item item, Projectile sample) =>
         Math.Max(sample.minionSlots, ItemID.Sets.StaffMinionSlotsRequired[item.type]);
@@ -151,7 +157,8 @@ internal static class CombatWeapon
         // aiStyle alone does not identify a trajectory. Custom AI may turn, accelerate or split.
         Path model = type switch
         {
-            ProjectileID.ChlorophyteBullet or ProjectileID.Bee or ProjectileID.GiantBee => Path.Homing,
+            ProjectileID.ChlorophyteBullet or ProjectileID.Bee or ProjectileID.GiantBee or
+                ProjectileID.VortexBeaterRocket or ProjectileID.PhantasmArrow => Path.Homing,
             ProjectileID.CrystalBullet => Path.Splitting,
             _ when sample.aiStyle == ProjAIStyleID.Boomerang => Path.Returning,
             ProjectileID.WoodenArrowFriendly or ProjectileID.FlamingArrow or ProjectileID.UnholyArrow or
@@ -176,7 +183,7 @@ internal static class CombatWeapon
             return new(Path.WoodenArrow, speed * updates * .5f, speed * updates * 20f, updates, sample.tileCollide);
         float horizon = model switch
         {
-            Path.WoodenArrow => extended ? (type == ProjectileID.WoodenArrowFriendly ? 43 : 52) : 28,
+            Path.WoodenArrow => extended ? (type == ProjectileID.WoodenArrowFriendly ? 43 : 68) : 28,
             Path.Direct when dry && extended && sample.aiStyle == ProjAIStyleID.GemStaffBolt => 72,
             Path.Direct => extended ? 56 : 40,
             Path.Homing or Path.Splitting => extended ? 52 : 36,
@@ -195,6 +202,7 @@ internal static class CombatWeapon
         AttackForm.Flail => 45,
         AttackForm.Guided => 120,
         AttackForm.Charge => 240,
+        AttackForm.ChannelShot => 18,
         _ => 1
     };
 

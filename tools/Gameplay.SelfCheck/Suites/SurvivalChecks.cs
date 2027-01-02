@@ -478,5 +478,47 @@ internal sealed partial class GameplayFixture
         }
         finally { On_NetMessage.SendData -= captureFairySync; }
 
+        // Active-combat quick-heal continues when the human controller is temporarily respawning,
+        // while non-combat idle survival still waits for a living controller.
+        actor.statLifeMax = actor.statLifeMax2 = 500;
+        actor.statLife = 120;
+        actor.potionDelay = 0;
+        int sickIdx = actor.FindBuffIndex(BuffID.PotionSickness);
+        if (sickIdx >= 0) actor.DelBuff(sickIdx);
+        for (int i = 0; i < 50; i++) actor.inventory[i] = new Item();
+        actor.inventory[0] = new Item(ItemID.IronBroadsword);
+        actor.inventory[1] = new Item(ItemID.GreaterHealingPotion) { stack = 3 };
+        actor.selectedItem = 0;
+        bool savedOwnerDead = owner.dead;
+        try
+        {
+            owner.dead = true;
+            Field(tasks, "nextSurvivalCheck", 0UL);
+            Call(tasks, "UpdateSurvival");
+            Check(actor.statLife == 120 && actor.inventory[1].stack == 3,
+                "idle non-combat survival stays paused while controller is dead");
+
+            var dummyHostile = Terraria.Main.npc[61];
+            dummyHostile.SetDefaults(NPCID.BlueSlime);
+            dummyHostile.active = true;
+            dummyHostile.life = dummyHostile.lifeMax = 500;
+            dummyHostile.Center = actor.Center + new Vector2(120f, 0f);
+            object combatSession = tasks.GetType().GetField("combatSession", all)!.GetValue(tasks)!;
+            Type localCombatType = asm.GetType("TerrariaPlayerAgent.Common.LocalCombat")!;
+            object localCombat = Activator.CreateInstance(localCombatType, all, null,
+                [actor, dummyHostile, 0, "击败测试", false, true, null], null)!;
+            Field(combatSession, "<Local>k__BackingField", localCombat);
+            Field(tasks, "nextSurvivalCheck", 0UL);
+            Call(tasks, "UpdateSurvival");
+            Check(actor.statLife == 270 && actor.inventory[1].stack == 2 && actor.potionDelay > 0,
+                "active-combat quick-heal continues while controller is respawning");
+            Field(combatSession, "<Local>k__BackingField", null);
+            dummyHostile.active = false;
+        }
+        finally
+        {
+            owner.dead = savedOwnerDead;
+        }
+
     }
 }

@@ -279,8 +279,10 @@ internal static class SurvivalEquipment
                 else if (target.type == NPCID.Probe)
                     score *= 0.30f;
             }
+            if (item.type == ItemID.VortexBeater) score *= 1.6f;
+            else if (item.type == ItemID.Phantasm) score *= 3.2f;
             if (actor.selectedItem == i) score *= 1.15f;
-            if (form == AttackForm.Shot)
+            if (form is AttackForm.Shot or AttackForm.ChannelShot)
             {
                 if (!tactics.Pressure && distance < LocalCombat.StandOff(actor, item) * .45f) score *= .6f;
             }

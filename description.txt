@@ -1,4 +1,4 @@
 An independent, server-authoritative AI player teammate for Terraria / tModLoader multiplayer (Host & Play and Dedicated Server).
 Follows native Terraria rules for movement, combat, bounded exploration, gathering, fishing, special boss triggers, event support, crafting, storage, building, wiring, liquids, NPC shops, and persistence, with offline local commands, suggestions and individually authorized assistance, Combat/Logistics role switching, and an optional built-in OpenAI-compatible LLM runtime.
 
-Terraria / tModLoader 多人联机独立 AI 队友模组（支持 Host & Play 与独立专用服务器）。支持特殊首领触发、事件协防、重生会合与补给、世界进度评估、队友装备成长规划，以及克苏鲁之眼、骷髅王、双子魔眼、机械骷髅王、世纪之花与猪龙鱼公爵的阶段识别和战术调整。严格遵循原版移动、战斗、有界探索、采集、钓鱼、召唤、制作、背包整理、快速堆叠、仓储、施工、电路、液体、商店与存档规则，离线支持指令、建议和逐项授权的自主协助，支持内置 OpenAI 兼容模型直连与战斗/后勤角色定位切换。
+Terraria / tModLoader 多人联机独立 AI 队友模组（支持 Host & Play 与独立专用服务器）。支持特殊首领触发、事件协防、重生会合与补给、世界进度评估、队友装备成长规划，以及涵盖肉前七王、机械三王、世纪之花、石巨人、猪龙鱼公爵、光之女皇、拜月教邪教徒、四天界柱与月球领主的全主线首领阶段识别与战术机动（含星旋机枪、幻影弓等引导远程武器）。严格遵循原版移动、战斗、有界探索、采集、钓鱼、召唤、制作、背包整理、快速堆叠、仓储、施工、电路、液体、商店与存档规则，离线支持指令、建议和逐项授权的自主协助，支持内置 OpenAI 兼容模型直连与战斗/后勤角色定位切换。

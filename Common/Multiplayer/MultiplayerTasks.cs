@@ -784,7 +784,7 @@ public sealed partial class MultiplayerTasks : ModSystem
             const int GolemAnySentinel = -3;
             const int EaterAnySentinel = -4;
             int bossPart = System.Text.RegularExpressions.Regex.Match(normalized,
-                $@"(?:攻击|击败|消灭|射击)\s*(史莱姆王|克苏鲁之眼|克眼|世界吞噬怪|世吞|克苏鲁之脑|克脑|蜂王|血肉墙|肉山|史莱姆皇后|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?|双子魔眼|双子眼|魔焰眼|激光眼|毁灭者|世纪之花|世花|猪龙鱼公爵|猪鲨|公爵|石巨人|光之女皇|光女|拜月教邪教徒|教徒|月球领主|月总)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
+                $@"(?:攻击|击败|消灭|射击)\s*(史莱姆王|克苏鲁之眼|克眼|世界吞噬怪|世吞|克苏鲁之脑|克脑|蜂王|血肉墙|肉山|史莱姆皇后|机械骷髅王(?:头部)?|机骷|骷髅王(?:的手|之手|手部|头部)?|双子魔眼|双子眼|魔焰眼|激光眼|毁灭者|世纪之花|世花|猪龙鱼公爵|猪鲨|公爵|石巨人|光之女皇|光女|拜月教邪教徒|教徒|日耀柱|星旋柱|星云柱|星尘柱|月球领主|月总)(?:(?:{WoodCollectionPolicy.QuantityPattern})次)?$").Groups[1].Value switch
             {
                 "史莱姆王" => NPCID.KingSlime,
                 "克苏鲁之眼" or "克眼" => NPCID.EyeofCthulhu,
@@ -805,6 +805,10 @@ public sealed partial class MultiplayerTasks : ModSystem
                 "石巨人" => GolemAnySentinel,
                 "光之女皇" or "光女" => NPCID.HallowBoss,
                 "拜月教邪教徒" or "教徒" => NPCID.CultistBoss,
+                "日耀柱" => NPCID.LunarTowerSolar,
+                "星旋柱" => NPCID.LunarTowerVortex,
+                "星云柱" => NPCID.LunarTowerNebula,
+                "星尘柱" => NPCID.LunarTowerStardust,
                 "月球领主" or "月总" => NPCID.MoonLordCore,
                 _ => 0
             };
