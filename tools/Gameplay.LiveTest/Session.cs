@@ -254,6 +254,77 @@ public sealed partial class LiveTest
         samples = 0;
         received = false;
         inputTick = 0;
+        observedNpcs.Clear();
+        observedProjs.Clear();
+        observedBuffs.Clear();
+    }
+
+    private void NoteEntityIds(int npcType = 0, int projType = 0, int buffType = 0)
+    {
+        if (npcType > 0) observedNpcs.Add(npcType);
+        if (projType > 0) observedProjs.Add(projType);
+        if (buffType > 0) observedBuffs.Add(buffType);
+    }
+
+    private int[] ActiveDebuffs(Player p)
+    {
+        var list = new System.Collections.Generic.List<int>();
+        for (int i = 0; i < p.buffType.Length; i++)
+        {
+            int t = p.buffType[i];
+            if (t <= 0 || p.buffTime[i] <= 0) continue;
+            // Terraria marks un-cancellable station/equip auras in Main.debuff[]; exclude benign buffs so only genuine combat debuffs surface.
+            if (t is BuffID.PotionSickness or BuffID.ManaSickness or BuffID.Campfire or BuffID.HeartLamp or BuffID.CatBast
+                or BuffID.Sunflower or BuffID.PeaceCandle or BuffID.StarInBottle or BuffID.DryadsWard or BuffID.Honey
+                or BuffID.Werewolf or BuffID.Merfolk or BuffID.ShadowDodge or BuffID.IceBarrier or BuffID.PaladinsShield)
+                continue;
+            if (t < Main.debuff.Length && Main.debuff[t])
+            {
+                list.Add(t);
+                observedBuffs.Add(t);
+            }
+        }
+        return list.ToArray();
+    }
+
+    private static int HealingPotionCount(Player p)
+    {
+        int total = 0;
+        for (int i = 0; i < 50; i++)
+            if (p.inventory[i] is { IsAir: false, potion: true, healLife: > 0 } item)
+                total += item.stack;
+        return total;
+    }
+
+    private static string? ResolveNpcName(int type) =>
+        type <= 0 ? null :
+        NPCID.Search.TryGetName(type, out string name) ? name :
+        NPCLoader.GetNPC(type)?.Name;
+
+    private static string? ResolveProjName(int type) =>
+        type <= 0 ? null :
+        ProjectileID.Search.TryGetName(type, out string name) ? name :
+        ProjectileLoader.GetProjectile(type)?.Name;
+
+    private static string? ResolveBuffName(int type) =>
+        type <= 0 ? null :
+        BuffID.Search.TryGetName(type, out string name) ? name :
+        BuffLoader.GetBuff(type)?.Name;
+
+    private void EmitEntityNames()
+    {
+        if (observedNpcs.Count == 0 && observedProjs.Count == 0 && observedBuffs.Count == 0) return;
+        var npc = new System.Collections.Generic.Dictionary<string, string>();
+        foreach (int id in observedNpcs)
+            if (ResolveNpcName(id) is { } name) npc[id.ToString()] = name;
+        var proj = new System.Collections.Generic.Dictionary<string, string>();
+        foreach (int id in observedProjs)
+            if (ResolveProjName(id) is { } name) proj[id.ToString()] = name;
+        var buff = new System.Collections.Generic.Dictionary<string, string>();
+        foreach (int id in observedBuffs)
+            if (ResolveBuffName(id) is { } name) buff[id.ToString()] = name;
+        if (npc.Count > 0 || proj.Count > 0 || buff.Count > 0)
+            Log("id-names", new { npc, proj, buff });
     }
 
     private void VerifyCleanFixture(Player p)

@@ -54,7 +54,7 @@
     "id": "boss-flame", "suite":"combat", "command":"原地等候", "expect":"魔焰眼自然变身，观察喷射期或冲锋并核实伤害", "entry":"goal", "setup":"boss", "limit":650
   },
   {
-    "id": "boss-prime-long", "suite":"combat", "handler":"boss", "command":"击败机械骷髅王", "expect":"大师 2P 满血机械骷髅王完整击杀（含真实敌弹伤害、边跑边喝药与主动冲刺躲避）", "entry":"goal", "setup":"boss", "limit":0,
+    "id": "boss-prime-long", "suite":"boss-full", "handler":"boss", "command":"击败机械骷髅王", "expect":"大师 2P 满血机械骷髅王完整击杀（含真实敌弹伤害、边跑边喝药与主动冲刺躲避）", "entry":"goal", "setup":"boss", "limit":0,
     "contract":{"requireAttributedHit":true}
   },
   {
@@ -892,7 +892,7 @@
   },
   {
     "id": "boss-king-slime",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败史莱姆王",
     "expect": "大师 2P 满血史莱姆王完整击杀，同时实证开战后自动喝背包战斗增益药水与躲避尖刺史莱姆",
@@ -905,7 +905,7 @@
   },
   {
     "id": "boss-eye-long",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败克苏鲁之眼",
     "expect": "大师 2P 满血克苏鲁之眼完整击杀，撑过二阶段高频连冲并实证背包自动增益与边跑边喝药",
@@ -918,7 +918,7 @@
   },
   {
     "id": "boss-eow",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败世界吞噬怪",
     "expect": "大师 2P 腐化场地满血世界吞噬怪完整击杀，穿透输出、应对魔唾液并无缝转火全部裂段",
@@ -931,7 +931,7 @@
   },
   {
     "id": "boss-boc",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败克苏鲁之脑",
     "expect": "大师 2P 猩红洞穴满血克苏鲁之脑完整击杀，一阶段先清飞眼怪，二阶段识别真身击退击杀",
@@ -944,7 +944,7 @@
   },
   {
     "id": "boss-bee",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败蜂王",
     "expect": "大师 2P 地下丛林满血蜂王完整击杀，保持地下防狂暴并躲避水平连冲与毒刺弹幕",
@@ -957,7 +957,7 @@
   },
   {
     "id": "boss-skull-long",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败骷髅王",
     "expect": "大师 2P 满血骷髅王完整击杀，先拆双手破高防、躲避大师追踪头骨与旋转追击",
@@ -970,7 +970,7 @@
   },
   {
     "id": "boss-wof",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败血肉墙",
     "expect": "大师 2P 地狱长桥满血血肉墙完整击杀，单向持续拉扯、清理饿鬼并集火零防双目",
@@ -983,7 +983,7 @@
   },
   {
     "id": "boss-twins-dual",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败双子魔眼",
     "expect": "大师 2P 双子魔眼同场满血双杀（含真实激光/咒火伤害与神圣甲闪避），先魔焰眼后无缝转火激光眼",
@@ -996,7 +996,7 @@
   },
   {
     "id": "boss-destroyer",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败毁灭者",
     "expect": "大师 2P 满血毁灭者完整击杀（约 20 万血），含真实激光伤害躲避、星落次级弹幕与探测怪清理",
@@ -1009,7 +1009,7 @@
   },
   {
     "id": "boss-plantera",
-    "suite": "combat",
+    "suite": "boss-full",
     "handler": "boss",
     "command": "击败世纪之花",
     "expect": "大师 2P 地下丛林满血世纪之花完整击杀，保持地下防狂暴、躲避种子/刺球并撑过二阶段追击",
@@ -1051,15 +1051,16 @@
   {"id": "event-recovery", "suite": "combat", "handler": "battle", "command": "南瓜月来了，协助我战斗", "expect": "单令跨控制者死亡继续命中、重生会合、AI自然重生后命中及事件结束退出", "entry": "goal", "setup": "flat", "limit": 5400, "contract": {"requireAttributedHit": true}},
   {"id": "pumpkin-night", "suite": "combat", "handler": "battle", "command": "南瓜月来了，协助我战斗", "expect": "南瓜月从零分自然推进到天亮，至少参与击杀一只事件首领并记录掉落", "entry": "goal", "setup": "flat", "limit": 33000, "contract": {"requireAttributedHit": true, "observationTicks": 32000, "minBossKills": 1}},
   {"id": "frost-night", "suite": "combat", "handler": "battle", "command": "霜月来了，协助我战斗", "expect": "霜月从零分自然推进到天亮，至少参与击杀一只事件首领并记录掉落", "entry": "goal", "setup": "flat", "limit": 33000, "contract": {"requireAttributedHit": true, "observationTicks": 32000, "minBossKills": 1}},
-  {"id": "boss-golem", "suite": "combat", "handler": "boss", "command": "击败石巨人", "expect": "首次挑战大师 2P 满血石巨人，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-duke-long", "suite": "combat", "handler": "boss", "command": "击败猪龙鱼公爵", "expect": "首次挑战大师 2P 满血猪龙鱼公爵，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-empress", "suite": "combat", "handler": "boss", "command": "击败光之女皇", "expect": "首次挑战大师 2P 满血光之女皇，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-cultist", "suite": "combat", "handler": "boss", "command": "击败拜月教邪教徒", "expect": "首次挑战大师 2P 满血拜月教邪教徒，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-pillar-vortex", "suite": "combat", "handler": "boss", "command": "击败星旋柱", "expect": "大师 2P 拜月教后原生星旋柱破盾并完整击杀（击败后解锁星旋机枪）", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-pillar-stardust", "suite": "combat", "handler": "boss", "command": "击败星尘柱", "expect": "大师 2P 拜月教后原生星尘柱破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-pillar-nebula", "suite": "combat", "handler": "boss", "command": "击败星云柱", "expect": "大师 2P 拜月教后原生星云柱破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-pillar-solar", "suite": "combat", "handler": "boss", "command": "击败日耀柱", "expect": "大师 2P 拜月教后原生日耀柱贴地防千足蜈蚣、破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
-  {"id": "boss-moon-lord", "suite": "combat", "handler": "boss", "command": "击败月球领主", "expect": "首次挑战大师 2P 满血月球领主，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-golem", "suite": "boss-full", "handler": "boss", "command": "击败石巨人", "expect": "首次挑战大师 2P 满血石巨人，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-duke-long", "suite": "boss-full", "handler": "boss", "command": "击败猪龙鱼公爵", "expect": "首次挑战大师 2P 满血猪龙鱼公爵，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-empress", "suite": "boss-full", "handler": "boss", "command": "击败光之女皇", "expect": "首次挑战大师 2P 满血光之女皇，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-cultist", "suite": "boss-full", "handler": "boss", "command": "击败拜月教邪教徒", "expect": "首次挑战大师 2P 满血拜月教邪教徒，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-pillar-vortex", "suite": "boss-full", "handler": "boss", "command": "击败星旋柱", "expect": "大师 2P 拜月教后原生星旋柱破盾并完整击杀（击败后解锁星旋机枪）", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-pillar-stardust", "suite": "boss-full", "handler": "boss", "command": "击败星尘柱", "expect": "大师 2P 拜月教后原生星尘柱破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-pillar-nebula", "suite": "boss-full", "handler": "boss", "command": "击败星云柱", "expect": "大师 2P 拜月教后原生星云柱破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-pillar-solar", "suite": "boss-full", "handler": "boss", "command": "击败日耀柱", "expect": "大师 2P 拜月教后原生日耀柱贴地防千足蜈蚣、破盾并完整击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
+  {"id": "boss-moon-lord", "suite": "boss-full", "handler": "boss", "command": "击败月球领主", "expect": "首次挑战大师 2P 满血月球领主，原任务持续至原生击杀", "entry": "goal", "setup": "boss", "limit": 0, "contract": {"requireAttributedHit": true}},
   {"id": "cave-water-fire", "suite": "combat", "handler": "battle", "command": "用木弓攻击蓝史莱姆", "expect": "狭洞深水中发射箭矢、消耗弹药并命中", "entry": "goal", "setup": "flat", "limit": 480, "contract": {"requireAttributedHit": true}},
-  {"id": "cave-water-volley", "suite": "combat", "handler": "battle", "command": "攻击附近的怪", "expect": "水下狭洞接近敌箭并回击哥布林弓箭手，至少两次命中并存活", "entry": "goal", "setup": "flat", "limit": 600, "contract": {"requireAttributedHit": true}}
+  {"id": "cave-water-volley", "suite": "combat", "handler": "battle", "command": "攻击附近的怪", "expect": "水下狭洞接近敌箭并回击哥布林弓箭手，至少两次命中并存活", "entry": "goal", "setup": "flat", "limit": 600, "contract": {"requireAttributedHit": true}},
+  {"id": "combat-heal-ctrl-dead", "suite": "survival", "handler": "battle", "command": "攻击附近的怪", "expect": "控制者阵亡复活期间，主动战斗中的低血队友仍能即时喝药并持续归因命中", "entry": "goal", "setup": "flat", "limit": 420, "contract": {"requireAttributedHit": true, "consumeItem": {"type": 28, "exact": 1}}}
 ]

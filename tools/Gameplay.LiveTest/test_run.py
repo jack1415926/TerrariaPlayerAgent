@@ -407,6 +407,133 @@ class RunnerTests(unittest.TestCase):
             self.assertIn('GolemFistLeft(247)', html)
             self.assertIn('"R J D"', html)
 
+    def test_sidecar_preflight_list_worlds_pipeline_and_suite_split(self):
+        # Suite split keeps combat fast/bounded while boss-full owns all full-kill bosses.
+        catalog = run.catalog_rows()
+        boss_full_ids = {c['id'] for c in catalog if c['suite'] == 'boss-full'}
+        self.assertEqual(boss_full_ids, run.evidence.FULL_KILL_BOSSES)
+        combat_ids = {c['id'] for c in catalog if c['suite'] == 'combat'}
+        self.assertFalse(combat_ids & run.evidence.FULL_KILL_BOSSES)
+        self.assertIn('combat-heal-ctrl-dead', {c['id'] for c in catalog if c['suite'] == 'survival'})
+
+        # Changing BossTactics maps to combat/survival + helpful boss-full note without dragging all 19 full-kill bosses.
+        sel, notes = run.changed_selection(catalog, changed_paths=['Common/BossTactics.cs'], json_ids=set())
+        self.assertFalse({c['id'] for c in sel} & boss_full_ids)
+        self.assertTrue(any('-Suite boss-full' in n for n in notes))
+
+        # Checkpoint sidecar written atomically, hash-verified, used for 0.01s progress pre-flight & world listing.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worlds = root / 'Worlds'
+            worlds.mkdir()
+            folder = root / '20270102-200000-11223344'
+            saved = folder / run.MOD / '.local/tModLoader/Worlds'
+            saved.mkdir(parents=True)
+            (saved / 'src.wld').write_bytes(b'world-post-cultist')
+            (saved / 'src.twld').write_bytes(b'twld-post-cultist')
+            state = dict(UniqueId='u2', hardMode=True, crimson=False, GameMode=2,
+                         downedPlantBoss=True, downedGolemBoss=True, downedAncientCultist=True,
+                         LunarApocalypseIsUp=True, TowerActiveVortex=True, downedTowerVortex=False)
+            state_txt = json.dumps(state)
+            (folder / 'boss-cultist.json').write_text(json.dumps(dict(status='PASS')), 'utf8')
+            (folder / 'expected-state').write_text(state_txt, 'utf8')
+            (folder / 'verified-checkpoint.json').write_text(state_txt, 'utf8')
+
+            res = run.promote_checkpoint_world(folder, 'src', 'master-post-cultist', [dict(id='boss-cultist')], worlds_dir=worlds)
+            self.assertTrue(res['verified'])
+            sidecar = run.read_world_sidecar('master-post-cultist', worlds_dir=worlds)
+            self.assertIsNotNone(sidecar)
+            self.assertEqual(sidecar['caseId'], 'boss-cultist')
+            ok_v, _ = run.check_world_progress_compat('boss-pillar-vortex', sidecar['state'])
+            self.assertTrue(ok_v)
+            ok_ml, why_ml = run.check_world_progress_compat('boss-moon-lord', sidecar['state'])
+            self.assertFalse(ok_ml)
+            self.assertIn('4 Celestial Pillars', why_ml)
+            listing = run.render_worlds(worlds_dir=worlds)
+            self.assertIn('master-post-cultist', listing)
+            self.assertIn('Master/HM/Corrupt', listing)
+            self.assertIn('Cultist', listing)
+            self.assertIn('Vortex', listing)
+
+            # Altering .wld invalidates sidecar trust immediately.
+            (worlds / 'master-post-cultist.wld').write_bytes(b'tampered')
+            self.assertIsNone(run.read_world_sidecar('master-post-cultist', worlds_dir=worlds))
+            self.assertIn('stale-hash', run.render_worlds(worlds_dir=worlds))
+
+        # Pipeline parser & resumable multi-step orchestration
+        steps = run.parse_pipeline_spec('boss-duke-long:cp-duke,boss-empress:cp-empress', catalog)
+        self.assertEqual(steps, [dict(case='boss-duke-long', checkpoint='cp-duke'),
+                                 dict(case='boss-empress', checkpoint='cp-empress')])
+        with self.assertRaises(ValueError):
+            run.parse_pipeline_spec('boss-duke-long:dup,boss-empress:dup', catalog)
+        with self.assertRaises(ValueError):
+            run.parse_pipeline_spec('bad-case:cp1', catalog)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run, 'BASE', Path(tmp)), patch.object(run, 'tml_fingerprint', return_value='fp'):
+            root = Path(tmp)
+            worlds = root / 'Worlds'
+            worlds.mkdir()
+            (worlds / 'start.wld').write_bytes(b'start')
+            (worlds / 'start.twld').write_bytes(b'start-t')
+            calls = []
+
+            def fake_run(step_args, selected):
+                cid = selected[0]['id']
+                cp = step_args.checkpoint_world
+                calls.append((cid, step_args.world, cp))
+                rid = f'20270102-20000{len(calls)}-{len(calls):08d}'
+                step_args.last_run = rid
+                rf = root / rid
+                rf.mkdir()
+                # Step 2 fails on first attempt, passes on resume!
+                passed_now = not (cid == 'boss-empress' and len(calls) == 2)
+                cp_info = dict(name=cp, verified=passed_now)
+                if passed_now:
+                    payload = f'wld-{cp}'.encode()
+                    (worlds / (cp + '.wld')).write_bytes(payload)
+                    (worlds / (cp + '.twld')).write_bytes(b't')
+                    cp_info['wldSha256'] = run.hashlib.sha256(payload).hexdigest()
+                    cp_info['twldSha256'] = run.hashlib.sha256(b't').hexdigest()
+                rep = dict(runId=rid, sourceHash='s', world=step_args.world, difficulty='master',
+                           checkpointWorld=cp_info,
+                           results=[dict(selected[0], status='PASS' if passed_now else 'FAIL')])
+                (rf / 'report.json').write_text(json.dumps(rep), 'utf8')
+                (rf / 'events.jsonl').write_text('', 'utf8')
+                return 0 if passed_now else 1
+
+            p_args = SimpleNamespace(world='start', player='t', difficulty='master', tml=root,
+                                     repeat=1, extra_mods=None, allow_online=False, resume=None)
+            with patch.object(run, 'run', side_effect=fake_run), patch('builtins.print'):
+                code1 = run.run_pipeline(p_args, steps, catalog=catalog, worlds_dir=worlds)
+                self.assertEqual(code1, 1)
+                self.assertEqual(calls, [('boss-duke-long', 'start', 'cp-duke'), ('boss-empress', 'cp-duke', 'cp-empress')])
+                qid = next((root / '.queues').glob('*.json')).stem
+                p_args.resume = qid
+                code2 = run.run_pipeline(p_args, steps, catalog=catalog, worlds_dir=worlds)
+                self.assertEqual(code2, 0)
+                # Step 1 skipped on resume, Step 2 ran directly on cp-duke!
+                self.assertEqual(calls, [
+                    ('boss-duke-long', 'start', 'cp-duke'),
+                    ('boss-empress', 'cp-duke', 'cp-empress'),
+                    ('boss-empress', 'cp-duke', 'cp-empress'),
+                ])
+
+    def test_replay_non_boss_route_stalls_and_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            events = [
+                dict(id='survey-mine', tick=10, time='2027-01-02T00:00:00Z', kind='position', data=dict(x=160, y=320, statLife=100)),
+                dict(id='survey-mine', tick=22, time='2027-01-02T00:00:01Z', kind='position', data=dict(x=162, y=320, statLife=100)),
+                dict(id='survey-mine', tick=34, time='2027-01-02T00:00:02Z', kind='position', data=dict(x=163, y=320, statLife=100)),
+                dict(id='survey-mine', tick=46, time='2027-01-02T00:00:03Z', kind='reply', data='[TPA] 已使用 强效治疗药水'),
+                dict(id='survey-mine', tick=58, time='2027-01-02T00:00:04Z', kind='position', data=dict(x=320, y=320, statLife=100)),
+            ]
+            (folder / 'events.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n', 'utf8')
+            run.replay(folder, 'survey-mine')
+            html = (folder / 'replay-survey-mine.html').read_text('utf8')
+            self.assertIn('"stalls": [{"x": 10, "y": 20, "count": 2}]', html)
+            self.assertIn('"kind": "potion"', html)
+
 
 if __name__ == '__main__':
     unittest.main()

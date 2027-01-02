@@ -4,7 +4,7 @@ import mods
 from analysis_report import (
     enrich, render_brief, reason_code, format_rerun_cmd,
     render_window, render_history, render_compare, hurt_source_counts,
-    _proj_label, _npc_label, _build_slot_type_map
+    _proj_label, _npc_label, _buff_label, _build_slot_type_map, _build_entity_names, _normalize_phase
 )
 from lifecycle import Job
 import hashlib
@@ -146,7 +146,11 @@ def static_harness_checks(catalog):
     mp2_src = (TOOLS / 'Mp2.cs').read_text('utf8', errors='replace') if (TOOLS / 'Mp2.cs').is_file() else ''
     mp2_obs_idx = mp2_src.find('ObserveMp2(')
     mp2_obs = mp2_src[mp2_obs_idx:] if mp2_obs_idx >= 0 else mp2_src
-    boss_src = (TOOLS / 'Boss.cs').read_text('utf8', errors='replace') if (TOOLS / 'Boss.cs').is_file() else ''
+    boss_src = ''
+    for fn in ('Boss.cs', 'BossFixture.cs'):
+        fp = TOOLS / fn
+        if fp.is_file():
+            boss_src += fp.read_text('utf8', errors='replace') + '\n'
     for row in catalog:
         cid = row['id']
         if row['suite'] == 'mp2' and cid != 'mp2-late-join' and row.get('requires') != 'mp2-late-join':
@@ -161,8 +165,8 @@ def static_harness_checks(catalog):
                 dispatches = len(re.findall(r'\bSendVisitor\s*\(', block_m.group(1)))
                 if dispatches < req_probes:
                     errors.append(f"Case '{cid}' requires {req_probes} visitor denied probes, but Mp2.cs only has {dispatches} SendVisitor() calls")
-        if row.get('setup') == 'boss' and f'"{cid}"' not in boss_src and cid not in ('boss-eye', 'boss-skull'):
-            warnings.append(f"Boss case '{cid}' is not explicitly referenced in Boss.cs")
+        if row.get('setup') == 'boss' and f'"{cid}"' not in boss_src:
+            errors.append(f"Boss case '{cid}' is not explicitly referenced in BossFixture.cs/Boss.cs")
     return errors, warnings
 
 
@@ -340,7 +344,124 @@ def promote_checkpoint_world(folder, source_world, target_name, cases, worlds_di
             return dict(name=target_name, verified=False, error=f'Copy hash mismatch for {ext}')
         os.replace(tmp, dst)
         hashes[key] = tmp_sha
-    return dict(name=target_name, verified=True, **hashes, state=json.loads(actual_text))
+    state_obj = json.loads(actual_text)
+    sidecar = dict(
+        name=target_name,
+        sourceWorld=source_world,
+        caseId=case_id,
+        runId=folder.name,
+        promotedAt=datetime.now().isoformat(),
+        wldSha256=hashes['wldSha256'],
+        twldSha256=hashes['twldSha256'],
+        state=state_obj
+    )
+    evidence.atomic(target_root / (target_name + '.checkpoint.json'), json.dumps(sidecar, ensure_ascii=False, indent=2))
+    return dict(name=target_name, verified=True, **hashes, state=state_obj)
+
+
+def read_world_sidecar(world_name, worlds_dir=None):
+    """Read and hash-verify <world>.checkpoint.json sidecar if present and matching the .wld file."""
+    target_root = Path(worlds_dir) if worlds_dir is not None else (ROOT / '.local/tModLoader/Worlds')
+    wld_path = target_root / (world_name + '.wld')
+    meta_path = target_root / (world_name + '.checkpoint.json')
+    if not wld_path.is_file() or not meta_path.is_file():
+        return None
+    try:
+        meta = read(meta_path)
+    except (OSError, ValueError):
+        return None
+    expected_sha = meta.get('wldSha256')
+    if not expected_sha or not isinstance(meta.get('state'), dict):
+        return None
+    actual_sha = hashlib.sha256(wld_path.read_bytes()).hexdigest()
+    if actual_sha != expected_sha:
+        return None
+    return meta
+
+
+def check_world_progress_compat(case_id, state, difficulty='master'):
+    """Fast local pre-flight mirror of LiveTest.WorldProgressCompatible using verified checkpoint sidecar."""
+    if not isinstance(state, dict):
+        return True, None
+    hard = bool(state.get('hardMode'))
+    crimson = bool(state.get('crimson'))
+    master = str(difficulty).lower() == 'master' and state.get('GameMode', 2) == 2
+    mech_any = any(bool(state.get(k)) for k in ('downedMechBoss1', 'downedMechBoss2', 'downedMechBoss3'))
+    plant = bool(state.get('downedPlantBoss'))
+    golem = bool(state.get('downedGolemBoss'))
+    cultist = bool(state.get('downedAncientCultist'))
+    apoc = bool(state.get('LunarApocalypseIsUp'))
+
+    if case_id == 'boss-destroyer':
+        if not master or not hard or crimson or mech_any:
+            return False, 'requires Master Corruption Hardmode before the first mechanical boss'
+        return True, None
+    pillar_flags = {
+        'boss-pillar-vortex': ('TowerActiveVortex', 'downedTowerVortex'),
+        'boss-pillar-stardust': ('TowerActiveStardust', 'downedTowerStardust'),
+        'boss-pillar-nebula': ('TowerActiveNebula', 'downedTowerNebula'),
+        'boss-pillar-solar': ('TowerActiveSolar', 'downedTowerSolar'),
+    }
+    if case_id in pillar_flags:
+        act_k, down_k = pillar_flags[case_id]
+        ok = master and hard and plant and golem and cultist and apoc and bool(state.get(act_k)) and not bool(state.get(down_k))
+        return (True, None) if ok else (False, f'World progress incompatible with {case_id} (apoc={apoc}, {act_k}={state.get(act_k)}, {down_k}={state.get(down_k)})')
+    late_checks = {
+        'boss-golem': (lambda: not bool(state.get('downedGolemBoss')), 'requires post-Plantera before Golem'),
+        'boss-duke-long': (lambda: golem and not bool(state.get('downedFishron')), 'requires post-Golem before Duke Fishron'),
+        'boss-empress': (lambda: golem and not bool(state.get('downedEmpressOfLight')), 'requires post-Golem before Empress of Light'),
+        'boss-cultist': (lambda: golem and not cultist, 'requires post-Golem before Lunatic Cultist'),
+        'boss-moon-lord': (lambda: golem and cultist and not bool(state.get('downedMoonlord')) and all(
+            bool(state.get(k)) for k in ('downedTowerSolar', 'downedTowerVortex', 'downedTowerNebula', 'downedTowerStardust')),
+            'requires all 4 Celestial Pillars downed before Moon Lord'),
+    }
+    if case_id in late_checks:
+        fn, msg = late_checks[case_id]
+        ok = master and hard and plant and fn()
+        return (True, None) if ok else (False, f'World progress incompatible with {case_id} ({msg})')
+    return True, None
+
+
+def render_worlds(worlds_dir=None):
+    """List local isolated worlds and verified checkpoint sidecar progression metadata."""
+    target_root = Path(worlds_dir) if worlds_dir is not None else (ROOT / '.local/tModLoader/Worlds')
+    lines = [
+        f'# Local Worlds ({target_root})',
+        '',
+        '|World|twld|Sidecar|Mode / Evil|Downed Milestones|Active Pillars|wldSha12|',
+        '|---|---|---|---|---|---|---|'
+    ]
+    if not target_root.is_dir():
+        return '\n'.join(lines) + '\n'
+    wlds = sorted(target_root.glob('*.wld'), key=lambda p: p.name.lower())
+    for wld in wlds:
+        name = wld.stem
+        has_twld = (target_root / (name + '.twld')).is_file()
+        meta = read_world_sidecar(name, worlds_dir=target_root)
+        if not meta:
+            raw_meta = target_root / (name + '.checkpoint.json')
+            tag = 'stale-hash' if raw_meta.is_file() else 'manual'
+            lines.append(f"|{name}|{'yes' if has_twld else 'no'}|{tag}|—|—|—|—|")
+            continue
+        st = meta['state']
+        mode = {0: 'Classic', 1: 'Expert', 2: 'Master'}.get(st.get('GameMode'), str(st.get('GameMode')))
+        evil = 'Crimson' if st.get('crimson') else 'Corrupt'
+        hm = 'HM' if st.get('hardMode') else 'PreHM'
+        milestones = [lbl for key, lbl in (
+            ('downedPlantBoss', 'Plantera'), ('downedGolemBoss', 'Golem'), ('downedFishron', 'Duke'),
+            ('downedEmpressOfLight', 'Empress'), ('downedAncientCultist', 'Cultist'),
+            ('downedTowerVortex', 'Vortex'), ('downedTowerStardust', 'Stardust'),
+            ('downedTowerNebula', 'Nebula'), ('downedTowerSolar', 'Solar'), ('downedMoonlord', 'MoonLord'),
+        ) if st.get(key)]
+        active_p = [lbl for key, lbl in (
+            ('TowerActiveVortex', 'Vortex'), ('TowerActiveStardust', 'Stardust'),
+            ('TowerActiveNebula', 'Nebula'), ('TowerActiveSolar', 'Solar'),
+        ) if st.get(key)]
+        lines.append(
+            f"|{name}|{'yes' if has_twld else 'no'}|verified|{mode}/{hm}/{evil}|"
+            f"{', '.join(milestones) or 'early'}|{', '.join(active_p) or '-'}|{meta['wldSha256'][:12]}|"
+        )
+    return '\n'.join(lines) + '\n'
 
 
 def compute_source_hash(files=None):
@@ -403,7 +524,14 @@ def save_cached_tmod(cache_dir, tmod_path, build_log, source_hash, tml_fp, sha25
         evidence.atomic(tmp_dir / 'meta.json', json.dumps(meta, ensure_ascii=False))
         if cache_dir.exists():
             shutil.rmtree(cache_dir, ignore_errors=True)
-        os.replace(tmp_dir, cache_dir)
+        for attempt in range(6):
+            try:
+                os.replace(tmp_dir, cache_dir)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.12 * (attempt + 1))
     finally:
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -414,7 +542,7 @@ def save_cached_tmod(cache_dir, tmod_path, build_log, source_hash, tml_fp, sha25
 
 
 _CHANGED_RULES = [
-    (r'(?:BossTactics|Combat|MultiplayerAttackPolicy|MultiplayerTasks\.Survival|NativeYoyo|Battle\.cs|Boss\.cs)', {'combat', 'survival'}),
+    (r'(?:BossTactics|Combat|MultiplayerAttackPolicy|MultiplayerTasks\.Survival|NativeYoyo|Battle\.cs)', {'combat', 'survival'}),
     (r'(?:TerrainRoute|GroundNavigation|LocalTerrain|FollowMovement|NativeDash|NativeGrapple|NativeMinecart|NativeMotion|Motion\.cs|Physics\.cs)', {'follow', 'mobility', 'movement'}),
     (r'(?:Exploration)', {'mobility'}),
     (r'(?:Growth)', {'growth', 'crafting'}),
@@ -431,7 +559,7 @@ _CHANGED_RULES = [
     (r'(?:Container)', {'container'}),
     (r'(?:SurvivalEquipment|NativeSurvival|Starting)', {'gear', 'survival', 'teleport'}),
     (r'(?:CompanionAppearance|CompanionRole|DisplaySync|AvatarPose|HeldItemWire)', {'sync', 'gear'}),
-    (r'(?:MultiplayerProfile|FacilityMemory|Session\.cs)', {'profile'}),
+    (r'(?:MultiplayerProfile|FacilityMemory|Session\.cs|Checkpoint\.cs)', {'profile'}),
     (r'(?:MultiplayerTasks\.Assistance|MultiplayerTasks\.Autonomous)', {'assistance'}),
     (r'(?:Extended\.cs)', {'assistance', 'crafting', 'shop', 'container', 'teleport', 'engineering', 'harvest'}),
     (r'(?:Interaction|Clarification|ChestLanguage|Intent|Ambient|CompanionWorldQuery|CompanionSpeech|Dialogue\.cs)', {'dialogue', 'control'}),
@@ -441,6 +569,7 @@ _CHANGED_RULES = [
     (r'(?:DemoPlayerSystem|MultiplayerProbe|MultiplayerTasks\.cs|MultiplayerTasks\.Behaviors|MultiplayerTasks\.Plans|MultiplayerTasks\.Skills|MultiplayerTasks\.WorldWork|LocalDecision|MultiplayerCompanion|WorldWorkOrder|LiveTest\.cs)',
      {'control', 'movement', 'combat', 'storage', 'dialogue', 'sync'}),
 ]
+_BOSS_TACTIC_RE = re.compile(r'(?:BossTactics|CombatRisk|LocalCombat|CombatWeapon|NativeCombat)')
 _PROTOCOL_RE = re.compile(r'(?:BuiltInAgent|AgentHostLease|MultiplayerAgentBridge|LiveHttp\.cs)')
 _MP2_RE = re.compile(r'(?:CompanionDifficultyScaling|MultiplayerProbe|Mp2\.cs)')
 
@@ -476,6 +605,7 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
     suites, case_ids, notes = set(), set(), []
     protocol_hit = False
     mp2_hit = False
+    boss_tactic_hit = False
     catalog_by_id = {c['id']: c for c in catalog}
     if json_ids is None:
         json_ids = _git_diff_json_ids(paths)
@@ -493,6 +623,8 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
         if path.endswith(('/BossFixture.cs', '/Boss.cs')):
             case_ids.update(c['id'] for c in catalog if c['setup'] == 'boss')
             continue
+        if _BOSS_TACTIC_RE.search(path):
+            boss_tactic_hit = True
         if _PROTOCOL_RE.search(path):
             protocol_hit = True
         if _MP2_RE.search(path):
@@ -504,6 +636,8 @@ def changed_selection(catalog, changed_paths=None, json_ids=None):
     for case in reversed(catalog):
         if case['id'] in selected and case.get('requires'):
             selected.add(case['requires'])
+    if boss_tactic_hit and not any(catalog_by_id[cid]['suite'] == 'boss-full' for cid in selected):
+        notes.append('Boss/combat tactics changed; full-kill bosses are in -Suite boss-full (run targeted -Case boss-<id> -Brief as needed)')
     if protocol_hit:
         notes.append('Protocol/agent host files also changed; run separately: ./scripts/live-test.ps1 -Suite protocol')
     if mp2_hit:
@@ -545,6 +679,12 @@ def validate_environment(args, catalog=None):
     h_errs, h_warns = static_harness_checks(catalog)
     errors.extend(h_errs)
     warnings.extend(h_warns)
+    sidecar = read_world_sidecar(args.world)
+    if sidecar and getattr(args, 'case', None):
+        for cid in (c.strip() for c in args.case.split(',') if c.strip()):
+            ok_prog, why_prog = check_world_progress_compat(cid, sidecar['state'], difficulty=getattr(args, 'difficulty', 'master'))
+            if not ok_prog:
+                errors.append(f'World {args.world} sidecar pre-flight mismatch: {why_prog}')
     compile_info = None
     fixture_info = None
     if getattr(args, 'compile_check', False) and not errors:
@@ -789,6 +929,18 @@ def run(args, cases):
         if len(cases) != 1 or cases[0]['id'] == 'disk-reload':
             raise ValueError('CheckpointWorld requires a single non-disk-reload case')
         validate_checkpoint_name(checkpoint_world)
+    # 0.01s local pre-flight using hash-verified checkpoint sidecar (avoids 25s tML boot on wrong world).
+    sidecar = read_world_sidecar(args.world)
+    if sidecar and cases:
+        incompat = []
+        for c in cases:
+            ok_p, why_p = check_world_progress_compat(c.get('baseId') or c['id'], sidecar['state'],
+                                                      difficulty=getattr(args, 'difficulty', 'master'))
+            if not ok_p:
+                incompat.append((c['id'], why_p))
+        if len(incompat) == len(cases):
+            raise ValueError(f"Pre-flight world mismatch on '{args.world}' (verified sidecar): " +
+                             '; '.join(f"{cid}: {why}" for cid, why in incompat[:3]))
     start = datetime.now()
     wait_lock = max(0, int(getattr(args, 'wait_lock', 0) or 0))
     lease = Job(BASE, wait_seconds=wait_lock, metadata=dict(
@@ -915,7 +1067,10 @@ def run(args, cases):
             report['buildSeconds'] = round(time.monotonic() - build_t0, 2)
             timings['compile'] = report['buildSeconds']
             report['sha256'] = hashlib.sha256(package.read_bytes()).hexdigest()
-            save_cached_tmod(cache_dir, package, folder / 'build.log', source_hash, tml_fp, report['sha256'], report['buildSeconds'])
+            try:
+                save_cached_tmod(cache_dir, package, folder / 'build.log', source_hash, tml_fp, report['sha256'], report['buildSeconds'])
+            except OSError as exc:
+                report['cacheWarning'] = str(exc)
         phase = 'profile'
         (client / 'Mods').mkdir(parents=True)
         shutil.copy2(package, client / 'Mods')
@@ -1234,36 +1389,67 @@ def replay(folder, name):
         return isinstance(data, dict) and all(type(data.get(k)) in (int, float) for k in ('x', 'y'))
     boss = any(e['kind'] == 'boss-state' and located(e['data']) for e in events)
     slot_to_type = _build_slot_type_map(events)
+    npc_names, proj_names, buff_names = _build_entity_names(events)
     bounds = next((e['data'].get('bounds') for e in events if e['kind'] == 'arena' and isinstance(e.get('data'), dict) and isinstance(e['data'].get('bounds'), dict)), None)
-    frames, hurt = [], []
+    t0 = events[0]['tick'] if events else 0
+    frames, hurt, markers = [], [], []
+    last_phase = None
+    last_wave = None
     for e in events:
         d, kind = e['data'], e['kind']
+        dt = e['tick'] - t0
+        if kind == 'reply' and isinstance(d, str) and '治疗药水' in d:
+            markers.append(dict(t=dt, kind='potion', text='喝药'))
+        elif kind == 'field' and isinstance(d, dict) and isinstance(d.get('waveNumber'), int) and d['waveNumber'] != last_wave:
+            last_wave = d['waveNumber']
+            markers.append(dict(t=dt, kind='wave', text=f"第 {last_wave} 波 (分={d.get('totalInvasionPoints', 0)})"))
+        elif kind == 'combat' and isinstance(d, dict) and d.get('kind') in ('death', 'respawn'):
+            markers.append(dict(t=dt, kind=d['kind'], text='AI阵亡' if d['kind'] == 'death' else 'AI重生'))
+        elif kind in ('owner-down', 'owner-back', 'regrouped', 'recovered'):
+            markers.append(dict(t=dt, kind=kind, text=kind))
         if not located(d) or kind not in ('boss-hurt', 'boss-state' if boss else 'position'):
             continue
         unit = 16 if kind == 'position' else 1
-        point = dict(t=e['tick'] - events[0]['tick'], x=d['x']/unit, y=d['y']/unit)
+        point = dict(t=dt, x=d['x']/unit, y=d['y']/unit)
         if kind == 'boss-hurt':
-            source = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or '未知来源'
-            hurt.append(dict(point, damage=d['damage'], source=source, phase=d.get('phase'),
+            source = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or '未知来源'
+            hurt.append(dict(point, damage=d['damage'], source=source, phase=_normalize_phase(d.get('phase')),
                              wing=d.get('wing'), vx=d.get('vx'), vy=d.get('vy'),
+                             cd=d.get('potionCd'), ctrlDead=bool(d.get('ctrlDead')),
                              input=' '.join(k for k in ('L', 'R', 'J', 'D') if d.get(k))))
             continue
+        ph = _normalize_phase(d.get('phase'))
+        if ph and ph != last_phase:
+            if last_phase is not None:
+                markers.append(dict(t=dt, kind='phase', text=f'阶段 {last_phase}→{ph}'))
+            last_phase = ph
+        db = [lbl for b in (d.get('debuffs') or ()) if (lbl := _buff_label(b, buff_names))]
         frames.append(dict(point, tx=d.get('targetX'), ty=d.get('targetY'), hp=d.get('hp', d.get('statLife')),
-                           e1=d.get('e1'), e2=d.get('e2'), phase=d.get('phase'),
+                           e1=d.get('e1'), e2=d.get('e2'), phase=ph, progress=d.get('progress'),
                            vx=d.get('vx'), vy=d.get('vy'), wing=d.get('wing'), wingMax=d.get('wingMax'),
                            ground=d.get('ground'), hpPct=d.get('hpPct'),
+                           cd=d.get('potionCd'), firing=d.get('firing'), ctrlDead=bool(d.get('ctrlDead')),
+                           debuffs=db or None,
                            input=' '.join(k for k in ('L', 'R', 'J', 'D') if d.get(k))))
     if not frames:
         raise ValueError('No trajectory samples for ' + name)
+    stalls = []
+    if not boss and len(frames) >= 3:
+        from collections import Counter
+        stall_counts = Counter()
+        for prev, cur in zip(frames, frames[1:]):
+            if ((cur['x'] - prev['x']) ** 2 + (cur['y'] - prev['y']) ** 2) ** 0.5 < 1.0:
+                stall_counts[(round(cur['x']), round(cur['y']))] += 1
+        stalls = [dict(x=x, y=y, count=cnt) for (x, y), cnt in stall_counts.most_common(6) if cnt >= 2]
     verdict = next((e['data'].get('status') for e in reversed(events)
                     if e['kind']=='result' and isinstance(e['data'], dict)), None)
     label = f"{folder.name} / {name} · 服务端记录 {verdict or '未结束'}"
-    payload = json.dumps(dict(label=label, bounds=bounds, frames=frames, hurt=hurt), allow_nan=False).replace('<', r'\u003c')
+    payload = json.dumps(dict(label=label, bounds=bounds, frames=frames, hurt=hurt, markers=markers, stalls=stalls), allow_nan=False).replace('<', r'\u003c')
     page = (TOOLS/'replay.html').read_text('utf8').replace('__DATA__', payload)
     path = folder / ('replay-' + name + '.html')
     evidence.atomic(path, page)
-    print(path, len(frames), 'samples,', len(hurt), 'hits')
+    print(path, len(frames), 'samples,', len(hurt), 'hits,', len(markers), 'markers')
 
 
 def aggregate(names):
@@ -1352,6 +1538,118 @@ def serial(args, cases):
     return max(codes, default=0)
 
 
+def parse_pipeline_spec(spec, catalog):
+    """Parse inline 'case1:cp1,case2:cp2' or JSON file [{'case': ..., 'checkpoint': ...}]."""
+    by_id = {c['id']: c for c in catalog}
+    raw_items = []
+    spec_str = str(spec or '').strip()
+    if not spec_str:
+        raise ValueError('Empty pipeline specification')
+    spec_path = Path(spec_str)
+    if spec_str.endswith('.json') and spec_path.is_file():
+        loaded = read(spec_path)
+        if not isinstance(loaded, list) or not loaded:
+            raise ValueError('Pipeline JSON must be a non-empty list of {case, checkpoint}')
+        for entry in loaded:
+            if not isinstance(entry, dict) or not entry.get('case') or not entry.get('checkpoint'):
+                raise ValueError('Invalid pipeline step in JSON: ' + str(entry))
+            raw_items.append((str(entry['case']).strip(), str(entry['checkpoint']).strip()))
+    else:
+        for chunk in spec_str.split(','):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            if ':' not in chunk:
+                raise ValueError(f"Invalid pipeline step '{chunk}' (expected case:checkpoint)")
+            cid, cp = chunk.split(':', 1)
+            raw_items.append((cid.strip(), cp.strip()))
+    if not raw_items:
+        raise ValueError('Pipeline contains no steps')
+    steps = []
+    seen_cps = set()
+    for cid, cp in raw_items:
+        if cid not in by_id:
+            raise ValueError(f'Unknown case in pipeline: {cid}')
+        row = by_id[cid]
+        if cid == 'disk-reload' or row['suite'] in ('model', 'protocol', 'mp2', 'soak') or row.get('requires'):
+            raise ValueError(f'Pipeline only supports independent offline cases: {cid}')
+        if not cp or not re.fullmatch(r'[A-Za-z0-9_.-]+', cp) or cp in ('.', '..') or '..' in cp:
+            raise ValueError('Invalid checkpoint name in pipeline: ' + str(cp))
+        if cp in seen_cps:
+            raise ValueError('Duplicate checkpoint target in pipeline: ' + cp)
+        seen_cps.add(cp)
+        steps.append(dict(case=cid, checkpoint=cp))
+    return steps
+
+
+def run_pipeline(args, steps, catalog=None, worlds_dir=None):
+    """Execute a resumable progression pipeline where each verified checkpoint feeds the next step."""
+    if args.repeat != 1 or args.extra_mods or args.allow_online:
+        raise ValueError('Pipeline requires offline single-repeat execution without extra mods')
+    catalog = catalog_rows() if catalog is None else catalog
+    by_id = {c['id']: c for c in catalog}
+    target_worlds = Path(worlds_dir) if worlds_dir is not None else (ROOT / '.local/tModLoader/Worlds')
+    root = BASE / '.queues'
+    root.mkdir(parents=True, exist_ok=True)
+    key = dict(mode='pipeline', initialWorld=args.world, player=args.player,
+               difficulty=args.difficulty, tml=tml_fingerprint(args.tml), steps=steps)
+    if args.resume:
+        if not re.fullmatch('[a-f0-9]{16}', args.resume):
+            raise ValueError('Invalid queue ID')
+        path = root / (args.resume + '.json')
+        plan = read(path)
+        if plan.get('key') != key:
+            raise ValueError('Pipeline inputs changed (world/player/difficulty/steps). Start a new pipeline.')
+    else:
+        path = root / (uuid.uuid4().hex[:16] + '.json')
+        plan = dict(key=key, completed={}, runs=[])
+        evidence.atomic(path, json.dumps(plan, ensure_ascii=False, indent=2))
+
+    # Upfront collision check for all uncompleted steps so we fail before step 1 instead of step N.
+    for step in steps:
+        cp = step['checkpoint']
+        done = plan['completed'].get(cp)
+        if done and done.get('verified'):
+            wld = target_worlds / (cp + '.wld')
+            if not wld.is_file() or hashlib.sha256(wld.read_bytes()).hexdigest() != done.get('wldSha256'):
+                raise ValueError(f"Completed pipeline checkpoint '{cp}' missing or altered on disk")
+        else:
+            validate_checkpoint_name(cp, worlds_dir=target_worlds)
+
+    print(f'Pipeline Queue: {path.stem} ({len(steps)} steps from {args.world})', flush=True)
+    current_world = args.world
+    last_code = 0
+    for idx, step in enumerate(steps, 1):
+        cid, cp = step['case'], step['checkpoint']
+        done = plan['completed'].get(cp)
+        if done and done.get('verified'):
+            print(f'[{idx}/{len(steps)}] Skip verified {cid} -> {cp} (run {done.get("runId")})', flush=True)
+            current_world = cp
+            continue
+        print(f'[{idx}/{len(steps)}] Run {cid} on {current_world} -> {cp}', flush=True)
+        step_args = argparse.Namespace(**vars(args))
+        step_args.world = current_world
+        step_args.checkpoint_world = cp
+        code = run(step_args, [by_id[cid]])
+        run_id = step_args.last_run
+        plan['runs'].append(run_id)
+        rep = read(run_folder(run_id) / 'report.json')
+        cp_info = rep.get('checkpointWorld') or {}
+        if code == 0 and cp_info.get('verified') is True:
+            plan['completed'][cp] = dict(case=cid, runId=run_id, verified=True,
+                                         wldSha256=cp_info.get('wldSha256'), twldSha256=cp_info.get('twldSha256'))
+            evidence.atomic(path, json.dumps(plan, ensure_ascii=False, indent=2))
+            current_world = cp
+        else:
+            evidence.atomic(path, json.dumps(plan, ensure_ascii=False, indent=2))
+            last_code = code or 2
+            print(f'Pipeline stopped at step {idx}/{len(steps)} ({cid}). Resume with: -Resume {path.stem}', flush=True)
+            break
+    if plan['runs']:
+        aggregate(plan['runs'])
+    return last_code
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for opt in ('suite', 'case', 'world', 'player', 'extra-mods'):
@@ -1389,8 +1687,16 @@ if __name__ == '__main__':
     parser.add_argument('--last', type=int, default=10)
     parser.add_argument('--compare')
     parser.add_argument('--checkpoint-world')
+    parser.add_argument('--pipeline')
+    parser.add_argument('--list-worlds', action='store_true')
     parser.add_argument('--skip-fixture-check', action='store_true')
     args = parser.parse_args()
+    if args.list_worlds:
+        print(render_worlds(), end='')
+        raise SystemExit(0)
+    if args.pipeline:
+        steps = parse_pipeline_spec(args.pipeline, catalog_rows())
+        raise SystemExit(run_pipeline(args, steps))
     if args.history:
         print(render_history(BASE, case_id=args.case, limit=max(1, args.last)), end='')
         raise SystemExit(0)

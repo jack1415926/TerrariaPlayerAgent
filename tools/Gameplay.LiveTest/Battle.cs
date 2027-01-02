@@ -69,6 +69,8 @@ public sealed partial class LiveTest
     private bool? fieldFollowing;
     private int FieldGroup => Id.StartsWith("frost-") ? -1 : -2;
     private bool observedSummon, observedProjectile, observedChannel, alternateWeapon, defense, contact, workPaused, workResumed;
+    private int ctrlDeadHealStep;
+    private bool healedWhileCtrlDead;
     private object? identity;
     private string? interruptedWork;
     private int battleOffset;
@@ -96,12 +98,19 @@ public sealed partial class LiveTest
 
     // Only the local TCP client in LiveTest's disposable save directory.
     // Equip once on entering the case, never heal in combat or after respawn.
+    private static bool UsesSafeTankObserver(string baseCase) =>
+        baseCase is "event-recovery" or "pumpkin-field" or "frost-field" or "guard-pumpkin" or "pumpkin-night" or "frost-night"
+            or "boss-destroyer" or "boss-prime-long" or "boss-twins-dual" or "boss-plantera"
+            or "boss-golem" or "boss-duke-long" or "boss-empress" or "boss-cultist"
+            or "boss-pillar-vortex" or "boss-pillar-stardust" or "boss-pillar-nebula" or "boss-pillar-solar"
+            or "boss-moon-lord";
+
     private Action? restoreObserver;
     private void PrepareEventObserver(Player observer)
     {
         restoreObserver?.Invoke();
         restoreObserver = null;
-        if (ClientBaseCase is not ("event-recovery" or "pumpkin-field" or "frost-field" or "guard-pumpkin" or "pumpkin-night" or "frost-night")) return;
+        if (!UsesSafeTankObserver(ClientBaseCase)) return;
         var armor = observer.armor.Take(8).ToArray();
         int crystals = observer.ConsumedLifeCrystals, fruit = observer.ConsumedLifeFruit;
         int life = observer.statLife, max = observer.statLifeMax;
@@ -127,22 +136,24 @@ public sealed partial class LiveTest
         ClientEvent("observer-kit", new { observer.statLife, armor = observer.armor.Take(8).Select(i => i.type).ToArray() });
     }
 
-    private void PrepareEventPost()
+    private void PrepareEventPost(int offsetY = 0)
     {
         // A normal stone shelter below the fighting surface keeps the passive
         // controller out of direct contact. No immunity or health changes.
+        if (Main.netMode != NetmodeID.Server) return;
+        int topY = Math.Clamp(Y + offsetY, 6, Main.maxTilesY - 10);
         runner = Controller;
         originalOwner = runner.position;
-        ownerStart = new Vector2((X + 2) * 16 + 8, (Y + 4) * 16);
+        ownerStart = new Vector2((X + 2) * 16 + 8, (topY + 4) * 16);
         for (int x = X; x <= X + 4; x++)
-        for (int y = Y; y <= Y + 4; y++)
+        for (int y = topY; y <= topY + 4; y++)
         {
             Tile tile = Main.tile[x, y];
             tile.ClearEverything();
-            if (x == X || x == X + 4 || y == Y || y == Y + 4)
+            if (x == X || x == X + 4 || y == topY || y == topY + 4)
                 tile.ResetToType(TileID.Stone);
         }
-        NetMessage.SendTileSquare(runner.whoAmI, X - 5, Y - 8, 18, 16);
+        NetMessage.SendTileSquare(runner.whoAmI, X - 5, topY - 4, 18, 16);
         RepositionController(runner, ownerStart - new Vector2(runner.width * .5f, runner.height));
     }
 
@@ -153,6 +164,8 @@ public sealed partial class LiveTest
         if (Case.setup == "boss") PrepareBoss(p);
         identity = interruptedWork = null;
         observedSummon = observedProjectile = observedChannel = alternateWeapon = defense = contact = workPaused = workResumed = false;
+        ctrlDeadHealStep = 0;
+        healedWhileCtrlDead = false;
         hitCount = summonTick = firstDamage = enemyStep = 0;
         battleGeneration = Demo.ActorGeneration;
         battleOffset = Id switch
@@ -165,13 +178,14 @@ public sealed partial class LiveTest
             "ranged-cover" => 15,
             "melee-step" => 11,
             "sentry" or "channel" or "charge" or "missile" => 10,
-            "melee" or "yoyo" or "flail" or "minion" or "single-hit" or "no-ammo" => 6,
+            "melee" or "yoyo" or "flail" or "minion" or "single-hit" or "no-ammo" or "combat-heal-ctrl-dead" => 6,
             _ => 0
         };
         if (Id == "fish-defense") { Main.dayTime = false; Main.time = 1200; }
         weaponType = Id switch
         {
             "melee" or "melee-step" or "single-hit" => ItemID.IronBroadsword,
+            "combat-heal-ctrl-dead" => ItemID.CopperShortsword,
             "cave-water-volley" or "cave-water-fire" or "ranged" or "ranged-retreat" or "ranged-chase" or "ranged-cover" or "no-ammo" => ItemID.WoodenBow,
             "minion" => ItemID.SlimeStaff,
             "sentry" => ItemID.StaffoftheFrostHydra,
@@ -298,6 +312,11 @@ public sealed partial class LiveTest
         manaLow = manaBefore = p.statMana;
         if (Id is "ranged-cover" or "melee-step")
             for (int j = 1; j <= (Id == "ranged-cover" ? 3 : 1); j++) Main.tile[X + 7, Y - j].ResetToType(TileID.Stone);
+        if (Id == "combat-heal-ctrl-dead")
+        {
+            p.statLife = 95;
+            p.inventory[1] = new Item(ItemID.LesserHealingPotion, 2);
+        }
         if (Id is "auto-heal" or "heal-cooldown" or "no-potion")
         {
             p.statLife = 44;
@@ -312,9 +331,9 @@ public sealed partial class LiveTest
 
     private bool SpawnTarget(Player p, int offset)
     {
-        int type = Id == "cave-water-volley" ? NPCID.GoblinArcher : Id is "guard-pumpkin" or "event-recovery" ? NPCID.Scarecrow1 : NPCID.BlueSlime;
+        int type = Id == "combat-heal-ctrl-dead" ? NPCID.Pinky : Id == "cave-water-volley" ? NPCID.GoblinArcher : Id is "guard-pumpkin" or "event-recovery" ? NPCID.Scarecrow1 : NPCID.BlueSlime;
         int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + offset * 16, (int)p.Bottom.Y, type);
-        if (slot >= Main.maxNPCs || !Main.npc[slot].active || Main.npc[slot].type != type)
+        if (slot >= Main.maxNPCs || !Main.npc[slot].active || (Main.npc[slot].type != type && Main.npc[slot].netID != type))
         { if (Id != "minion") Finish("BLOCKED", "No combat target spawn"); return false; }
         targetWave = NPC.waveNumber;
         enemy = Main.npc[slot];
@@ -525,6 +544,42 @@ public sealed partial class LiveTest
                 else Finish("FAIL", "Missing sustained attributed defense or event cleanup");
             }
             return true;
+        }
+        if (Id == "combat-heal-ctrl-dead")
+        {
+            if (accepted == false) { Finish("FAIL", "Combat order rejected"); return true; }
+            if (ctrlDeadHealStep == 0 && accepted == true && age >= 12)
+            {
+                Send("runner", "knockout", "fixture-death");
+                ctrlDeadHealStep = 1;
+            }
+            else if (ctrlDeadHealStep == 1 && Controller.dead)
+            {
+                Log("owner-down", new { age, p.statLife, p.potionDelay });
+                p.statLife = 40;
+                ctrlDeadHealStep = 2;
+            }
+            else if (ctrlDeadHealStep == 2)
+            {
+                if (!Controller.dead && !healedWhileCtrlDead)
+                {
+                    Finish("FAIL", "Controller respawned before AI drank healing potion during active combat");
+                    return true;
+                }
+                int left = Count(p, ItemID.LesserHealingPotion);
+                if (left == 1 && p.potionDelay > 0 && p.statLife > 40 && replies.Contains("治疗药水"))
+                {
+                    healedWhileCtrlDead = Controller.dead;
+                    Log("healed-while-ctrl-dead", new { age, Controller.dead, p.statLife, p.potionDelay, left });
+                    ctrlDeadHealStep = 3;
+                }
+            }
+            if (healedWhileCtrlDead && damage > 0 && Count(p, ItemID.LesserHealingPotion) == 1)
+            {
+                Pass();
+                return true;
+            }
+            return WaitFor($"combat-heal-ctrl-dead: step={ctrlDeadHealStep}, ctrlDead={Controller.dead}, healed={healedWhileCtrlDead}, hp={p.statLife}, potions={Count(p, ItemID.LesserHealingPotion)}, dmg={damage}");
         }
         if (Id is "auto-heal" or "heal-cooldown" or "no-potion")
         {

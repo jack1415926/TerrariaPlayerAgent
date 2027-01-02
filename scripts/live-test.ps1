@@ -6,7 +6,7 @@ param([string[]]$Suite='all',[string[]]$Case,[string[]]$ExtraMods,[switch]$Retry
     [string]$TmlPath='F:\SteamLibrary\steamapps\common\tModLoader',[int]$Timeout=1200,
     [switch]$Replay,[switch]$Compress,[switch]$NoCompress,[switch]$Serial,[string]$Resume,[string[]]$Aggregate,
     [string]$Window,[Nullable[int]]$AroundInjury=$null,[Nullable[double]]$Tail=$null,
-    [switch]$History,[int]$Last=10,[string[]]$Compare,[string]$CheckpointWorld,[switch]$SkipFixtureCheck)
+    [switch]$History,[int]$Last=10,[string[]]$Compare,[string]$CheckpointWorld,[string]$Pipeline,[switch]$ListWorlds,[switch]$SkipFixtureCheck)
 if($Soak){$Suite='soak'}
 $options=@('--suite',($Suite -join ','),'--world',$World,'--player',$Player,'--difficulty',$Difficulty,'--tml',$TmlPath,'--timeout',$Timeout,'--max-requests',$MaxRequests,'--max-cases',$MaxCases,'--keep',$Keep,'--repeat',$Repeat,'--boot-retries',$BootRetries,'--wait-lock',$WaitLock,'--view',$View,'--last',$Last)
 if($Replay){$options+='--replay'}
@@ -21,6 +21,8 @@ if($Window){$options+=@('--window',$Window)}
 if($null -ne $AroundInjury){$options+=@('--around-injury',$AroundInjury)}
 if($null -ne $Tail){$options+=@('--tail',$Tail)}
 if($CheckpointWorld){$options+=@('--checkpoint-world',$CheckpointWorld)}
+if($Pipeline){$options+=@('--pipeline',$Pipeline)}
+if($ListWorlds){$options+='--list-worlds'}
 if($SkipFixtureCheck){$options+='--skip-fixture-check'}
 if($Case){$options+=@('--case',($Case -join ','))}
 if($ExtraMods){$options+=@('--extra-mods',($ExtraMods -join ','))}

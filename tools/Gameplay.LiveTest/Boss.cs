@@ -45,7 +45,7 @@ public sealed partial class LiveTest
     }
 
     private int bossHits, bodyDamage, handDamage, dotDamage, envDamage, starDamage, injuries, projInjuries, lostLife, closeTicks, observedTicks;
-    private int zeroInputTicks, jumpLockTicks, bossShots, controllerDeaths;
+    private int zeroInputTicks, jumpLockTicks, bossShots, controllerDeaths, firingTicks, missedHealTicks, missedHealCtrlDeadTicks;
     private int prevEnemyLife, prevSecondLife, tickAiBodyDmg, tickAiSecondDmg;
     private bool controllerWasDead, sawAutoBuff, eowSegmentsSpawned;
     private int eowTotalMaxLife;
@@ -53,11 +53,9 @@ public sealed partial class LiveTest
     private float rangeSum;
     private bool PrimeArena => Id is "boss-prime" or "boss-prime-post" or "boss-prime-long";
     private bool PreHmFullBoss => Id is "boss-king-slime" or "boss-eye-long" or "boss-eow" or "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-wof";
-    private static string? NpcName(int type) =>
-        type > 0 && NPCID.Search.TryGetName(type, out string name) ? name : null;
+    private static string? NpcName(int type) => ResolveNpcName(type);
 
-    private static string? ProjName(int type) =>
-        type > 0 && ProjectileID.Search.TryGetName(type, out string name) ? name : null;
+    private static string? ProjName(int type) => ResolveProjName(type);
 
     private object? arenaBounds;
 
@@ -140,10 +138,13 @@ public sealed partial class LiveTest
     private bool PillarBoss => IsPillarId(Id);
     // Snowball progression: Post-Duke unlocks Unreal Tsunami + Holy Arrows on pre-Vortex Pillars,
     // and Post-Vortex unlocks Unreal Phantasm (Stardust) and Unreal Vortex Beater (Nebula / Solar / Moon Lord).
-    private bool PillarBowKit => PillarBoss && (Id == "boss-pillar-stardust"
+    private static bool IsPillarBowKit(string id) => IsPillarId(id) && (id == "boss-pillar-stardust"
         ? NPC.downedTowerVortex
         : !NPC.downedTowerVortex && NPC.downedFishron);
-    private bool CrimsonKit => LateBoss || PillarBoss || Id == "boss-plantera" ? WorldGen.crimson : Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-duke";
+    private bool PillarBowKit => IsPillarBowKit(Id);
+    private static bool IsCrimsonKit(string id) =>
+        IsLateBossId(id) || IsPillarId(id) || id == "boss-plantera" ? WorldGen.crimson : id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-duke";
+    private bool CrimsonKit => IsCrimsonKit(Id);
 
     private object ProgressSnapshot() => new
     {
@@ -242,9 +243,18 @@ public sealed partial class LiveTest
             if (e.type == NPCID.MoonLordCore)
                 return e.dontTakeDamage ? "eyes" : "core";
             if (LocalCombat.IsLunarPillar(e.type))
-                return e.dontTakeDamage ? $"shield-{PillarShield(e.type)}" : "exposed";
+                return e.dontTakeDamage ? "shield" : "exposed";
         }
         return changedPhase ? "p2" : "p1";
+    }
+
+    private int? BossProgressTag()
+    {
+        if (enemy is not { active: true } e) return null;
+        if (LocalCombat.IsLunarPillar(e.type)) return PillarShield(e.type);
+        if (e.type == NPCID.MoonLordCore && e.dontTakeDamage)
+            return Main.npc.Count(n => n != null && n.active && n.life > 0 && n.type is NPCID.MoonLordHead or NPCID.MoonLordHand);
+        return null;
     }
 
     private void ApplySupplies(Player p, int[] supplies)
@@ -312,6 +322,10 @@ public sealed partial class LiveTest
         // Long event fixtures finish their solid fighting surface after this terrain pass.
         if (!FullNight)
             PlaceArenaStations(X, Y, spanX, enclosedCavern: false, asphaltFloor: asphaltFloor || solarFloor, roof: skyRoof - 2);
+        // Place passive test observer in a vanilla stone shelter below open-sky/surface full-kill arenas
+        // (skipping boss-destroyer which deliberately leaves natural air beneath platforms for worm physics).
+        if (!FullNight && (PillarBoss || Id is "boss-empress" or "boss-cultist" or "boss-moon-lord" or "boss-duke-long" or "boss-prime-long" or "boss-twins-dual"))
+            PrepareEventPost(offsetY: solarFloor ? 4 : 20);
         arenaBounds = new
         {
             kind = solarFloor ? "solar-ground" : asphaltFloor ? "asphalt" : "sky",
@@ -443,14 +457,15 @@ public sealed partial class LiveTest
 
     private void PrepareBoss(Player p)
     {
+        BossKitSpec spec = ResolveBossSpec(Id);
         killedPrimary = killedSecondary = frostArrowHit = false;
         tickStar = tickSecondStar = 0;
         oldTime = Main.time;
         oldDay = Main.dayTime;
-        Main.dayTime = Id is "boss-king-slime" or "boss-bee" or "boss-eow" or "boss-boc" or "boss-wof" or "boss-plantera" or "boss-duke";
+        Main.dayTime = spec.DayTime;
         Main.time = Main.dayTime ? 18000 : 1200;
         bossHits = bodyDamage = handDamage = dotDamage = envDamage = starDamage = injuries = projInjuries = lostLife = closeTicks = observedTicks = 0;
-        zeroInputTicks = jumpLockTicks = bossShots = controllerDeaths = 0;
+        zeroInputTicks = jumpLockTicks = bossShots = controllerDeaths = firingTicks = missedHealTicks = missedHealCtrlDeadTicks = 0;
         prevEnemyLife = prevSecondLife = tickAiBodyDmg = tickAiSecondDmg = 0;
         controllerWasDead = sawAutoBuff = eowSegmentsSpawned = false;
         eowTotalMaxLife = 0;
@@ -461,291 +476,33 @@ public sealed partial class LiveTest
         changedPhase = sawRush = sawHands = false;
         spinExit = damageAtExit = 0;
 
-        p.ConsumedLifeCrystals = 15;
-        p.statLife = p.statLifeMax = p.statLifeMax2 = 400;
+        p.ConsumedLifeCrystals = Math.Min(15, Math.Max(0, (spec.Life - 100) / 20));
+        p.ConsumedLifeFruit = spec.Life > 400 ? Math.Min(20, (spec.Life - 400) / 5) : 0;
+        p.statLife = p.statLifeMax = p.statLifeMax2 = spec.Life;
+        p.extraAccessory = spec.Hardmode;
 
-        switch (Id)
+        for (int i = 0; i < 3; i++) p.armor[i] = new Item(spec.Armor[i]);
+        int accPrefix = spec.Reforged ? PrefixID.Warding : 0;
+        for (int i = 0; i < 7; i++)
+            p.armor[3 + i] = spec.Accessories[i] > 0 ? Gear(spec.Accessories[i], accPrefix) : new Item();
+
+        p.inventory[0] = Gear(spec.Weapon, spec.WeaponPrefix);
+        if (spec.Secondary > 0) p.inventory[1] = new Item(spec.Secondary);
+        p.inventory[2] = new Item(spec.HealingPotion, spec.HealingCount);
+        for (int i = 0; i < spec.BagSupplies.Length; i++) p.inventory[3 + i] = new Item(spec.BagSupplies[i], 2);
+        for (int i = 0; i < spec.AmmoStacks; i++) p.inventory[54 + i] = new Item(spec.Ammo, spec.AmmoStackSize);
+        if (spec.ExtraAmmoSlot56 > 0) p.inventory[56] = new Item(spec.ExtraAmmoSlot56, spec.AmmoStackSize);
+
+        switch (spec.Arena)
         {
-            case "boss-king-slime":
-                // Early Pre-Hardmode (0 bosses killed): Gold armor, Gold Bow + Frostburn Arrows, 6 chest accessories.
-                // Buff potions placed directly in bag (NOT pre-applied) to live-prove auto in-combat buffing.
-                p.ConsumedLifeCrystals = 10;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 300;
-                p.armor[0] = new Item(ItemID.GoldHelmet);
-                p.armor[1] = new Item(ItemID.GoldChainmail);
-                p.armor[2] = new Item(ItemID.GoldGreaves);
-                EquipPreHmAccessories(p, ItemID.HermesBoots, ItemID.CloudinaBottle, ItemID.ShinyRedBalloon,
-                    ItemID.BandofRegeneration, ItemID.Aglet, ItemID.AnkletoftheWind);
-                p.inventory[0] = new Item(ItemID.GoldBow);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 8);
-                for (int i = 0; i < PreHmBagSupplies.Length; i++) p.inventory[3 + i] = new Item(PreHmBagSupplies[i], 2);
-                p.inventory[54] = new Item(ItemID.FrostburnArrow, 999);
-                PrepareArena(p, applyBuffs: false);
+            case ArenaStyle.Cavern:
+                PrepareBiomeArena(p, spec.BiomeBorderTile, spec.PreAppliedSupplies);
                 break;
-
-            case "boss-eye-long":
-                // Pre-EoC tier: Platinum armor, Platinum Bow + Frostburn Arrows, 6 pre-boss accessories.
-                // Buff potions in bag (NOT pre-applied) to live-prove auto in-combat buffing & non-blocking drinking.
-                p.armor[0] = new Item(ItemID.PlatinumHelmet);
-                p.armor[1] = new Item(ItemID.PlatinumChainmail);
-                p.armor[2] = new Item(ItemID.PlatinumGreaves);
-                EquipPreHmAccessories(p, ItemID.HermesBoots, ItemID.CloudinaBottle, ItemID.ShinyRedBalloon,
-                    ItemID.BandofRegeneration, ItemID.Aglet, ItemID.AnkletoftheWind);
-                p.inventory[0] = new Item(ItemID.PlatinumBow);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 8);
-                for (int i = 0; i < PreHmBagSupplies.Length; i++) p.inventory[3 + i] = new Item(PreHmBagSupplies[i], 2);
-                p.inventory[54] = new Item(ItemID.FrostburnArrow, 999);
-                PrepareArena(p, applyBuffs: false);
+            case ArenaStyle.WofBridge:
+                PrepareWofBridge(p, spec.PreAppliedSupplies);
                 break;
-
-            case "boss-eow":
-                // Post-EoC / Pre-EoW: Platinum armor, Demon Bow + Jester's Arrows (piercing), EoC Shield.
-                p.armor[0] = new Item(ItemID.PlatinumHelmet);
-                p.armor[1] = new Item(ItemID.PlatinumChainmail);
-                p.armor[2] = new Item(ItemID.PlatinumGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.HermesBoots, ItemID.CloudinaBottle,
-                    ItemID.ShinyRedBalloon, ItemID.BandofRegeneration, ItemID.AnkletoftheWind);
-                p.inventory[0] = new Item(ItemID.DemonBow);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.JestersArrow, 999);
-                PrepareBiomeArena(p, TileID.Ebonstone, ArcheryArenaSupplies);
-                break;
-
-            case "boss-boc":
-                // Post-EoC / Pre-BoC: Platinum armor, Tendon Bow + Jester's Arrows (pierces Creepers + knocks back Phase 2), EoC Shield.
-                p.armor[0] = new Item(ItemID.PlatinumHelmet);
-                p.armor[1] = new Item(ItemID.PlatinumChainmail);
-                p.armor[2] = new Item(ItemID.PlatinumGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.HermesBoots, ItemID.CloudinaBottle,
-                    ItemID.ShinyRedBalloon, ItemID.BandofRegeneration, ItemID.SharkToothNecklace);
-                p.inventory[0] = new Item(ItemID.TendonBow);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.JestersArrow, 999);
-                PrepareBiomeArena(p, TileID.Crimstone, ArcheryArenaSupplies);
-                break;
-
-            case "boss-bee":
-                // Post-EoW/BoC/Goblin / Pre-Queen Bee: Crimson armor, Unreal Molten Fury + Unholy Arrows, Warding accessories.
-                p.armor[0] = new Item(ItemID.CrimsonHelmet);
-                p.armor[1] = new Item(ItemID.CrimsonScalemail);
-                p.armor[2] = new Item(ItemID.CrimsonGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.LightningBoots, ItemID.CloudinaBalloon,
-                    ItemID.BrainOfConfusion, ItemID.Bezoar, ItemID.SharkToothNecklace, PrefixID.Warding);
-                p.inventory[0] = Gear(ItemID.MoltenFury, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.UnholyArrow, 999);
-                PrepareBiomeArena(p, TileID.JungleGrass, ArcheryArenaSupplies);
-                break;
-
-            case "boss-skull-long":
-                // Post-EoW/BoC/Queen Bee / Pre-Skeletron: Molten armor, Unreal Molten Fury + Unholy Arrows, Warding accessories.
-                p.armor[0] = new Item(ItemID.MoltenHelmet);
-                p.armor[1] = new Item(ItemID.MoltenBreastplate);
-                p.armor[2] = new Item(ItemID.MoltenGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.LightningBoots, ItemID.CloudinaBalloon,
-                    ItemID.CreativeWings, ItemID.BrainOfConfusion, ItemID.StingerNecklace, PrefixID.Warding);
-                p.inventory[0] = Gear(ItemID.MoltenFury, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.UnholyArrow, 999);
-                PrepareArena(p, applyBuffs: true, supplies: ArcheryArenaSupplies);
-                break;
-
-            case "boss-wof":
-                // Post-Skeletron / Pre-Hardmode finale: Necro ranged armor, Unreal Phoenix Blaster + Meteor Shot, Warding accessories.
-                p.armor[0] = new Item(ItemID.NecroHelmet);
-                p.armor[1] = new Item(ItemID.NecroBreastplate);
-                p.armor[2] = new Item(ItemID.NecroGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.TerrasparkBoots, ItemID.ObsidianShield,
-                    ItemID.CreativeWings, ItemID.BrainOfConfusion, ItemID.StingerNecklace, PrefixID.Warding);
-                p.inventory[0] = Gear(ItemID.PhoenixBlaster, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.MeteorShot, 999);
-                PrepareWofBridge(p, ArenaSupplies);
-                break;
-
-            case "boss-destroyer":
-                // 1st Hardmode Mech: Adamantite Ranged (Mask), Unreal Daedalus Stormbow + Holy Arrows,
-                // Unreforged Clockwork Assault Rifle + Crystal Bullets sidearm for close Probes, Warding accessories + Cross Necklace.
-                p.armor[0] = new Item(ItemID.AdamantiteMask);
-                p.armor[1] = new Item(ItemID.AdamantiteBreastplate);
-                p.armor[2] = new Item(ItemID.AdamantiteLeggings);
-                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.FrozenWings,
-                    ItemID.WormScarf, ItemID.CharmofMyths, ItemID.EoCShield, ItemID.CrossNecklace);
-                p.inventory[0] = Gear(ItemID.DaedalusStormbow, PrefixID.Unreal);
-                p.inventory[1] = new Item(ItemID.ClockworkAssaultRifle);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.HolyArrow, 999);
-                p.inventory[55] = new Item(ItemID.HolyArrow, 999);
-                p.inventory[56] = new Item(ItemID.CrystalBullet, 999);
-                PrepareArena(p, applyBuffs: true, supplies: HardmodeArcherySupplies);
-                break;
-
-            case "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual" or "boss-laser" or "boss-flame":
-                if (Id is "boss-prime" or "boss-prime-post")
-                {
-                    // Life Fruit grows after the first mechanical boss.
-                    p.ConsumedLifeFruit = 20;
-                    p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                }
-                // Post-Destroyer Mech tier: Hallowed Ranged (Holy Protection ShadowDodge), Unreal Megashark + Crystal Bullets, 7 Warding slots.
-                p.armor[0] = new Item(ItemID.HallowedHelmet);
-                p.armor[1] = new Item(ItemID.HallowedPlateMail);
-                p.armor[2] = new Item(ItemID.HallowedGreaves);
-                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.HarpyWings,
-                    Id is "boss-prime" or "boss-prime-post" ? ItemID.CrossNecklace : ItemID.RangerEmblem,
-                    ItemID.CharmofMyths, Id == "boss-prime-post" ? ItemID.FrozenTurtleShell : ItemID.EoCShield, ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.Megashark, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.CrystalBullet, 999);
-                p.inventory[55] = new Item(ItemID.CrystalBullet, 999);
-                PrepareArena(p, applyBuffs: true, supplies: HardmodeSupplies);
-                break;
-
-            case "boss-plantera":
-                // In Corruption, Hardmode Graveyard Dryad seeds allow a local underground Crimson for Ichor.
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(ItemID.HallowedHelmet);
-                p.armor[1] = new Item(ItemID.HallowedPlateMail);
-                p.armor[2] = new Item(ItemID.HallowedGreaves);
-                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.FlameWings,
-                    ItemID.MagicQuiver, ItemID.CharmofMyths, CrimsonKit ? ItemID.CrossNecklace : ItemID.EoCShield,
-                    CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.ChlorophyteShotbow, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.IchorArrow, 999);
-                p.inventory[55] = new Item(ItemID.IchorArrow, 999);
-                PrepareBiomeArena(p, TileID.JungleGrass, HardmodeArcherySupplies);
-                break;
-
-            case "boss-golem":
-                // Post-Plantera / Pre-Golem: 500 HP, Shroomite Bullet set (Autohammer), Amphibian Boots,
-                // Frozen Shield (Post-Plantera Dungeon Paladin + Ice Tortoise), Hoverboard, Ranger Emblem,
-                // Charm of Myths, Master Ninja Gear, evil-matched Scarf/Brain, Unreal Tactical Shotgun.
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(ItemID.ShroomiteMask);
-                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
-                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
-                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.FrozenShield, ItemID.Hoverboard,
-                    ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.TacticalShotgun, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
-                PrepareBiomeArena(p, TileID.JungleGrass, HardmodeSupplies);
-                break;
-
-            case "boss-duke-long" or "boss-empress" or "boss-cultist":
-                // Post-Golem / Pre-Target (snowballs to Soaring Insignia on boss-cultist once Empress is downed):
-                // 500 HP, Shroomite Bullet set, Amphibian Boots (or Soaring Insignia post-Empress), Frozen Shield,
-                // Betsy's Wings (Post-Golem OOA T3), Sniper Scope, Charm of Myths, Master Ninja Gear,
-                // evil-matched Scarf/Brain, Rapid Chain Gun (Frost Moon).
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(ItemID.ShroomiteMask);
-                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
-                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
-                int mobilityAcc = Id == "boss-cultist" && NPC.downedEmpressOfLight
-                    ? ItemID.EmpressFlightBooster : ItemID.AmphibianBoots;
-                EquipHardmodeAccessories(p, mobilityAcc, ItemID.FrozenShield, ItemID.BetsyWings,
-                    ItemID.SniperScope, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.ChainGun, PrefixID.Rapid);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[56] = new Item(ItemID.ChlorophyteBullet, 999);
-                PrepareArena(p, supplies: HardmodeSupplies);
-                break;
-
-            case "boss-pillar-vortex" or "boss-pillar-stardust" or "boss-pillar-nebula" or "boss-pillar-solar":
-                // Post-Cultist Celestial Pillar snowball kit:
-                // - Post-Empress upgrades boots -> Soaring Insignia (infinite flight)
-                // - Post-Duke (pre-Vortex) unlocks Shroomite Headgear + Magic Quiver + Unreal Tsunami + Holy Arrows
-                // - Post-Vortex unlocks Unreal Phantasm + Holy Arrows (Stardust) and Unreal Vortex Beater + Chlorophyte Bullets (Nebula / Solar)
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(PillarBowKit ? ItemID.ShroomiteHeadgear : ItemID.ShroomiteMask);
-                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
-                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
-                EquipHardmodeAccessories(p, NPC.downedEmpressOfLight ? ItemID.EmpressFlightBooster : ItemID.AmphibianBoots,
-                    ItemID.FrozenShield, ItemID.BetsyWings, ItemID.CelestialShell,
-                    ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = NPC.downedTowerVortex
-                    ? Gear(PillarBowKit ? ItemID.Phantasm : ItemID.VortexBeater, PrefixID.Unreal)
-                    : PillarBowKit
-                        ? Gear(ItemID.Tsunami, PrefixID.Unreal)
-                        : Gear(ItemID.ChainGun, PrefixID.Rapid);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
-                int pillarAmmo = PillarBowKit ? ItemID.HolyArrow : ItemID.ChlorophyteBullet;
-                p.inventory[54] = new Item(pillarAmmo, 999);
-                p.inventory[55] = new Item(pillarAmmo, 999);
-                p.inventory[56] = new Item(pillarAmmo, 999);
-                p.inventory[57] = new Item(pillarAmmo, 999);
-                PrepareArena(p, supplies: PillarBowKit ? HardmodeArcherySupplies : HardmodeSupplies);
-                break;
-
-            case "boss-moon-lord":
-                // Post-4-Pillars / Pre-Moon Lord: Shroomite Bullet set + Betsy's Wings + Soaring Insignia (when Empress downed),
-                // Celestial Shell (night defense/regen/damage), Super Healing Potions (all 4 Pillar fragments), 4 stacks of Chlorophyte Bullets.
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(ItemID.ShroomiteMask);
-                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
-                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
-                EquipHardmodeAccessories(p, NPC.downedEmpressOfLight ? ItemID.EmpressFlightBooster : ItemID.AmphibianBoots,
-                    ItemID.FrozenShield, ItemID.BetsyWings, ItemID.CelestialShell, ItemID.CharmofMyths,
-                    ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.VortexBeater, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.SuperHealingPotion, 10);
-                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[56] = new Item(ItemID.ChlorophyteBullet, 999);
-                p.inventory[57] = new Item(ItemID.ChlorophyteBullet, 999);
-                PrepareArena(p, supplies: HardmodeSupplies);
-                break;
-
-            case "boss-duke":
-                // Post-Plantera Ocean short observation: 500 HP, Hallowed Ranged, Master Ninja Gear + Hoverboard, Tactical Shotgun.
-                p.ConsumedLifeFruit = 20;
-                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
-                p.armor[0] = new Item(ItemID.HallowedHelmet);
-                p.armor[1] = new Item(ItemID.HallowedPlateMail);
-                p.armor[2] = new Item(ItemID.HallowedGreaves);
-                EquipHardmodeAccessories(p, ItemID.LightningBoots, ItemID.ObsidianShield, ItemID.Hoverboard,
-                    ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
-                p.inventory[0] = Gear(ItemID.TacticalShotgun, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 6);
-                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                PrepareArena(p, supplies: HardmodeSupplies);
-                break;
-
-            case "boss-skull":
-                // Short-phase Pre-Skeletron Master stand-ground spin defense check.
-                p.armor[0] = new Item(ItemID.MoltenHelmet);
-                p.armor[1] = new Item(ItemID.MoltenBreastplate);
-                p.armor[2] = new Item(ItemID.MoltenGreaves);
-                EquipPreHmAccessories(p, ItemID.EoCShield, ItemID.LightningBoots, ItemID.CloudinaBalloon,
-                    ItemID.CreativeWings, ItemID.BrainOfConfusion, ItemID.StingerNecklace, PrefixID.Warding);
-                p.inventory[0] = Gear(ItemID.TheUndertaker, PrefixID.Unreal);
-                p.inventory[1] = new Item(ItemID.FieryGreatsword);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 6);
-                p.inventory[54] = new Item(ItemID.MusketBall, 200);
-                PrepareArena(p, applyBuffs: true, supplies: ArenaSupplies);
-                break;
-
             default:
-                // Short-phase Pre-EoC Master check (boss-eye).
-                p.armor[0] = new Item(ItemID.PlatinumHelmet);
-                p.armor[1] = new Item(ItemID.PlatinumChainmail);
-                p.armor[2] = new Item(ItemID.PlatinumGreaves);
-                EquipPreHmAccessories(p, ItemID.HermesBoots, ItemID.CloudinaBottle, ItemID.ShinyRedBalloon,
-                    ItemID.BandofRegeneration, ItemID.Aglet, ItemID.AnkletoftheWind);
-                p.inventory[0] = new Item(ItemID.Musket);
-                p.inventory[1] = new Item(ItemID.PlatinumBroadsword);
-                p.inventory[2] = new Item(ItemID.HealingPotion, 4);
-                p.inventory[54] = new Item(ItemID.MusketBall, 200);
-                PrepareArena(p, applyBuffs: true, supplies: ArenaSupplies);
+                PrepareArena(p, applyBuffs: spec.PreAppliedSupplies.Length > 0, supplies: spec.PreAppliedSupplies);
                 break;
         }
     }
@@ -816,42 +573,11 @@ public sealed partial class LiveTest
         }
 
         bool eyeShort = Id == "boss-eye";
-        int type = Id switch
-        {
-            "boss-king-slime" => NPCID.KingSlime,
-            "boss-eye" or "boss-eye-long" => NPCID.EyeofCthulhu,
-            "boss-eow" => NPCID.EaterofWorldsHead,
-            "boss-boc" => NPCID.BrainofCthulhu,
-            "boss-bee" => NPCID.QueenBee,
-            "boss-skull" or "boss-skull-long" => NPCID.SkeletronHead,
-            "boss-golem" => NPCID.Golem,
-            "boss-duke-long" => NPCID.DukeFishron,
-            "boss-empress" => NPCID.HallowBoss,
-            "boss-cultist" => NPCID.CultistBoss,
-            "boss-moon-lord" => NPCID.MoonLordCore,
-            "boss-duke" => NPCID.DukeFishron,
-            "boss-laser" => NPCID.Retinazer,
-            "boss-flame" or "boss-twins-dual" => NPCID.Spazmatism,
-            "boss-destroyer" => NPCID.TheDestroyer,
-            "boss-plantera" => NPCID.Plantera,
-            "boss-prime" or "boss-prime-post" or "boss-prime-long" => NPCID.SkeletronPrime,
-            _ => NPCID.EyeofCthulhu
-        };
+        BossKitSpec spec = ResolveBossSpec(Id);
+        int type = spec.NpcType;
         if (NPC.AnyNPCs(type)) { Finish("BLOCKED", "Boss already present"); return false; }
-        int spawnDx = Id switch
-        {
-            "boss-destroyer" => 0,
-            "boss-eow" => 160,
-            "boss-king-slime" => 240,
-            _ => 160
-        };
-        int spawnDy = Id switch
-        {
-            "boss-destroyer" => 280,
-            "boss-eow" => 140,
-            "boss-king-slime" => -48,
-            _ => -100
-        };
+        int spawnDx = spec.SpawnDx;
+        int spawnDy = spec.SpawnDy;
         int slot = NPC.NewNPC(new EntitySource_Misc("LiveTest"), (int)p.Center.X + spawnDx,
             (int)p.Center.Y + spawnDy, type, Target: p.whoAmI);
         if (slot >= Main.maxNPCs || Main.npc[slot].type != type)
@@ -910,11 +636,17 @@ public sealed partial class LiveTest
             injuries++;
             if (projType > 0) projInjuries++;
             lostLife += dmg;
+            NoteEntityIds(npcType: npcType, projType: projType);
+            int[] debuffs = ActiveDebuffs(p);
             Log("boss-hurt", new
             {
                 age,
                 damage = dmg,
                 life = p.statLife,
+                potionCd = p.potionDelay,
+                potions = HealingPotionCount(p),
+                ctrlDead = Controller.dead,
+                debuffs,
                 npc = npcSlot,
                 npcType,
                 npcName = NpcName(npcType),
@@ -936,6 +668,7 @@ public sealed partial class LiveTest
                 dashCd = p.dashDelay,
                 asphalt = IsOnAsphaltTile(p),
                 phase = BossPhaseTag(),
+                progress = BossProgressTag(),
                 range = enemy.active ? MathF.Round(p.Distance(enemy.Center), 1) : -1f,
                 edgeDist = MathF.Round(Math.Abs(p.Center.X - X * 16f), 1)
             });
@@ -1031,8 +764,14 @@ public sealed partial class LiveTest
         observedTicks++;
         if (!p.controlLeft && !p.controlRight && !p.controlJump) zeroInputTicks++;
         if (LocalTerrain.Grounded(p) && p.controlJump && !p.releaseJump && Math.Abs(p.velocity.Y) < 0.05f) jumpLockTicks++;
-        if (p.HasBuff(BuffID.Ironskin)) sawAutoBuff = true;
+        if (p.controlUseItem || p.channel || p.itemAnimation > 0) firingTicks++;
         bool cDead = Controller.dead;
+        if (!p.dead && p.statLifeMax2 > 0 && p.statLife * 100 <= p.statLifeMax2 * 45 && p.potionDelay == 0 && HealingPotionCount(p) > 0)
+        {
+            missedHealTicks++;
+            if (cDead) missedHealCtrlDeadTicks++;
+        }
+        if (p.HasBuff(BuffID.Ironskin)) sawAutoBuff = true;
         if (cDead && !controllerWasDead) controllerDeaths++;
         controllerWasDead = cDead;
         if (Id == "boss-eow")
@@ -1062,20 +801,7 @@ public sealed partial class LiveTest
         tickAiSecondDmg = tickStar = tickSecondStar = 0;
     }
 
-    private int CurrentAmmoType => Id switch
-    {
-        "boss-king-slime" or "boss-eye-long" => ItemID.FrostburnArrow,
-        "boss-eow" or "boss-boc" => ItemID.JestersArrow,
-        "boss-wof" => ItemID.MeteorShot,
-        "boss-bee" or "boss-skull-long" => ItemID.UnholyArrow,
-        "boss-destroyer" => ItemID.HolyArrow,
-        "boss-plantera" => ItemID.IchorArrow,
-        "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual"
-            or "boss-laser" or "boss-flame" => ItemID.CrystalBullet,
-        _ when PillarBowKit => ItemID.HolyArrow,
-        _ when LateBoss || PillarBoss || Id == "boss-duke" => ItemID.ChlorophyteBullet,
-        _ => ItemID.MusketBall
-    };
+    private int CurrentAmmoType => ResolveBossSpec(Id).Ammo;
 
     private bool ObserveBoss(Player p)
     {
@@ -1108,11 +834,17 @@ public sealed partial class LiveTest
                 if (r < 96) closeTicks++;
             }
             if (age % 24 == 0 && enemy != null)
+            {
+                NoteEntityIds(npcType: enemy.type);
                 Log("boss-state", new
                 {
                     age,
                     Main.dayTime, Main.time,
                     hp = p.statLife,
+                    potionCd = p.potionDelay,
+                    ctrlDead = Controller.dead,
+                    firing = p.controlUseItem || p.channel || p.itemAnimation > 0,
+                    debuffs = ActiveDebuffs(p),
                     e1 = Id == "boss-eow" ? eowLife : enemy.life,
                     e2 = secondBoss?.life,
                     targetX = trackNpc?.Center.X / 16f,
@@ -1141,8 +873,10 @@ public sealed partial class LiveTest
                     ground = LocalTerrain.Grounded(p),
                     asphalt = IsOnAsphaltTile(p),
                     phase = BossPhaseTag(),
+                    progress = BossProgressTag(),
                     range = trackNpc != null ? MathF.Round(p.Distance(trackNpc.Center), 1) : -1f
                 });
+            }
             bool escaped = primaryDead && !killedPrimary || secondBoss != null && secondaryDead && !killedSecondary;
             bool killed = killedPrimary && (secondBoss == null || killedSecondary);
             bool stopped = boundGoal == null ? age > 60 : Tasks.CurrentGoalId != boundGoal;
@@ -1173,6 +907,9 @@ public sealed partial class LiveTest
                 observedTicks,
                 elapsedTicks = age,
                 bossShots,
+                firingPct = Math.Round(100.0 * firingTicks / Math.Max(1, observedTicks), 1),
+                missedHealTicks,
+                missedHealCtrlDeadTicks,
                 zeroInputPct = Math.Round(100.0 * zeroInputTicks / Math.Max(1, observedTicks), 1),
                 jumpLockTicks,
                 meanRange = Math.Round(rangeSum / Math.Max(1, observedTicks), 1),
@@ -1236,9 +973,10 @@ public sealed partial class LiveTest
         bool barrage = twin && BossTactics.Read(n).Pattern == AttackPattern.Barrage;
         sawHands |= !eye && Main.npc.Any(Hand);
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
+            potionCd = p.potionDelay, ctrlDead = Controller.dead, firing = p.controlUseItem || p.channel || p.itemAnimation > 0, debuffs = ActiveDebuffs(p),
             x = p.Center.X / 16f, y = p.Bottom.Y / 16f, vx = MathF.Round(p.velocity.X, 2), vy = MathF.Round(p.velocity.Y, 2),
             targetX = n.Center.X / 16f, targetY = n.Center.Y / 16f, targetVx = MathF.Round(n.velocity.X, 2), targetVy = MathF.Round(n.velocity.Y, 2),
-            e1 = n.life, hp = p.statLife, phase = BossPhaseTag(), L = p.controlLeft, R = p.controlRight, J = p.controlJump, D = p.controlDown,
+            e1 = n.life, hp = p.statLife, phase = BossPhaseTag(), progress = BossProgressTag(), L = p.controlLeft, R = p.controlRight, J = p.controlJump, D = p.controlDown,
             wing = MathF.Round(p.wingTime, 1), wingMax = MathF.Round(p.wingTimeMax, 1), ground = LocalTerrain.Grounded(p),
             targetsActor = n.target == p.whoAmI, pattern = BossTactics.Read(n).Pattern.ToString(), p.controlLeft, p.controlRight, p.controlJump });
         if (age < Case.limit - 30) return true;
@@ -1256,6 +994,9 @@ public sealed partial class LiveTest
             observedTicks,
             elapsedTicks = age,
             bossShots,
+            firingPct = Math.Round(100.0 * firingTicks / Math.Max(1, observedTicks), 1),
+            missedHealTicks,
+            missedHealCtrlDeadTicks,
             zeroInputPct = Math.Round(100.0 * zeroInputTicks / Math.Max(1, observedTicks), 1),
             controllerDeaths,
             meanRange = rangeSum / Math.Max(1, observedTicks),
@@ -1282,6 +1023,12 @@ public sealed partial class LiveTest
     {
         Main.dayTime = oldDay;
         Main.time = oldTime;
+        if (runner != null && !runner.dead && originalOwner != Vector2.Zero)
+        {
+            RepositionController(runner, originalOwner);
+            runner = null;
+            originalOwner = Vector2.Zero;
+        }
         if (secondBoss != null && ReferenceEquals(secondIdentity, secondBoss.GetGlobalNPC<CombatHitProbe>().SpawnIdentity))
             secondBoss.active = false;
         secondBoss = null;

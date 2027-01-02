@@ -24,6 +24,7 @@ button:hover{background:#2d4664}button{cursor:pointer}
  <span style="color:#56e2c3">● AI</span>
  <span style="color:#faba67">● 目标</span>
  <span style="color:#fe7583">× 受击</span>
+ <span style="color:#f5a623">◯ 卡点 / 事件</span>
  <span style="color:#4b6787">━ 平台 / 场地边界</span>
  <span style="color:#7895b8">→ 速度矢量</span>
 </div>
@@ -35,16 +36,17 @@ button:hover{background:#2d4664}button{cursor:pointer}
  <button id="prevHit">上个受击</button>
  <select id="hits" aria-label="定位受击"><option value="">跳转至受击…</option></select>
  <button id="nextHit">下个受击</button>
+ <select id="events" aria-label="定位事件"><option value="">跳转至里程碑…</option></select>
 </nav>
 <div class="hud" id="hud"></div>
 <small id="hurtDetail">末次采样可能早于战斗终态，验收以报告为准。灰线为全程轨迹，青线为近 25 帧路径。</small>
 <script>
-const {label,bounds,frames,hurt}=__DATA__;
+const {label,bounds,frames,hurt,markers=[],stalls=[]}=__DATA__;
 const el=id=>document.getElementById(id),ctx=el('map').getContext('2d'),seek=el('seek'),play=el('play');
 el('title').textContent=label;
 seek.max=frames.length-1;
 const maxHp=Math.max(1,...frames.map(f=>f.hp||0)),maxE1=Math.max(1,...frames.map(f=>f.e1||0));
-const points=frames.concat(hurt,frames.filter(f=>f.tx!=null&&f.ty!=null).map(f=>({x:f.tx,y:f.ty})));
+const points=frames.concat(hurt,stalls,frames.filter(f=>f.tx!=null&&f.ty!=null).map(f=>({x:f.tx,y:f.ty})));
 if(bounds){points.push({x:bounds.leftX,y:bounds.topY},{x:bounds.rightX,y:bounds.bottomY})}
 let left=Infinity,right=-Infinity,topY=Infinity,bottom=-Infinity;
 for(const p of points){left=Math.min(left,p.x);right=Math.max(right,p.x);topY=Math.min(topY,p.y);bottom=Math.max(bottom,p.y)}
@@ -70,6 +72,10 @@ function draw(){
  ctx.clearRect(0,0,1120,500);
  drawBounds();
  path(0,frames.length-1,'#344760',1.4);path(Math.max(0,i-25),i,'#56e2c3',3);
+ for(const st of stalls){
+  ctx.beginPath();ctx.strokeStyle='#f5a623';ctx.lineWidth=2;
+  ctx.arc(X(st.x),Y(st.y),Math.min(18,6+st.count*1.5),0,Math.PI*2);ctx.stroke();
+ }
  let recentHurt=null;
  for(const h of hurt){
   if(h.t<=f.t){
@@ -91,13 +97,21 @@ function draw(){
  const ePct=f.e1!=null?Math.max(0,Math.min(100,100*f.e1/maxE1)):0;
  const wMax=f.wingMax||Math.max(180,f.wing||0);
  const wPct=f.wing!=null?Math.max(0,Math.min(100,100*f.wing/wMax)):0;
+ const meta=[];
+ if(f.cd!=null)meta.push('药CD='+f.cd);
+ if(f.firing!=null)meta.push(f.firing?'开火':'停火');
+ if(f.ctrlDead)meta.push('控制者阵亡');
+ if(f.debuffs&&f.debuffs.length)meta.push('Debuff='+f.debuffs.join(','));
+ const phTxt=f.phase?` · [${f.phase}${f.progress!=null?'/'+f.progress:''}]`:'';
  el('hud').innerHTML=`
-  <div><b>${(f.t/60).toFixed(2)}s</b> · ${f.t}t · 帧 ${i+1}/${frames.length}${f.phase?' · ['+f.phase+']':''}<br>位置 (${f.x.toFixed(1)}, ${f.y.toFixed(1)})${f.vx!=null?` · v=(${f.vx}, ${f.vy})`:''}${f.ground!=null?(f.ground?' · 接地':' · 空中'):''}</div>
-  <div>AI HP <b>${f.hp??'—'}</b><div class="bar"><i style="width:${hpPct}%"></i></div>${f.wing!=null?`翼时 <b>${f.wing}</b>${f.wingMax?'/'+f.wingMax:''}<div class="bar wing"><i style="width:${wPct}%"></i></div>`:''}</div>
+  <div><b>${(f.t/60).toFixed(2)}s</b> · ${f.t}t · 帧 ${i+1}/${frames.length}${phTxt}<br>位置 (${f.x.toFixed(1)}, ${f.y.toFixed(1)})${f.vx!=null?` · v=(${f.vx}, ${f.vy})`:''}${f.ground!=null?(f.ground?' · 接地':' · 空中'):''}</div>
+  <div>AI HP <b>${f.hp??'—'}</b><div class="bar"><i style="width:${hpPct}%"></i></div>${f.wing!=null?`翼时 <b>${f.wing}</b>${f.wingMax?'/'+f.wingMax:''}<div class="bar wing"><i style="width:${wPct}%"></i></div>`:''}${meta.length?`<small>${meta.join(' · ')}</small>`:''}</div>
   <div>${f.e1!=null?`目标 HP <b>${[f.e1,f.e2].filter(v=>v!=null).join(' / ')}</b>${f.hpPct!=null?' ('+f.hpPct+'%)':''}<div class="bar boss"><i style="width:${ePct}%"></i></div>`:''}<div class="keys" style="margin-top:4px">输入 ${keyHtml}</div></div>`;
+ const nearMark=markers.findLast(m=>m.t<=f.t&&f.t-m.t<=90);
  el('hurtDetail').textContent=recentHurt
-  ?`近期受击 @${(recentHurt.t/60).toFixed(1)}s：-${recentHurt.damage} HP · ${recentHurt.source}${recentHurt.phase?' ['+recentHurt.phase+']':''}${recentHurt.wing!=null?' · wing='+recentHurt.wing:''}${recentHurt.input?' · in='+recentHurt.input:''}`
-  :`共 ${hurt.length} 次受击。快捷键 Space 播放/暂停，←/→ 步进，[/] 切换受击。`
+  ?`近期受击 @${(recentHurt.t/60).toFixed(1)}s：-${recentHurt.damage} HP · ${recentHurt.source}${recentHurt.phase?' ['+recentHurt.phase+']':''}${recentHurt.wing!=null?' · wing='+recentHurt.wing:''}${recentHurt.cd!=null?' · cd='+recentHurt.cd:''}${recentHurt.ctrlDead?' · ctrlDead':''}${recentHurt.input?' · in='+recentHurt.input:''}`
+  :nearMark?`里程碑 @${(nearMark.t/60).toFixed(1)}s：${nearMark.text}`
+  :`共 ${hurt.length} 次受击，${markers.length} 个里程碑${stalls.length?`，${stalls.length} 处卡点热区`:''}。快捷键 Space 播放/暂停，←/→ 步进，[/] 切换受击。`
 }
 let timer;
 function pause(){clearTimeout(timer);play.textContent='播放';timer=null}
@@ -118,9 +132,12 @@ el('prev').onclick=()=>{pause();seek.value=Math.max(0,+seek.value-1);draw()};
 el('next').onclick=()=>{pause();seek.value=Math.min(frames.length-1,+seek.value+1);draw()};
 el('prevHit').onclick=()=>jumpHit(-1);
 el('nextHit').onclick=()=>jumpHit(1);
-seek.oninput=()=>{pause();el('hits').value='';draw()};
+seek.oninput=()=>{pause();el('hits').value='';el('events').value='';draw()};
 for(const h of hurt)el('hits').add(new Option((h.t/60).toFixed(1)+'s  −'+h.damage+' HP  '+h.source,h.t));
 el('hits').onchange=e=>{pause();if(e.target.value){const i=frames.findIndex(f=>f.t>=+e.target.value);seek.value=i<0?frames.length-1:i;draw()}};
+for(const m of markers)el('events').add(new Option((m.t/60).toFixed(1)+'s  '+m.text,m.t));
+el('events').onchange=e=>{pause();if(e.target.value){const i=frames.findIndex(f=>f.t>=+e.target.value);seek.value=i<0?frames.length-1:i;draw()}};
+if(!markers.length)el('events').style.display='none';
 window.addEventListener('keydown',e=>{
  if(e.target.tagName==='SELECT')return;
  if(e.code==='Space'){e.preventDefault();play.click()}

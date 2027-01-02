@@ -143,7 +143,7 @@ def _bag_map(s):
 
 def _auto_attributed_hit(case_id, suite):
     if case_id in ('melee', 'ranged', 'melee-step', 'ranged-retreat', 'ranged-chase', 'ranged-cover',
-                   'single-hit', 'throw-star', 'guard-night', 'guard-pumpkin',
+                   'single-hit', 'throw-star', 'guard-night', 'guard-pumpkin', 'combat-heal-ctrl-dead',
                    'minion', 'sentry', 'whip', 'yoyo', 'flail', 'missile', 'charge', 'channel'):
         return True
     return case_id.startswith('boss-')

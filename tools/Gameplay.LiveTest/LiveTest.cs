@@ -21,6 +21,7 @@ public sealed partial class LiveTest : ModSystem
     private string root = "";
     private Test[] tests = [];
     private int serial, visitorSerial, index, ticks, age, stopped, moving, damage;
+    private readonly System.Collections.Generic.HashSet<int> observedNpcs = [], observedProjs = [], observedBuffs = [];
     private long revision;
     private float start, stopX;
     private bool received, sentCreate;
@@ -54,7 +55,7 @@ public sealed partial class LiveTest : ModSystem
             _ when t.setup == "boss" => "boss",
             _ when tid is "flat" or "walk-speed" or "mount-slime-movement" or "step" or "potion" => "physics",
             _ when tid is "guard-night" or "guard-pumpkin" or "auto-heal" or "heal-cooldown" or "no-potion"
-                or "melee" or "ranged" or "throw-star" or "melee-step" or "ranged-retreat" or "ranged-chase"
+                or "combat-heal-ctrl-dead" or "melee" or "ranged" or "throw-star" or "melee-step" or "ranged-retreat" or "ranged-chase"
                 or "ranged-cover" or "single-hit" or "no-ammo" => "battle",
             _ when tid is "pick-combined" or "pick-revise" or "keep-moving" or "cancel-offer"
                 or "query-offer" or "double-confirm" or "replace-offer" || tid.StartsWith("colloquial-") => "dialogue",
@@ -225,6 +226,10 @@ public sealed partial class LiveTest : ModSystem
         if (current is not { } run) return;
         run.Log("combat", entry);
         var hit = JsonSerializer.SerializeToElement(entry);
+        if (hit.TryGetProperty("npcType", out var nt) && nt.ValueKind == JsonValueKind.Number)
+            run.NoteEntityIds(npcType: nt.GetInt32());
+        if (hit.TryGetProperty("projectile", out var pt) && pt.ValueKind == JsonValueKind.Number)
+            run.NoteEntityIds(projType: pt.GetInt32());
         run.BattleEvent(hit);
     }
 
@@ -289,7 +294,7 @@ public sealed partial class LiveTest : ModSystem
         if (cmd.Length > 2 && cmd[2] is "bridge" or "house" or "stale" or "changed") SelectArea(cmd[2], int.Parse(cmd[3]), int.Parse(cmd[4]));
         if (cmd[0] == "runner")
         {
-            if (ClientBaseCase == "event-recovery" && cmd[1] == "knockout")
+            if (ClientBaseCase is "event-recovery" or "combat-heal-ctrl-dead" && cmd[1] == "knockout")
                 Main.LocalPlayer.KillMe(PlayerDeathReason.ByCustomReason(Terraria.Localization.NetworkText.FromLiteral("LiveTest")), 9999, 0);
             else ControlRunner(cmd[1]);
             return;
@@ -367,6 +372,9 @@ public sealed partial class LiveTest : ModSystem
                 return;
             }
             if (CheckpointEnabled) PreserveCheckpoint(p);
+            else if (tests.Length > 1 && Id != "disk-reload" &&
+                (Case.setup == "boss" || FullNight || Id is "survey-long" or "survey-cave-branch" or "survey-broken-return"))
+                restoreSessionTerrain = CaptureCaseTerrain();
             ResetWorldAndActors(p);
             VerifyCleanFixture(p);
         }
@@ -473,6 +481,8 @@ public sealed partial class LiveTest : ModSystem
         armor = p.armor.Take(3).Select(i => i.type).ToArray(),
         physics = Physics,
         p.potionDelay,
+        ctrlDead = Controller.dead,
+        debuffs = ActiveDebuffs(p),
         activityWithHistory = Tasks.DescribeActivity(),
         enemyLife = enemy?.life,
         enemyX = enemy?.Center.X,
@@ -671,6 +681,7 @@ public sealed partial class LiveTest : ModSystem
         object? after = Demo.Actor is { } p ? Sample(p) : null;
         if (status == "PASS") { passed.Add(RunKey); passed.Add(Id); }
         string? pendingNote = status == "PASS" || pending == "" ? null : pending;
+        EmitEntityNames();
         Log("result", new { status, reason, pending = pendingNote, after });
         File.WriteAllText(PathOf(RunKey + ".pending"), JsonSerializer.Serialize(new { status, reason, pending = pendingNote, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
@@ -691,6 +702,11 @@ public sealed partial class LiveTest : ModSystem
         EndPhysics();
         string? nextBaseId = index + 1 < tests.Length ? (tests[index + 1].baseId ?? tests[index + 1].id) : null;
         CleanupWorldAfterCase(nextBaseId == "event-supply");
+        if (restoreSessionTerrain != null && nextBaseId != "event-supply")
+        {
+            restoreSessionTerrain.Invoke();
+            restoreSessionTerrain = null;
+        }
         if (Environment.GetEnvironmentVariable("TPA_LIVE_FAIL_FAST") == "1" && status != "PASS")
         {
             Done();

@@ -13,6 +13,78 @@ public sealed partial class LiveTest
     private bool CheckpointEnabled => Environment.GetEnvironmentVariable("TPA_LIVE_CHECKPOINT") == "1";
     private TagCompound? checkpointActor;
     private Action? restoreCheckpointTerrain;
+    private Action? restoreSessionTerrain;
+
+    internal void GetCaseTerrainBounds(out int left, out int right, out int top, out int bottom)
+    {
+        int rawLeft, rawRight, rawTop, rawBottom;
+        if (Id == "boss-wof")
+        {
+            rawLeft = X - 88;
+            rawRight = X + 2808;
+            rawTop = Y - 32;
+            rawBottom = Y + 12;
+        }
+        else if (FullNight)
+        {
+            rawLeft = X - 120;
+            rawRight = X + 120;
+            rawTop = Y - 56;
+            rawBottom = Y + 54;
+        }
+        else if (PillarBoss || Id is "boss-empress" or "boss-moon-lord" or "boss-twins-dual" or "boss-prime-long")
+        {
+            rawLeft = X - 230;
+            rawRight = X + 230;
+            rawTop = Y - 80;
+            rawBottom = Y + 50;
+        }
+        else if (Id == "survey-long")
+        {
+            rawLeft = X - 36;
+            rawRight = X + 150;
+            rawTop = Y - 36;
+            rawBottom = Y + 32;
+        }
+        else
+        {
+            rawLeft = X - 125;
+            rawRight = X + 125;
+            rawTop = Y - 70;
+            rawBottom = Y + 40;
+        }
+        left = Math.Clamp(rawLeft, 2, Main.maxTilesX - 3);
+        right = Math.Clamp(rawRight, left, Main.maxTilesX - 3);
+        top = Math.Clamp(rawTop, 2, Main.maxTilesY - 3);
+        bottom = Math.Clamp(rawBottom, top, Main.maxTilesY - 3);
+    }
+
+    private Action CaptureCaseTerrain()
+    {
+        GetCaseTerrainBounds(out int left, out int right, out int top, out int bottom);
+        int width = right - left + 1;
+        int height = bottom - top + 1;
+
+        Action Capture<T>() where T : unmanaged, ITileData
+        {
+            var data = new T[width, height];
+            for (int i = 0; i < width; i++)
+            for (int j = 0; j < height; j++)
+                data[i, j] = Main.tile[left + i, top + j].Get<T>();
+            return () =>
+            {
+                for (int i = 0; i < width; i++)
+                for (int j = 0; j < height; j++)
+                    Main.tile[left + i, top + j].Get<T>() = data[i, j];
+            };
+        }
+
+        return Capture<TileTypeData>() +
+            Capture<WallTypeData>() +
+            Capture<TileWallWireStateData>() +
+            Capture<LiquidData>() +
+            Capture<TileWallBrightnessInvisibilityData>();
+    }
 
     private string CheckpointState(Player p) => JsonSerializer.Serialize(new
     {
@@ -58,33 +130,7 @@ public sealed partial class LiveTest
         if (raw == null)
             throw new InvalidOperationException("Checkpoint requires an initialized MultiplayerProfile checkpoint");
         checkpointActor = (TagCompound)raw.Clone();
-        int left = Math.Max(2, X - 230);
-        int right = Math.Min(Main.maxTilesX - 3, X + 230);
-        int top = Math.Max(2, Y - 80);
-        int bottom = Math.Min(Main.maxTilesY - 3, Y + 50);
-        int width = right - left + 1;
-        int height = bottom - top + 1;
-
-        Action Capture<T>() where T : unmanaged, ITileData
-        {
-            var data = new T[width, height];
-            for (int i = 0; i < width; i++)
-            for (int j = 0; j < height; j++)
-                data[i, j] = Main.tile[left + i, top + j].Get<T>();
-            return () =>
-            {
-                for (int i = 0; i < width; i++)
-                for (int j = 0; j < height; j++)
-                    Main.tile[left + i, top + j].Get<T>() = data[i, j];
-            };
-        }
-
-        restoreCheckpointTerrain =
-            Capture<TileTypeData>() +
-            Capture<WallTypeData>() +
-            Capture<TileWallWireStateData>() +
-            Capture<LiquidData>() +
-            Capture<TileWallBrightnessInvisibilityData>();
+        restoreCheckpointTerrain = CaptureCaseTerrain();
         Log("checkpoint-before", JsonSerializer.Deserialize<JsonElement>(CheckpointState(p)));
     }
 

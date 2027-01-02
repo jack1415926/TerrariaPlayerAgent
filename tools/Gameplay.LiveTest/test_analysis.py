@@ -299,6 +299,86 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn('|primaryRatio|70.0|100.0|+30.0|', cmp_txt)
         self.assertIn('|Cthulunado(386)|1|0|-1|', cmp_txt)
 
+    def test_id_names_alerts_targets_adaptive_dps_phase_folding_and_field_view(self):
+        from analysis_report import render_window
+
+        traces = [
+            dict(id='boss-moon-lord', tick=0, time='2027-01-02T00:00:00Z', kind='before', data=dict(life=500, max=500)),
+            dict(id='boss-moon-lord', tick=10, time='2027-01-02T00:00:00Z', kind='received', data=dict(text='击败月球领主')),
+            # Contiguous phase intervals: eyes (0..1200t = 20s), core (1200..2400t = 20s), death-anim flip back to eyes (2400t = +0.4s)
+            dict(id='boss-moon-lord', tick=10, time='2027-01-02T00:00:00Z', kind='boss-state',
+                 data=dict(age=0, hp=500, e1=120000, x=2500.0, y=240.0, vx=10.0, vy=0.0, wing=150.0, ground=False,
+                           phase='eyes', progress=3, potionCd=0, firing=True, ctrlDead=False, debuffs=[145])),
+            dict(id='boss-moon-lord', tick=1210, time='2027-01-02T00:00:20Z', kind='boss-state',
+                 data=dict(age=1200, hp=200, e1=120000, x=2520.0, y=240.0, vx=10.0, vy=0.0, wing=150.0, ground=False,
+                           phase='core', potionCd=0, firing=False, ctrlDead=True, debuffs=[145, 9999])),
+            dict(id='boss-moon-lord', tick=15000, time='2027-01-02T00:04:10Z', kind='boss-state',
+                 data=dict(age=14990, hp=350, e1=0, x=2530.0, y=240.0, vx=5.0, vy=0.0, wing=150.0, ground=False,
+                           phase='eyes', potionCd=600, firing=True, ctrlDead=False, debuffs=[])),
+            dict(id='boss-moon-lord', tick=600, time='2027-01-02T00:00:10Z', kind='combat',
+                 data=dict(kind='projectile-hit', damage=80000, npcType=397, npc=2)),
+            dict(id='boss-moon-lord', tick=13000, time='2027-01-02T00:03:36Z', kind='combat',
+                 data=dict(kind='projectile-hit', damage=120000, npcType=398, npc=1)),
+            dict(id='boss-moon-lord', tick=1250, time='2027-01-02T00:00:21Z', kind='boss-hurt',
+                 data=dict(age=1240, damage=90, life=180, potionCd=0, potions=6, ctrlDead=True, debuffs=[145],
+                           npc=-1, projectile=462, x=2520.0, y=240.0, vx=8.0, vy=0.0, L=False, R=True, J=False, D=False,
+                           wing=140.0, dashCd=0, phase='core', range=300.0, edgeDist=200.0)),
+            dict(id='boss-moon-lord', tick=15000, time='2027-01-02T00:04:10Z', kind='boss-metrics',
+                 data=dict(bossHits=500, bodyDamage=120000, handDamage=80000, initialLife=120000,
+                           injuries=1, projInjuries=1, lostLife=90, potions=6, elapsedTicks=15000,
+                           firingPct=88.5, missedHealTicks=95, missedHealCtrlDeadTicks=95, zeroInputPct=0.2, meanRange=400.0)),
+            dict(id='boss-moon-lord', tick=15000, time='2027-01-02T00:04:10Z', kind='id-names',
+                 data=dict(npc={'397': 'MoonLordHand', '398': 'MoonLordCore'}, proj={'462': 'PhantasmalBolt'},
+                           buff={'145': 'MoonLeech', '9999': 'ModdedHex'})),
+            dict(id='boss-moon-lord', tick=15000, time='2027-01-02T00:04:10Z', kind='result', data=dict(status='PASS', reason='')),
+        ]
+        rep = report(scenario('boss-moon-lord', 'PASS', suite='boss-full', entry='goal', phase='execution', ticks=15000))
+        brief = render_brief(rep, traces, case_ids=['boss-moon-lord'])
+        self.assertIn('fire=88.5%', brief)
+        self.assertIn('missedHeal=95t (ctrlDead=95t)', brief)
+        self.assertIn('MoonLeech(145)×2', brief)
+        self.assertIn('ModdedHex(9999)×1', brief)
+        self.assertIn('- Targets: MoonLordCore(398):120000(60%, 1h) | MoonLordHand(397):80000(40%, 1h)', brief)
+        self.assertIn('- DPS/20s:', brief)
+        self.assertIn('200-220s:', brief)
+        self.assertIn('PhantasmalBolt(462)×1', brief)
+        self.assertIn('cd=0 ctrlDead db=[MoonLeech(145)]', brief)
+        # Contiguous phase durations: eyes ~20.4s (NOT inflated to 250s!)
+        self.assertIn('eyes:20.4s', brief)
+
+        win = render_window(rep, traces, case_id='boss-moon-lord', window='0..1300')
+        self.assertIn('cd=0', win)
+        self.assertIn('ctrlDead', win)
+        self.assertIn('ModdedHex(9999)', win)
+
+        # Legacy shield-100 / shield-64 collapse into discrete 'shield'
+        pillar_traces = [
+            dict(id='boss-pillar-vortex', tick=0, time='2027-01-02T00:00:00Z', kind='before', data=dict(life=500, max=500)),
+            dict(id='boss-pillar-vortex', tick=24, time='2027-01-02T00:00:01Z', kind='boss-state', data=dict(age=24, x=100.0, y=100.0, phase='shield-100')),
+            dict(id='boss-pillar-vortex', tick=48, time='2027-01-02T00:00:02Z', kind='boss-state', data=dict(age=48, x=101.0, y=100.0, phase='shield-64')),
+            dict(id='boss-pillar-vortex', tick=72, time='2027-01-02T00:00:03Z', kind='boss-state', data=dict(age=72, x=102.0, y=100.0, phase='exposed')),
+        ]
+        rep_p = report(scenario('boss-pillar-vortex', 'FAIL', suite='boss-full', entry='goal', phase='execution', ticks=72, reason='dead'))
+        brief_p = render_brief(rep_p, pillar_traces)
+        self.assertIn('- Phases: shield:0.8s hurts=0(0hp) | exposed:0.4s hurts=0(0hp)', brief_p)
+        self.assertNotIn('shield-100', brief_p)
+
+        # Field tactical view for Moon events
+        moon_traces = [
+            dict(id='pumpkin-night', tick=10, time='2027-01-02T00:00:00Z', kind='combat', data=dict(kind='item-hit', damage=5000, npcType=325)),
+            dict(id='pumpkin-night', tick=20, time='2027-01-02T00:00:01Z', kind='combat', data=dict(kind='hurt', damage=60, projectile=329)),
+            dict(id='pumpkin-night', tick=30, time='2027-01-02T00:00:02Z', kind='moon-drop', data=dict(item=1835, Name='Spooky Wood', stack=42)),
+            dict(id='pumpkin-night', tick=40, time='2027-01-02T00:00:03Z', kind='field',
+                 data=dict(peakWave=8, peakPoints=420, fieldHits=200, fieldDamage=50000, fieldHurt=60, fieldDeaths=0, controllerDeaths=0, potions=11, bossKills=2)),
+        ]
+        rep_m = report(scenario('pumpkin-night', 'FAIL', suite='combat', entry='goal', phase='execution', ticks=32000, reason='insufficient'))
+        brief_m = render_brief(rep_m, moon_traces)
+        self.assertIn('- Field Tactical: wave=8 | score=420', brief_m)
+        self.assertIn('bossKills=2', brief_m)
+        self.assertIn('- Event Drops: Spooky Wood×42', brief_m)
+        self.assertIn('- Targets: MourningWood(325):5000(100%, 1h)', brief_m)
+        self.assertIn('- Field Hurts: FlamingWood(329)×1', brief_m)
+
 
 if __name__ == '__main__':
     unittest.main()

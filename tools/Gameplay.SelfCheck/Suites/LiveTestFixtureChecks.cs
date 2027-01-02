@@ -19,8 +19,11 @@ internal sealed partial class GameplayFixture
         MethodInfo prepareBossMethod = liveTestType!.GetMethod("PrepareBoss", all)!;
         MethodInfo checkBossFixtureMethod = liveTestType.GetMethod("CheckBossFixture", all)!;
         MethodInfo worldCompatMethod = liveTestType.GetMethod("WorldProgressCompatible", all)!;
+        MethodInfo getTerrainBoundsMethod = liveTestType.GetMethod("GetCaseTerrainBounds", all)!;
+        MethodInfo prepareBattleMethod = liveTestType.GetMethod("PrepareBattle", all)!;
         PropertyInfo xProp = liveTestType.GetProperty("X", all)!;
         PropertyInfo yProp = liveTestType.GetProperty("Y", all)!;
+        FieldInfo arenaBoundsField = liveTestType.GetField("arenaBounds", all)!;
         Type testRecordType = liveTestType.GetNestedType("Test", all)!;
 
         // Load every setup == "boss" case from tools/Gameplay.LiveTest/*.json
@@ -144,6 +147,20 @@ internal sealed partial class GameplayFixture
                 string? invalid = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
                 Check(invalid == null, $"{tag}: CheckBossFixture mismatch after PrepareBoss: {invalid}");
 
+                // Verify checkpoint/session dirty-rect terrain bounds completely contain the generated arenaBounds.
+                object?[] boundsArgs = [0, 0, 0, 0];
+                getTerrainBoundsMethod.Invoke(lt, boundsArgs);
+                int snapLeft = (int)boundsArgs[0]!, snapRight = (int)boundsArgs[1]!,
+                    snapTop = (int)boundsArgs[2]!, snapBottom = (int)boundsArgs[3]!;
+                object? ab = arenaBoundsField.GetValue(lt);
+                Check(ab != null, $"{tag}: missing arenaBounds after PrepareBoss");
+                int abLeft = (int)ab!.GetType().GetProperty("leftX")!.GetValue(ab)!;
+                int abRight = (int)ab.GetType().GetProperty("rightX")!.GetValue(ab)!;
+                int abTop = (int)ab.GetType().GetProperty("topY")!.GetValue(ab)!;
+                int abBottom = (int)ab.GetType().GetProperty("bottomY")!.GetValue(ab)!;
+                Check(snapLeft <= abLeft && snapRight >= abRight && snapTop <= abTop && snapBottom >= abBottom,
+                    $"{tag}: GetCaseTerrainBounds [{snapLeft}..{snapRight}, {snapTop}..{snapBottom}] does not contain arena [{abLeft}..{abRight}, {abTop}..{abBottom}]");
+
                 // Verify primary weapon (and optional secondary) are natively supported by CombatWeapon & have valid resources.
                 Item primary = actor.inventory[0];
                 Check(!primary.IsAir, $"{tag}: missing primary weapon");
@@ -196,7 +213,48 @@ internal sealed partial class GameplayFixture
                     var ws = actor.GetWingStats(actor.wingsLogic);
                     Check(ws.HasDownHoverStats, $"{tag}: LateBoss wing slot {actor.wingsLogic} expected hover capability");
                 }
+
+                // Simulate day & night passive equipment buffs (e.g., CelestialShell -> BuffID.Werewolf at night)
+                // so passive accessory buffs never surprise CheckBossFixture in live dedicated server runs.
+                if (actor.wolfAcc && !Terraria.Main.dayTime)
+                {
+                    actor.AddBuff(BuffID.Werewolf, 180);
+                    string? nightInv = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
+                    Check(nightInv == null, $"{tag}: CheckBossFixture rejected native night passive buff (Werewolf): {nightInv}");
+                }
+                if (actor.accMerman)
+                {
+                    actor.AddBuff(BuffID.Merfolk, 180);
+                    string? waterInv = (string?)checkBossFixtureMethod.Invoke(lt, [actor]);
+                    Check(waterInv == null, $"{tag}: CheckBossFixture rejected native water passive buff (Merfolk): {waterInv}");
+                }
             }
+        }
+
+        // Non-boss battle & event fixture checks (ensures weapons, ammo, mana & accessories stay valid offline).
+        foreach (string battleId in new[]
+        {
+            "melee", "ranged", "throw-star", "minion", "sentry", "whip", "yoyo", "flail",
+            "missile", "charge", "channel", "cave-water-fire", "cave-water-volley", "combat-heal-ctrl-dead"
+        })
+        {
+            Terraria.Main.GameMode = GameModeID.Master;
+            Terraria.Main.hardMode = true;
+            object testObj = Activator.CreateInstance(testRecordType, [battleId, "combat", "攻击测试", "goal", "flat", 360, null, "battle", null, 0, 0, null])!;
+            Array testsArr = Array.CreateInstance(testRecordType, 1);
+            testsArr.SetValue(testObj, 0);
+            Field(lt, "tests", testsArr);
+            Field(lt, "index", 0);
+            int tx = (int)xProp.GetValue(lt)!;
+            int ty = (int)yProp.GetValue(lt)!;
+            ResetActorForFixture(actor, tx, ty);
+            prepareBattleMethod.Invoke(lt, [actor]);
+            Item primary = actor.inventory[0];
+            Check(!primary.IsAir, $"{battleId}: missing primary weapon");
+            object form = formMethod.Invoke(null, [primary])!;
+            Check(form.ToString() != "None", $"{battleId}: weapon #{primary.type} unsupported by CombatWeapon.Form");
+            object?[] resArgs = [actor, primary, null, 0, 0f, 0, false];
+            Check((bool)readResourcesMethod.Invoke(null, resArgs)!, $"{battleId}: weapon #{primary.type} failed ReadResources");
         }
 
         // Verify Post-Empress snowball upgrade equips Soaring Insignia (infinite flight) on Cultist & Moon Lord.

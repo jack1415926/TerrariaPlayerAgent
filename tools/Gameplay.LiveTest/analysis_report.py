@@ -99,7 +99,7 @@ def assistance_metrics(case, events, client):
     # Only the execution window is supplied here. "automatic" on a packet
     # identifies the chat transport, not who initiated a second instruction.
     def death_fixture(d):
-        return case.get('id') == 'event-recovery' and d.get('purpose') == 'fixture-death' and (
+        return case.get('id') in ('event-recovery', 'combat-heal-ctrl-dead') and d.get('purpose') == 'fixture-death' and (
             (d.get('entry'), d.get('command')) in {('runner', 'knockout'), ('action', 'test_death')})
     commands = [e['data'] for e in events if e['kind'] == 'send' and not death_fixture(e['data'])]
     first = commands[0] if commands else {}
@@ -308,6 +308,10 @@ def _domain_metrics(case, events):
                 m['bodyDps'] = round(primary * 60 / boss['elapsedTicks'], 1)
         if boss.get('bossShots'):
             m['shots'] = boss.get('bossShots')
+        if boss.get('firingPct') is not None:
+            m['firingPct'] = boss.get('firingPct')
+        if boss.get('missedHealTicks'):
+            m['missedHealTicks'] = boss.get('missedHealTicks')
         if boss.get('controllerDeaths'):
             m['ctrlDeaths'] = boss.get('controllerDeaths')
         return m
@@ -348,7 +352,7 @@ def _median(vals):
 
 
 _REPEAT_KEYS = ('ticks', 'bodyDmg', 'secondDmg', 'handDmg', 'envDmg', 'primaryRatio', 'bodyDps',
-                'injuries', 'projInjuries', 'lostLife', 'potions', 'hits', 'turns', 'zeroInputPct',
+                'firingPct', 'injuries', 'projInjuries', 'lostLife', 'potions', 'hits', 'turns', 'zeroInputPct',
                 'meanRange', 'farthest', 'stalls', 'firstNear', 'meanPx', 'score', 'damage')
 
 
@@ -400,10 +404,17 @@ _BOSS_PROJ_NAMES = {
     101: 'EyeFire', 102: 'PrimeBomb', 258: 'Fireball', 259: 'EyeBeam', 270: 'Skull', 275: 'Seed',
     276: 'PoisonSeed', 277: 'ThornBall', 326: 'GreekFire', 327: 'GreekFire', 328: 'GreekFire',
     329: 'FlamingWood', 384: 'SharknadoBolt', 385: 'Sharknado', 386: 'Cthulunado',
-    452: 'PhantasmalBolt', 453: 'PhantasmalEye', 454: 'PhantasmalSphere', 455: 'PhantasmalDeathray',
+    452: 'PhantasmalEye', 454: 'PhantasmalSphere', 455: 'PhantasmalDeathray', 462: 'PhantasmalBolt',
     464: 'CultistIceMist', 465: 'CultistLightningOrb', 466: 'CultistLightningArc', 467: 'CultistFireball',
+    577: 'VortexLaser', 578: 'VortexVortexLightning', 580: 'VortexLightning', 581: 'VortexAcid',
     605: 'SlimeSpike', 871: 'RainbowStreak', 872: 'LastingRainbow', 919: 'FairyQueenLance',
     923: 'FairyQueenSunDance', 924: 'FairyQueenMagicItemShot',
+}
+
+_BUFF_NAMES = {
+    20: 'Poisoned', 24: 'OnFire', 30: 'Bleeding', 31: 'Confused', 32: 'Slow', 33: 'Weak',
+    39: 'CursedInferno', 44: 'Frostburn', 46: 'Chilled', 47: 'Frozen', 69: 'Ichor', 70: 'Venom',
+    144: 'Electrified', 145: 'MoonLeech', 164: 'VortexDebuff',
 }
 
 _NPC_NAMES = {
@@ -413,30 +424,77 @@ _NPC_NAMES = {
     130: 'PrimeVice', 131: 'PrimeLaser', 134: 'TheDestroyer', 135: 'TheDestroyerBody', 136: 'TheDestroyerTail',
     139: 'Probe', 222: 'QueenBee', 245: 'Golem', 246: 'GolemHead', 247: 'GolemFistLeft', 248: 'GolemFistRight',
     249: 'GolemHeadFree', 262: 'Plantera', 264: 'PlanterasTentacle', 266: 'BrainofCthulhu', 267: 'Creeper',
+    325: 'MourningWood', 327: 'Pumpking', 344: 'Everscream', 345: 'IceQueen', 346: 'SantaNK1',
     370: 'DukeFishron', 371: 'DetonatingBubble', 372: 'Sharkron', 373: 'Sharkron2',
     396: 'MoonLordHead', 397: 'MoonLordHand', 398: 'MoonLordCore', 400: 'MoonLordFreeEye', 401: 'MoonLordLeechBlob',
-    439: 'CultistBoss', 440: 'CultistBossClone', 521: 'AncientLight', 522: 'AncientDoom', 523: 'AncientCultistSquidhead',
+    422: 'LunarTowerVortex', 425: 'VortexRifleman', 426: 'VortexHornetQueen', 427: 'VortexHornet', 428: 'VortexLarva',
+    439: 'CultistBoss', 440: 'CultistBossClone', 493: 'LunarTowerStardust', 507: 'LunarTowerNebula',
+    517: 'LunarTowerSolar', 521: 'AncientLight', 522: 'AncientDoom', 523: 'AncientCultistSquidhead',
     636: 'HallowBoss',
 }
 
 
-def _proj_label(proj_id, name=None):
+def _build_entity_names(events):
+    """Build dynamic NPC/projectile/buff name tables from C# id-names events and inline labels."""
+    npcs, projs, buffs = {}, {}, {}
+    for ev in events or ():
+        kind = ev.get('kind')
+        d = ev.get('data')
+        if not isinstance(d, dict):
+            continue
+        if kind == 'id-names':
+            for src, dst in (('npc', npcs), ('proj', projs), ('buff', buffs)):
+                raw = d.get(src)
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        try:
+                            ik = int(k)
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(v, str) and v:
+                            dst[ik] = v
+        elif kind in ('boss-hurt', 'combat'):
+            nt, nn = d.get('npcType'), d.get('npcName')
+            if isinstance(nt, int) and nt > 0 and isinstance(nn, str) and nn:
+                npcs[nt] = nn
+            pt, pn = d.get('projectile'), d.get('projName')
+            if isinstance(pt, int) and pt > 0 and isinstance(pn, str) and pn:
+                projs[pt] = pn
+    return npcs, projs, buffs
+
+
+def _proj_label(proj_id, name=None, proj_names=None):
     if not isinstance(proj_id, int) or proj_id <= 0:
         return None
-    label = name or _BOSS_PROJ_NAMES.get(proj_id)
+    label = name or (proj_names or {}).get(proj_id) or _BOSS_PROJ_NAMES.get(proj_id)
     return f'{label}({proj_id})' if label else f'proj#{proj_id}'
 
 
-def _npc_label(npc_type=None, npc_slot=None, name=None, slot_to_type=None):
+def _npc_label(npc_type=None, npc_slot=None, name=None, slot_to_type=None, npc_names=None):
     resolved_type = npc_type if isinstance(npc_type, int) and npc_type > 0 else None
     if resolved_type is None and slot_to_type and isinstance(npc_slot, int) and npc_slot >= 0:
         resolved_type = slot_to_type.get(npc_slot)
     if resolved_type is not None:
-        label = name or _NPC_NAMES.get(resolved_type)
+        label = name or (npc_names or {}).get(resolved_type) or _NPC_NAMES.get(resolved_type)
         return f'{label}({resolved_type})' if label else f'npcType#{resolved_type}'
     if isinstance(npc_slot, int) and npc_slot >= 0:
         return f'npc#{npc_slot}'
     return None
+
+
+def _buff_label(buff_id, buff_names=None):
+    if not isinstance(buff_id, int) or buff_id <= 0:
+        return None
+    label = (buff_names or {}).get(buff_id) or _BUFF_NAMES.get(buff_id)
+    return f'{label}({buff_id})' if label else f'buff#{buff_id}'
+
+
+def _normalize_phase(phase):
+    if not isinstance(phase, str) or not phase:
+        return phase
+    if re.fullmatch(r'shield-\d+', phase):
+        return 'shield'
+    return phase
 
 
 def _build_slot_type_map(events):
@@ -457,19 +515,20 @@ def _build_slot_type_map(events):
 def hurt_source_counts(events):
     """Return semantic Counter of hurt sources (projectile or NPC type) across boss-hurt or combat:hurt events."""
     slot_to_type = _build_slot_type_map(events)
+    npc_names, proj_names, _ = _build_entity_names(events)
     boss_hurts = [e['data'] for e in events if e.get('kind') == 'boss-hurt' and isinstance(e.get('data'), dict)]
     counts = Counter()
     if boss_hurts:
         for d in boss_hurts:
-            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or 'unknown'
+            src = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or 'unknown'
             counts[src] += 1
         return counts
     for e in events:
         if e.get('kind') == 'combat' and isinstance(e.get('data'), dict) and e['data'].get('kind') == 'hurt':
             d = e['data']
-            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or 'unknown'
+            src = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or 'unknown'
             counts[src] += 1
     return counts
 
@@ -492,6 +551,42 @@ def format_rerun_cmd(report, case):
     return ' '.join(parts)
 
 
+def _target_damage_line(combat_hits, slot_to_type, npc_names, limit=6):
+    dmg_by_target = Counter()
+    hits_by_target = Counter()
+    for e in combat_hits:
+        d = e['data']
+        dmg = d.get('damage') or 0
+        if dmg <= 0:
+            continue
+        lbl = _npc_label(d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or 'unknown'
+        dmg_by_target[lbl] += dmg
+        hits_by_target[lbl] += 1
+    total = sum(dmg_by_target.values())
+    if not dmg_by_target or total <= 0:
+        return None
+    parts = [f"{lbl}:{dmg}({round(100.0 * dmg / total)}%, {hits_by_target[lbl]}h)"
+             for lbl, dmg in dmg_by_target.most_common(limit)]
+    if len(dmg_by_target) > limit:
+        parts.append(f"+{len(dmg_by_target) - limit} more")
+    return '- Targets: ' + ' | '.join(parts)
+
+
+def _adaptive_dps_line(combat_hits, t0, sec):
+    if not combat_hits:
+        return None
+    bucket_s = 10 if sec <= 180 else (20 if sec <= 360 else 30)
+    bucket_t = bucket_s * 60
+    buckets = defaultdict(int)
+    for e in combat_hits:
+        dt = max(0, (e.get('tick', t0) - t0)) if isinstance(e.get('tick'), int) else 0
+        buckets[dt // bucket_t] += e['data'].get('damage', 0)
+    if not buckets:
+        return None
+    seg_parts = [f"{b * bucket_s}-{(b + 1) * bucket_s}s:{round(buckets[b] / float(bucket_s))}" for b in sorted(buckets)]
+    return f'- DPS/{bucket_s}s: ' + ' | '.join(seg_parts)
+
+
 def _boss_tactical_view(case, events):
     base_id = case.get('baseId') or case.get('id', '')
     boss_m = next((e['data'] for e in reversed(events) if e.get('kind') == 'boss-metrics' and isinstance(e.get('data'), dict)), None)
@@ -500,6 +595,8 @@ def _boss_tactical_view(case, events):
     if not boss_m and not boss_states and not boss_hurts and not base_id.startswith('boss-'):
         return []
     lines = []
+    npc_names, proj_names, buff_names = _build_entity_names(events)
+    slot_to_type = _build_slot_type_map(events)
     t0 = next((e['tick'] for e in events if e.get('kind') == 'before' and isinstance(e.get('tick'), int)),
               events[0]['tick'] if events and isinstance(events[0].get('tick'), int) else 0)
     elapsed_ticks = (boss_m.get('elapsedTicks') if boss_m else None) or case.get('ticks') or 0
@@ -540,6 +637,8 @@ def _boss_tactical_view(case, events):
             shots = boss_m.get('bossShots') or attack_inputs
             if shots and shots > 2:
                 bits.append(f"inputs/s={shots / sec:.2f}")
+            if boss_m.get('firingPct') is not None:
+                bits.append(f"fire={boss_m['firingPct']}%")
             turns = boss_m.get('turns')
             if isinstance(turns, int):
                 bits.append(f"turns={turns} ({turns / (sec / 60.0):.1f}/min)")
@@ -578,44 +677,72 @@ def _boss_tactical_view(case, events):
             mob.append('potions@' + ','.join(f'{pt}s' for pt in potion_times))
         if mob:
             lines.append('- Mobility: ' + ' | '.join(mob))
-        # Phase breakdown (P1 vs P2 / T2) when phase tags are present
-        phase_ages = defaultdict(list)
-        for s in boss_states:
-            ph = s['data'].get('phase')
-            if ph and isinstance(s['data'].get('age'), (int, float)):
-                phase_ages[ph].append(s['data']['age'])
-        if len(phase_ages) > 1:
+        # Phase breakdown (chronological, summing actual contiguous sample spans, normalizing legacy shield-NN tags)
+        phase_order = []
+        phase_ticks = defaultdict(float)
+        for idx_s, s in enumerate(boss_states):
+            ph = _normalize_phase(s['data'].get('phase'))
+            a0 = s['data'].get('age')
+            if not ph or not isinstance(a0, (int, float)):
+                continue
+            if ph not in phase_ticks:
+                phase_order.append(ph)
+            nxt = boss_states[idx_s + 1]['data'].get('age') if idx_s + 1 < len(boss_states) else None
+            dt = (nxt - a0) if isinstance(nxt, (int, float)) and nxt > a0 else 24.0
+            phase_ticks[ph] += dt
+        if len(phase_order) > 1:
             ph_hurts = defaultdict(list)
             for h in boss_hurts:
-                ph = h['data'].get('phase') or 'p1'
+                ph = _normalize_phase(h['data'].get('phase')) or 'p1'
                 ph_hurts[ph].append(h['data'].get('damage', 0))
             ph_bits = []
-            for ph in sorted(phase_ages):
-                ages = phase_ages[ph]
-                dur_s = max(0.0, (max(ages) - min(ages) + 24) / 60.0)
+            for ph in phase_order:
+                dur_s = max(0.0, phase_ticks[ph] / 60.0)
                 hl = ph_hurts.get(ph, [])
                 ph_bits.append(f"{ph}:{dur_s:.1f}s hurts={len(hl)}({sum(hl)}hp)")
             lines.append('- Phases: ' + ' | '.join(ph_bits))
-    # Per-10s segmented DPS from attributed combat hits
-    if combat_hits:
-        buckets = defaultdict(int)
-        for e in combat_hits:
-            dt = max(0, (e.get('tick', t0) - t0)) if isinstance(e.get('tick'), int) else 0
-            buckets[dt // 600] += e['data'].get('damage', 0)
-        if buckets:
-            seg_parts = [f"{b * 10}-{(b + 1) * 10}s:{round(buckets[b] / 10.0)}" for b in sorted(buckets)[:18]]
-            lines.append('- DPS/10s: ' + ' | '.join(seg_parts))
+    # Survival / debuff diagnostic alerts
+    alerts = []
+    if boss_m and boss_m.get('missedHealTicks'):
+        mh = boss_m['missedHealTicks']
+        mh_cd = boss_m.get('missedHealCtrlDeadTicks') or 0
+        alerts.append(f"missedHeal={mh}t" + (f" (ctrlDead={mh_cd}t)" if mh_cd else ''))
+    else:
+        before_max = ((case.get('before') or {}).get('max') or (case.get('after') or {}).get('max') or 0)
+        low_unhealed = [h['data'] for h in boss_hurts
+                        if h['data'].get('potionCd') == 0 and (h['data'].get('potions') or 0) > 0
+                        and before_max > 0 and (h['data'].get('life') or before_max) * 100 <= before_max * 45]
+        if low_unhealed:
+            cd_hits = sum(1 for d in low_unhealed if d.get('ctrlDead'))
+            alerts.append(f"unhealedLowHpHurts={len(low_unhealed)}" + (f" (ctrlDead={cd_hits})" if cd_hits else ''))
+    debuff_counts = Counter()
+    for s in boss_states:
+        for bid in s['data'].get('debuffs') or ():
+            lbl = _buff_label(bid, buff_names)
+            if lbl:
+                debuff_counts[lbl] += 1
+    if debuff_counts:
+        alerts.append('debuffs=' + ', '.join(f'{k}×{v}' for k, v in debuff_counts.most_common(4)))
+    if alerts:
+        lines.append('- Alerts: ' + ' | '.join(alerts))
+    # Per-target damage breakdown (distinguishes core vs hands vs eyes vs pillar mobs)
+    target_line = _target_damage_line(combat_hits, slot_to_type, npc_names)
+    if target_line and (len({e['data'].get('npcType') for e in combat_hits if e['data'].get('npcType')}) > 1 or (boss_m or {}).get('handDamage', 0) > 0):
+        lines.append(target_line)
+    # Adaptive segmented DPS (never silently drops fight tail after 180s)
+    dps_line = _adaptive_dps_line(combat_hits, t0, sec)
+    if dps_line:
+        lines.append(dps_line)
     # Injury windows: categorize by BOTH projectile name/ID AND contact NPC type; show head + tail so death chain is always visible
-    slot_to_type = _build_slot_type_map(events)
     if boss_hurts:
         by_proj = Counter()
         by_npc = Counter()
         for e in boss_hurts:
             d = e['data']
             if (d.get('projectile') or 0) > 0:
-                by_proj[_proj_label(d.get('projectile'), d.get('projName'))] += 1
+                by_proj[_proj_label(d.get('projectile'), d.get('projName'), proj_names)] += 1
             else:
-                lbl = _npc_label(d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                lbl = _npc_label(d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names)
                 if lbl:
                     by_npc[lbl] += 1
         parts = []
@@ -629,15 +756,25 @@ def _boss_tactical_view(case, events):
             d = e['data']
             inp = (('L' if d.get('L') else '') + ('R' if d.get('R') else '') +
                    ('J' if d.get('J') else '') + ('D' if d.get('D') else '')) or 'none'
-            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or ''
+            src = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or ''
             extra = f" src={src}" if src else ''
             if d.get('targetX') is not None and d.get('targetY') is not None:
                 extra += f" boss=({d['targetX']},{d['targetY']})"
             if d.get('wing') is not None:
                 extra += f" wing={d['wing']}"
+            if d.get('potionCd') is not None:
+                extra += f" cd={d['potionCd']}"
+            if d.get('ctrlDead'):
+                extra += ' ctrlDead'
+            if d.get('debuffs'):
+                db = ','.join(filter(None, (_buff_label(b, buff_names) for b in d['debuffs'][:3])))
+                if db:
+                    extra += f" db=[{db}]"
             if d.get('phase'):
-                extra += f" [{d['phase']}]"
+                ph_lbl = _normalize_phase(d['phase'])
+                prog = f"/{d['progress']}" if d.get('progress') is not None else ''
+                extra += f" [{ph_lbl}{prog}]"
             return (f"  - +{d.get('age')}t -{d.get('damage')}hp (hp={d.get('life')}) "
                     f"pos=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) in={inp} range={d.get('range')} edge={d.get('edgeDist')}{extra}")
 
@@ -658,8 +795,8 @@ def _boss_tactical_view(case, events):
             by_src = Counter()
             for e in raw_hurts:
                 d = e['data']
-                lbl = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                lbl = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names)
                 if lbl:
                     by_src[lbl] += 1
             src_txt = ', '.join(f"{k}×{v}" for k, v in by_src.most_common(4))
@@ -676,12 +813,48 @@ def _boss_tactical_view(case, events):
                     elif isinstance(nd.get('x'), (int, float)) and isinstance(nd.get('y'), (int, float)):
                         ctx = f" pos=({round(nd['x'] / 16, 1)},{round(nd['y'] / 16, 1)})"
                 hp_bit = f" hp={d['life']}" if d.get('life') is not None else ''
-                src_lbl = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                src_lbl = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names)
                 npc_bit = f" {src_lbl}" if src_lbl else ''
                 lines.append(f"  - +{dt}t -{d.get('damage')}hp{hp_bit}{npc_bit}{ctx}")
             if len(raw_hurts) > 8:
                 lines.append(f"  - …(+{len(raw_hurts) - 8} more injuries)")
+    return lines
+
+
+def _field_tactical_view(case, events):
+    """Tactical summary for non-boss sustained combat/event suites (Moon events, Blood Moon guard, recovery)."""
+    fields = [e['data'] for e in events if e.get('kind') == 'field' and isinstance(e.get('data'), dict)]
+    guards = [e['data'] for e in events if e.get('kind') == 'guard-metrics' and isinstance(e.get('data'), dict)]
+    if not fields and not guards:
+        return []
+    lines = []
+    npc_names, proj_names, _ = _build_entity_names(events)
+    slot_to_type = _build_slot_type_map(events)
+    combat_hits = [e for e in events if e.get('kind') == 'combat' and isinstance(e.get('data'), dict)
+                   and e['data'].get('kind') in ('item-hit', 'projectile-hit') and (e['data'].get('damage') or 0) > 0]
+    if fields:
+        last = fields[-1]
+        bits = [f"wave={last.get('peakWave', last.get('waveNumber'))}",
+                f"score={last.get('peakPoints', last.get('totalInvasionPoints'))}",
+                f"hits={last.get('fieldHits')}", f"dmg={last.get('fieldDamage')}",
+                f"hurt={last.get('fieldHurt')}", f"aiDeaths={last.get('fieldDeaths')}",
+                f"ctrlDeaths={last.get('controllerDeaths')}", f"potions={last.get('potions')}"]
+        if last.get('bossKills') is not None:
+            bits.append(f"bossKills={last['bossKills']}")
+        lines.append('- Field Tactical: ' + ' | '.join(bits))
+        drops = Counter()
+        for e in events:
+            if e.get('kind') == 'moon-drop' and isinstance(e.get('data'), dict):
+                drops[e['data'].get('Name') or f"item#{e['data'].get('item')}"] += e['data'].get('stack', 1)
+        if drops:
+            lines.append('- Event Drops: ' + ', '.join(f"{k}×{v}" for k, v in drops.most_common(6)))
+    target_line = _target_damage_line(combat_hits, slot_to_type, npc_names)
+    if target_line:
+        lines.append(target_line)
+    hurt_counts = hurt_source_counts(events)
+    if hurt_counts:
+        lines.append('- Field Hurts: ' + ', '.join(f"{k}×{v}" for k, v in hurt_counts.most_common(6)))
     return lines
 
 
@@ -841,11 +1014,14 @@ def _timeline_slice(events, limit=15):
     if not events:
         return []
     t0 = events[0].get('tick', 0)
+    has_boss_hurt = any(e.get('kind') == 'boss-hurt' for e in events)
     rows = []
     combat_inputs = 0
     combat_hits = 0
+    combat_hurt_total = 0
     combat_hurts = []
     first_hit = last_hit = None
+    last_stage_sig = None
     for ev in events:
         kind = ev.get('kind')
         dt = (ev.get('tick') - t0) if isinstance(ev.get('tick'), int) and isinstance(t0, int) else 0
@@ -861,8 +1037,10 @@ def _timeline_slice(events, limit=15):
                     first_hit = item
                 last_hit = item
             elif ck in ('hurt', 'death', 'respawn'):
-                bits = [f"{k}={data[k]}" for k in ('damage', 'life', 'npc', 'victim') if data.get(k) is not None]
-                combat_hurts.append(f"+{dt}t combat:{ck} " + ' '.join(bits))
+                combat_hurt_total += 1
+                if not (has_boss_hurt and ck == 'hurt'):
+                    bits = [f"{k}={data[k]}" for k in ('damage', 'life', 'npc', 'victim') if data.get(k) is not None]
+                    combat_hurts.append(f"+{dt}t combat:{ck} " + ' '.join(bits))
             continue
         if kind not in _PIVOTAL_KINDS:
             continue
@@ -871,6 +1049,10 @@ def _timeline_slice(events, limit=15):
         elif kind == 'received' and isinstance(data, dict):
             summary = f"seq={data.get('sequence')} text={data.get('text')!r}"
         elif kind == 'stage' and isinstance(data, dict):
+            sig = (data.get('goal'), data.get('intent'), data.get('activity'))
+            if sig == last_stage_sig:
+                continue
+            last_stage_sig = sig
             summary = f"goal={data.get('goal')} intent={data.get('intent')} act={data.get('activity')} ctrl={data.get('controls')}"
         elif kind == 'reply':
             s = str(data).strip()
@@ -881,8 +1063,8 @@ def _timeline_slice(events, limit=15):
             raw = json.dumps(data, ensure_ascii=False)
             summary = raw[:120] + ('…' if len(raw) > 120 else '')
         rows.append(f'+{dt}t {kind}: {summary}'.rstrip(': '))
-    if combat_inputs or combat_hits or combat_hurts:
-        combat_note = f"combat summary: inputs={combat_inputs}, hits={combat_hits}, hurts/deaths={len(combat_hurts)}"
+    if combat_inputs or combat_hits or combat_hurt_total:
+        combat_note = f"combat summary: inputs={combat_inputs}, hits={combat_hits}, hurts/deaths={combat_hurt_total}"
         insert_at = max(0, len(rows) - 1)
         extras = [combat_note]
         if first_hit:
@@ -1049,6 +1231,7 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
             lines.append(f"- Metrics ({m.get('kind')}): " + ', '.join(m_parts))
         if view in ('auto', 'boss', 'all'):
             lines.extend(_boss_tactical_view(r, ev))
+            lines.extend(_field_tactical_view(r, ev))
         if view in ('auto', 'route', 'all'):
             lines.extend(_route_tactical_view(r, ev))
         rep_lines = _dedupe_replies(r.get('replies'))
@@ -1255,6 +1438,7 @@ def render_window(report, traces, case_id=None, window=None, around_injury=None,
                    events[0].get('tick', 0)))
     max_age = max((e['tick'] - t0 for e in events if isinstance(e.get('tick'), int)), default=0)
     slot_to_type = _build_slot_type_map(events)
+    npc_names, proj_names, buff_names = _build_entity_names(events)
 
     if window:
         start_age, end_age = _parse_window_spec(window)
@@ -1297,8 +1481,8 @@ def render_window(report, traces, case_id=None, window=None, around_injury=None,
         if kind == 'combat' and isinstance(d, dict) and d.get('kind') in ('hurt', 'death', 'respawn'):
             if has_boss_state and d.get('kind') == 'hurt':
                 continue
-            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+            src = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names)
             extra = f' src={src}' if src else ''
             rows.append(f"+{age:5d}t ({age / 60:5.1f}s) combat:{d['kind']} dmg={d.get('damage')} life={d.get('life', d.get('lifeBefore'))}{extra}")
             continue
@@ -1311,15 +1495,30 @@ def render_window(report, traces, case_id=None, window=None, around_injury=None,
             ty = f"{d['targetY']:.1f}" if isinstance(d.get('targetY'), (int, float)) else '?'
             wing = f" w={d['wing']}" if d.get('wing') is not None else ''
             g = f" g={int(bool(d['ground']))}" if 'ground' in d else ''
-            ph = f" [{d['phase']}]" if d.get('phase') else ''
-            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) state  hp={d.get('hp')} e1={d.get('e1')} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) boss=({tx},{ty}) r={d.get('range')} in={inp}{wing}{g}{ph}")
+            cd = f" cd={d['potionCd']}" if d.get('potionCd') is not None else ''
+            fire = f" fire={int(bool(d['firing']))}" if 'firing' in d else ''
+            cdead = ' ctrlDead' if d.get('ctrlDead') else ''
+            db = ''
+            if d.get('debuffs'):
+                db_lbl = ','.join(filter(None, (_buff_label(b, buff_names) for b in d['debuffs'][:3])))
+                if db_lbl:
+                    db = f" db=[{db_lbl}]"
+            ph = f" [{_normalize_phase(d['phase'])}{('/' + str(d['progress'])) if d.get('progress') is not None else ''}]" if d.get('phase') else ''
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) state  hp={d.get('hp')} e1={d.get('e1')} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) boss=({tx},{ty}) r={d.get('range')} in={inp}{wing}{g}{cd}{fire}{cdead}{db}{ph}")
         elif kind == 'boss-hurt' and isinstance(d, dict):
             inp = (('L' if d.get('L') else '') + ('R' if d.get('R') else '') +
                    ('J' if d.get('J') else '') + ('D' if d.get('D') else '')) or '-'
-            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
-                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or '?'
+            src = _proj_label(d.get('projectile'), d.get('projName'), proj_names) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type, npc_names) or '?'
             tx = f" boss=({d['targetX']},{d['targetY']})" if d.get('targetX') is not None else ''
-            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) HURT   -{d.get('damage')}hp (hp={d.get('life')}) src={src} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}){tx} r={d.get('range')} in={inp} w={d.get('wing')} dash={d.get('dashCd')} [{d.get('phase') or '-'}]")
+            cd = f" cd={d['potionCd']}" if d.get('potionCd') is not None else ''
+            cdead = ' ctrlDead' if d.get('ctrlDead') else ''
+            db = ''
+            if d.get('debuffs'):
+                db_lbl = ','.join(filter(None, (_buff_label(b, buff_names) for b in d['debuffs'][:3])))
+                if db_lbl:
+                    db = f" db=[{db_lbl}]"
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) HURT   -{d.get('damage')}hp (hp={d.get('life')}) src={src} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}){tx} r={d.get('range')} in={inp} w={d.get('wing')} dash={d.get('dashCd')}{cd}{cdead}{db} [{_normalize_phase(d.get('phase')) or '-'}]")
         elif kind == 'sample' and isinstance(d, dict):
             rows.append(f"+{age:5d}t ({age / 60:5.1f}s) sample pos=({d.get('tileX', 0):.1f},{d.get('tileY', 0):.1f}) hp={d.get('life')}/{d.get('max')} act={d.get('Activity')} mov={d.get('CompanionMovement')} blk={d.get('MovementBlockedReason')} goal={d.get('CurrentGoalId')}")
         elif kind == 'position' and isinstance(d, dict):
@@ -1457,7 +1656,7 @@ def render_compare(folder_a, folder_b, case_id=None):
         lines.append('')
         lines.append(f"## {cid}: {ra['status']} ({code_a}) → {rb['status']} ({code_b})")
         metric_rows = []
-        for k in ('elapsedTicks', 'ticks', 'primaryRatio', 'bodyDps', 'bodyDmg', 'handDmg',
+        for k in ('elapsedTicks', 'ticks', 'primaryRatio', 'bodyDps', 'firingPct', 'bodyDmg', 'handDmg',
                   'injuries', 'projInjuries', 'lostLife', 'potions', 'turns', 'zeroInputPct', 'meanRange',
                   'wave', 'score', 'hits', 'farthest', 'stalls'):
             va = ra.get('ticks') if k == 'ticks' else ma.get(k)
