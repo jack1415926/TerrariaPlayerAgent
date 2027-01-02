@@ -54,7 +54,7 @@ public sealed partial class LiveTest
     private bool PrimeArena => Id is "boss-prime" or "boss-prime-post" or "boss-prime-long";
     private bool PreHmFullBoss => Id is "boss-king-slime" or "boss-eye-long" or "boss-eow" or "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-wof";
     private bool LateBoss => Id is "boss-golem" or "boss-duke-long" or "boss-empress" or "boss-cultist" or "boss-moon-lord";
-    private bool CrimsonKit => LateBoss ? WorldGen.crimson : Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-plantera" or "boss-duke";
+    private bool CrimsonKit => LateBoss || Id == "boss-plantera" ? WorldGen.crimson : Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-duke";
 
     private bool LateBossReady()
     {
@@ -220,7 +220,7 @@ public sealed partial class LiveTest
             bool border = x <= X - halfInner || x >= X + halfInner || y <= Y - roof || y >= Y + floorBorder;
             if (border)
                 tile.ResetToType(borderTile);
-            else if (y == Y || y == Y - 10 || y == Y + 10 || Id == "boss-plantera" && y == Y - 44)
+            else if (y == Y || y == Y - 10 || y == Y + 10 || Id == "boss-plantera" && (y == Y - 44 || y == Y - 33 || y == Y - 22))
                 tile.ResetToType(TileID.Platforms);
         }
         PlaceArenaStations(X, Y, halfInner, enclosedCavern: true, roof: roof);
@@ -447,14 +447,15 @@ public sealed partial class LiveTest
                 break;
 
             case "boss-plantera":
-                // Post-Mech / Pre-Plantera: Hallowed ranged, Shotbow and Ichor Arrows from the same Crimson world.
+                // In Corruption, Hardmode Graveyard Dryad seeds allow a local underground Crimson for Ichor.
                 p.ConsumedLifeFruit = 20;
                 p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
                 p.armor[0] = new Item(ItemID.HallowedHelmet);
                 p.armor[1] = new Item(ItemID.HallowedPlateMail);
                 p.armor[2] = new Item(ItemID.HallowedGreaves);
                 EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.ObsidianShield, ItemID.FlameWings,
-                    ItemID.MagicQuiver, ItemID.CharmofMyths, ItemID.CrossNecklace, ItemID.BrainOfConfusion);
+                    ItemID.MagicQuiver, ItemID.CharmofMyths, CrimsonKit ? ItemID.CrossNecklace : ItemID.EoCShield,
+                    CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
                 p.inventory[0] = Gear(ItemID.ChlorophyteShotbow, PrefixID.Unreal);
                 p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
                 p.inventory[54] = new Item(ItemID.IchorArrow, 999);

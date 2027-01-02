@@ -459,9 +459,9 @@ internal sealed class CombatRisk
         bool kingSlime = target.ModNPC == null && target.type == NPCID.KingSlime;
         bool plantera = target.ModNPC == null && target.type == NPCID.Plantera;
         bool planteraP2 = plantera && target.life * 2 <= target.lifeMax;
-        // Gain clearance above phase-two tentacles with available flight.
+        // Use wing clearance against seed volleys as well as phase-two tentacles.
         // Never deepen a blind descent into the thorn-ball pit.
-        bool tallOrbit = planteraP2 && hasWings;
+        bool tallOrbit = plantera && hasWings;
         bool closePrime = target.ModNPC == null && target.type == NPCID.SkeletronPrime && engageRange <= 544f;
         bool closeLaser = target.ModNPC == null && target.type == NPCID.Retinazer &&
             engageRange <= 544f && tactics.Pattern == AttackPattern.Barrage;
@@ -686,7 +686,10 @@ internal sealed class CombatRisk
             // Leave a run-up for the climb. A wall or low ceiling forces
             // an earlier turn in a smaller natural cavern.
             int desiredDir = state.Horizontal != 0 ? state.Horizontal : 1;
-            float orbitSpan = tallOrbit ? 384f : 720f;
+            // Start vertical travel early in pursuit so the return pass
+            // clears the boss before we reverse horizontal momentum.
+            float orbitSpan = tallOrbit ? (planteraP2 ? 192f : 384f) : 720f;
+            bool deepTurn = tallOrbit && planteraP2;
             float topLaneY = origin.Y - (tallOrbit ? 704f : 160f);
             float botLaneY = origin.Y + 160f;
             bool atRightWall = feet.X >= origin.X + orbitSpan || LocalTerrain.Blocked(actor, 1, 80) || displacement >= safeEdge - 64f;
@@ -703,7 +706,7 @@ internal sealed class CombatRisk
                     state.DropPassY = botLaneY - 24f;
                     state.VerticalUntil = now + 52;
                 }
-                if ((feet.Y >= origin.Y - (tallOrbit ? 264f : 8f) || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
+                if ((feet.Y >= (deepTurn ? botLaneY - 160f : origin.Y - (tallOrbit ? 264f : 8f)) || LocalTerrain.Blocked(actor, 1, 48)) && DirectionPassable(-1))
                 {
                     dir = -1;
                     turned = true;
@@ -717,7 +720,7 @@ internal sealed class CombatRisk
                     state.VerticalStartY = feet.Y;
                     state.VerticalUntil = now + 56;
                 }
-                if ((feet.Y <= origin.Y + (tallOrbit ? -320f : 8f) || !ceilingClear || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
+                if ((feet.Y <= (deepTurn ? topLaneY + 160f : origin.Y + (tallOrbit ? -320f : 8f)) || !ceilingClear || LocalTerrain.Blocked(actor, -1, 48)) && DirectionPassable(1))
                 {
                     dir = 1;
                     turned = true;
@@ -733,7 +736,13 @@ internal sealed class CombatRisk
                 // Break the straight seed line once per crossing. Keep the middle
                 // platform as the fallback, and leave corner turns to the orbit.
                 float along = displacement * desiredDir;
-                bool crossMiddle = !planteraP2 && along is > -280f and < 32f && !IncomingShot;
+                // If pursuit cuts across the lane, move off it before the body
+                // reaches us. Keep orbiting when the boss is already trailing.
+                float ahead = bossOffset.X * desiredDir;
+                bool crossingPursuit = planteraP2 && ahead is > 0f and < 360f &&
+                    Math.Abs(bossOffset.Y) < 144f;
+                bool crossMiddle = !IncomingShot && (crossingPursuit ||
+                    !planteraP2 && along is > -280f and < 32f);
                 if (crossMiddle && desiredDir > 0 && feet.Y < origin.Y - 48f && canDescendAir)
                 {
                     state.VerticalMode = -1;

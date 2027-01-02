@@ -37,7 +37,8 @@ public sealed partial class LiveTest
             "boss-skull" or "boss-skull-long" => [I.EoCShield, I.LightningBoots, I.CloudinaBalloon, I.CreativeWings, I.BrainOfConfusion, 0, I.StingerNecklace],
             "boss-wof" => [I.EoCShield, I.TerrasparkBoots, I.ObsidianShield, I.CreativeWings, I.BrainOfConfusion, 0, I.StingerNecklace],
             "boss-destroyer" => [I.AmphibianBoots, I.ObsidianShield, I.FrozenWings, I.WormScarf, I.CharmofMyths, I.EoCShield, I.CrossNecklace],
-            "boss-plantera" => [I.AmphibianBoots, I.ObsidianShield, I.FlameWings, I.MagicQuiver, I.CharmofMyths, I.CrossNecklace, I.BrainOfConfusion],
+            "boss-plantera" => [I.AmphibianBoots, I.ObsidianShield, I.FlameWings, I.MagicQuiver, I.CharmofMyths,
+                CrimsonKit ? I.CrossNecklace : I.EoCShield, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
             _ when LateBoss || Id == "boss-duke" => [I.LightningBoots, I.ObsidianShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
             _ when mech => [I.AmphibianBoots, I.ObsidianShield, I.HarpyWings, Id is "boss-prime" or "boss-prime-post" ? I.CrossNecklace : I.RangerEmblem, I.CharmofMyths, Id == "boss-prime-post" ? I.FrozenTurtleShell : I.EoCShield, I.WormScarf],
             _ => []

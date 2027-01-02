@@ -225,14 +225,20 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         if (current.type == NPCID.Plantera)
         {
             NPC? bestTentacle = null;
-            float bestDist = 192f;
+            float bestDist = float.PositiveInfinity;
+            bool bestIncoming = false;
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC t = Main.npc[i];
                 if (!t.active || t.life <= 0 || t.type != NPCID.PlanterasTentacle || t.dontTakeDamage) continue;
                 float d = Vector2.Distance(actor.Center, t.Center);
-                if (d < bestDist && TryAim(actor, t, item, t.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
-                { bestDist = d; bestTentacle = t; }
+                bool incoming = CombatRisk.Urgent(actor, t);
+                if (!incoming && (d >= 192f || bestIncoming)) continue;
+                if (incoming == bestIncoming && d >= bestDist) continue;
+                if (!TryAim(actor, t, item, t.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                bestIncoming = incoming;
+                bestDist = d;
+                bestTentacle = t;
             }
             if (bestTentacle != null) return bestTentacle;
             return current;

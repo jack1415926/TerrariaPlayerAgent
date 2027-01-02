@@ -362,6 +362,13 @@ internal sealed partial class GameplayFixture
         tentacle.Center = actor.Center + new Vector2(300, 0);
         Check(ReferenceEquals(resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""]), plantera),
             "a peripheral tentacle does not divert shots away from Plantera");
+        tentacle.Center = actor.Center + new Vector2(224, 0);
+        tentacle.velocity = actor.velocity - new Vector2(15, 0);
+        Check(ReferenceEquals(resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""]), tentacle),
+            "intercept an incoming Plantera tentacle before it enters close range");
+        tentacle.velocity = actor.velocity + new Vector2(15, 0);
+        Check(ReferenceEquals(resolveAim.Invoke(null, [actor, plantera, actor.inventory[0], true, false, ""]), plantera),
+            "a retreating distant tentacle leaves fire on Plantera");
         tentacle.active = false;
         Terraria.Main.worldSurface = oldSurface;
         plantera.active = false;
@@ -592,10 +599,10 @@ internal sealed partial class GameplayFixture
             Check(ok1 && !jump1 && ok2 && jump2,
                 $"grounded releaseJump=false pulses Jump=false for 1 tick then launches immediately (tick1={jump1}, tick2={jump2})");
 
-            bool CrossLowerLane(int life)
+            bool CrossLowerLane(int life, int offsetX = 460)
             {
                 plantera.life = life;
-                plantera.Center = actor.Center + new Vector2(460, -100);
+                plantera.Center = actor.Center + new Vector2(offsetX, -100);
                 object orbit = Activator.CreateInstance(kiteType)!;
                 kiteType.GetField("Horizontal", all)!.SetValue(orbit, -1);
                 object?[] args = [demo, actor, plantera, actor.Bottom - new Vector2(0, 160), 1600f, 960f, orbit, null];
@@ -607,7 +614,9 @@ internal sealed partial class GameplayFixture
                 plantera.active = true;
                 Terraria.Main.worldSurface = 0;
                 Check(CrossLowerLane(plantera.lifeMax) && !CrossLowerLane(plantera.lifeMax / 2),
-                    "Plantera breaks the straight lower seed lane only in phase one");
+                    "Plantera breaks the lower seed lane in phase one, keeps running when pursued from behind");
+                Check(CrossLowerLane(plantera.lifeMax / 2, -300),
+                    "Plantera phase two climbs before a head-on lower lane crossing");
             }
             finally { plantera.active = false; Terraria.Main.worldSurface = oldSurface; }
 
