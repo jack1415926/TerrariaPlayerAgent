@@ -3,52 +3,131 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>LiveTest 轨迹回放</title>
 <style>
-body{margin:4vh auto;padding:0 3vw;max-width:1080px;color:#dae5f5;background:#0c1322;font:16px/1.6 system-ui}
-h1{font-size:24px}small{color:#97adc8}canvas{width:100%;background:#121e30;border-radius:12px}
-nav{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}input{flex:1;min-width:160px;accent-color:#56e2c3}
-button,select{font:inherit;background:#23364d;color:inherit;border:0;padding:6px 14px;border-radius:7px;max-width:100%}
-button{cursor:pointer}output{font-variant-numeric:tabular-nums;display:block;min-height:3em}
+body{margin:3vh auto;padding:0 3vw;max-width:1120px;color:#dae5f5;background:#0c1322;font:15px/1.6 system-ui}
+h1{font-size:22px;margin:4px 0 8px}small{color:#97adc8}
+canvas{width:100%;background:#121e30;border-radius:12px;display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin:6px 0 10px;font-size:13px;color:#b7cae0}
+nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+input[type=range]{flex:1;min-width:180px;accent-color:#56e2c3}
+button,select{font:inherit;background:#23364d;color:inherit;border:0;padding:5px 12px;border-radius:7px;max-width:100%}
+button:hover{background:#2d4664}button{cursor:pointer}
+.hud{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;background:#111c2d;border-radius:10px;padding:10px 12px;margin:8px 0;font-variant-numeric:tabular-nums}
+.bar{height:6px;background:#23364d;border-radius:3px;overflow:hidden;margin-top:4px}
+.bar i{display:block;height:100%;background:#56e2c3}
+.bar.boss i{background:#faba67}.bar.wing i{background:#66a6ff}
+.keys span{display:inline-block;padding:1px 6px;margin-right:4px;border-radius:4px;background:#1b2c42;color:#6f88a8;font-size:12px}
+.keys span.on{background:#56e2c3;color:#0a1520;font-weight:600}
 </style>
-<small>LIVE TEST　/　服务器采样轨迹　·　单位为格　·　时间按 60 Tick/s 换算</small>
+<small>LIVE TEST / 服务端采样轨迹 · 单位：格 · 快捷键：Space 播放/暂停 · ←/→ 单帧步进 · [/] 上/下一次受击</small>
 <h1 id="title"></h1>
-<span style="color:#56e2c3">● AI</span>　<span style="color:#faba67">● 目标</span>　<span style="color:#fe7583">× 受击</span>
-<canvas id="map" width="1080" height="480"></canvas>
-<nav><button id="play">播放</button><select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>5</option></select>倍
-<input type="range" id="seek" aria-label="采样帧" value="0" min="0"><select id="hits" aria-label="定位受击"><option value="">跳转至受击…</option></select></nav>
-<output id="stats"></output>
-<small>末次采样可能早于战斗终态，验收以报告为准。缺失的目标、弹道、地形及帧间动作无法还原。灰线为全程轨迹。</small>
+<div class="legend">
+ <span style="color:#56e2c3">● AI</span>
+ <span style="color:#faba67">● 目标</span>
+ <span style="color:#fe7583">× 受击</span>
+ <span style="color:#4b6787">━ 平台 / 场地边界</span>
+ <span style="color:#7895b8">→ 速度矢量</span>
+</div>
+<canvas id="map" width="1120" height="500"></canvas>
+<nav>
+ <button id="prev">◀</button><button id="play">播放</button><button id="next">▶</button>
+ <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>5</option></select>倍
+ <input type="range" id="seek" aria-label="采样帧" value="0" min="0">
+ <button id="prevHit">上个受击</button>
+ <select id="hits" aria-label="定位受击"><option value="">跳转至受击…</option></select>
+ <button id="nextHit">下个受击</button>
+</nav>
+<div class="hud" id="hud"></div>
+<small id="hurtDetail">末次采样可能早于战斗终态，验收以报告为准。灰线为全程轨迹，青线为近 25 帧路径。</small>
 <script>
-const {label,frames,hurt}=__DATA__;
+const {label,bounds,frames,hurt}=__DATA__;
 const el=id=>document.getElementById(id),ctx=el('map').getContext('2d'),seek=el('seek'),play=el('play');
 el('title').textContent=label;
 seek.max=frames.length-1;
+const maxHp=Math.max(1,...frames.map(f=>f.hp||0)),maxE1=Math.max(1,...frames.map(f=>f.e1||0));
 const points=frames.concat(hurt,frames.filter(f=>f.tx!=null&&f.ty!=null).map(f=>({x:f.tx,y:f.ty})));
+if(bounds){points.push({x:bounds.leftX,y:bounds.topY},{x:bounds.rightX,y:bounds.bottomY})}
 let left=Infinity,right=-Infinity,topY=Infinity,bottom=-Infinity;
 for(const p of points){left=Math.min(left,p.x);right=Math.max(right,p.x);topY=Math.min(topY,p.y);bottom=Math.max(bottom,p.y)}
-const scale=Math.min(1000/Math.max(1,right-left),400/Math.max(1,bottom-topY),24);
-const X=x=>540+(x-(left+right)/2)*scale,Y=y=>240+(y-(topY+bottom)/2)*scale;
+const scale=Math.min(1040/Math.max(1,right-left),420/Math.max(1,bottom-topY),24);
+const X=x=>560+(x-(left+right)/2)*scale,Y=y=>250+(y-(topY+bottom)/2)*scale;
 function path(a,b,color,width){
  ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=width;
  for(let j=a;j<=b;j++)ctx.lineTo(X(frames[j].x),Y(frames[j].y));ctx.stroke()
 }
-function dot(x,y,c){ctx.beginPath();ctx.fillStyle=c;ctx.arc(X(x),Y(y),7,0,Math.PI*2);ctx.fill()}
+function dot(x,y,c,r=6.5){ctx.beginPath();ctx.fillStyle=c;ctx.arc(X(x),Y(y),r,0,Math.PI*2);ctx.fill()}
+function drawBounds(){
+ if(!bounds)return;
+ ctx.save();
+ ctx.strokeStyle=bounds.enclosed?'#527091':'#2c4159';ctx.lineWidth=bounds.enclosed?2:1;
+ ctx.strokeRect(X(bounds.leftX),Y(bounds.topY),(bounds.rightX-bounds.leftX)*scale,(bounds.bottomY-bounds.topY)*scale);
+ ctx.setLineDash([6,4]);ctx.strokeStyle='#425e7d';ctx.lineWidth=1.2;
+ for(const py of (bounds.platforms||[])){ctx.beginPath();ctx.moveTo(X(bounds.leftX),Y(py));ctx.lineTo(X(bounds.rightX),Y(py));ctx.stroke()}
+ if(bounds.originX!=null){ctx.setLineDash([3,5]);ctx.strokeStyle='#2c4159';ctx.beginPath();ctx.moveTo(X(bounds.originX),Y(bounds.topY));ctx.lineTo(X(bounds.originX),Y(bounds.bottomY));ctx.stroke()}
+ ctx.restore()
+}
 function draw(){
  const i=+seek.value,f=frames[i];
- ctx.clearRect(0,0,1080,480);path(0,frames.length-1,'#344760',1.5);path(Math.max(0,i-25),i,'#56e2c3',3);
- for(const h of hurt)if(h.t<=f.t){ctx.fillStyle='#fe7583';ctx.font='20px system-ui';ctx.fillText('×',X(h.x)-8,Y(h.y)+7)}
- if(f.tx!=null&&f.ty!=null)dot(f.tx,f.ty,'#faba67');dot(f.x,f.y,'#56e2c3');
- el('stats').textContent=[(f.t/60).toFixed(2)+' s',f.t+' Tick','AI HP '+(f.hp??'—'),
- f.e1==null?'':'目标 HP '+[f.e1,f.e2].filter(v=>v!=null).join(' / '),f.phase,'位置 '+f.x.toFixed(1)+', '+f.y.toFixed(1),f.input].filter(Boolean).join('　')
+ ctx.clearRect(0,0,1120,500);
+ drawBounds();
+ path(0,frames.length-1,'#344760',1.4);path(Math.max(0,i-25),i,'#56e2c3',3);
+ let recentHurt=null;
+ for(const h of hurt){
+  if(h.t<=f.t){
+   const near=Math.abs(h.t-f.t)<=30;
+   ctx.fillStyle=near?'#ff4764':'#fe7583';ctx.font=near?'bold 22px system-ui':'18px system-ui';
+   ctx.fillText('×',X(h.x)-7,Y(h.y)+6);
+   if(near)recentHurt=h;
+  }
+ }
+ if(f.vx!=null&&f.vy!=null){
+  ctx.beginPath();ctx.strokeStyle='#7895b8';ctx.lineWidth=2;
+  ctx.moveTo(X(f.x),Y(f.y));ctx.lineTo(X(f.x+f.vx*0.8),Y(f.y+f.vy*0.8));ctx.stroke()
+ }
+ if(f.tx!=null&&f.ty!=null)dot(f.tx,f.ty,'#faba67',7);
+ dot(f.x,f.y,'#56e2c3',6.5);
+ const keys=(f.input||'').split(' ').filter(Boolean);
+ const keyHtml=['L','R','J','D'].map(k=>`<span class="${keys.includes(k)?'on':''}">${k}</span>`).join('');
+ const hpPct=f.hp!=null?Math.max(0,Math.min(100,100*f.hp/maxHp)):0;
+ const ePct=f.e1!=null?Math.max(0,Math.min(100,100*f.e1/maxE1)):0;
+ const wMax=f.wingMax||Math.max(180,f.wing||0);
+ const wPct=f.wing!=null?Math.max(0,Math.min(100,100*f.wing/wMax)):0;
+ el('hud').innerHTML=`
+  <div><b>${(f.t/60).toFixed(2)}s</b> · ${f.t}t · 帧 ${i+1}/${frames.length}${f.phase?' · ['+f.phase+']':''}<br>位置 (${f.x.toFixed(1)}, ${f.y.toFixed(1)})${f.vx!=null?` · v=(${f.vx}, ${f.vy})`:''}${f.ground!=null?(f.ground?' · 接地':' · 空中'):''}</div>
+  <div>AI HP <b>${f.hp??'—'}</b><div class="bar"><i style="width:${hpPct}%"></i></div>${f.wing!=null?`翼时 <b>${f.wing}</b>${f.wingMax?'/'+f.wingMax:''}<div class="bar wing"><i style="width:${wPct}%"></i></div>`:''}</div>
+  <div>${f.e1!=null?`目标 HP <b>${[f.e1,f.e2].filter(v=>v!=null).join(' / ')}</b>${f.hpPct!=null?' ('+f.hpPct+'%)':''}<div class="bar boss"><i style="width:${ePct}%"></i></div>`:''}<div class="keys" style="margin-top:4px">输入 ${keyHtml}</div></div>`;
+ el('hurtDetail').textContent=recentHurt
+  ?`近期受击 @${(recentHurt.t/60).toFixed(1)}s：-${recentHurt.damage} HP · ${recentHurt.source}${recentHurt.phase?' ['+recentHurt.phase+']':''}${recentHurt.wing!=null?' · wing='+recentHurt.wing:''}${recentHurt.input?' · in='+recentHurt.input:''}`
+  :`共 ${hurt.length} 次受击。快捷键 Space 播放/暂停，←/→ 步进，[/] 切换受击。`
 }
 let timer;
 function pause(){clearTimeout(timer);play.textContent='播放';timer=null}
 function advance(){
  draw();const i=+seek.value;if(i===frames.length-1)return pause();
- timer=setTimeout(()=>{seek.value=i+1;advance()},(frames[i+1].t-frames[i].t)*1000/60/+el('speed').value)
+ timer=setTimeout(()=>{seek.value=i+1;advance()},Math.max(16,(frames[i+1].t-frames[i].t)*1000/60/+el('speed').value))
+}
+function jumpHit(delta){
+ if(!hurt.length)return;pause();
+ const curT=frames[+seek.value].t;
+ const idx=delta>0?hurt.findIndex(h=>h.t>curT):hurt.map(h=>h.t).findLastIndex(t=>t<curT);
+ const target=idx<0?(delta>0?hurt[0]:hurt[hurt.length-1]):hurt[idx];
+ const fi=frames.findIndex(f=>f.t>=target.t);
+ seek.value=fi<0?frames.length-1:fi;draw()
 }
 play.onclick=()=>{if(timer)return pause();if(+seek.value===frames.length-1)seek.value=0;play.textContent='暂停';advance()};
+el('prev').onclick=()=>{pause();seek.value=Math.max(0,+seek.value-1);draw()};
+el('next').onclick=()=>{pause();seek.value=Math.min(frames.length-1,+seek.value+1);draw()};
+el('prevHit').onclick=()=>jumpHit(-1);
+el('nextHit').onclick=()=>jumpHit(1);
 seek.oninput=()=>{pause();el('hits').value='';draw()};
-for(const h of hurt)el('hits').add(new Option((h.t/60).toFixed(1)+'s　−'+h.damage+' HP　'+h.source,h.t));
+for(const h of hurt)el('hits').add(new Option((h.t/60).toFixed(1)+'s  −'+h.damage+' HP  '+h.source,h.t));
 el('hits').onchange=e=>{pause();if(e.target.value){const i=frames.findIndex(f=>f.t>=+e.target.value);seek.value=i<0?frames.length-1:i;draw()}};
+window.addEventListener('keydown',e=>{
+ if(e.target.tagName==='SELECT')return;
+ if(e.code==='Space'){e.preventDefault();play.click()}
+ else if(e.code==='ArrowLeft'){e.preventDefault();el('prev').click()}
+ else if(e.code==='ArrowRight'){e.preventDefault();el('next').click()}
+ else if(e.key==='['){e.preventDefault();jumpHit(-1)}
+ else if(e.key===']'){e.preventDefault();jumpHit(1)}
+});
 draw()
 </script></html>

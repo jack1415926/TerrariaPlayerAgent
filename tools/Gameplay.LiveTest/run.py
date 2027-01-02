@@ -1,7 +1,11 @@
 import argparse
 import evidence
 import mods
-from analysis_report import enrich, render_brief, reason_code
+from analysis_report import (
+    enrich, render_brief, reason_code, format_rerun_cmd,
+    render_window, render_history, render_compare, hurt_source_counts,
+    _proj_label, _npc_label, _build_slot_type_map
+)
 from lifecycle import Job
 import hashlib
 import json
@@ -184,6 +188,25 @@ def compile_check(tml):
     return proc.returncode == 0, elapsed, diag
 
 
+def fixture_self_check(tml):
+    """Run headless Gameplay.SelfCheck --suite fixtures against the compiled TPA_LIVE assembly."""
+    dll = (BASE / '.compile-check' / 'bin' / (MOD + '.dll')).resolve()
+    if not dll.is_file():
+        return False, 0.0, [f'Missing compiled assembly: {dll}']
+    env = os.environ.copy()
+    env['TML_PATH'] = str(Path(tml).resolve())
+    env['TPA_SELFCHECK_ASSEMBLY'] = str(dll)
+    cmd = [
+        'dotnet', 'run', '--project', str(ROOT / 'tools/Gameplay.SelfCheck/Gameplay.SelfCheck.csproj'),
+        '-c', 'Release', '--', '--suite', 'fixtures'
+    ]
+    t0 = time.monotonic()
+    proc = sp.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120)
+    elapsed = round(time.monotonic() - t0, 2)
+    lines = [ln.strip() for ln in (proc.stdout + '\n' + proc.stderr).splitlines() if ln.strip()]
+    return proc.returncode == 0, elapsed, lines[-12:]
+
+
 def expand_repeats(cases, repeat):
     if repeat == 1:
         return list(cases)
@@ -224,7 +247,7 @@ def catalog_rows():
     return rows
 
 
-def source_files():
+def common_source_files():
     files = {}
     for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
         base_dir = ROOT / item
@@ -236,9 +259,88 @@ def source_files():
         f = ROOT / item
         if f.is_file():
             files[item] = f
+    return files
+
+
+def source_files():
+    files = common_source_files()
     for f in TOOLS.glob('*.cs'):
         files['Common/' + f.name] = f
     return files
+
+
+def sync_build_staging(staging_dir, files):
+    """Sync only changed files into the incremental build workspace so MSBuild/Roslyn reuses obj/."""
+    staging = Path(staging_dir)
+    staging.mkdir(parents=True, exist_ok=True)
+    keep = set()
+    for rel, src_path in files.items():
+        dst = staging / rel
+        keep.add(dst.resolve())
+        raw = src_path.read_bytes()
+        if dst.is_file():
+            try:
+                if dst.stat().st_size == len(raw) and dst.read_bytes() == raw:
+                    continue
+            except OSError:
+                pass
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(raw)
+    skip_roots = {(staging / d).resolve() for d in ('bin', 'obj', '.local')}
+    for existing in list(staging.rglob('*')):
+        if not existing.is_file():
+            continue
+        resolved = existing.resolve()
+        if any(resolved == sr or sr in resolved.parents for sr in skip_roots):
+            continue
+        if resolved not in keep:
+            existing.unlink(missing_ok=True)
+    return staging
+
+
+def validate_checkpoint_name(name, worlds_dir=None):
+    if not name or not re.fullmatch(r'[A-Za-z0-9_.-]+', name) or name in ('.', '..') or '..' in name:
+        raise ValueError('Invalid checkpoint world name (use letters, digits, _, -, . only): ' + str(name))
+    target_root = Path(worlds_dir) if worlds_dir is not None else (ROOT / '.local/tModLoader/Worlds')
+    for ext in ('.wld', '.twld'):
+        if (target_root / (name + ext)).exists():
+            raise ValueError(f'Checkpoint world already exists (refusing overwrite): {name}{ext}')
+    return target_root
+
+
+def promote_checkpoint_world(folder, source_world, target_name, cases, worlds_dir=None):
+    """Verify reload-checked save integrity and atomically export an immutable world snapshot."""
+    target_root = validate_checkpoint_name(target_name, worlds_dir=worlds_dir)
+    case_id = cases[0]['id']
+    case_json = folder / (case_id + '.json')
+    if not case_json.is_file() or read(case_json).get('status') != 'PASS':
+        return dict(name=target_name, verified=False, error='Case did not PASS; world checkpoint skipped')
+    verified_path = folder / 'verified-checkpoint.json'
+    expected_path = folder / 'expected-state'
+    if not verified_path.is_file() or not expected_path.is_file():
+        mismatch = (folder / 'checkpoint-mismatch.txt').read_text('utf8', errors='replace') if (folder / 'checkpoint-mismatch.txt').is_file() else 'missing verified-checkpoint.json'
+        return dict(name=target_name, verified=False, error='Reload verification failed: ' + mismatch.strip()[:200])
+    actual_text = verified_path.read_text('utf8')
+    if actual_text != expected_path.read_text('utf8'):
+        return dict(name=target_name, verified=False, error='verified-checkpoint.json differs from expected-state')
+    src_dir = folder / MOD / '.local/tModLoader/Worlds'
+    target_root.mkdir(parents=True, exist_ok=True)
+    hashes = {}
+    for ext, key in (('.wld', 'wldSha256'), ('.twld', 'twldSha256')):
+        src = src_dir / (source_world + ext)
+        if not src.is_file():
+            return dict(name=target_name, verified=False, error=f'Missing saved file: {src.name}')
+        dst = target_root / (target_name + ext)
+        tmp = target_root / (target_name + ext + '.tmp')
+        shutil.copy2(src, tmp)
+        src_sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        tmp_sha = hashlib.sha256(tmp.read_bytes()).hexdigest()
+        if src_sha != tmp_sha:
+            tmp.unlink(missing_ok=True)
+            return dict(name=target_name, verified=False, error=f'Copy hash mismatch for {ext}')
+        os.replace(tmp, dst)
+        hashes[key] = tmp_sha
+    return dict(name=target_name, verified=True, **hashes, state=json.loads(actual_text))
 
 
 def compute_source_hash(files=None):
@@ -444,14 +546,20 @@ def validate_environment(args, catalog=None):
     errors.extend(h_errs)
     warnings.extend(h_warns)
     compile_info = None
+    fixture_info = None
     if getattr(args, 'compile_check', False) and not errors:
         ok, elapsed, diag = compile_check(tml)
         compile_info = dict(ok=ok, seconds=elapsed, diagnostics=diag)
         if not ok:
             errors.append(f'LiveTest C# compile check failed ({elapsed}s): ' + ('; '.join(diag[:5]) or 'build error'))
+        elif not getattr(args, 'skip_fixture_check', False):
+            f_ok, f_elapsed, f_lines = fixture_self_check(tml)
+            fixture_info = dict(ok=f_ok, seconds=f_elapsed, output=f_lines)
+            if not f_ok:
+                errors.append(f'LiveTest fixture self-check failed ({f_elapsed}s): ' + ('; '.join(f_lines[-4:]) or 'fixture error'))
     summary = dict(totalCases=len(catalog), suites=len(suites), slowCases=len(slow_ids),
                    world=args.world, player=args.player, tml=str(tml), extraMods=resolved_mods,
-                   compileCheck=compile_info)
+                   compileCheck=compile_info, fixtureCheck=fixture_info)
     return errors, warnings, summary
 
 
@@ -463,6 +571,12 @@ def diagnose(args):
     folder = target.parent
     report = read(target)
     traces = [e for e in evidence.records(folder / 'events.jsonl') if e]
+    if getattr(args, 'window', None) or getattr(args, 'around_injury', None) is not None or getattr(args, 'tail', None) is not None:
+        cid = args.case.split(',')[0] if getattr(args, 'case', None) else None
+        print(render_window(report, traces, case_id=cid, window=getattr(args, 'window', None),
+                            around_injury=getattr(args, 'around_injury', None),
+                            tail_seconds=getattr(args, 'tail', None)), end='')
+        return 0
     client_rows = [e for e in evidence.records(folder / 'client-events.jsonl') if e]
     if getattr(args, 'baseline', None):
         bpath = Path(args.baseline)
@@ -670,6 +784,11 @@ def run(args, cases):
         raise ValueError('Run stability separately')
     if online and not (1<=len(cases)<=args.max_cases<=20 and 1<=args.max_requests<=50):
         raise ValueError('Invalid online budget')
+    checkpoint_world = getattr(args, 'checkpoint_world', None)
+    if checkpoint_world:
+        if len(cases) != 1 or cases[0]['id'] == 'disk-reload':
+            raise ValueError('CheckpointWorld requires a single non-disk-reload case')
+        validate_checkpoint_name(checkpoint_world)
     start = datetime.now()
     wait_lock = max(0, int(getattr(args, 'wait_lock', 0) or 0))
     lease = Job(BASE, wait_seconds=wait_lock, metadata=dict(
@@ -687,6 +806,8 @@ def run(args, cases):
     tml = args.tml.resolve()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TPA_', 'DEEPSEEK_', 'OPENAI_'))}
     env.update(TPA_LIVE_DIR=str(folder), TPA_MP_TEST_CONTROLS='1')
+    if checkpoint_world:
+        env['TPA_LIVE_CHECKPOINT'] = '1'
     if getattr(args, 'fail_fast', False):
         env['TPA_LIVE_FAIL_FAST'] = '1'
     difficulty = (getattr(args, 'difficulty', None) or 'master').lower()
@@ -768,13 +889,14 @@ def run(args, cases):
         files = source_files()
         source_hash = compute_source_hash(files)
         report['sourceHash'] = source_hash
+        report['commonHash'] = compute_source_hash(common_source_files())
         tml_fp = tml_fingerprint(tml)
         cache_dir = cache_dir_for(BASE, source_hash, tml_fp)
         cached = None if getattr(args, 'no_cache', False) else load_cached_tmod(cache_dir, source_hash, tml_fp)
         package = server / 'Mods' / (MOD + '.tmod')
+        package.parent.mkdir(parents=True, exist_ok=True)
         if cached:
             cached_tmod, cached_sha = cached
-            package.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cached_tmod, package)
             report['sha256'] = cached_sha
             report['buildCached'] = True
@@ -782,16 +904,13 @@ def run(args, cases):
             timings['compile'] = 0.0
             (folder / 'build.log').write_text(f'Cached build hit: {source_hash}\nsha256: {cached_sha}\n', 'utf8')
         else:
-            for item in ('Common', 'Commands', 'Localization', 'agent/prompts'):
-                shutil.copytree(ROOT / item, src / item)
-            for item in ('build.txt', 'description.txt', MOD+'.cs', MOD+'.csproj'):
-                shutil.copy2(ROOT / item, src)
-            for f in TOOLS.glob('*.cs'):
-                shutil.copy2(f, src / 'Common')
+            staging = sync_build_staging(BASE / '.build-staging' / MOD, files)
+            staged_pkg = staging / '.local/tModLoader/Mods' / (MOD + '.tmod')
             build_t0 = time.monotonic()
             with (folder / 'build.log').open('wb') as log:
-                sp.run(['dotnet', 'build', src / (MOD+'.csproj'), f'-p:TmlInstallPath={tml}', '-p:DefineConstants=TPA_LIVE'],
+                sp.run(['dotnet', 'build', staging / (MOD + '.csproj'), f'-p:TmlInstallPath={tml}', '-p:DefineConstants=TPA_LIVE'],
                        cwd=ROOT, env=env, stdout=log, stderr=sp.STDOUT, timeout=120, check=True)
+            shutil.copy2(staged_pkg, package)
             report['buildCached'] = False
             report['buildSeconds'] = round(time.monotonic() - build_t0, 2)
             timings['compile'] = report['buildSeconds']
@@ -993,16 +1112,25 @@ def run(args, cases):
             for side in diagnostics:
                 diagnostics[side]+=diagnostic_frames(tml,folder,side)
             lease.close()
-    if getattr(args, 'compress', False) and (folder/'done').exists() and not (folder/'error.txt').exists():
+    if not getattr(args, 'no_compress', False) and (folder/'done').exists() and not (folder/'error.txt').exists():
         try:
             report['traceBytesSaved'] = trace_io.compress(folder)
         except OSError as exc:
             report['compressionWarning'] = str(exc)
-    report.update(diagnostics=diagnostics,phase=phase,runState=('completed' if (folder/'done').exists() and not (folder/'error.txt').exists() else state),runReason=reason,
+    checkpoint_failed = False
+    if checkpoint_world and (folder/'done').exists() and not (folder/'error.txt').exists():
+        cp_info = promote_checkpoint_world(folder, args.world, checkpoint_world, cases)
+        report['checkpointWorld'] = cp_info
+        case_json = folder / (cases[0]['id'] + '.json')
+        if case_json.is_file() and read(case_json).get('status') == 'PASS' and not cp_info.get('verified'):
+            checkpoint_failed = True
+            state, reason = 'ERROR', 'Checkpoint verification failed: ' + str(cp_info.get('error', 'unknown'))
+    report.update(diagnostics=diagnostics,phase=phase,runState=('ERROR' if checkpoint_failed else 'completed' if (folder/'done').exists() and not (folder/'error.txt').exists() else state),runReason=reason,
                   bootRetries=boot_retries_used,bootRetryReasons=boot_retry_reasons,timings=timings,
                   seconds=round((datetime.now()-start).total_seconds(),2))
     evidence.atomic(folder/'manifest.json',json.dumps(report,ensure_ascii=False))
-    return publish(folder,report,cases,args.baseline,brief=getattr(args,'brief',False),view=getattr(args,'view','auto'))
+    code = publish(folder,report,cases,args.baseline,brief=getattr(args,'brief',False),view=getattr(args,'view','auto'))
+    return 2 if checkpoint_failed else code
 
 
 def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
@@ -1079,12 +1207,13 @@ def publish(folder,report,cases,baseline,rebuild=False,brief=False,view='auto'):
     if report.get('extraMods'):
         mods_txt = ', '.join(f"{m['name']} {m['version']}{'(dep)' if m.get('autoDep') else ''}" for m in report['extraMods'])
         lines.append('Extra mods: ' + mods_txt)
+    if isinstance(report.get('checkpointWorld'), dict):
+        cp = report['checkpointWorld']
+        lines.append(f"Checkpoint world: {cp.get('name')} · verified={cp.get('verified')} · wld={cp.get('wldSha256', '')[:12]} · twld={cp.get('twldSha256', '')[:12]}")
     lines.extend(summary)
     for r in results:
         detail = r['reason'].splitlines()[0][:180] if r['reason'] else ''
-        rerun_id = r.get('baseId') or r['id']
-        retry = {'model':'-Suite model -AllowOnline','protocol':'-Suite protocol','soak':'-Soak','mp2':'-Suite mp2'}.get(r['suite'],'-Case '+rerun_id)
-        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · ./scripts/live-test.ps1 {retry}")
+        lines.append(f"- {r['status']} **{r['id']}** {r['phase']} {detail} · {r['entry']} {r.get('input', r['command'])} · {r['expect']} · {format_rerun_cmd(report, r)}")
         if r.get('after'):
             a = r['after']
             lines.append(f"  - {r.get('ticks') if r.get('ticks') is not None else 'cross-session'} ticks · ({a['tileX']:.1f}, {a['tileY']:.1f}) · {a['Activity']} · HP {a['life']}/{a['max']}")
@@ -1104,6 +1233,8 @@ def replay(folder, name):
     def located(data):
         return isinstance(data, dict) and all(type(data.get(k)) in (int, float) for k in ('x', 'y'))
     boss = any(e['kind'] == 'boss-state' and located(e['data']) for e in events)
+    slot_to_type = _build_slot_type_map(events)
+    bounds = next((e['data'].get('bounds') for e in events if e['kind'] == 'arena' and isinstance(e.get('data'), dict) and isinstance(e['data'].get('bounds'), dict)), None)
     frames, hurt = [], []
     for e in events:
         d, kind = e['data'], e['kind']
@@ -1112,18 +1243,23 @@ def replay(folder, name):
         unit = 16 if kind == 'position' else 1
         point = dict(t=e['tick'] - events[0]['tick'], x=d['x']/unit, y=d['y']/unit)
         if kind == 'boss-hurt':
-            source = '弹幕 ' + str(d['projectile']) if d.get('projectile',0)>0 else 'NPC ' + str(d.get('npc','?'))
-            hurt.append(dict(point, damage=d['damage'], source=source))
+            source = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or '未知来源'
+            hurt.append(dict(point, damage=d['damage'], source=source, phase=d.get('phase'),
+                             wing=d.get('wing'), vx=d.get('vx'), vy=d.get('vy'),
+                             input=' '.join(k for k in ('L', 'R', 'J', 'D') if d.get(k))))
             continue
         frames.append(dict(point, tx=d.get('targetX'), ty=d.get('targetY'), hp=d.get('hp', d.get('statLife')),
                            e1=d.get('e1'), e2=d.get('e2'), phase=d.get('phase'),
-                           input=' '.join(k for k in ('L','R','J') if d.get(k))))
+                           vx=d.get('vx'), vy=d.get('vy'), wing=d.get('wing'), wingMax=d.get('wingMax'),
+                           ground=d.get('ground'), hpPct=d.get('hpPct'),
+                           input=' '.join(k for k in ('L', 'R', 'J', 'D') if d.get(k))))
     if not frames:
         raise ValueError('No trajectory samples for ' + name)
     verdict = next((e['data'].get('status') for e in reversed(events)
                     if e['kind']=='result' and isinstance(e['data'], dict)), None)
     label = f"{folder.name} / {name} · 服务端记录 {verdict or '未结束'}"
-    payload = json.dumps(dict(label=label, frames=frames, hurt=hurt), allow_nan=False).replace('<', r'\u003c')
+    payload = json.dumps(dict(label=label, bounds=bounds, frames=frames, hurt=hurt), allow_nan=False).replace('<', r'\u003c')
     page = (TOOLS/'replay.html').read_text('utf8').replace('__DATA__', payload)
     path = folder / ('replay-' + name + '.html')
     evidence.atomic(path, page)
@@ -1133,20 +1269,27 @@ def replay(folder, name):
 def aggregate(names):
     from collections import Counter
     totals = Counter()
-    print('Run | Source | Difficulty | Case | Status | Reason | Ticks | Body DPS | Controller deaths | Wave | Score')
+    print('Run | Source | World | Difficulty | Case | Status | Reason | Ticks | Primary% | Body DPS | Hurts | Potions | Top Sources | CtrlDeaths | Wave | Score')
     for name in dict.fromkeys(names):
-        report = read(run_folder(name) / 'report.json')
+        folder = run_folder(name)
+        report = read(folder / 'report.json')
         if report.get('runId') != name:
             raise ValueError('Mismatched report')
+        traces = [e for e in evidence.records(folder / 'events.jsonl') if e]
         for row in report['results']:
             metrics = row.get('metrics') or {}
-            code = row.get('reasonCode') or reason_code(row)
-            if code == 'GOAL_LOST' and reason_code(row) == 'TARGET_OUT_OF_RANGE':
+            ev = [e for e in traces if e['id'] == row['id']]
+            code = row.get('reasonCode') or reason_code(row, ev)
+            if code == 'GOAL_LOST' and reason_code(row, ev) == 'TARGET_OUT_OF_RANGE':
                 code = 'TARGET_OUT_OF_RANGE'
             totals[row['status']] += 1
-            print(name, (report.get('sourceHash') or '?')[:12], report.get('difficulty','?'), row['id'],
-                  row['status'], code, metrics.get('elapsedTicks', row.get('ticks')), metrics.get('bodyDps'),
-                  metrics.get('ctrlDeaths'), metrics.get('wave'), metrics.get('score'), sep=' | ')
+            top_src = ', '.join(f'{k}×{v}' for k, v in hurt_source_counts(ev).most_common(3)) or '-'
+            print(name, (report.get('commonHash') or report.get('sourceHash') or '?')[:12],
+                  report.get('world', '?'), report.get('difficulty', '?'), row['id'],
+                  row['status'], code, metrics.get('elapsedTicks', row.get('ticks')),
+                  metrics.get('primaryRatio'), metrics.get('bodyDps'), metrics.get('injuries'),
+                  metrics.get('potions'), top_src, metrics.get('ctrlDeaths'),
+                  metrics.get('wave'), metrics.get('score'), sep=' | ')
     print('Attempts:', dict(totals))
 
 
@@ -1234,11 +1377,29 @@ if __name__ == '__main__':
     parser.add_argument('--max-requests',type=int,default=4)
     parser.add_argument('--max-cases',type=int,default=1)
     parser.add_argument('--compress', action='store_true')
+    parser.add_argument('--no-compress', action='store_true')
     parser.add_argument('--serial', action='store_true')
     parser.add_argument('--resume')
     parser.add_argument('--aggregate')
     parser.add_argument('--replay', action='store_true')
+    parser.add_argument('--window')
+    parser.add_argument('--around-injury', type=int)
+    parser.add_argument('--tail', type=float)
+    parser.add_argument('--history', action='store_true')
+    parser.add_argument('--last', type=int, default=10)
+    parser.add_argument('--compare')
+    parser.add_argument('--checkpoint-world')
+    parser.add_argument('--skip-fixture-check', action='store_true')
     args = parser.parse_args()
+    if args.history:
+        print(render_history(BASE, case_id=args.case, limit=max(1, args.last)), end='')
+        raise SystemExit(0)
+    if args.compare:
+        pair = [p.strip() for p in args.compare.split(',') if p.strip()]
+        if len(pair) != 2:
+            parser.error('Compare requires two run IDs: -Compare runA,runB')
+        print(render_compare(run_folder(pair[0]), run_folder(pair[1]), case_id=args.case), end='')
+        raise SystemExit(0)
     if args.replay:
         if not args.from_run or not args.case:
             parser.error('Replay requires -FromRun and -Case')
@@ -1264,6 +1425,10 @@ if __name__ == '__main__':
             if summary.get('compileCheck'):
                 cc = summary['compileCheck']
                 print(f"Compile check: {'PASS' if cc['ok'] else 'FAIL'} ({cc['seconds']}s)")
+            if summary.get('fixtureCheck'):
+                fc = summary['fixtureCheck']
+                tail = fc['output'][-1] if fc.get('output') else ''
+                print(f"Fixture self-check: {'PASS' if fc['ok'] else 'FAIL'} ({fc['seconds']}s)" + (f" · {tail}" if tail else ''))
         for w in warnings:
             print('WARN:', w)
         for e in errors:

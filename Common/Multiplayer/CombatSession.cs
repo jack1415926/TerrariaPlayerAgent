@@ -87,6 +87,9 @@ internal sealed class CombatSession
             NPCID.WallofFlesh => npc.type is NPCID.TheHungry or NPCID.TheHungryII or NPCID.WallofFleshEye,
             NPCID.KingSlime => npc.type == NPCID.SlimeSpiked,
             NPCID.Golem => npc.type is NPCID.GolemHead or NPCID.GolemHeadFree or NPCID.GolemFistLeft or NPCID.GolemFistRight,
+            NPCID.DukeFishron => npc.type is NPCID.DetonatingBubble or NPCID.Sharkron or NPCID.Sharkron2,
+            NPCID.CultistBoss => npc.type is NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead,
+            NPCID.MoonLordCore => npc.type is NPCID.MoonLordHead or NPCID.MoonLordHand or NPCID.MoonLordFreeEye or NPCID.MoonLordLeechBlob,
             _ when LocalCombat.IsWormBoss(target.Type) =>
                 LocalCombat.IsWormBoss(npc.type) || npc.type == NPCID.VileSpitEaterOfWorlds,
             _ => false

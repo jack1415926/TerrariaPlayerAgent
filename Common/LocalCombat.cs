@@ -27,6 +27,7 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
     private readonly TerrainRoute route = new() { PreserveCombat = true };
     private Vector2 origin = actor.Bottom;
     private bool asphaltArena = IsAsphaltFloor(actor.Bottom);
+    private bool wideSkybridge = HasWideSkybridge(actor.Bottom);
     private static bool IsAsphaltFloor(Vector2 feet)
     {
         int tx = (int)(feet.X / 16f);
@@ -40,6 +41,23 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         }
         return false;
     }
+    private static bool HasWideSkybridge(Vector2 feet)
+    {
+        int tx = (int)(feet.X / 16f);
+        int baseY = (int)(feet.Y / 16f);
+        if (!WorldGen.InWorld(tx - 180, baseY - 2, 4) || !WorldGen.InWorld(tx + 180, baseY + 2, 4))
+            return false;
+        bool PlatformAt(int x)
+        {
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                Tile t = Main.tile[x, baseY + dy];
+                if (t.HasUnactuatedTile && Main.tileSolidTop[t.TileType]) return true;
+            }
+            return false;
+        }
+        return PlatformAt(tx - 180) && PlatformAt(tx - 120) && PlatformAt(tx + 120) && PlatformAt(tx + 180);
+    }
     // A player explicitly asking for a boss defeat can span multiple attack
     // cycles. Keep the original target, leash, stop revision and outer goal lifetime.
     internal static bool IsWormBoss(int type) =>
@@ -49,11 +67,12 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
         IsBossLike(npc) && npc.ModNPC == null && hits == null && instruction.StartsWith("击败", StringComparison.Ordinal);
     private readonly bool sustainedBoss = Sustained(target, instruction, requestedHits);
     private readonly bool wallOfFlesh = target.ModNPC == null && target.type is NPCID.WallofFlesh or NPCID.WallofFleshEye;
+    private readonly bool wideArenaBoss = target.ModNPC == null && target.type is NPCID.HallowBoss or NPCID.DukeFishron or NPCID.CultistBoss or NPCID.MoonLordCore;
     private int MaxHorizontalTravel => !sustainedBoss ? DefaultMaxHorizontalTravel :
-        asphaltArena ? AsphaltBossHorizontalTravel : SustainedBossHorizontalTravel;
-    private float KiteHorizontalTravel => asphaltArena ? AsphaltBossKiteTravel : SustainedBossKiteTravel;
+        asphaltArena || wideSkybridge ? AsphaltBossHorizontalTravel : SustainedBossHorizontalTravel;
+    private float KiteHorizontalTravel => asphaltArena || wideSkybridge ? AsphaltBossKiteTravel : SustainedBossKiteTravel;
     private float EngageRange => wallOfFlesh ? WallOfFleshEngageRange :
-        sustainedBoss ? (asphaltArena ? AsphaltBossEngageRange : SustainedBossEngageRange) : DefaultEngageRange;
+        sustainedBoss ? (asphaltArena || wideArenaBoss ? AsphaltBossEngageRange : SustainedBossEngageRange) : DefaultEngageRange;
     internal static ulong BossIdleTicks(NPC npc, string instruction)
     {
         if (Main.masterMode)
@@ -90,7 +109,8 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             HitCount = previous.HitCount,
             lastDamage = previous.lastDamage,
             origin = previous.origin,
-            asphaltArena = previous.asphaltArena
+            asphaltArena = previous.asphaltArena,
+            wideSkybridge = previous.wideSkybridge
         };
     }
 
@@ -130,6 +150,16 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
                 NPC creeper = Main.npc[i];
                 if (creeper.active && creeper.life > 0 && creeper.type == NPCID.Creeper &&
                     actor.WithinRange(creeper.Center, range))
+                    return true;
+            }
+        }
+        if (head.type == NPCID.MoonLordCore)
+        {
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC part = Main.npc[i];
+                if (part.active && part.life > 0 && part.type is NPCID.MoonLordHead or NPCID.MoonLordHand &&
+                    actor.WithinRange(part.Center, range))
                     return true;
             }
         }
@@ -243,21 +273,112 @@ internal sealed class LocalCombat(Player actor, NPC target, int weapon, string i
             if (bestTentacle != null) return bestTentacle;
             return current;
         }
-        // Golem Phase 1: body is invulnerable until head detaches; prioritize Head/Fists.
+        // Golem Phase 1: body is invulnerable until GolemHead detaches; fists are optional.
+        // Focus the head directly instead of splitting fire across ~50k of unnecessary fist HP.
         if (current.type == NPCID.Golem && current.dontTakeDamage)
         {
-            NPC? bestPart = null;
-            float bestDist = float.PositiveInfinity;
+            NPC? headPart = null;
+            NPC? fistPart = null;
+            float bestFist = float.PositiveInfinity;
             for (int i = 0; i < Main.maxNPCs; i++)
             {
                 NPC part = Main.npc[i];
-                if (!part.active || part.life <= 0 || part.dontTakeDamage ||
-                    part.type is not (NPCID.GolemHead or NPCID.GolemFistLeft or NPCID.GolemFistRight)) continue;
-                float d = Vector2.Distance(actor.Center, part.Center) - (part.type == NPCID.GolemHead ? 120f : 0f);
-                if (d < bestDist && TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
-                { bestDist = d; bestPart = part; }
+                if (!part.active || part.life <= 0 || part.dontTakeDamage) continue;
+                if (part.type == NPCID.GolemHead)
+                {
+                    if (TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                    { headPart = part; break; }
+                }
+                else if (part.type is NPCID.GolemFistLeft or NPCID.GolemFistRight)
+                {
+                    float d = Vector2.Distance(actor.Center, part.Center);
+                    if (d < bestFist && TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                    { bestFist = d; fistPart = part; }
+                }
             }
-            if (bestPart != null) return bestPart;
+            if (headPart != null) return headPart;
+            if (fistPart != null) return fistPart;
+        }
+        // Duke Fishron: pop 1-HP Detonating Bubbles first (1 shotgun spread clears whole clouds!), then close Sharkrons.
+        if (current.type == NPCID.DukeFishron)
+        {
+            NPC? threatMob = null;
+            float bestDist = float.PositiveInfinity;
+            int bestTier = -1; // 3 = urgent any, 2 = close/approaching bubble, 1 = close/approaching sharkron
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC mob = Main.npc[i];
+                if (!mob.active || mob.life <= 0 || mob.dontTakeDamage ||
+                    mob.type is not (NPCID.DetonatingBubble or NPCID.Sharkron or NPCID.Sharkron2)) continue;
+                float d = Vector2.Distance(actor.Center, mob.Center);
+                bool approaching = Vector2.Dot(mob.Center - actor.Center, mob.velocity - actor.velocity) < 0f;
+                bool ahead = Vector2.Dot(mob.Center - actor.Center, actor.velocity) > 0f;
+                bool incoming = CombatRisk.Urgent(actor, mob);
+                bool isBubble = mob.type == NPCID.DetonatingBubble;
+                float limit = isBubble ? (approaching || ahead ? 600f : 340f) : (approaching ? 380f : 220f);
+                if (!incoming && d >= limit) continue;
+                int tier = incoming || d < 180f ? 3 : isBubble ? (ahead || approaching ? 2 : 1) : 1;
+                if (tier < bestTier || tier == bestTier && d >= bestDist) continue;
+                if (!TryAim(actor, mob, item, mob.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                bestTier = tier;
+                bestDist = d;
+                threatMob = mob;
+            }
+            if (threatMob != null) return threatMob;
+            return current;
+        }
+        // Lunatic Cultist: clear immediate homing minions without shooting decoy clones.
+        if (current.type == NPCID.CultistBoss)
+        {
+            NPC? threatMob = null;
+            float bestDist = 220f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC mob = Main.npc[i];
+                if (!mob.active || mob.life <= 0 || mob.dontTakeDamage ||
+                    mob.type is not (NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead)) continue;
+                float d = Vector2.Distance(actor.Center, mob.Center);
+                if (d >= bestDist && !CombatRisk.Urgent(actor, mob)) continue;
+                if (!TryAim(actor, mob, item, mob.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                bestDist = d;
+                threatMob = mob;
+            }
+            if (threatMob != null) return threatMob;
+            return current;
+        }
+        // Moon Lord: clear urgent Leech Clots and target open Head/Hand eyes while the core is closed.
+        if (current.type == NPCID.MoonLordCore)
+        {
+            NPC? clot = null;
+            float bestClot = 260f;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC m = Main.npc[i];
+                if (!m.active || m.life <= 0 || m.dontTakeDamage || m.type != NPCID.MoonLordLeechBlob) continue;
+                float d = Vector2.Distance(actor.Center, m.Center);
+                if (d < bestClot && TryAim(actor, m, item, m.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources))
+                { bestClot = d; clot = m; }
+            }
+            if (clot != null) return clot;
+            if (current.dontTakeDamage)
+            {
+                NPC? bestEye = null;
+                float bestScore = float.PositiveInfinity;
+                for (int i = 0; i < Main.maxNPCs; i++)
+                {
+                    NPC part = Main.npc[i];
+                    if (!part.active || part.life <= 0 || part.dontTakeDamage ||
+                        part.type is not (NPCID.MoonLordHead or NPCID.MoonLordHand)) continue;
+                    float d = Vector2.Distance(actor.Center, part.Center);
+                    if (d > SustainedBossEngageRange) continue;
+                    if (!TryAim(actor, part, item, part.Center.X < actor.Center.X ? -1 : 1, extended, out _, checkResources)) continue;
+                    // Favor the open forehead eye slightly and finish already-weakened eyes cleanly.
+                    float score = d - (part.type == NPCID.MoonLordHead ? 140f : 0f) + (part.life / (float)Math.Max(1, part.lifeMax)) * 180f;
+                    if (score < bestScore) { bestScore = score; bestEye = part; }
+                }
+                if (bestEye != null) return bestEye;
+            }
+            return current;
         }
         // Eater of Worlds: shoot incoming close Vile Spit, else densest unobstructed worm segment.
         if (IsWormBoss(current.type))

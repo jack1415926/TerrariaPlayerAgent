@@ -330,6 +330,83 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('jumpLock=4t', brief)
         self.assertIn('star=1100', brief)
 
+    def test_sync_build_staging_preserves_mtime_and_obj_and_cleans_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_a = root / 'src/a.cs'
+            src_b = root / 'src/b.cs'
+            src_a.parent.mkdir(parents=True)
+            src_a.write_text('class A {}', 'utf8')
+            src_b.write_text('class B {}', 'utf8')
+            staging = root / 'staging'
+            (staging / 'obj').mkdir(parents=True)
+            obj_marker = staging / 'obj/cache.bin'
+            obj_marker.write_bytes(b'keep-me')
+            run.sync_build_staging(staging, {'Common/a.cs': src_a, 'Common/b.cs': src_b})
+            mtime_a = (staging / 'Common/a.cs').stat().st_mtime_ns
+            run.os.utime(staging / 'Common/a.cs', (1000, 1000))
+            mtime_a_pinned = (staging / 'Common/a.cs').stat().st_mtime_ns
+            # Second sync without modifying a.cs must preserve its mtime and obj/, while removing deleted b.cs
+            run.sync_build_staging(staging, {'Common/a.cs': src_a})
+            self.assertEqual((staging / 'Common/a.cs').stat().st_mtime_ns, mtime_a_pinned)
+            self.assertNotEqual(mtime_a, 0)
+            self.assertFalse((staging / 'Common/b.cs').exists())
+            self.assertTrue(obj_marker.is_file())
+
+    def test_checkpoint_world_validation_and_promotion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worlds = root / 'Worlds'
+            worlds.mkdir()
+            folder = root / 'run'
+            saved = folder / run.MOD / '.local/tModLoader/Worlds'
+            saved.mkdir(parents=True)
+            (saved / 'src.wld').write_bytes(b'world-bytes-v1')
+            (saved / 'src.twld').write_bytes(b'twld-bytes-v1')
+            state = json.dumps(dict(UniqueId='u1', downedGolemBoss=True))
+            (folder / 'boss-golem.json').write_text(json.dumps(dict(status='PASS')), 'utf8')
+            (folder / 'expected-state').write_text(state, 'utf8')
+            (folder / 'verified-checkpoint.json').write_text(state, 'utf8')
+
+            # Reject unsafe names
+            for bad in ('', '../escape', 'a/b', 'bad name'):
+                with self.assertRaises(ValueError):
+                    run.validate_checkpoint_name(bad, worlds_dir=worlds)
+
+            # Successful verified export
+            res = run.promote_checkpoint_world(folder, 'src', 'master-post-golem', [dict(id='boss-golem')], worlds_dir=worlds)
+            self.assertTrue(res['verified'])
+            self.assertEqual((worlds / 'master-post-golem.wld').read_bytes(), b'world-bytes-v1')
+            self.assertEqual((worlds / 'master-post-golem.twld').read_bytes(), b'twld-bytes-v1')
+
+            # Refuse overwriting existing archive
+            with self.assertRaises(ValueError):
+                run.validate_checkpoint_name('master-post-golem', worlds_dir=worlds)
+
+            # Reject mismatched reload verification
+            (folder / 'verified-checkpoint.json').write_text(json.dumps(dict(UniqueId='u1', downedGolemBoss=False)), 'utf8')
+            bad_res = run.promote_checkpoint_world(folder, 'src', 'master-post-golem-2', [dict(id='boss-golem')], worlds_dir=worlds)
+            self.assertFalse(bad_res['verified'])
+            self.assertFalse((worlds / 'master-post-golem-2.wld').exists())
+
+    def test_replay_embeds_arena_bounds_and_semantic_hurt_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            events = [
+                dict(id='boss-golem', tick=10, time='2027-01-02T00:00:00Z', kind='arena',
+                     data=dict(bounds=dict(kind='cavern', originX=200, originY=200, leftX=150, rightX=250, topY=156, bottomY=219, enclosed=True, platforms=[190, 200, 210]))),
+                dict(id='boss-golem', tick=20, time='2027-01-02T00:00:01Z', kind='boss-state',
+                     data=dict(x=200.0, y=170.0, vx=8.0, vy=0.0, targetX=210.0, targetY=200.0, hp=500, e1=30000, wing=150.0, wingMax=170.0, ground=False, L=False, R=True, J=True, D=True, phase='p1')),
+                dict(id='boss-golem', tick=30, time='2027-01-02T00:00:02Z', kind='boss-hurt',
+                     data=dict(x=205.0, y=170.0, vx=7.5, vy=1.0, damage=60, npc=12, npcType=247, npcName='GolemFistLeft', projectile=0, phase='p1', wing=130.0, L=False, R=True, J=False, D=False)),
+            ]
+            (folder / 'events.jsonl').write_text('\n'.join(map(json.dumps, events)) + '\n', 'utf8')
+            run.replay(folder, 'boss-golem')
+            html = (folder / 'replay-boss-golem.html').read_text('utf8')
+            self.assertIn('"enclosed": true', html)
+            self.assertIn('GolemFistLeft(247)', html)
+            self.assertIn('"R J D"', html)
+
 
 if __name__ == '__main__':
     unittest.main()

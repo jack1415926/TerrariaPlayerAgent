@@ -90,7 +90,10 @@ internal sealed partial class GameplayFixture
             if (i < 256) Netplay.Clients[i] ??= new RemoteClient();
         }
 
-        asm = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath("bin/Debug/net8.0/TerrariaPlayerAgent.dll"));
+        string asmPath = Environment.GetEnvironmentVariable("TPA_SELFCHECK_ASSEMBLY") is { Length: > 0 } custom
+            ? Path.GetFullPath(custom)
+            : Path.GetFullPath("bin/Debug/net8.0/TerrariaPlayerAgent.dll");
+        asm = AssemblyLoadContext.Default.LoadFromAssemblyPath(asmPath);
         areaType = asm.GetType("TerrariaPlayerAgent.Common.ConstructionArea")!;
         countPickup = asm.GetType("TerrariaPlayerAgent.Common.MultiplayerPickup")!.GetMethod("Count", all)!;
         var nativeCombatType = asm.GetType("TerrariaPlayerAgent.Common.NativeCombat")!;

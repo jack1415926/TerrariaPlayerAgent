@@ -31,7 +31,7 @@ public sealed partial class LiveTest : ModSystem
     private int initialLife;
     private bool WaitFor(string note) { pending = note; return false; }
     private Test Case => tests[index];
-    private string RunKey => Case.id;
+    private string RunKey => suffix != "" && CheckpointEnabled ? "_checkpoint" : Case.id;
     private string Id => Case.baseId ?? Case.id;
     private string Handler => Case.handler ?? ResolveHandler(Case);
     private static string ResolveHandler(Test t)
@@ -97,7 +97,7 @@ public sealed partial class LiveTest : ModSystem
         root = dir;
         tests = JsonSerializer.Deserialize<Test[]>(File.ReadAllText(PathOf("cases.json")))!;
         if (!Main.dedServ) client = this;
-        if (suffix != "") index = Array.FindIndex(tests, t => t.id == "disk-reload");
+        if (suffix != "") index = CheckpointEnabled ? 0 : Array.FindIndex(tests, t => t.id == "disk-reload");
         if (Main.dedServ)
         {
             string diff = (Environment.GetEnvironmentVariable("TPA_LIVE_DIFFICULTY") ?? "master").Trim().ToLowerInvariant();
@@ -107,10 +107,51 @@ public sealed partial class LiveTest : ModSystem
                 "expert" => GameModeID.Expert,
                 _ => GameModeID.Master
             };
-            if (Main.GameMode != targetMode) Main.GameMode = targetMode;
+            if (suffix == "" && Main.GameMode != targetMode) Main.GameMode = targetMode;
             current = this;
+            if (suffix == "" && TryPreflightBlockAll()) return;
             File.WriteAllText(PathOf("ready" + suffix), Main.versionNumber);
         }
+    }
+
+    private bool TryPreflightBlockAll()
+    {
+        if (tests.Length == 0) return false;
+        var reasons = new string[tests.Length];
+        for (int i = 0; i < tests.Length; i++)
+        {
+            string tid = tests[i].baseId ?? tests[i].id;
+            if (WorldProgressCompatible(tid, out string? why)) return false;
+            reasons[i] = why ?? "World progress incompatible with first challenge";
+        }
+        phase = "preflight";
+        for (int i = 0; i < tests.Length; i++)
+        {
+            index = i;
+            if (i == 0) Log("progress", ProgressSnapshot());
+            Log("result", new { status = "BLOCKED", reason = reasons[i], pending = (string?)null, after = (object?)null });
+            File.WriteAllText(PathOf(RunKey + ".pending"), JsonSerializer.Serialize(new
+            {
+                status = "BLOCKED",
+                reason = reasons[i],
+                pending = (string?)null,
+                phase = "preflight",
+                age = 0,
+                replies = "",
+                after = (object?)null,
+                boundGoal = (string?)null,
+                inputTick = 0UL,
+                moving = 0,
+                accepted = (bool?)null,
+                confirmed = false,
+                outcome = (string?)null,
+                skill = (string?)null,
+                receipt = (object?)null
+            }));
+            File.Move(PathOf(RunKey + ".pending"), PathOf(RunKey + ".json"));
+        }
+        Done();
+        return true;
     }
 
     public override void Load()
@@ -316,6 +357,7 @@ public sealed partial class LiveTest : ModSystem
                 Finish("BLOCKED", "World progress incompatible with first challenge, see progress");
                 return;
             }
+            if (CheckpointEnabled) PreserveCheckpoint(p);
             ResetWorldAndActors(p);
             VerifyCleanFixture(p);
         }
@@ -460,6 +502,7 @@ public sealed partial class LiveTest : ModSystem
             return;
         }
         if (!MultiplayerProbe.IsLocalHostClient(Probe.ControllerSlot)) throw new InvalidOperationException("Local client required");
+        if (HandleCheckpointReload(p)) return;
         if (suffix != "" && Id == "disk-reload")
         {
             if (age < 90) return;
@@ -623,6 +666,11 @@ public sealed partial class LiveTest : ModSystem
         File.WriteAllText(PathOf(RunKey + ".pending"), JsonSerializer.Serialize(new { status, reason, pending = pendingNote, phase, age, replies, after, boundGoal, inputTick, moving, accepted, confirmed, outcome, skill, receipt = ReferenceEquals(priorReceipt, Tasks.LiveReceipt) ? null : Tasks.LiveReceipt }));
 
         File.Move(PathOf(RunKey + ".pending"), PathOf(RunKey + ".json"));
+        if (CheckpointEnabled && status == "PASS" && Demo.Actor is { } actor && index == tests.Length - 1)
+        {
+            SaveCheckpointVictory(actor);
+            return;
+        }
         if (Id == "sync-role" && conversationStep is 1 or 2) Send("edit", "restore");
         if (Id == "night-eye" && received && accepted == true && Eye)
             foreach (var npc in Main.ActiveNPCs)

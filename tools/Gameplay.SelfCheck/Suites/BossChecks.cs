@@ -677,6 +677,163 @@ internal sealed partial class GameplayFixture
                 $"arena stations keep flight corridor obstacle-free and mirror Campfire/HeartLamp/CatBast buffs natively (clear={corridorClear}, auras={gotAuras})");
 
             kiteBoss.active = false;
+
+            // 8. Late-game Master Boss tactics, part focus, and custom-collision beam/trail hazards.
+            var golemBody = Spawn(100, NPCID.Golem, NPCAIStyleID.GolemBody, 220);
+            golemBody.boss = true;
+            golemBody.dontTakeDamage = true;
+            var golemHead = Spawn(101, NPCID.GolemHead, NPCAIStyleID.GolemHead, 220);
+            var golemFist = Spawn(102, NPCID.GolemFistLeft, NPCAIStyleID.GolemFist, 90);
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, golemBody, actor.inventory[0], true, false, "击败石巨人"]), golemHead),
+                "Golem Phase 1 focuses GolemHead over closer extending fists instead of splitting fire");
+            golemBody.velocity = new Vector2(0, -8f);
+            Check(Pattern(golemBody) == "Charge", "leaping Golem body recognized as Charge");
+            golemBody.active = golemHead.active = golemFist.active = false;
+
+            var dukeMain = Spawn(103, NPCID.DukeFishron, NPCAIStyleID.DukeFishron, 340);
+            dukeMain.boss = true;
+            var bubble = Spawn(104, NPCID.DetonatingBubble, 0, 360);
+            bubble.velocity = new Vector2(-10f, 0f);
+            bubble.damage = 100;
+            Check(Pattern(bubble) == "Charge" &&
+                ReferenceEquals(resolveAim.Invoke(null, [actor, dukeMain, actor.inventory[0], true, false, "击败猪龙鱼公爵"]), bubble),
+                "Duke Fishron intercepts approaching Detonating Bubble within 420px before contact");
+            bubble.active = false;
+            var sharkron = Spawn(112, NPCID.Sharkron, 0, 380);
+            sharkron.velocity = new Vector2(-12f, 0f);
+            Check(ReferenceEquals(resolveAim.Invoke(null, [actor, dukeMain, actor.inventory[0], true, false, "击败猪龙鱼公爵"]), sharkron),
+                "Duke Fishron intercepts approaching Sharkron within 440px before contact");
+            sharkron.active = dukeMain.active = false;
+
+            // 8e. Native Hoverboard (wingsLogic=22) emits Down + Jump during calm Empress hover,
+            // climbs when Empress dashes level/below, and drops away (never climbs into her) when Empress is above.
+            actor.wingsLogic = ArmorIDs.Wing.Hoverboard;
+            actor.wingTime = 140;
+            actor.position.Y -= 48f; // airborne
+            actor.velocity = new Vector2(6f, 0f);
+            var empressHover = Spawn(108, NPCID.HallowBoss, NPCAIStyleID.EmpressOfLight, 480);
+            empressHover.boss = true;
+            empressHover.ai[0] = 1; // Hover/idle
+            object hoverState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(hoverState, -1);
+            object?[] hoverArgs = [demo, actor, empressHover, actor.Bottom + new Vector2(0, 48f), 1600f, 2200f, hoverState, null];
+            bool okHover = (bool)evalKite.Invoke(danger, hoverArgs)!;
+            int hoverVert = (int)hoverArgs[7]!.GetType().GetProperty("Vertical", all)!.GetValue(hoverArgs[7])!;
+            bool hoverJump = (bool)hoverArgs[7]!.GetType().GetProperty("Jump", all)!.GetValue(hoverArgs[7])!;
+            empressHover.ai[0] = 8; empressHover.ai[1] = 40; // Empress horizontal dash below actor -> climb!
+            empressHover.Center = new Vector2(empressHover.Center.X, actor.Center.Y + 48f);
+            object dashEvadeState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(dashEvadeState, -1);
+            object?[] dashEvadeArgs = [demo, actor, empressHover, actor.Bottom + new Vector2(0, 48f), 1600f, 2200f, dashEvadeState, null];
+            bool okDashEvade = (bool)evalKite.Invoke(danger, dashEvadeArgs)!;
+            int dashVert = (int)dashEvadeArgs[7]!.GetType().GetProperty("Vertical", all)!.GetValue(dashEvadeArgs[7])!;
+            bool dashJump = (bool)dashEvadeArgs[7]!.GetType().GetProperty("Jump", all)!.GetValue(dashEvadeArgs[7])!;
+            // Now place dashing Empress 80px ABOVE actor: must drop away (Jump=false), never climb up into her!
+            empressHover.Center = new Vector2(empressHover.Center.X, actor.Center.Y - 80f);
+            object dashBelowState = Activator.CreateInstance(kiteType)!;
+            kiteType.GetField("Horizontal", all)!.SetValue(dashBelowState, -1);
+            kiteType.GetField("VerticalMode", all)!.SetValue(dashBelowState, 1); // even if previously climbing
+            object?[] dashBelowArgs = [demo, actor, empressHover, actor.Bottom + new Vector2(0, 48f), 1600f, 2200f, dashBelowState, null];
+            bool okDashBelow = (bool)evalKite.Invoke(danger, dashBelowArgs)!;
+            bool dashBelowJump = (bool)dashBelowArgs[7]!.GetType().GetProperty("Jump", all)!.GetValue(dashBelowArgs[7])!;
+            actor.position.Y += 48f;
+            actor.velocity = Vector2.Zero;
+            empressHover.active = false;
+            Check(okHover && hoverVert == 1 && hoverJump && okDashEvade && dashVert == 0 && dashJump && okDashBelow && !dashBelowJump,
+                $"Hoverboard boosts on calm Empress hover, climbs over low dash, and drops under overhead dash (hover={hoverVert}/{hoverJump}, low={dashVert}/{dashJump}, belowJump={dashBelowJump})");
+
+            var empress = Spawn(105, NPCID.HallowBoss, NPCAIStyleID.EmpressOfLight, 380);
+            empress.boss = true;
+            empress.ai[0] = 0; Check(Pattern(empress) == "Transform", "Empress spawn recognized as Transform");
+            empress.ai[0] = 1; Check(Pattern(empress) == "Hover", "Empress idle transition recognized as Hover");
+            empress.ai[0] = 8; empress.ai[1] = 10; Check(Pattern(empress) == "Windup", "Empress dash alignment recognized as Windup");
+            empress.ai[0] = 8; empress.ai[1] = 40; Check(Pattern(empress) == "Charge", "Empress horizontal dash recognized as Charge");
+            empress.ai[0] = 6; Check(Pattern(empress) == "Barrage", "Empress Sun Dance recognized as Barrage");
+            empress.ai[0] = 13; Check(Pattern(empress) == "Leaving", "Empress despawn recognized as Leaving");
+            // 8a. FairyQueenSunDance (923) sweeping beam anchored 450px away pointing straight through actor.
+            var sunBeam = Terraria.Main.projectile[15];
+            sunBeam.SetDefaults(ProjectileID.FairyQueenSunDance);
+            sunBeam.active = true;
+            sunBeam.hostile = true;
+            sunBeam.damage = 60;
+            sunBeam.timeLeft = 120;
+            sunBeam.scale = 1f;
+            sunBeam.localAI[0] = 65f;
+            sunBeam.ai[0] = MathF.PI;
+            sunBeam.ai[1] = empress.whoAmI;
+            sunBeam.rotation = MathF.PI; // points left straight through actor
+            sunBeam.Center = actor.Center + new Vector2(450f, 0f);
+            actor.velocity = Vector2.Zero;
+            Call(danger, "Observe", actor);
+            float beamStay = (float)costMethod.Invoke(danger, [Vector2.Zero])!;
+            float beamDodge = (float)costMethod.Invoke(danger, [new Vector2(0f, -140f)])!;
+            Check((bool)Property(danger, "IncomingShot")! && beamStay > beamDodge + 100f,
+                $"Empress Sun Dance (923) beam detected from 450px away and vertical dodge lowers cost (stay={beamStay:F0}, dodge={beamDodge:F0})");
+            sunBeam.active = false;
+
+            // 8b. HallowBossLastingRainbow (872) lingering oldPos trail detected even when head is far away.
+            var rainbow = Terraria.Main.projectile[16];
+            rainbow.SetDefaults(ProjectileID.HallowBossLastingRainbow);
+            rainbow.active = true;
+            rainbow.hostile = true;
+            rainbow.damage = 60;
+            rainbow.timeLeft = 180;
+            rainbow.Center = actor.Center + new Vector2(900f, 0f); // head is far outside 760px
+            rainbow.oldPos = new Vector2[80];
+            rainbow.oldPos[20] = actor.position + new Vector2(48f, 0f); // trail sits directly ahead
+            actor.velocity = new Vector2(6f, 0f);
+            Call(danger, "Observe", actor);
+            float trailInto = (float)costMethod.Invoke(danger, [new Vector2(96f, 0f)])!;
+            float trailAway = (float)costMethod.Invoke(danger, [new Vector2(-96f, 0f)])!;
+            Check((bool)Property(danger, "IncomingShot")! && trailInto > trailAway + 100f,
+                $"Empress Everlasting Rainbow (872) oldPos trail detected and penalizes running into wall (into={trailInto:F0}, away={trailAway:F0})");
+            rainbow.active = false;
+
+            // 8c. FairyQueenLance (919) telegraphing lance (localAI[0]=45, velocity=0) detected along ai[0].
+            var lance = Terraria.Main.projectile[17];
+            lance.SetDefaults(ProjectileID.FairyQueenLance);
+            lance.active = true;
+            lance.hostile = true;
+            lance.damage = 60;
+            lance.timeLeft = 300;
+            lance.localAI[0] = 45f;
+            lance.ai[0] = MathF.PI;
+            lance.velocity = Vector2.Zero;
+            lance.Center = actor.Center + new Vector2(600f, 0f);
+            actor.velocity = Vector2.Zero;
+            Call(danger, "Observe", actor);
+            float lanceStay = (float)costMethod.Invoke(danger, [Vector2.Zero])!;
+            float lanceDodge = (float)costMethod.Invoke(danger, [new Vector2(0f, -120f)])!;
+            Check((bool)Property(danger, "IncomingShot")! && lanceStay > lanceDodge + 100f,
+                $"Empress Ethereal Lance (919) telegraph predicted before launch (stay={lanceStay:F0}, dodge={lanceDodge:F0})");
+            lance.active = false;
+
+            // 8d. Moon Lord core/parts targeting & Phantasmal Deathray (455) beam detection.
+            var mlCore = Spawn(106, NPCID.MoonLordCore, NPCAIStyleID.MoonLordCore, 260);
+            mlCore.boss = true;
+            mlCore.dontTakeDamage = true;
+            var mlHead = Spawn(107, NPCID.MoonLordHead, NPCAIStyleID.MoonLordHead, 260);
+            Check(Pattern(mlCore) == "Transform" &&
+                ReferenceEquals(resolveAim.Invoke(null, [actor, mlCore, actor.inventory[0], true, false, "击败月球领主"]), mlHead),
+                "Moon Lord targets open forehead eye while core is closed");
+            var ray = Terraria.Main.projectile[18];
+            ray.SetDefaults(ProjectileID.PhantasmalDeathray);
+            ray.active = true;
+            ray.hostile = true;
+            ray.damage = 100;
+            ray.timeLeft = 100;
+            ray.scale = 1f;
+            ray.localAI[1] = 1600f;
+            ray.ai[0] = 0f;
+            ray.ai[1] = mlHead.whoAmI;
+            ray.velocity = new Vector2(-1f, 0f);
+            ray.Center = actor.Center + new Vector2(600f, 0f);
+            Call(danger, "Observe", actor);
+            Check((bool)Property(danger, "IncomingShot")!, "Moon Lord Phantasmal Deathray (455) beam detected from 600px away");
+            ray.active = false;
+            mlCore.active = mlHead.active = empress.active = false;
+            Call(danger, "Clear");
+
             actor.wingsLogic = prevWings;
             actor.wingTime = prevWingTime;
             actor.releaseJump = prevReleaseJump;

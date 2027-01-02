@@ -219,6 +219,86 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn('FAIL→PASS', brief_delta)
         self.assertIn('injuries: 24→15 (-9)', brief_delta)
 
+    def test_semantic_hurts_rerun_cmd_window_history_and_compare(self):
+        from analysis_report import format_rerun_cmd, render_window, render_history, render_compare
+
+        rep_custom = dict(world='master-post-golem', difficulty='expert',
+                          extraMods=[dict(name='MagicStorage', autoDep=False), dict(name='DepLib', autoDep=True)])
+        cmd = format_rerun_cmd(rep_custom, dict(id='boss-duke-long', suite='combat'))
+        self.assertEqual(cmd, './scripts/live-test.ps1 -Case boss-duke-long -World master-post-golem -Difficulty expert -ExtraMods MagicStorage')
+        self.assertEqual(format_rerun_cmd(dict(world='放松苔原', difficulty='master'), dict(id='flat', suite='movement')),
+                         './scripts/live-test.ps1 -Case flat')
+
+        traces_a = [
+            dict(id='boss-duke-long', tick=100, time='2027-01-02T00:00:00Z', kind='received', data=dict(text='击败猪龙鱼公爵')),
+            dict(id='boss-duke-long', tick=124, time='2027-01-02T00:00:01Z', kind='boss-state',
+                 data=dict(age=24, hp=500, e1=100000, x=250.0, y=240.0, vx=10.0, vy=0.0, targetX=265.0, targetY=235.0,
+                           L=False, R=True, J=True, D=True, wing=140.0, ground=False, phase='p1', range=240.0)),
+            dict(id='boss-duke-long', tick=180, time='2027-01-02T00:00:02Z', kind='boss-hurt',
+                 data=dict(age=80, damage=95, life=405, npc=17, npcType=371, npcName='DetonatingBubble', projectile=0,
+                           x=255.0, y=240.0, vx=9.0, vy=0.0, targetX=262.0, targetY=236.0, L=False, R=True, J=True, D=True,
+                           wing=120.0, dashCd=0, phase='p1', range=120.0, edgeDist=80.0)),
+            dict(id='boss-duke-long', tick=220, time='2027-01-02T00:00:03Z', kind='boss-hurt',
+                 data=dict(age=120, damage=120, life=285, npc=-1, projectile=386, projName='Cthulunado',
+                           x=260.0, y=230.0, vx=8.0, vy=-2.0, L=False, R=True, J=False, D=False,
+                           wing=90.0, dashCd=0, phase='p2', range=180.0, edgeDist=160.0)),
+            dict(id='boss-duke-long', tick=300, time='2027-01-02T00:00:04Z', kind='boss-metrics',
+                 data=dict(bossHits=400, bodyDamage=70000, handDamage=1200, initialLife=100000,
+                           injuries=2, projInjuries=1, lostLife=215, potions=8, elapsedTicks=600, zeroInputPct=0.5, meanRange=260.0)),
+            dict(id='boss-duke-long', tick=300, time='2027-01-02T00:00:04Z', kind='result', data=dict(status='FAIL', reason='ai-death')),
+        ]
+        rep_a = report(scenario('boss-duke-long', 'FAIL', suite='combat', entry='goal', phase='execution', ticks=200, reason='ai-death'))
+        rep_a.update(runId='20270102-100000-aaaaaaaa', world='master-post-golem', difficulty='master', sourceHash='1111aaaa2222', commonHash='aaaa1111bbbb')
+        brief_a = render_brief(rep_a, traces_a)
+        self.assertIn('DetonatingBubble(371)×1', brief_a)
+        self.assertIn('Cthulunado(386)×1', brief_a)
+        self.assertIn('in=RJD', brief_a)
+        self.assertIn('-World master-post-golem', brief_a)
+
+        win_txt = render_window(rep_a, traces_a, case_id='boss-duke-long', around_injury=-1)
+        self.assertIn('Cthulunado(386)', win_txt)
+        self.assertIn('in=RJD', win_txt)
+        win_sec = render_window(rep_a, traces_a, case_id='boss-duke-long', window='0s..2s')
+        self.assertIn('DetonatingBubble(371)', win_sec)
+        win_tail = render_window(rep_a, traces_a, case_id='boss-duke-long', tail_seconds=2)
+        self.assertIn('RESULT FAIL', win_tail)
+
+        # History & Compare across two saved run folders
+        run_a = self.folder / '20270102-100000-aaaaaaaa'
+        run_b = self.folder / '20270102-101000-bbbbbbbb'
+        run_a.mkdir()
+        run_b.mkdir()
+        enrich(rep_a, traces_a, run_a)
+        (run_a / 'report.json').write_text(json.dumps(rep_a), 'utf8')
+        (run_a / 'events.jsonl').write_text('\n'.join(map(json.dumps, traces_a)) + '\n', 'utf8')
+
+        traces_b = [
+            dict(id='boss-duke-long', tick=100, time='2027-01-02T00:10:00Z', kind='received', data=dict(text='击败猪龙鱼公爵')),
+            dict(id='boss-duke-long', tick=180, time='2027-01-02T00:10:02Z', kind='boss-hurt',
+                 data=dict(age=80, damage=95, life=405, npc=17, npcType=371, npcName='DetonatingBubble', projectile=0,
+                           x=255.0, y=240.0, vx=9.0, vy=0.0, L=False, R=True, J=True, D=True,
+                           wing=120.0, dashCd=0, phase='p1', range=120.0, edgeDist=80.0)),
+            dict(id='boss-duke-long', tick=300, time='2027-01-02T00:10:04Z', kind='boss-metrics',
+                 data=dict(bossHits=600, bodyDamage=100000, handDamage=1800, initialLife=100000,
+                           injuries=1, projInjuries=0, lostLife=95, potions=9, elapsedTicks=500, zeroInputPct=0.2, meanRange=280.0)),
+            dict(id='boss-duke-long', tick=300, time='2027-01-02T00:10:04Z', kind='result', data=dict(status='PASS', reason='')),
+        ]
+        rep_b = report(scenario('boss-duke-long', 'PASS', suite='combat', entry='goal', phase='execution', ticks=200))
+        rep_b.update(runId='20270102-101000-bbbbbbbb', world='master-post-golem', difficulty='master', sourceHash='2222bbbb3333', commonHash='bbbb2222cccc')
+        enrich(rep_b, traces_b, run_b)
+        (run_b / 'report.json').write_text(json.dumps(rep_b), 'utf8')
+        (run_b / 'events.jsonl').write_text('\n'.join(map(json.dumps, traces_b)) + '\n', 'utf8')
+
+        hist = render_history(self.folder, case_id='boss-duke-long', limit=5)
+        self.assertIn('20270102-101000-bbbbbbbb', hist)
+        self.assertIn('100.0%', hist)
+        self.assertIn('DetonatingBubble(371)×1', hist)
+
+        cmp_txt = render_compare(run_a, run_b, case_id='boss-duke-long')
+        self.assertIn('FAIL (AI_DEATH) → PASS (PASS)', cmp_txt)
+        self.assertIn('|primaryRatio|70.0|100.0|+30.0|', cmp_txt)
+        self.assertIn('|Cthulunado(386)|1|0|-1|', cmp_txt)
+
 
 if __name__ == '__main__':
     unittest.main()

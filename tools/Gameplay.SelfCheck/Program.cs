@@ -49,6 +49,7 @@ static int RunCli(string[] args)
         ("summon", fx => fx.RunSummon()),
         ("engineering", fx => fx.RunEngineering()),
         ("compat", fx => fx.RunCompat()),
+        ("fixtures", fx => fx.RunLiveTestFixtures()),
     };
 
     if (args is ["--list"])
@@ -83,9 +84,12 @@ static int RunCli(string[] args)
     var fixture = new GameplayFixture();
     int ranSuites = 0;
 
+    bool hasCustomAsm = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TPA_SELFCHECK_ASSEMBLY"));
     foreach (var (name, run) in suiteDefs)
     {
         if (selected != null && !selected.Contains(name))
+            continue;
+        if (selected == null && name == "fixtures" && !hasCustomAsm)
             continue;
         ranSuites++;
         var suiteSw = Stopwatch.StartNew();

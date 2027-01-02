@@ -13,6 +13,20 @@ public sealed partial class LiveTest
     {
         if (Id == "boss-destroyer" && (!Main.masterMode || !Main.hardMode || WorldGen.crimson || NPC.downedMechBossAny))
             return "requires Master Corruption Hardmode before the first mechanical boss";
+        if (LateBoss)
+        {
+            bool progressOk = Main.masterMode && Main.hardMode && NPC.downedPlantBoss && Id switch
+            {
+                "boss-golem" => !NPC.downedGolemBoss,
+                "boss-duke-long" => NPC.downedGolemBoss && !NPC.downedFishron,
+                "boss-empress" => NPC.downedGolemBoss && !NPC.downedEmpressOfLight,
+                "boss-cultist" => NPC.downedGolemBoss && !NPC.downedAncientCultist,
+                "boss-moon-lord" => NPC.downedGolemBoss && NPC.downedAncientCultist && !NPC.downedMoonlord &&
+                    NPC.downedTowerSolar && NPC.downedTowerVortex && NPC.downedTowerNebula && NPC.downedTowerStardust,
+                _ => false
+            };
+            if (!progressOk) return $"world progress incompatible with {Id} first-encounter kit";
+        }
         bool bag = Id is "boss-king-slime" or "boss-eye-long";
         bool mech = Id is "boss-prime" or "boss-prime-post" or "boss-prime-long" or "boss-twins-dual" or "boss-laser" or "boss-flame";
         bool hard = LateBoss || mech || Id is "boss-destroyer" or "boss-plantera" or "boss-duke";
@@ -26,6 +40,7 @@ public sealed partial class LiveTest
             "boss-skull" or "boss-skull-long" => [I.MoltenHelmet, I.MoltenBreastplate, I.MoltenGreaves],
             "boss-wof" => [I.NecroHelmet, I.NecroBreastplate, I.NecroGreaves],
             "boss-destroyer" => [I.AdamantiteMask, I.AdamantiteBreastplate, I.AdamantiteLeggings],
+            _ when LateBoss => [I.ShroomiteMask, I.ShroomiteBreastplate, I.ShroomiteLeggings],
             _ when hard => [I.HallowedHelmet, I.HallowedPlateMail, I.HallowedGreaves],
             _ => []
         };
@@ -39,7 +54,9 @@ public sealed partial class LiveTest
             "boss-destroyer" => [I.AmphibianBoots, I.ObsidianShield, I.FrozenWings, I.WormScarf, I.CharmofMyths, I.EoCShield, I.CrossNecklace],
             "boss-plantera" => [I.AmphibianBoots, I.ObsidianShield, I.FlameWings, I.MagicQuiver, I.CharmofMyths,
                 CrimsonKit ? I.CrossNecklace : I.EoCShield, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
-            _ when LateBoss || Id == "boss-duke" => [I.LightningBoots, I.ObsidianShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
+            "boss-golem" => [I.AmphibianBoots, I.FrozenShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
+            _ when LateBoss => [I.AmphibianBoots, I.FrozenShield, I.BetsyWings, I.SniperScope, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
+            "boss-duke" => [I.LightningBoots, I.ObsidianShield, I.Hoverboard, I.RangerEmblem, I.CharmofMyths, I.MasterNinjaGear, CrimsonKit ? I.BrainOfConfusion : I.WormScarf],
             _ when mech => [I.AmphibianBoots, I.ObsidianShield, I.HarpyWings, Id is "boss-prime" or "boss-prime-post" ? I.CrossNecklace : I.RangerEmblem, I.CharmofMyths, Id == "boss-prime-post" ? I.FrozenTurtleShell : I.EoCShield, I.WormScarf],
             _ => []
         };
@@ -65,16 +82,27 @@ public sealed partial class LiveTest
             "boss-wof" => (I.PhoenixBlaster, 0, I.MeteorShot),
             "boss-destroyer" => (I.DaedalusStormbow, I.ClockworkAssaultRifle, I.HolyArrow),
             "boss-plantera" => (I.ChlorophyteShotbow, 0, I.IchorArrow),
-            _ when LateBoss || Id == "boss-duke" => (I.TacticalShotgun, 0, I.ChlorophyteBullet),
+            "boss-golem" or "boss-duke" => (I.TacticalShotgun, 0, I.ChlorophyteBullet),
+            _ when LateBoss => (I.ChainGun, 0, I.ChlorophyteBullet),
             _ => (I.Megashark, 0, I.CrystalBullet)
         };
+        int healing = Id == "boss-moon-lord" ? I.SuperHealingPotion : hard ? I.GreaterHealingPotion : I.HealingPotion;
+        int ammoStacks = Id switch
+        {
+            "boss-moon-lord" => 4,
+            "boss-duke-long" or "boss-empress" or "boss-cultist" => 3,
+            _ when hard && Id != "boss-duke" => 2,
+            _ => 1
+        };
+        int weaponPrefix = reforged ? (weapon == I.ChainGun ? PrefixID.Rapid : PrefixID.Unreal) : 0;
         int[] potions = [I.IronskinPotion, I.RegenerationPotion, I.SwiftnessPotion, I.ArcheryPotion, I.PumpkinPie];
         for (int s = 0; s < p.inventory.Length; s++)
         {
             int expected = s switch {
-                0 => weapon, 1 => secondary, 2 => hard ? I.GreaterHealingPotion : I.HealingPotion,
-                >= 3 and <= 7 when bag => potions[s - 3], 54 => ammo,
-                55 when hard && Id != "boss-duke" => ammo, 56 when Id == "boss-destroyer" => I.CrystalBullet, _ => 0
+                0 => weapon, 1 => secondary, 2 => healing,
+                >= 3 and <= 7 when bag => potions[s - 3],
+                >= 54 and <= 57 when s < 54 + ammoStacks => ammo,
+                56 when Id == "boss-destroyer" => I.CrystalBullet, _ => 0
             };
             int quantity = expected == 0 ? 0 : s switch
             {
@@ -82,7 +110,7 @@ public sealed partial class LiveTest
                 2 => 10, >= 54 => Id is "boss-eye" or "boss-skull" ? 200 : 999, >= 3 => 2, _ => 1
             };
             var item = p.inventory[s];
-            if (item.type != expected || item.prefix != (s == 0 && reforged ? PrefixID.Unreal : 0) ||
+            if (item.type != expected || item.prefix != (s == 0 ? weaponPrefix : 0) ||
                 expected != 0 && item.stack != quantity) return $"bag {s} expected {expected} x{quantity}, got {item.type}/{item.prefix} x{item.stack}";
         }
         int floor = Id switch { "boss-wof" => TileID.Ash, "boss-prime-long" or "boss-twins-dual" => TileID.Asphalt, _ => TileID.Platforms };

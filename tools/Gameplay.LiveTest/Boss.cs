@@ -53,25 +53,58 @@ public sealed partial class LiveTest
     private float rangeSum;
     private bool PrimeArena => Id is "boss-prime" or "boss-prime-post" or "boss-prime-long";
     private bool PreHmFullBoss => Id is "boss-king-slime" or "boss-eye-long" or "boss-eow" or "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-wof";
-    private bool LateBoss => Id is "boss-golem" or "boss-duke-long" or "boss-empress" or "boss-cultist" or "boss-moon-lord";
-    private bool CrimsonKit => LateBoss || Id == "boss-plantera" ? WorldGen.crimson : Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-duke";
+    private static string? NpcName(int type) =>
+        type > 0 && NPCID.Search.TryGetName(type, out string name) ? name : null;
 
-    private bool LateBossReady()
+    private static string? ProjName(int type) =>
+        type > 0 && ProjectileID.Search.TryGetName(type, out string name) ? name : null;
+
+    private object? arenaBounds;
+
+    private static bool IsLateBossId(string id) =>
+        id is "boss-golem" or "boss-duke-long" or "boss-empress" or "boss-cultist" or "boss-moon-lord";
+
+    private static bool WorldProgressCompatible(string id, out string? reason)
     {
-        Log("progress", new { Main.hardMode, WorldGen.crimson, NPC.downedPlantBoss, NPC.downedGolemBoss,
-            NPC.downedFishron, NPC.downedEmpressOfLight, NPC.downedAncientCultist, NPC.downedMoonlord,
-            NPC.downedTowerSolar, NPC.downedTowerVortex, NPC.downedTowerNebula, NPC.downedTowerStardust });
-        if (!Main.masterMode || !Main.hardMode || !NPC.downedPlantBoss) return false;
-        return Id switch
+        reason = null;
+        if (id == "boss-destroyer")
+        {
+            if (!Main.masterMode || !Main.hardMode || WorldGen.crimson || NPC.downedMechBossAny)
+            {
+                reason = "requires Master Corruption Hardmode before the first mechanical boss";
+                return false;
+            }
+            return true;
+        }
+        if (!IsLateBossId(id)) return true;
+        bool ok = Main.masterMode && Main.hardMode && NPC.downedPlantBoss && id switch
         {
             "boss-golem" => !NPC.downedGolemBoss,
-            "boss-duke-long" => !NPC.downedFishron,
-            "boss-empress" => !NPC.downedEmpressOfLight,
+            "boss-duke-long" => NPC.downedGolemBoss && !NPC.downedFishron,
+            "boss-empress" => NPC.downedGolemBoss && !NPC.downedEmpressOfLight,
             "boss-cultist" => NPC.downedGolemBoss && !NPC.downedAncientCultist,
             "boss-moon-lord" => NPC.downedGolemBoss && NPC.downedAncientCultist && !NPC.downedMoonlord &&
                 NPC.downedTowerSolar && NPC.downedTowerVortex && NPC.downedTowerNebula && NPC.downedTowerStardust,
             _ => false
         };
+        if (!ok) reason = "World progress incompatible with first challenge, see progress";
+        return ok;
+    }
+
+    private bool LateBoss => IsLateBossId(Id);
+    private bool CrimsonKit => LateBoss || Id == "boss-plantera" ? WorldGen.crimson : Id is "boss-boc" or "boss-bee" or "boss-skull-long" or "boss-duke";
+
+    private object ProgressSnapshot() => new
+    {
+        Main.hardMode, WorldGen.crimson, Main.GameMode, NPC.downedMechBossAny, NPC.downedPlantBoss,
+        NPC.downedGolemBoss, NPC.downedFishron, NPC.downedEmpressOfLight, NPC.downedAncientCultist,
+        NPC.downedMoonlord, NPC.downedTowerSolar, NPC.downedTowerVortex, NPC.downedTowerNebula, NPC.downedTowerStardust
+    };
+
+    private bool LateBossReady()
+    {
+        Log("progress", ProgressSnapshot());
+        return WorldProgressCompatible(Id, out _);
     }
 
     private bool HardmodeFullBoss => LateBoss || Id is "boss-prime-long" or "boss-twins-dual" or "boss-destroyer" or "boss-plantera";
@@ -146,6 +179,17 @@ public sealed partial class LiveTest
         if (secondBoss != null && (enemy is not { active: true } || enemy.life <= 0))
             return secondBoss.ai[0] >= 3f ? "t2-p2" : "t2-p1";
         if (Id == "boss-twins-dual" && enemy is { active: true } sp && sp.ai[0] >= 3f) return "p2";
+        if (enemy is { active: true } e)
+        {
+            if (e.type == NPCID.DukeFishron)
+                return e.ai[0] >= 10f ? "p3" : e.ai[0] >= 5f ? "p2" : "p1";
+            if (e.type == NPCID.Golem)
+                return !e.dontTakeDamage || Main.npc.Any(n => n.active && n.type == NPCID.GolemHeadFree) ? "p2" : "p1";
+            if (e.type is NPCID.HallowBoss or NPCID.CultistBoss)
+                return e.life * 2 <= e.lifeMax ? "p2" : "p1";
+            if (e.type == NPCID.MoonLordCore)
+                return e.dontTakeDamage ? "eyes" : "core";
+        }
         return changedPhase ? "p2" : "p1";
     }
 
@@ -160,11 +204,11 @@ public sealed partial class LiveTest
         }
     }
 
-    private static void PlaceArenaStations(int centerX, int platformY, int spanX, bool enclosedCavern, bool asphaltFloor = false, int roof = 34)
+    private static void PlaceArenaStations(int centerX, int platformY, int spanX, bool enclosedCavern, bool asphaltFloor = false, int roof = 42)
     {
         // Place standard vanilla arena station buffs (Campfire + Heart Lantern + Bast Statue) completely outside
         // the flight corridor: pass-through Campfire & Bast Statue sit directly on the floor/platform, and Heart Lantern
-        // hangs from the existing cavern ceiling or high above the open-sky flight ceiling (Y-34).
+        // hangs from the existing cavern ceiling or high above the open-sky flight ceiling (Y-42, well inside ±62 buff scan).
         int[] offsets = spanX >= 200 ? [-180, -90, 0, 90, 180] : spanX >= 100 ? [-90, -45, 0, 45, 90] : spanX >= 55 ? [-45, 0, 45] : [-25, 25];
         int floorY = enclosedCavern || asphaltFloor ? platformY : platformY + 10;
         int lanternRoofY = platformY - roof;
@@ -184,12 +228,14 @@ public sealed partial class LiveTest
         // Standard Master skybridge arena (440-tile Asphalt skybridge for Post-1-Mech Twins/Prime,
         // 220-tile platform arena for other full-kill bosses, 150 tiles for short checks).
         bool asphaltFloor = Id is "boss-twins-dual" or "boss-prime-long";
-        int spanX = asphaltFloor ? 220 : FullArena ? 110 : 75;
+        bool wideSkybridge = Id is "boss-empress" or "boss-moon-lord";
+        int spanX = asphaltFloor || wideSkybridge ? 220 : FullArena ? 110 : 75;
         // Leave the natural surface below the elevated Destroyer platforms.
         // A solid layer directly underneath gives worms another takeoff surface.
         int bottomY = Y + 28;
+        int skyRoof = Id is "boss-destroyer" or "boss-duke-long" ? 48 : 44;
         for (int x = X - spanX; x <= X + spanX; x++)
-        for (int y = Y - (Id == "boss-destroyer" ? 48 : 36); y < bottomY; y++)
+        for (int y = Y - skyRoof; y < bottomY; y++)
         {
             var tile = Main.tile[x, y];
             tile.ClearEverything();
@@ -199,7 +245,19 @@ public sealed partial class LiveTest
         }
         // Long event fixtures finish their solid fighting surface after this terrain pass.
         if (!FullNight)
-            PlaceArenaStations(X, Y, spanX, enclosedCavern: false, asphaltFloor: asphaltFloor);
+            PlaceArenaStations(X, Y, spanX, enclosedCavern: false, asphaltFloor: asphaltFloor, roof: skyRoof - 2);
+        arenaBounds = new
+        {
+            kind = asphaltFloor ? "asphalt" : "sky",
+            originX = X,
+            originY = Y,
+            leftX = X - spanX,
+            rightX = X + spanX,
+            topY = Y - skyRoof,
+            bottomY = bottomY - 1,
+            enclosed = false,
+            platforms = asphaltFloor ? new[] { Y - 20, Y - 10, Y } : new[] { Y - 10, Y, Y + 10 }
+        };
         if (applyBuffs) ApplySupplies(p, supplies ?? ArenaSupplies);
         NativeFishing.RefreshServerBiomes(p);
     }
@@ -209,7 +267,7 @@ public sealed partial class LiveTest
         // Underground biome cavern (wider 124-tile cavern + deeper ThornBall pit for Plantera) surrounded by thick biome blocks.
         int halfOuter = Id == "boss-plantera" ? 68 : 56;
         int halfInner = Id == "boss-plantera" ? 62 : 50;
-        int roof = Id == "boss-plantera" ? 56 : 20;
+        int roof = Id == "boss-plantera" ? 56 : Id == "boss-golem" ? 44 : 20;
         int pitBottom = Id == "boss-plantera" ? 32 : 27;
         int floorBorder = Id == "boss-plantera" ? 26 : 19;
         for (int x = X - halfOuter; x <= X + halfOuter; x++)
@@ -220,10 +278,29 @@ public sealed partial class LiveTest
             bool border = x <= X - halfInner || x >= X + halfInner || y <= Y - roof || y >= Y + floorBorder;
             if (border)
                 tile.ResetToType(borderTile);
-            else if (y == Y || y == Y - 10 || y == Y + 10 || Id == "boss-plantera" && (y == Y - 44 || y == Y - 33 || y == Y - 22))
-                tile.ResetToType(TileID.Platforms);
+            else
+            {
+                if (Id == "boss-golem") tile.WallType = WallID.Wood;
+                if (y == Y || y == Y - 10 || y == Y + 10 ||
+                    Id == "boss-plantera" && (y == Y - 44 || y == Y - 33 || y == Y - 22))
+                    tile.ResetToType(TileID.Platforms);
+            }
         }
         PlaceArenaStations(X, Y, halfInner, enclosedCavern: true, roof: roof);
+        arenaBounds = new
+        {
+            kind = "cavern",
+            originX = X,
+            originY = Y,
+            leftX = X - halfInner,
+            rightX = X + halfInner,
+            topY = Y - roof,
+            bottomY = Y + floorBorder,
+            enclosed = true,
+            platforms = Id == "boss-plantera"
+                ? new[] { Y - 44, Y - 33, Y - 22, Y - 10, Y, Y + 10 }
+                : new[] { Y - 10, Y, Y + 10 }
+        };
         ApplySupplies(p, supplies ?? ArenaSupplies);
         NativeFishing.RefreshServerBiomes(p);
     }
@@ -248,6 +325,18 @@ public sealed partial class LiveTest
             WorldGen.PlaceObject(sx + 2, Y - 1, TileID.CatBast, mute: true);
             WorldGen.PlaceObject(sx, Y - 22, TileID.HangingLanterns, mute: true, style: 9);
         }
+        arenaBounds = new
+        {
+            kind = "bridge",
+            originX = X,
+            originY = Y,
+            leftX = left,
+            rightX = right,
+            topY = Y - 23,
+            bottomY = Y,
+            enclosed = false,
+            platforms = new[] { Y - 10, Y }
+        };
         ApplySupplies(p, supplies ?? ArenaSupplies);
         NativeFishing.RefreshServerBiomes(p);
     }
@@ -463,9 +552,65 @@ public sealed partial class LiveTest
                 PrepareBiomeArena(p, TileID.JungleGrass, HardmodeArcherySupplies);
                 break;
 
-            case var _ when LateBoss:
+            case "boss-golem":
+                // Post-Plantera / Pre-Golem: 500 HP, Shroomite Bullet set (Autohammer), Amphibian Boots,
+                // Frozen Shield (Post-Plantera Dungeon Paladin + Ice Tortoise), Hoverboard, Ranger Emblem,
+                // Charm of Myths, Master Ninja Gear, evil-matched Scarf/Brain, Unreal Tactical Shotgun.
+                p.ConsumedLifeFruit = 20;
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+                p.armor[0] = new Item(ItemID.ShroomiteMask);
+                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
+                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
+                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.FrozenShield, ItemID.Hoverboard,
+                    ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
+                p.inventory[0] = Gear(ItemID.TacticalShotgun, PrefixID.Unreal);
+                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
+                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
+                PrepareBiomeArena(p, TileID.JungleGrass, HardmodeSupplies);
+                break;
+
+            case "boss-duke-long" or "boss-empress" or "boss-cultist":
+                // Post-Golem / Pre-Target: 500 HP, Shroomite Bullet set, Amphibian Boots, Frozen Shield,
+                // Betsy's Wings (Post-Golem OOA T3), Sniper Scope (Golem Eye -> Destroyer Emblem + Rifle Scope),
+                // Charm of Myths, Master Ninja Gear, evil-matched Scarf/Brain, Rapid Chain Gun (Frost Moon).
+                p.ConsumedLifeFruit = 20;
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+                p.armor[0] = new Item(ItemID.ShroomiteMask);
+                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
+                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
+                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.FrozenShield, ItemID.BetsyWings,
+                    ItemID.SniperScope, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
+                p.inventory[0] = Gear(ItemID.ChainGun, PrefixID.Rapid);
+                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 10);
+                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[56] = new Item(ItemID.ChlorophyteBullet, 999);
+                PrepareArena(p, supplies: HardmodeSupplies);
+                break;
+
+            case "boss-moon-lord":
+                // Post-4-Pillars / Pre-Moon Lord: Shroomite Bullet set + Betsy's Wings (Vortex armor & Lunar wings
+                // require Luminite from Moon Lord), Sniper Scope, Super Healing Potions (all 4 Pillar fragments),
+                // Rapid Chain Gun + 4 ammo stacks of Chlorophyte Bullets.
+                p.ConsumedLifeFruit = 20;
+                p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
+                p.armor[0] = new Item(ItemID.ShroomiteMask);
+                p.armor[1] = new Item(ItemID.ShroomiteBreastplate);
+                p.armor[2] = new Item(ItemID.ShroomiteLeggings);
+                EquipHardmodeAccessories(p, ItemID.AmphibianBoots, ItemID.FrozenShield, ItemID.BetsyWings,
+                    ItemID.SniperScope, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
+                p.inventory[0] = Gear(ItemID.ChainGun, PrefixID.Rapid);
+                p.inventory[2] = new Item(ItemID.SuperHealingPotion, 10);
+                p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[56] = new Item(ItemID.ChlorophyteBullet, 999);
+                p.inventory[57] = new Item(ItemID.ChlorophyteBullet, 999);
+                PrepareArena(p, supplies: HardmodeSupplies);
+                break;
+
             case "boss-duke":
-                // Post-Plantera Ocean observation: 500 HP, Hallowed Ranged, Master Ninja Gear + Hoverboard, Tactical Shotgun.
+                // Post-Plantera Ocean short observation: 500 HP, Hallowed Ranged, Master Ninja Gear + Hoverboard, Tactical Shotgun.
                 p.ConsumedLifeFruit = 20;
                 p.statLife = p.statLifeMax = p.statLifeMax2 = 500;
                 p.armor[0] = new Item(ItemID.HallowedHelmet);
@@ -474,11 +619,9 @@ public sealed partial class LiveTest
                 EquipHardmodeAccessories(p, ItemID.LightningBoots, ItemID.ObsidianShield, ItemID.Hoverboard,
                     ItemID.RangerEmblem, ItemID.CharmofMyths, ItemID.MasterNinjaGear, CrimsonKit ? ItemID.BrainOfConfusion : ItemID.WormScarf);
                 p.inventory[0] = Gear(ItemID.TacticalShotgun, PrefixID.Unreal);
-                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, LateBoss ? 10 : 6);
+                p.inventory[2] = new Item(ItemID.GreaterHealingPotion, 6);
                 p.inventory[54] = new Item(ItemID.ChlorophyteBullet, 999);
-                if (LateBoss) p.inventory[55] = new Item(ItemID.ChlorophyteBullet, 999);
-                if (Id == "boss-golem") PrepareBiomeArena(p, TileID.JungleGrass, HardmodeSupplies);
-                else PrepareArena(p, supplies: HardmodeSupplies);
+                PrepareArena(p, supplies: HardmodeSupplies);
                 break;
 
             case "boss-skull":
@@ -520,6 +663,7 @@ public sealed partial class LiveTest
         Log("arena", new
         {
             invalid, p.statLifeMax, floor = Main.tile[X, Y].TileType,
+            bounds = arenaBounds,
             bag = p.inventory.Select((i, slot) => new { slot, i.type, i.stack, i.prefix }).Where(i => i.stack > 0).ToArray(),
             gear = p.armor.Take(10).Select(i => i.type).ToArray(),
             prefixes = p.armor.Take(10).Select(i => i.prefix).ToArray(),
@@ -651,6 +795,9 @@ public sealed partial class LiveTest
         {
             int dmg = e.GetProperty("damage").GetInt32();
             int projType = e.TryGetProperty("projectile", out var projEl) ? projEl.GetInt32() : 0;
+            int npcSlot = e.TryGetProperty("npc", out var npcEl) ? npcEl.GetInt32() : -1;
+            int npcType = e.TryGetProperty("npcType", out var npcTypeEl) ? npcTypeEl.GetInt32()
+                : npcSlot >= 0 && npcSlot < Main.maxNPCs ? Main.npc[npcSlot].type : -1;
             injuries++;
             if (projType > 0) projInjuries++;
             lostLife += dmg;
@@ -659,16 +806,24 @@ public sealed partial class LiveTest
                 age,
                 damage = dmg,
                 life = p.statLife,
-                npc = e.TryGetProperty("npc", out var npcEl) ? npcEl.GetInt32() : -1,
+                npc = npcSlot,
+                npcType,
+                npcName = NpcName(npcType),
                 projectile = projType,
+                projName = ProjName(projType),
                 x = MathF.Round(p.Center.X / 16f, 1),
                 y = MathF.Round(p.Bottom.Y / 16f, 1),
                 vx = MathF.Round(p.velocity.X, 2),
                 vy = MathF.Round(p.velocity.Y, 2),
+                targetX = enemy.active ? MathF.Round(enemy.Center.X / 16f, 1) : (float?)null,
+                targetY = enemy.active ? MathF.Round(enemy.Center.Y / 16f, 1) : (float?)null,
+                hpPct = enemy.active && initialLife > 0 ? MathF.Round(100f * Math.Max(0, enemy.life) / initialLife, 1) : (float?)null,
                 L = p.controlLeft,
                 R = p.controlRight,
                 J = p.controlJump,
+                D = p.controlDown,
                 wing = MathF.Round(p.wingTime, 1),
+                wingMax = MathF.Round(p.wingTimeMax, 1),
                 dashCd = p.dashDelay,
                 asphalt = IsOnAsphaltTile(p),
                 phase = BossPhaseTag(),
@@ -711,7 +866,9 @@ public sealed partial class LiveTest
         }
         else if (Hand(hitNpc) ||
             enemy.type == NPCID.Golem && hitNpc.type is NPCID.GolemHead or NPCID.GolemFistLeft or NPCID.GolemFistRight ||
-            enemy.type == NPCID.MoonLordCore && hitNpc.type is NPCID.MoonLordHand or NPCID.MoonLordHead ||
+            enemy.type == NPCID.DukeFishron && hitNpc.type is NPCID.DetonatingBubble or NPCID.Sharkron or NPCID.Sharkron2 ||
+            enemy.type == NPCID.CultistBoss && hitNpc.type is NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead ||
+            enemy.type == NPCID.MoonLordCore && hitNpc.type is NPCID.MoonLordHand or NPCID.MoonLordHead or NPCID.MoonLordLeechBlob ||
             enemy.type == NPCID.TheDestroyer && hitNpc.type == NPCID.Probe ||
             enemy.type == NPCID.Plantera && hitNpc.type == NPCID.PlanterasTentacle ||
             enemy.type == NPCID.BrainofCthulhu && hitNpc.type == NPCID.Creeper ||
@@ -845,6 +1002,9 @@ public sealed partial class LiveTest
                     e2 = secondBoss?.life,
                     targetX = trackNpc?.Center.X / 16f,
                     targetY = trackNpc?.Center.Y / 16f,
+                    targetVx = trackNpc != null ? MathF.Round(trackNpc.velocity.X, 2) : (float?)null,
+                    targetVy = trackNpc != null ? MathF.Round(trackNpc.velocity.Y, 2) : (float?)null,
+                    hpPct = initialLife > 0 ? MathF.Round(100f * Math.Max(0, Id == "boss-eow" ? eowLife : enemy.life) / Math.Max(1, Id == "boss-eow" ? Math.Max(initialLife, eowTotalMaxLife) : initialLife), 1) : (float?)null,
                     bodyDamage,
                     secondDamage,
                     handDamage,
@@ -860,7 +1020,9 @@ public sealed partial class LiveTest
                     L = p.controlLeft,
                     R = p.controlRight,
                     J = p.controlJump,
+                    D = p.controlDown,
                     wing = MathF.Round(p.wingTime, 1),
+                    wingMax = MathF.Round(p.wingTimeMax, 1),
                     ground = LocalTerrain.Grounded(p),
                     asphalt = IsOnAsphaltTile(p),
                     phase = BossPhaseTag(),
@@ -913,7 +1075,7 @@ public sealed partial class LiveTest
                 remaining = Id == "boss-eow" ? eowLife : enemy?.life,
                 remaining2 = secondBoss?.life,
                 ammo = Count(p, CurrentAmmoType),
-                potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion)
+                potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) + Count(p, ItemID.SuperHealingPotion)
             });
             bool phaseOk = Id switch
             {
@@ -959,8 +1121,10 @@ public sealed partial class LiveTest
         bool barrage = twin && BossTactics.Read(n).Pattern == AttackPattern.Barrage;
         sawHands |= !eye && Main.npc.Any(Hand);
         if (age % 12 == 0) Log("boss-state", new { n.ai, range, n.damage, n.defense, p.selectedItem, p.statLife,
-            x = p.Center.X / 16f, y = p.Bottom.Y / 16f, targetX = n.Center.X / 16f, targetY = n.Center.Y / 16f,
-            e1 = n.life, hp = p.statLife, phase = BossPhaseTag(), L = p.controlLeft, R = p.controlRight, J = p.controlJump,
+            x = p.Center.X / 16f, y = p.Bottom.Y / 16f, vx = MathF.Round(p.velocity.X, 2), vy = MathF.Round(p.velocity.Y, 2),
+            targetX = n.Center.X / 16f, targetY = n.Center.Y / 16f, targetVx = MathF.Round(n.velocity.X, 2), targetVy = MathF.Round(n.velocity.Y, 2),
+            e1 = n.life, hp = p.statLife, phase = BossPhaseTag(), L = p.controlLeft, R = p.controlRight, J = p.controlJump, D = p.controlDown,
+            wing = MathF.Round(p.wingTime, 1), wingMax = MathF.Round(p.wingTimeMax, 1), ground = LocalTerrain.Grounded(p),
             targetsActor = n.target == p.whoAmI, pattern = BossTactics.Read(n).Pattern.ToString(), p.controlLeft, p.controlRight, p.controlJump });
         if (age < Case.limit - 30) return true;
         Log("boss-metrics", new
@@ -989,7 +1153,7 @@ public sealed partial class LiveTest
             spinExit,
             damageAtExit,
             ammo = Count(p, CurrentAmmoType),
-            potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion)
+            potions = Count(p, ItemID.HealingPotion) + Count(p, ItemID.GreaterHealingPotion) + Count(p, ItemID.SuperHealingPotion)
         });
         if (!changedPhase || !(sawRush || barrage) || !duke && !eye && !sawHands) Finish("INCONCLUSIVE", "Missing native phases");
         else if (PrimeArena && (spinExit == 0 || Id == "boss-prime" && bodyDamage <= damageAtExit))
@@ -1028,6 +1192,14 @@ public sealed partial class LiveTest
             foreach (NPC n in Main.npc.Where(x => x.active && (x.realLife == enemy.whoAmI || x.type == NPCID.Probe))) n.active = false;
         if (enemy.type == NPCID.Plantera)
             foreach (NPC n in Main.npc.Where(x => x.active && x.type is NPCID.PlanterasHook or NPCID.PlanterasTentacle)) n.active = false;
+        if (enemy.type == NPCID.Golem)
+            foreach (NPC n in Main.npc.Where(x => x.active && x.type is NPCID.GolemHead or NPCID.GolemHeadFree or NPCID.GolemFistLeft or NPCID.GolemFistRight)) n.active = false;
+        if (enemy.type == NPCID.DukeFishron)
+            foreach (NPC n in Main.npc.Where(x => x.active && x.type is NPCID.DetonatingBubble or NPCID.Sharkron or NPCID.Sharkron2)) n.active = false;
+        if (enemy.type == NPCID.CultistBoss)
+            foreach (NPC n in Main.npc.Where(x => x.active && x.type is NPCID.CultistBossClone or NPCID.AncientLight or NPCID.AncientDoom or NPCID.AncientCultistSquidhead or NPCID.CultistDragonHead or NPCID.CultistDragonBody1 or NPCID.CultistDragonBody2 or NPCID.CultistDragonBody3 or NPCID.CultistDragonBody4 or NPCID.CultistDragonTail)) n.active = false;
+        if (enemy.type == NPCID.MoonLordCore)
+            foreach (NPC n in Main.npc.Where(x => x.active && x.type is NPCID.MoonLordHead or NPCID.MoonLordHand or NPCID.MoonLordFreeEye or NPCID.MoonLordLeechBlob)) n.active = false;
         enemy.active = false;
     }
 }

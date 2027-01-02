@@ -293,6 +293,12 @@ def _domain_metrics(case, events):
             m['secondEnvDmg'] = boss.get('secondEnvDamage')
         if boss.get('initialLife'):
             m['initialLife'] = boss.get('initialLife')
+            init_total = boss['initialLife'] + (boss.get('secondInitialLife') or 0) - (boss.get('starDamage') or 0) - (boss.get('secondStarDamage') or 0)
+            primary_total = sum(boss.get(k, 0) for k in ('bodyDamage', 'dotDamage', 'secondDamage', 'secondDotDamage'))
+            if init_total > 0:
+                m['primaryRatio'] = round(100.0 * primary_total / init_total, 1)
+        if boss.get('projInjuries') is not None:
+            m['projInjuries'] = boss.get('projInjuries')
         if boss.get('zeroInputPct') is not None:
             m['zeroInputPct'] = boss.get('zeroInputPct')
         if boss.get('elapsedTicks') is not None:
@@ -341,8 +347,9 @@ def _median(vals):
     return s[mid] if n % 2 == 1 else round((s[mid - 1] + s[mid]) / 2, 2)
 
 
-_REPEAT_KEYS = ('ticks', 'bodyDmg', 'secondDmg', 'handDmg', 'envDmg', 'injuries', 'lostLife',
-                'potions', 'hits', 'turns', 'farthest', 'stalls', 'firstNear', 'meanPx', 'score', 'damage')
+_REPEAT_KEYS = ('ticks', 'bodyDmg', 'secondDmg', 'handDmg', 'envDmg', 'primaryRatio', 'bodyDps',
+                'injuries', 'projInjuries', 'lostLife', 'potions', 'hits', 'turns', 'zeroInputPct',
+                'meanRange', 'farthest', 'stalls', 'firstNear', 'meanPx', 'score', 'damage')
 
 
 def _repeat_summary(results):
@@ -390,17 +397,99 @@ def _repeat_table(repeat_rows):
 
 _BOSS_PROJ_NAMES = {
     55: 'Stinger', 83: 'EyeLaser', 84: 'PinkLaser', 96: 'CursedFlame', 100: 'DeathLaser',
-    101: 'EyeFire', 102: 'PrimeBomb', 258: 'Fireball', 270: 'Skull', 275: 'Seed',
+    101: 'EyeFire', 102: 'PrimeBomb', 258: 'Fireball', 259: 'EyeBeam', 270: 'Skull', 275: 'Seed',
     276: 'PoisonSeed', 277: 'ThornBall', 326: 'GreekFire', 327: 'GreekFire', 328: 'GreekFire',
-    329: 'FlamingWood', 385: 'SharknadoBolt', 467: 'PhantasmalDeathray', 605: 'SlimeSpike',
+    329: 'FlamingWood', 384: 'SharknadoBolt', 385: 'Sharknado', 386: 'Cthulunado',
+    452: 'PhantasmalBolt', 453: 'PhantasmalEye', 454: 'PhantasmalSphere', 455: 'PhantasmalDeathray',
+    464: 'CultistIceMist', 465: 'CultistLightningOrb', 466: 'CultistLightningArc', 467: 'CultistFireball',
+    605: 'SlimeSpike', 871: 'RainbowStreak', 872: 'LastingRainbow', 919: 'FairyQueenLance',
+    923: 'FairyQueenSunDance', 924: 'FairyQueenMagicItemShot',
+}
+
+_NPC_NAMES = {
+    4: 'EyeofCthulhu', 13: 'EaterofWorldsHead', 14: 'EaterofWorldsBody', 15: 'EaterofWorldsTail',
+    35: 'SkeletronHead', 36: 'SkeletronHand', 50: 'KingSlime', 113: 'WallofFlesh', 114: 'WallofFleshEye',
+    125: 'Retinazer', 126: 'Spazmatism', 127: 'SkeletronPrime', 128: 'PrimeCannon', 129: 'PrimeSaw',
+    130: 'PrimeVice', 131: 'PrimeLaser', 134: 'TheDestroyer', 135: 'TheDestroyerBody', 136: 'TheDestroyerTail',
+    139: 'Probe', 222: 'QueenBee', 245: 'Golem', 246: 'GolemHead', 247: 'GolemFistLeft', 248: 'GolemFistRight',
+    249: 'GolemHeadFree', 262: 'Plantera', 264: 'PlanterasTentacle', 266: 'BrainofCthulhu', 267: 'Creeper',
+    370: 'DukeFishron', 371: 'DetonatingBubble', 372: 'Sharkron', 373: 'Sharkron2',
+    396: 'MoonLordHead', 397: 'MoonLordHand', 398: 'MoonLordCore', 400: 'MoonLordFreeEye', 401: 'MoonLordLeechBlob',
+    439: 'CultistBoss', 440: 'CultistBossClone', 521: 'AncientLight', 522: 'AncientDoom', 523: 'AncientCultistSquidhead',
+    636: 'HallowBoss',
 }
 
 
-def _proj_label(proj_id):
+def _proj_label(proj_id, name=None):
     if not isinstance(proj_id, int) or proj_id <= 0:
         return None
-    name = _BOSS_PROJ_NAMES.get(proj_id)
-    return f'{name}({proj_id})' if name else f'proj#{proj_id}'
+    label = name or _BOSS_PROJ_NAMES.get(proj_id)
+    return f'{label}({proj_id})' if label else f'proj#{proj_id}'
+
+
+def _npc_label(npc_type=None, npc_slot=None, name=None, slot_to_type=None):
+    resolved_type = npc_type if isinstance(npc_type, int) and npc_type > 0 else None
+    if resolved_type is None and slot_to_type and isinstance(npc_slot, int) and npc_slot >= 0:
+        resolved_type = slot_to_type.get(npc_slot)
+    if resolved_type is not None:
+        label = name or _NPC_NAMES.get(resolved_type)
+        return f'{label}({resolved_type})' if label else f'npcType#{resolved_type}'
+    if isinstance(npc_slot, int) and npc_slot >= 0:
+        return f'npc#{npc_slot}'
+    return None
+
+
+def _build_slot_type_map(events):
+    mapping = {}
+    for ev in events:
+        if ev.get('kind') == 'combat' and isinstance(ev.get('data'), dict):
+            d = ev['data']
+            slot, ntype = d.get('npc'), d.get('npcType')
+            if isinstance(slot, int) and slot >= 0 and isinstance(ntype, int) and ntype > 0:
+                mapping[slot] = ntype
+        elif ev.get('kind') == 'boss-start' and isinstance(ev.get('data'), dict):
+            d = ev['data']
+            if isinstance(d.get('slot'), int) and isinstance(d.get('type'), int) and d['type'] > 0:
+                mapping[d['slot']] = d['type']
+    return mapping
+
+
+def hurt_source_counts(events):
+    """Return semantic Counter of hurt sources (projectile or NPC type) across boss-hurt or combat:hurt events."""
+    slot_to_type = _build_slot_type_map(events)
+    boss_hurts = [e['data'] for e in events if e.get('kind') == 'boss-hurt' and isinstance(e.get('data'), dict)]
+    counts = Counter()
+    if boss_hurts:
+        for d in boss_hurts:
+            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or 'unknown'
+            counts[src] += 1
+        return counts
+    for e in events:
+        if e.get('kind') == 'combat' and isinstance(e.get('data'), dict) and e['data'].get('kind') == 'hurt':
+            d = e['data']
+            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or 'unknown'
+            counts[src] += 1
+    return counts
+
+
+def format_rerun_cmd(report, case):
+    """Preserve world, difficulty and extraMods so printed rerun commands are copy-paste accurate."""
+    rerun_id = case.get('baseId') or case['id']
+    base = {'model': '-Suite model -AllowOnline', 'protocol': '-Suite protocol',
+            'soak': '-Soak', 'mp2': '-Suite mp2'}.get(case.get('suite'), '-Case ' + rerun_id)
+    parts = ['./scripts/live-test.ps1', base]
+    world = (report or {}).get('world')
+    if world and world != '放松苔原':
+        parts.append(f'-World "{world}"' if ' ' in world else f'-World {world}')
+    diff = (report or {}).get('difficulty')
+    if diff and diff != 'master':
+        parts.append(f'-Difficulty {diff}')
+    extra = [m['name'] for m in ((report or {}).get('extraMods') or []) if not m.get('autoDep') and m.get('name')]
+    if extra:
+        parts.append('-ExtraMods ' + ','.join(extra))
+    return ' '.join(parts)
 
 
 def _boss_tactical_view(case, events):
@@ -516,22 +605,35 @@ def _boss_tactical_view(case, events):
         if buckets:
             seg_parts = [f"{b * 10}-{(b + 1) * 10}s:{round(buckets[b] / 10.0)}" for b in sorted(buckets)[:18]]
             lines.append('- DPS/10s: ' + ' | '.join(seg_parts))
-    # Injury windows: categorize by BOTH projectile name/ID AND contact NPC; show head + tail so death chain is always visible
+    # Injury windows: categorize by BOTH projectile name/ID AND contact NPC type; show head + tail so death chain is always visible
+    slot_to_type = _build_slot_type_map(events)
     if boss_hurts:
-        by_proj = Counter(e['data'].get('projectile', 0) for e in boss_hurts if (e['data'].get('projectile') or 0) > 0)
-        by_npc = Counter(e['data'].get('npc', -1) for e in boss_hurts if e['data'].get('npc', -1) != -1 and not (e['data'].get('projectile') or 0))
+        by_proj = Counter()
+        by_npc = Counter()
+        for e in boss_hurts:
+            d = e['data']
+            if (d.get('projectile') or 0) > 0:
+                by_proj[_proj_label(d.get('projectile'), d.get('projName'))] += 1
+            else:
+                lbl = _npc_label(d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                if lbl:
+                    by_npc[lbl] += 1
         parts = []
         if by_proj:
-            parts.append('proj=' + ', '.join(f"{_proj_label(k)}×{v}" for k, v in by_proj.most_common(6)))
+            parts.append('proj=' + ', '.join(f"{k}×{v}" for k, v in by_proj.most_common(6)))
         if by_npc:
-            parts.append('contact=' + ', '.join(f"npc#{k}×{v}" for k, v in by_npc.most_common(5)))
+            parts.append('contact=' + ', '.join(f"{k}×{v}" for k, v in by_npc.most_common(5)))
         lines.append(f"- Injuries ({len(boss_hurts)}): {' | '.join(parts) or 'recorded'}")
 
         def _fmt_hurt(e):
             d = e['data']
-            inp = ('L' if d.get('L') else '') + ('R' if d.get('R') else '') + ('J' if d.get('J') else '') or 'none'
-            src = _proj_label(d.get('projectile')) or (f"npc#{d.get('npc')}" if d.get('npc', -1) != -1 else '')
+            inp = (('L' if d.get('L') else '') + ('R' if d.get('R') else '') +
+                   ('J' if d.get('J') else '') + ('D' if d.get('D') else '')) or 'none'
+            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or ''
             extra = f" src={src}" if src else ''
+            if d.get('targetX') is not None and d.get('targetY') is not None:
+                extra += f" boss=({d['targetX']},{d['targetY']})"
             if d.get('wing') is not None:
                 extra += f" wing={d['wing']}"
             if d.get('phase'):
@@ -553,8 +655,14 @@ def _boss_tactical_view(case, events):
                      and e['data'].get('kind') == 'hurt']
         if raw_hurts:
             pos_events = [e for e in events if e.get('kind') in ('boss-state', 'position') and isinstance(e.get('data'), dict)]
-            by_npc = Counter(e['data'].get('npc') for e in raw_hurts if e['data'].get('npc') is not None)
-            src_txt = ', '.join(f"npc#{k}×{v}" for k, v in by_npc.most_common(4))
+            by_src = Counter()
+            for e in raw_hurts:
+                d = e['data']
+                lbl = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                if lbl:
+                    by_src[lbl] += 1
+            src_txt = ', '.join(f"{k}×{v}" for k, v in by_src.most_common(4))
             lines.append(f"- Injuries ({len(raw_hurts)}, correlated{', ' + src_txt if src_txt else ''}):")
             for e in raw_hurts[:8]:
                 dt = (e.get('tick', t0) - t0) if isinstance(e.get('tick'), int) else 0
@@ -568,7 +676,9 @@ def _boss_tactical_view(case, events):
                     elif isinstance(nd.get('x'), (int, float)) and isinstance(nd.get('y'), (int, float)):
                         ctx = f" pos=({round(nd['x'] / 16, 1)},{round(nd['y'] / 16, 1)})"
                 hp_bit = f" hp={d['life']}" if d.get('life') is not None else ''
-                npc_bit = f" npc#{d['npc']}" if d.get('npc') is not None else ''
+                src_lbl = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                    d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+                npc_bit = f" {src_lbl}" if src_lbl else ''
                 lines.append(f"  - +{dt}t -{d.get('damage')}hp{hp_bit}{npc_bit}{ctx}")
             if len(raw_hurts) > 8:
                 lines.append(f"  - …(+{len(raw_hurts) - 8} more injuries)")
@@ -880,6 +990,9 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
         lines.append(f"BootRetries: {report['bootRetries']} ({'; '.join(report.get('bootRetryReasons') or [])})")
     if report.get('extraMods'):
         lines.append('ExtraMods: ' + ', '.join(f"{m['name']} {m['version']}{'(dep)' if m.get('autoDep') else ''}" for m in report['extraMods']))
+    if isinstance(report.get('checkpointWorld'), dict):
+        cp = report['checkpointWorld']
+        lines.append(f"CheckpointWorld: {cp.get('name')} (verified={cp.get('verified')}, wld={(cp.get('wldSha256') or '')[:12]}, twld={(cp.get('twldSha256') or '')[:12]})")
     if wanted:
         matched_keys = {r['id'] for r in scoped} | {r.get('baseId') for r in scoped if r.get('baseId')}
         missing = sorted(wanted - matched_keys)
@@ -945,9 +1058,7 @@ def render_brief(report, traces, client_rows=None, case_ids=None, folder=None, v
         if timeline:
             lines.append('- Timeline:')
             lines.extend(f'  - {row}' for row in timeline)
-        rerun_id = r.get('baseId') or cid
-        retry = {'model': '-Suite model -AllowOnline', 'protocol': '-Suite protocol', 'soak': '-Soak', 'mp2': '-Suite mp2'}.get(r.get('suite'), '-Case ' + rerun_id)
-        lines.append(f"- Rerun: `./scripts/live-test.ps1 {retry}`")
+        lines.append(f"- Rerun: `{format_rerun_cmd(report, r)}`")
         if not wanted and r.get('status') in ('BLOCKED', 'SKIP'):
             key = (r.get('status'), r.get('phase'), (r.get('reason') or '').splitlines()[0] if r.get('reason') else '')
             siblings = [x['id'] for x in collapsed_groups[key][1:]]
@@ -1111,3 +1222,258 @@ def enrich(report, traces, folder, baseline=None):
     lines.extend(_assistance_lines(results))
     lines += ['', '## 场景明细', '']
     return lines
+
+
+def _parse_window_spec(spec):
+    """Parse '1500..1950', '1500-1950', or '25s..35s' into (start_age, end_age) in ticks."""
+    m = re.fullmatch(r'\s*([0-9]+(?:\.[0-9]+)?)(s|t)?\s*(?:\.\.|-)\s*([0-9]+(?:\.[0-9]+)?)(s|t)?\s*', str(spec or ''))
+    if not m:
+        raise ValueError(f'Invalid window spec (expected e.g. 1500..1950 or 25s..35s): {spec}')
+    a = float(m.group(1)) * (60.0 if m.group(2) == 's' else 1.0)
+    b = float(m.group(3)) * (60.0 if m.group(4) == 's' else 1.0)
+    if b < a:
+        a, b = b, a
+    return int(round(a)), int(round(b))
+
+
+def render_window(report, traces, case_id=None, window=None, around_injury=None, tail_seconds=None, limit=120):
+    """Render a chronological trace slice for any case (boss, battle, movement, survey, storage, mp2)."""
+    results = report.get('results') or []
+    if case_id:
+        target = next((r for r in results if r['id'] == case_id or r.get('baseId') == case_id), None)
+        cid = target['id'] if target else case_id
+    else:
+        target = next((r for r in results if r.get('status') != 'PASS'), results[0] if results else None)
+        cid = target['id'] if target else None
+    if not cid:
+        raise ValueError('No case found in report')
+    events = [e for e in (traces or []) if e and e.get('id') == cid]
+    if not events:
+        raise ValueError(f'No events for case {cid}')
+    t0 = next((e['tick'] for e in events if e.get('kind') == 'received' and isinstance(e.get('tick'), int)),
+              next((e['tick'] for e in events if e.get('kind') == 'before' and isinstance(e.get('tick'), int)),
+                   events[0].get('tick', 0)))
+    max_age = max((e['tick'] - t0 for e in events if isinstance(e.get('tick'), int)), default=0)
+    slot_to_type = _build_slot_type_map(events)
+
+    if window:
+        start_age, end_age = _parse_window_spec(window)
+        mode_label = f'window {start_age}..{end_age}t ({start_age / 60:.1f}..{end_age / 60:.1f}s)'
+    elif around_injury is not None:
+        hurts = [e for e in events if e.get('kind') == 'boss-hurt' or
+                 (e.get('kind') == 'combat' and isinstance(e.get('data'), dict) and e['data'].get('kind') == 'hurt')]
+        # Prefer boss-hurt when both exist so indices match brief.md Injuries numbering.
+        boss_h = [e for e in hurts if e.get('kind') == 'boss-hurt']
+        pool = boss_h or hurts
+        if not pool:
+            raise ValueError(f'No injury events found for {cid}')
+        idx = int(around_injury)
+        picked = pool[idx] if idx < 0 else pool[idx - 1] if 1 <= idx <= len(pool) else None
+        if picked is None:
+            raise ValueError(f'Injury index {idx} out of range (total {len(pool)})')
+        center = picked['data'].get('age') if isinstance(picked.get('data'), dict) and isinstance(picked['data'].get('age'), int) else (picked['tick'] - t0)
+        start_age, end_age = max(0, center - 180), center + 120
+        mode_label = f'around injury #{around_injury} (@+{center}t / {center / 60:.1f}s)'
+    else:
+        tail_s = float(tail_seconds) if tail_seconds is not None else 10.0
+        span = max(60, int(round(tail_s * 60.0)))
+        start_age, end_age = max(0, max_age - span), max_age + 30
+        mode_label = f'tail {tail_s:g}s ({start_age}..{max_age}t)'
+
+    has_boss_state = any(e.get('kind') == 'boss-state' for e in events)
+    allowed_kinds = {'boss-state', 'boss-hurt', 'sample', 'stage', 'reply', 'goal-change', 'survey', 'result'}
+    if not has_boss_state:
+        allowed_kinds.add('position')
+
+    rows = []
+    for e in events:
+        if not isinstance(e.get('tick'), int):
+            continue
+        kind = e.get('kind')
+        d = e.get('data')
+        age = e['tick'] - t0
+        if age < start_age or age > end_age:
+            continue
+        if kind == 'combat' and isinstance(d, dict) and d.get('kind') in ('hurt', 'death', 'respawn'):
+            if has_boss_state and d.get('kind') == 'hurt':
+                continue
+            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type)
+            extra = f' src={src}' if src else ''
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) combat:{d['kind']} dmg={d.get('damage')} life={d.get('life', d.get('lifeBefore'))}{extra}")
+            continue
+        if kind not in allowed_kinds:
+            continue
+        if kind == 'boss-state' and isinstance(d, dict):
+            inp = (('L' if d.get('L') else '') + ('R' if d.get('R') else '') +
+                   ('J' if d.get('J') else '') + ('D' if d.get('D') else '')) or '-'
+            tx = f"{d['targetX']:.1f}" if isinstance(d.get('targetX'), (int, float)) else '?'
+            ty = f"{d['targetY']:.1f}" if isinstance(d.get('targetY'), (int, float)) else '?'
+            wing = f" w={d['wing']}" if d.get('wing') is not None else ''
+            g = f" g={int(bool(d['ground']))}" if 'ground' in d else ''
+            ph = f" [{d['phase']}]" if d.get('phase') else ''
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) state  hp={d.get('hp')} e1={d.get('e1')} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}) boss=({tx},{ty}) r={d.get('range')} in={inp}{wing}{g}{ph}")
+        elif kind == 'boss-hurt' and isinstance(d, dict):
+            inp = (('L' if d.get('L') else '') + ('R' if d.get('R') else '') +
+                   ('J' if d.get('J') else '') + ('D' if d.get('D') else '')) or '-'
+            src = _proj_label(d.get('projectile'), d.get('projName')) or _npc_label(
+                d.get('npcType'), d.get('npc'), d.get('npcName'), slot_to_type) or '?'
+            tx = f" boss=({d['targetX']},{d['targetY']})" if d.get('targetX') is not None else ''
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) HURT   -{d.get('damage')}hp (hp={d.get('life')}) src={src} ai=({d.get('x')},{d.get('y')}) v=({d.get('vx')},{d.get('vy')}){tx} r={d.get('range')} in={inp} w={d.get('wing')} dash={d.get('dashCd')} [{d.get('phase') or '-'}]")
+        elif kind == 'sample' and isinstance(d, dict):
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) sample pos=({d.get('tileX', 0):.1f},{d.get('tileY', 0):.1f}) hp={d.get('life')}/{d.get('max')} act={d.get('Activity')} mov={d.get('CompanionMovement')} blk={d.get('MovementBlockedReason')} goal={d.get('CurrentGoalId')}")
+        elif kind == 'position' and isinstance(d, dict):
+            x, y = d.get('x', 0), d.get('y', 0)
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) pos    ({x / 16:.1f},{y / 16:.1f}) hp={d.get('statLife')} dead={d.get('dead')}")
+        elif kind == 'reply':
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) reply  {str(d).strip()[:140]}")
+        elif kind == 'result' and isinstance(d, dict):
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) RESULT {d.get('status')} {(d.get('reason') or '')[:160]}")
+        else:
+            rows.append(f"+{age:5d}t ({age / 60:5.1f}s) {kind:6s} {json.dumps(d, ensure_ascii=False)[:140]}")
+
+    header = [f"# Window {report.get('runId', '?')} / {cid} · {mode_label} · {len(rows)} events"]
+    if len(rows) > limit:
+        head = limit // 2
+        tail = limit - head
+        rows = rows[:head] + [f"... ({len(rows) - limit} middle rows omitted; narrow -Window to inspect all)"] + rows[-tail:]
+    return '\n'.join(header + rows) + '\n'
+
+
+def _load_run_bundle(folder):
+    rep = json.loads((folder / 'report.json').read_text('utf-8-sig'))
+    traces = []
+    for line in trace_io.lines(folder / 'events.jsonl'):
+        try:
+            ev = json.loads(line)
+            if isinstance(ev, dict) and 'id' in ev:
+                traces.append(ev)
+        except ValueError:
+            pass
+    return rep, traces
+
+
+def render_history(base_dir, case_id=None, limit=10):
+    """Scan recent completed runs and print a cross-run experiment ledger."""
+    from pathlib import Path
+    base = Path(base_dir)
+    folders = sorted(
+        (d for d in base.iterdir() if d.is_dir() and re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{8}', d.name) and (d / 'report.json').is_file()),
+        key=lambda p: p.name, reverse=True
+    )
+    lines = [
+        f"# History ({case_id or 'all cases'}, last {limit})",
+        '',
+        '|Run|Src|World|Case|Status|Reason|Dur|Primary%|DPS|Hurts(P/C)|LostHP|Potions|Top Hurt Sources|',
+        '|---|---|---|---|---|---|---|---|---|---|---|---|---|'
+    ]
+    matched = 0
+    for folder in folders:
+        if matched >= limit:
+            break
+        try:
+            rep = json.loads((folder / 'report.json').read_text('utf-8-sig'))
+        except (OSError, ValueError):
+            continue
+        results = rep.get('results') or []
+        rows = [r for r in results if not case_id or r['id'] == case_id or r.get('baseId') == case_id]
+        if not rows:
+            continue
+        traces = None
+        for r in rows:
+            if matched >= limit:
+                break
+            m = r.get('metrics') or {}
+            if traces is None:
+                traces = []
+                for line in trace_io.lines(folder / 'events.jsonl'):
+                    try:
+                        ev = json.loads(line)
+                        if isinstance(ev, dict) and 'id' in ev:
+                            traces.append(ev)
+                    except ValueError:
+                        pass
+            ev = [e for e in traces if e['id'] == r['id']]
+            if not m:
+                m = _domain_metrics(r, ev) or {}
+            ticks = m.get('elapsedTicks') or r.get('ticks')
+            dur = f"{ticks / 60:.1f}s" if isinstance(ticks, (int, float)) and ticks > 0 else '-'
+            ratio = m.get('primaryRatio')
+            if ratio is None and m.get('initialLife') and m.get('bodyDmg') is not None:
+                init_hp = m['initialLife'] - (m.get('starDamage') or 0)
+                if init_hp > 0:
+                    ratio = round(100.0 * (m['bodyDmg'] + (m.get('inferredDot') or 0)) / init_hp, 1)
+            ratio_s = f"{ratio}%" if ratio is not None else '-'
+            dps_s = str(m.get('bodyDps')) if m.get('bodyDps') is not None else '-'
+            inj = m.get('injuries')
+            proj_inj = m.get('projInjuries')
+            if proj_inj is None and ev:
+                proj_inj = sum(1 for e in ev if e.get('kind') == 'boss-hurt' and (e.get('data') or {}).get('projectile', 0) > 0)
+            if inj is not None:
+                hurts_s = f"{inj}({proj_inj}/{max(0, inj - proj_inj)})"
+            else:
+                hurts_s = '-'
+            lost_s = str(m.get('lostLife')) if m.get('lostLife') is not None else '-'
+            pot_s = str(m.get('potions')) if m.get('potions') is not None else '-'
+            src_counts = hurt_source_counts(ev)
+            top_src = ', '.join(f'{k}×{v}' for k, v in src_counts.most_common(3)) or '-'
+            code = r.get('reasonCode') or reason_code(r, ev)
+            src_hash = (rep.get('commonHash') or rep.get('sourceHash') or '?')[:8]
+            world = (rep.get('world') or '?')[:22]
+            lines.append(f"|{folder.name}|{src_hash}|{world}|{r['id']}|{r['status']}|{code}|{dur}|{ratio_s}|{dps_s}|{hurts_s}|{lost_s}|{pot_s}|{top_src}|")
+            matched += 1
+    if matched == 0:
+        lines.append(f"|—|—|—|{case_id or '—'}|—|No matching completed runs|—|—|—|—|—|—|—|")
+    return '\n'.join(lines) + '\n'
+
+
+def render_compare(folder_a, folder_b, case_id=None):
+    """Side-by-side comparison of two LiveTest runs including metric and hurt-source deltas."""
+    rep_a, traces_a = _load_run_bundle(folder_a)
+    rep_b, traces_b = _load_run_bundle(folder_b)
+    by_a = {r['id']: r for r in rep_a.get('results') or []}
+    by_b = {r['id']: r for r in rep_b.get('results') or []}
+    common_ids = [cid for cid in by_b if cid in by_a and (not case_id or cid == case_id or by_b[cid].get('baseId') == case_id)]
+    if not common_ids:
+        raise ValueError(f'No matching cases between {folder_a.name} and {folder_b.name}')
+    lines = [
+        f"# Compare {folder_a.name} → {folder_b.name}",
+        f"- Run A: `{folder_a.name}` · world={rep_a.get('world')} · src={(rep_a.get('sourceHash') or '?')[:12]} · common={(rep_a.get('commonHash') or '?')[:12]}",
+        f"- Run B: `{folder_b.name}` · world={rep_b.get('world')} · src={(rep_b.get('sourceHash') or '?')[:12]} · common={(rep_b.get('commonHash') or '?')[:12]}",
+    ]
+    for cid in common_ids:
+        ra, rb = by_a[cid], by_b[cid]
+        eva = [e for e in traces_a if e['id'] == cid]
+        evb = [e for e in traces_b if e['id'] == cid]
+        ma = dict(ra.get('metrics') or _domain_metrics(ra, eva) or {})
+        mb = dict(rb.get('metrics') or _domain_metrics(rb, evb) or {})
+        for m in (ma, mb):
+            if m.get('primaryRatio') is None and m.get('initialLife') and m.get('bodyDmg') is not None:
+                init_hp = m['initialLife'] - (m.get('starDamage') or 0)
+                if init_hp > 0:
+                    m['primaryRatio'] = round(100.0 * (m['bodyDmg'] + (m.get('inferredDot') or 0)) / init_hp, 1)
+        code_a = ra.get('reasonCode') or reason_code(ra, eva)
+        code_b = rb.get('reasonCode') or reason_code(rb, evb)
+        lines.append('')
+        lines.append(f"## {cid}: {ra['status']} ({code_a}) → {rb['status']} ({code_b})")
+        metric_rows = []
+        for k in ('elapsedTicks', 'ticks', 'primaryRatio', 'bodyDps', 'bodyDmg', 'handDmg',
+                  'injuries', 'projInjuries', 'lostLife', 'potions', 'turns', 'zeroInputPct', 'meanRange',
+                  'wave', 'score', 'hits', 'farthest', 'stalls'):
+            va = ra.get('ticks') if k == 'ticks' else ma.get(k)
+            vb = rb.get('ticks') if k == 'ticks' else mb.get(k)
+            if isinstance(va, (int, float)) and isinstance(vb, (int, float)) and not isinstance(va, bool) and not isinstance(vb, bool):
+                diff = round(vb - va, 2)
+                sign = '+' if diff > 0 else ''
+                metric_rows.append(f"|{k}|{va}|{vb}|{sign}{diff}|")
+        if metric_rows:
+            lines.extend(['', '|Metric|Run A|Run B|Delta|', '|---|---|---|---|', *metric_rows])
+        sa, sb = hurt_source_counts(eva), hurt_source_counts(evb)
+        if sa or sb:
+            lines.extend(['', '|Hurt Source|Run A|Run B|Delta|', '|---|---|---|---|'])
+            for src in sorted(sa.keys() | sb.keys(), key=lambda s: -(sb[s] + sa[s])):
+                da, db = sa[src], sb[src]
+                diff = db - da
+                sign = '+' if diff > 0 else ''
+                lines.append(f"|{src}|{da}|{db}|{sign}{diff}|")
+    return '\n'.join(lines) + '\n'

@@ -5,7 +5,7 @@ using Terraria.ID;
 
 namespace TerrariaPlayerAgent.Common;
 
-// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 6, 11, 12, 15, 27-28, 30-32, 37, 43, 45-47, 51, 54 and 69.
+// Terraria 1.4.4.9 NPC.VanillaAI_Inner, styles 4, 6, 11, 12, 15, 27-28, 30-32, 37, 43, 45-48, 51, 54, 69, 77-79, 81-82, 84 and 120.
 // Read live state only. These observations neither grant a target nor own inputs or cooldowns.
 internal enum AttackPattern { Generic, Hover, Transform, Windup, Charge, Pursuit, Leaving, Barrage }
 
@@ -94,6 +94,10 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
                     12 => new(AttackPattern.Windup),
                     _ => default
                 };
+            case NPCID.DetonatingBubble:
+            case NPCID.Sharkron:
+            case NPCID.Sharkron2:
+                return new(AttackPattern.Charge, true);
             case NPCID.Retinazer when npc.aiStyle == NPCAIStyleID.Retinazer:
             case NPCID.Spazmatism when npc.aiStyle == NPCAIStyleID.Spaazmatism:
                 return Twin(ai[0], ai[1], npc.type == NPCID.Retinazer);
@@ -134,11 +138,42 @@ internal readonly record struct BossTactics(AttackPattern Pattern, bool Appendag
             case NPCID.PlanterasTentacle:
                 return new(AttackPattern.Pursuit, true);
             case NPCID.Golem when npc.aiStyle == NPCAIStyleID.GolemBody:
+                return Math.Abs(npc.velocity.Y) > 1f ? new(AttackPattern.Charge) : new(AttackPattern.Barrage);
             case NPCID.GolemHead when npc.aiStyle == NPCAIStyleID.GolemHead:
-            case NPCID.GolemHeadFree:
+            case NPCID.GolemHeadFree when npc.aiStyle == NPCAIStyleID.FreeGolemHead:
                 return new(AttackPattern.Barrage);
             case NPCID.GolemFistLeft:
             case NPCID.GolemFistRight:
+                return new(AttackPattern.Charge, true);
+            case NPCID.HallowBoss when npc.aiStyle == NPCAIStyleID.EmpressOfLight:
+                return (int)ai[0] switch
+                {
+                    0 or 3 or 10 => new(AttackPattern.Transform),
+                    1 => new(AttackPattern.Hover),
+                    2 or 4 or 5 or 6 or 7 or 11 or 12 => new(AttackPattern.Barrage),
+                    8 or 9 => new(ai[1] >= 36f ? AttackPattern.Charge : AttackPattern.Windup),
+                    13 => new(AttackPattern.Leaving),
+                    _ => default
+                };
+            case NPCID.CultistBoss when npc.aiStyle == NPCAIStyleID.LunaticCultist:
+                return (int)ai[0] switch
+                {
+                    -1 or 0 => new(AttackPattern.Hover),
+                    1 or 5 => new(AttackPattern.Transform),
+                    2 or 3 or 4 or 6 or 7 or 8 => new(AttackPattern.Barrage),
+                    _ => default
+                };
+            case NPCID.AncientLight:
+            case NPCID.AncientDoom:
+            case NPCID.AncientCultistSquidhead:
+                return new(AttackPattern.Charge, true);
+            case NPCID.MoonLordCore when npc.aiStyle == NPCAIStyleID.MoonLordCore:
+                return new(npc.dontTakeDamage ? AttackPattern.Transform : AttackPattern.Barrage);
+            case NPCID.MoonLordHead when npc.aiStyle == NPCAIStyleID.MoonLordHead:
+            case NPCID.MoonLordHand when npc.aiStyle == NPCAIStyleID.MoonLordHand:
+                return new(AttackPattern.Barrage, true);
+            case NPCID.MoonLordFreeEye:
+            case NPCID.MoonLordLeechBlob:
                 return new(AttackPattern.Charge, true);
             case NPCID.MourningWood:
             case NPCID.Everscream:
